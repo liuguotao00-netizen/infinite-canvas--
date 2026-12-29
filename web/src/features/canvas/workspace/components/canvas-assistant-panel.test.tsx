@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "antd";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-vi.mock("@/features/canvas/workspace/agent/canvas-agent-run-controller", () => ({
+vi.mock("@/features/canvas/workspace/agent/core/canvas-agent-run-controller", () => ({
     CanvasAgentRunController: class {
         isActive = () => false;
         startRun = vi.fn();
@@ -15,7 +15,7 @@ vi.mock("@/features/canvas/workspace/agent/canvas-agent-run-controller", () => (
     },
 }));
 
-vi.mock("@/features/canvas/workspace/agent/canvas-agent-work", () => ({
+vi.mock("@/features/canvas/workspace/agent/core/canvas-agent-work", () => ({
     buildCanvasWorkContext: () => "",
     buildCodexResumeText: () => "",
     claimCodexWaiting: vi.fn(),
@@ -29,8 +29,8 @@ vi.mock("@/features/canvas/workspace/agent/canvas-agent-work", () => ({
     updateAgentWorkState: vi.fn(),
 }));
 
-vi.mock("@/features/canvas/workspace/agent/canvas-agent-session", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/features/canvas/workspace/agent/canvas-agent-session")>();
+vi.mock("@/features/canvas/workspace/agent/core/canvas-agent-session", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/features/canvas/workspace/agent/core/canvas-agent-session")>();
     return {
         ...actual,
         executePendingSessionCleanups: vi.fn().mockResolvedValue({
@@ -40,7 +40,7 @@ vi.mock("@/features/canvas/workspace/agent/canvas-agent-session", async (importO
     };
 });
 
-vi.mock("@/features/canvas/workspace/agent/use-codex-agent", () => ({
+vi.mock("@/features/canvas/workspace/agent/hooks/use-codex-agent", () => ({
     useCodexAgent: () => ({
         status: "ready",
         models: [],
@@ -93,7 +93,7 @@ vi.mock("@/features/asset-state", () => ({
     useAssetStore: (selector: (state: { cleanupImages: () => void }) => unknown) => selector({ cleanupImages: vi.fn() }),
 }));
 
-vi.mock("@/features/canvas/workspace/agent/assistant-ui-thread", () => ({
+vi.mock("@/features/canvas/workspace/agent/ui/assistant-ui-thread", () => ({
     CanvasAssistantApiChat: ({ composer }: { composer: unknown }) => (
         <div data-testid="mock-chat">{composer as React.ReactNode}</div>
     ),
@@ -111,9 +111,9 @@ vi.mock("@/shared/components/agent-memory/agent-profile-editor", () => ({
     AgentProfileEditor: () => <div data-testid="mock-agent-profile-editor" />,
 }));
 
-import { fetchAgentWork } from "@/features/canvas/workspace/agent/canvas-agent-work";
+import { fetchAgentWork } from "@/features/canvas/workspace/agent/core/canvas-agent-work";
 
-import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/canvas-agent-session";
+import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import type { CanvasAssistantPanelProps } from "./canvas-assistant-types";
 import { CanvasAssistantPanel } from "./canvas-assistant-panel";
 
@@ -156,7 +156,7 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
         vi.clearAllMocks();
     });
 
-    test("保留顶部「创作 Agent / 外部 Agent」切换位置，并在设置弹窗完整展示 4 个统一预算约束与文案", () => {
+    test("顶栏展示模式切换下拉与当前会话标题，并在设置弹窗完整保留 4 个统一预算约束", () => {
         const queryClient = new QueryClient();
         const onAgentConfigChange = vi.fn();
         render(
@@ -167,26 +167,25 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
             </QueryClientProvider>,
         );
 
-        // 顶部标题与「外部 Agent」切换按钮保持在原位
-        expect(screen.getByText("创作 Agent")).toBeTruthy();
-        expect(screen.getByRole("button", { name: /外部 Agent/ })).toBeTruthy();
+        // 顶栏展示模式切换下拉入口与当前会话标题
+        expect(screen.getByRole("button", { name: /当前模式：创作 Agent/ })).toBeTruthy();
+        expect(screen.getByRole("button", { name: /当前会话：新对话/ })).toBeTruthy();
 
         // 打开 Agent 设置弹窗
         fireEvent.click(screen.getByRole("button", { name: "Agent 设置" }));
 
         expect(screen.getByText("本轮积分上限")).toBeTruthy();
-        expect(screen.getByText(/必填且大于 0，默认 200，上限 1,000,000/)).toBeTruthy();
+        expect(screen.getByText(/自动模式下单轮累计消耗上限/)).toBeTruthy();
         expect(screen.queryByText(/0 预算不自动付费/)).toBeNull();
 
         expect(screen.getByText("最大步数")).toBeTruthy();
-        expect(screen.getByText(/0 表示不限制步数（系统保留 9999 步安全上限防死循环）/)).toBeTruthy();
-        expect(screen.queryByText(/默认 50 步/)).toBeNull();
+        expect(screen.getByText(/单轮最多执行的思考与工具步数，0 为不限/)).toBeTruthy();
 
         expect(screen.getByText("最大生成任务数")).toBeTruthy();
-        expect(screen.getByText(/图片\/视频\/音频生成数量，0 表示不限制/)).toBeTruthy();
+        expect(screen.getByText(/图片、视频或音频任务总数，0 为不限/)).toBeTruthy();
 
         expect(screen.getByText("最大视频秒数")).toBeTruthy();
-        expect(screen.getByText(/分析帧时长不计入），0 表示不限制/)).toBeTruthy();
+        expect(screen.getByText(/视频时长上限（秒），0 为不限/)).toBeTruthy();
 
         const inputs = screen.getAllByRole("spinbutton") as HTMLInputElement[];
         expect(inputs).toHaveLength(4);
@@ -201,12 +200,14 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
             expect(inputs[index]?.value).toBe("0");
         }
 
-        // 清空 maxCredits 必须回落到默认正数 200，绝不写入 0
+        // 清空 maxCredits 失焦归一化必须回落到默认正数 200，绝不写入 0
         fireEvent.change(inputs[0]!, { target: { value: "" } });
+        fireEvent.blur(inputs[0]!);
         expect(onAgentConfigChange).toHaveBeenCalledWith({ maxCredits: 200 });
     });
 
-    test("外部 Agent 模式头部仍显示切换回「创作 Agent」按钮且不暴露 API 设置齿轮", () => {
+    test("外部 Agent 模式头部展示外部模式下拉入口，设置弹窗仅暴露通用镜头跟随与脱敏诊断（隐藏 API 专属限额）", () => {
+        window.localStorage.clear();
         const queryClient = new QueryClient();
         const codexSession = createCodexCanvasAgentSession("sess-codex");
         render(
@@ -233,9 +234,17 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
             </QueryClientProvider>,
         );
 
-        expect(screen.getByText("外部 Agent")).toBeTruthy();
-        expect(screen.getByRole("button", { name: /创作 Agent/ })).toBeTruthy();
-        expect(screen.queryByRole("button", { name: "Agent 设置" })).toBeNull();
+        expect(screen.getByRole("button", { name: /当前模式：外部 Agent/ })).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Agent 设置" }));
+        const cameraFollowSwitch = screen.getByRole("switch", { name: "画布镜头跟随 Agent" });
+        expect(cameraFollowSwitch.getAttribute("aria-checked")).toBe("true");
+        fireEvent.click(cameraFollowSwitch);
+        expect(cameraFollowSwitch.getAttribute("aria-checked")).toBe("false");
+        expect(window.localStorage.getItem("canvas-agent-camera-follow:v1")).toBe("0");
+        expect(screen.getByRole("button", { name: /导出脱敏诊断/ })).toBeTruthy();
+        expect(screen.queryByText("本轮积分上限")).toBeNull();
+        expect(screen.queryByText("最大步数")).toBeNull();
+        window.localStorage.clear();
     });
 
     test("空白草稿下打开 Agent 设置不挂载 AgentProfileEditor，外部 Codex 模式不轮询 fetchAgentWork", () => {
@@ -250,7 +259,7 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
 
         fireEvent.click(screen.getByRole("button", { name: "Agent 设置" }));
         expect(screen.queryByTestId("mock-agent-profile-editor")).toBeNull();
-        expect(screen.getByText(/添加内容创建画布后，可配置当前画布专属的 API 服务端 Agent 长期偏好/)).toBeTruthy();
+        expect(screen.getByText(/保存画布后即可配置本画布专属偏好/)).toBeTruthy();
         unmount();
 
         vi.clearAllMocks();

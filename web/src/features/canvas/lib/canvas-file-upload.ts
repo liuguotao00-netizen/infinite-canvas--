@@ -1,5 +1,6 @@
 import { resourceStorageLocation, resourceStorageTitle } from "@/shared/lib/resource-storage-status";
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@/shared/types/canvas";
+import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";
 
 const VIDEO_NODE_MAX_WIDTH = 420;
 const VIDEO_NODE_MAX_HEIGHT = 420;
@@ -72,8 +73,7 @@ async function readUploadVideoSize(file: File): Promise<[number, number]> {
     } finally {
         video.onloadedmetadata = null;
         video.onerror = null;
-        video.removeAttribute("src");
-        video.load();
+        releaseMediaElementDecoder(video);
         URL.revokeObjectURL(url);
     }
 }

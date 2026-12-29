@@ -1,5 +1,6 @@
 import { withResourceProxy } from "@/shared/api/resources";
 import { downloadRemoteMedia } from "@/shared/media/file-storage";
+import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";
 import { planVideoFrameExtraction, resolveVideoFramePositionTime, type VideoFramePosition } from "../domain/video-frame";
 
 const VIDEO_FRAME_TIMEOUT_MS = 20_000;
@@ -84,9 +85,7 @@ async function captureFromSource(source: string, request: VideoFrameCaptureInput
         if (!frames.length) throw new Error(failures[0]?.error || "画面提取失败");
         return { durationMs, frames, failures };
     } finally {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
+        releaseMediaElementDecoder(video);
     }
 }
 

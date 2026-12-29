@@ -101,7 +101,7 @@ describe("useCanvasStore 单入口空白草稿延迟物化与瞬态进度隔离"
 
     test("携带 pendingAgentRequest 或 agentConfig 的创建直接物化进入 projects[]", () => {
         const id = useCanvasStore.getState().createProject("首页发起", {
-            pendingAgentRequest: { prompt: "画一只猫", assets: [], skills: [] },
+            pendingAgentRequest: { prompt: "画一只猫", assets: [], pinnedSkillIds: [] },
         });
         const state = useCanvasStore.getState();
         expect(state.projects).toHaveLength(1);

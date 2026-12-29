@@ -31,8 +31,9 @@ export type CanvasGenerationHost = {
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
     setDialogNodeId: Dispatch<SetStateAction<string | null>>;
     setRunningNodeId: Dispatch<SetStateAction<string | null>>;
-    setMaskEditNodeId: Dispatch<SetStateAction<string | null>>;
     setAngleNodeId: Dispatch<SetStateAction<string | null>>;
+    setLightingNodeId: Dispatch<SetStateAction<string | null>>;
+    setEmotionNodeId?: Dispatch<SetStateAction<string | null>>;
     submitNodeTask: <T extends (CanvasImageTask | CanvasAudioTask | VideoResponse) & { text?: string },>(nodeId: string, id: string, request: (signal: AbortSignal, onServerTask: (backend?: "account" | "workflow") => void) => Promise<T>, generation?: number) => Promise<T>;
     isNodeTaskActive: (nodeId: string, id?: string) => boolean;
     handleStopNode: (nodeId: string) => Promise<void>;
@@ -43,8 +44,6 @@ export type CanvasGenerationRun = {
     nodeId: string;
     mode: CanvasNodeGenerationMode;
     prompt: string;
-    draftTaskId?: string;
-    retry: boolean;
     sourceNode?: CanvasNodeData;
     generationConfig: AiConfig;
     workflowRun: boolean;

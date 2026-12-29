@@ -67,3 +67,88 @@ test("prepareCanvasNodeForClipboard clears generated media result for media node
     // 原节点不被修改
     assert.equal(node.metadata?.content, "https://cdn.example/a.png");
 });
+
+test("isolateCopiedNodeMetadata 与 prepareCanvasNodeForClipboard 彻底清除全部 videoDraft* 字段", () => {
+    const draftNode: CanvasNodeData = {
+        id: "vid-1",
+        type: CanvasNodeType.Video,
+        title: "样片节点",
+        position: { x: 0, y: 0 },
+        width: 320,
+        height: 180,
+        metadata: {
+            status: "success",
+            content: "https://cdn.example/draft.mp4",
+            storageKey: "resource:draft-1",
+            taskId: "task-draft-1",
+            videoDraft: true,
+            videoDraftStage: "draft_ready",
+            videoDraftSourceTaskId: "task-draft-1",
+            videoDraftResolution: "1080p",
+            videoDraftError: "升级超时",
+            videoDraftReferenceOnly: true,
+        },
+    };
+    const duplicated = isolateCopiedNodeMetadata(draftNode, new Map([["vid-1", "vid-2"]]));
+    const clipboard = prepareCanvasNodeForClipboard(draftNode);
+    for (const meta of [duplicated, clipboard.metadata!]) {
+        assert.equal(meta.videoDraft, undefined);
+        assert.equal(meta.videoDraftStage, undefined);
+        assert.equal(meta.videoDraftSourceTaskId, undefined);
+        assert.equal(meta.videoDraftResolution, undefined);
+        assert.equal(meta.videoDraftError, undefined);
+        assert.equal(meta.videoDraftReferenceOnly, undefined);
+    }
+});
+
+test("clearMediaResult 为 true 时同步删除 mask、references 与悬空 generationType=edit，保留原媒体复制则原样保留", () => {
+    const regionEditNode: CanvasNodeData = {
+        id: "img-edit-1",
+        type: CanvasNodeType.Image,
+        title: "局部编辑图",
+        position: { x: 0, y: 0 },
+        width: 240,
+        height: 240,
+        metadata: {
+            status: "success",
+            prompt: "把帽子改成红色",
+            content: "https://cdn.example/edited.png",
+            storageKey: "resource:edited-1",
+            generationType: "edit",
+            mask: "resource:mask-1",
+            references: ["resource:ref-1"],
+        },
+    };
+
+    const duplicatedWithMedia = isolateCopiedNodeMetadata(regionEditNode, new Map([["img-edit-1", "img-edit-2"]]));
+    assert.equal(duplicatedWithMedia.mask, "resource:mask-1");
+    assert.deepEqual(duplicatedWithMedia.references, ["resource:ref-1"]);
+    assert.equal(duplicatedWithMedia.generationType, "edit");
+
+    const cleared = isolateCopiedNodeMetadata(regionEditNode, new Map([["img-edit-1", "img-edit-3"]]), { clearMediaResult: true });
+    const clipboard = prepareCanvasNodeForClipboard(regionEditNode);
+    for (const meta of [cleared, clipboard.metadata!]) {
+        assert.equal(meta.content, undefined);
+        assert.equal(meta.storageKey, undefined);
+        assert.equal(meta.mask, undefined);
+        assert.equal(meta.references, undefined);
+        assert.equal(meta.generationType, undefined);
+        assert.equal(meta.prompt, "把帽子改成红色");
+    }
+
+    // 非 edit 的普通 generationType 仍正常保留
+    const genNode: CanvasNodeData = {
+        ...regionEditNode,
+        type: CanvasNodeType.Panorama,
+        metadata: {
+            ...regionEditNode.metadata,
+            generationType: "generation",
+        },
+    };
+    const copiedPanorama = prepareCanvasNodeForClipboard(genNode);
+    assert.equal(copiedPanorama.metadata?.content, undefined);
+    assert.equal(copiedPanorama.metadata?.storageKey, undefined);
+    assert.equal(copiedPanorama.metadata?.mask, undefined);
+    assert.equal(copiedPanorama.metadata?.references, undefined);
+    assert.equal(copiedPanorama.metadata?.generationType, "generation");
+});

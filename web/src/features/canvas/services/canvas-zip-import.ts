@@ -60,6 +60,12 @@ const RUNTIME_TRANSIENT_NODE_METADATA_KEYS = new Set<string>([
     "agentGenerationContinuation",
     "assetId",
     "taskBackend",
+    "videoDraft",
+    "videoDraftStage",
+    "videoDraftSourceTaskId",
+    "videoDraftResolution",
+    "videoDraftError",
+    "videoDraftReferenceOnly",
 ]);
 
 /** 与后端 `document.ResetClonedNodeRuntimeState` 对齐的可复位节点状态枚举。 */
@@ -214,6 +220,32 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * 重写裸字符串媒体存储键（用于 `metadata.mask`、`metadata.references` 及版本生成快照）：
+ * - 命中 ZIP 内重传映射表时返回新账号 `storageKey`；
+ * - 未命中的旧账号 `resource:<id>`、`/api/resources/<id>/file`、`blob:` 或无法还原的旧本地键彻底剥离（返回 `undefined`）；
+ * - 外部公开 http(s) URL 原样保留。
+ */
+function rewriteBareMediaRef(raw: string, maps: MediaRewriteMaps): string | undefined {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("blob:")) return undefined;
+
+    const directTarget = lookupMediaTarget(trimmed, maps);
+    if (directTarget) return directTarget.storageKey;
+
+    if (isResourceUrl(trimmed)) {
+        const urlResourceId = resourceIdFromUrl(trimmed);
+        const target = urlResourceId ? maps.byResourceId.get(urlResourceId) : undefined;
+        return target ? target.storageKey : undefined;
+    }
+
+    if (resourceIdFromStorageKey(trimmed) || isLocalMediaStorageKey(trimmed)) {
+        return undefined;
+    }
+
+    return trimmed;
+}
+
+/**
  * 递归重写画布对象内全部媒体引用，并剥离旧账号 `assetId` 与未随包打入的孤立旧云端/跨账号资源断链。
  */
 function rewriteMediaTree(value: unknown, maps: MediaRewriteMaps): void {
@@ -265,6 +297,36 @@ function rewriteMediaTree(value: unknown, maps: MediaRewriteMaps): void {
         } else if (trimmedId) {
             delete value.resourceId;
         }
+    }
+
+    if (typeof value.mask === "string") {
+        const rewrittenMask = rewriteBareMediaRef(value.mask, maps);
+        if (rewrittenMask) value.mask = rewrittenMask;
+        else delete value.mask;
+    }
+
+    let strippedReferences = false;
+    if (Array.isArray(value.references) && value.references.length > 0) {
+        const nextRefs: unknown[] = [];
+        for (const entry of value.references) {
+            if (typeof entry === "string") {
+                const rewrittenRef = rewriteBareMediaRef(entry, maps);
+                if (rewrittenRef) nextRefs.push(rewrittenRef);
+                else strippedReferences = true;
+            } else if (entry !== null && entry !== undefined) {
+                nextRefs.push(entry);
+            } else {
+                strippedReferences = true;
+            }
+        }
+        if (nextRefs.length > 0) {
+            value.references = nextRefs;
+        } else {
+            delete value.references;
+        }
+    }
+    if (strippedReferences && value.generationType === "edit" && !(Array.isArray(value.references) && value.references.length > 0)) {
+        delete value.generationType;
     }
 
     for (const field of MEDIA_URL_FIELDS) {

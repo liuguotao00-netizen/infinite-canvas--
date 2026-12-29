@@ -1,5 +1,5 @@
-import type { CanvasAgentConfig, CanvasAgentSkillSelection, CanvasAgentState, CanvasAssistantReference, CanvasAssistantSession, CanvasNodeData } from "@/shared/types/canvas";
-import type { CanvasAgentContext } from "../agent/canvas-agent-context";
+import type { CanvasAgentConfig, CanvasAgentState, CanvasAssistantReference, CanvasAssistantSession, CanvasNodeData } from "@/shared/types/canvas";
+import type { CanvasAgentContext } from "../agent/core/canvas-agent-context";
 
 export type CanvasAssistantPanelProps = {
     canvasId: string;
@@ -13,6 +13,7 @@ export type CanvasAssistantPanelProps = {
     width: number;
     onWidthChange: (width: number) => void;
     onFocusNode: (nodeId: string) => void;
+    onFocusNodes?: (nodeIds: string[]) => void;
     onSessionsChange: (sessions: CanvasAssistantSession[], activeSessionId: string | null) => void;
     onAgentConfigChange: (patch: Partial<CanvasAgentConfig>) => void;
     onPasteImage: (file: File) => void;
@@ -21,7 +22,7 @@ export type CanvasAssistantPanelProps = {
     getAgentContext: (state: CanvasAgentState) => CanvasAgentContext;
     onCollapseStart: () => void;
     onCollapse: () => void;
-    initialRequest?: { prompt: string; references: CanvasAssistantReference[]; skills: CanvasAgentSkillSelection[] } | null;
+    initialRequest?: { prompt: string; references: CanvasAssistantReference[]; pinnedSkillIds: string[] } | null;
     onInitialRequestConsumed?: () => void;
 };
 

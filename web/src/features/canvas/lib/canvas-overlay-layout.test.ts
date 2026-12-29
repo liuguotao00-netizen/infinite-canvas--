@@ -10,6 +10,7 @@ import {
     canvasToolbarLayoutLevel,
     resolveCanvasToolbarLevel,
     nextCanvasOverlayZIndex,
+    placeCanvasFloatingToolPanel,
     placeCanvasNodePanel,
     resetCanvasOverlayZIndexForTest,
     resolveCanvasNodePanelWidth,
@@ -130,4 +131,22 @@ test("节点面板边界注册与层级序列", () => {
     const second = nextCanvasOverlayZIndex();
     assert.ok(second > first);
     container.remove();
+});
+
+test("placeCanvasFloatingToolPanel 优先锚定节点右侧，右侧不足自动左翻，两侧不足居中钳位并支持手动偏移", () => {
+    const bounds = { left: 20, top: 60, right: 1400, bottom: 900 };
+    const panelSize = { width: 700, height: 500 };
+
+    const rightPlaced = placeCanvasFloatingToolPanel(node({ x: 100, y: 200 }), viewport, bounds, panelSize);
+    assert.equal(rightPlaced.side, "right");
+    assert.equal(rightPlaced.left, 100 + 200 + 16);
+
+    const leftPlaced = placeCanvasFloatingToolPanel(node({ x: 960, y: 200 }), viewport, bounds, panelSize);
+    assert.equal(leftPlaced.side, "left");
+    assert.equal(leftPlaced.left, 960 - 16 - 700);
+
+    const clamped = placeCanvasFloatingToolPanel(node({ x: 560, y: 200 }), viewport, bounds, panelSize, { x: 9999, y: -9999 });
+    assert.equal(clamped.side, "center");
+    assert.equal(clamped.left, bounds.right - panelSize.width);
+    assert.equal(clamped.top, bounds.top);
 });

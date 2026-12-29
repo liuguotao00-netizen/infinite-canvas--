@@ -1,11 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Checkbox, Modal, Tag } from "antd";
-import { GitBranch, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Check, Info } from "lucide-react";
 
+import {
+    CANVAS_DOCK_HOVER_CLASS,
+    CANVAS_GLASS_FROSTED_CLASS,
+    canvasThemes,
+} from "@/shared/lib/canvas-theme";
+import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { generationRunAdmission } from "../../../generation/domain/batch";
 import { analyzeProjectDependencyImpact, nodeDependencyUpstreamIds, orderDependencyRecompute } from "../../../generation/domain/node-dependencies";
 import type { GenerationRunReceipt } from "../../../generation/application/retry";
+import { setCanvasAgentHoverHighlight } from "../../shared/canvas-agent-hover-highlight";
+import { useCanvasOverlayLayer } from "../../components/canvas-overlay-layer";
 import type { CanvasPageModel } from "../canvas-page-model";
 
 const IMPACT_LABEL: Record<string, string> = {
@@ -14,13 +21,6 @@ const IMPACT_LABEL: Record<string, string> = {
     "potentially-affected": "可能受影响",
     blocked: "缺少快照",
     cyclic: "循环依赖",
-};
-
-const IMPACT_COLOR: Record<string, string> = {
-    "input-changed": "orange",
-    "potentially-affected": "gold",
-    blocked: "default",
-    cyclic: "red",
 };
 
 function recomputeAdmission(node: CanvasNodeData | undefined) {
@@ -54,25 +54,80 @@ function hasNewUsableResult(before: CanvasNodeData | undefined, after: CanvasNod
     return next.taskId !== previous.taskId || next.media !== previous.media;
 }
 
-/** 画布输入影响入口：只读分析当前文档与消费快照，打开弹窗不建单；勾选后按依赖顺序受控重算。 */
-export function CanvasDependencyImpact({ view }: { view: CanvasPageModel }) {
+/** 画布右上角「输入影响」克制微条与轻浮层：只读分析不建单，支持边定位画布核对边勾选按上游顺序受控重算。 */
+export function CanvasDependencyImpact({
+    view,
+    embedded = false,
+}: {
+    view: CanvasPageModel;
+    /** 嵌入画布右上角统一状态条时由外层控制锚点定位与层级。 */
+    embedded?: boolean;
+}) {
     const { nodes, connections } = view.state;
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
+    const overlayLayer = useCanvasOverlayLayer("dependency-impact");
+    const dark = colorTheme === "dark";
     const [open, setOpen] = useState(false);
+    const [showRuleHint, setShowRuleHint] = useState(false);
     const [selected, setSelected] = useState<Set<string>>(new Set());
     const [running, setRunning] = useState(false);
+    const rootRef = useRef<HTMLDivElement>(null);
+
     const analysis = useMemo(() => analyzeProjectDependencyImpact(nodes, connections), [nodes, connections]);
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const visible = useMemo(() => analysis.impacts.filter((impact) => impact.status !== "current"), [analysis]);
     const changedKey = analysis.changedNodeIds.join("|");
+
     useEffect(() => {
         if (!open) return;
         setSelected(new Set(analysis.changedNodeIds));
-        // 仅在打开弹窗或直接失效集合变化时重置默认勾选，避免用户勾选被文档刷新清空。
+        // 仅在打开浮层或直接失效集合变化时重置默认勾选，避免用户勾选被文档刷新清空。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, changedKey]);
+
+    useEffect(() => {
+        if (!visible.length) setOpen(false);
+    }, [visible.length]);
+
+    useEffect(() => {
+        if (!open) {
+            setCanvasAgentHoverHighlight(null);
+            return;
+        }
+        const closeOnOutside = (event: PointerEvent) => {
+            if (running) return;
+            if (rootRef.current?.contains(event.target as Node)) return;
+            setOpen(false);
+        };
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || running) return;
+            event.stopPropagation();
+            setOpen(false);
+        };
+        document.addEventListener("pointerdown", closeOnOutside, true);
+        document.addEventListener("keydown", closeOnEscape, true);
+        return () => {
+            document.removeEventListener("pointerdown", closeOnOutside, true);
+            document.removeEventListener("keydown", closeOnEscape, true);
+            setCanvasAgentHoverHighlight(null);
+        };
+    }, [open, running]);
+
     const orderedSelection = useMemo(() => orderDependencyRecompute(nodes, connections, selected), [nodes, connections, selected]);
     const cyclicNodeIds = analysis.cyclicNodeIds;
+    const selectableNodeIds = useMemo(
+        () =>
+            visible
+                .filter((impact) => {
+                    const actionable = impact.status === "input-changed" || impact.status === "potentially-affected";
+                    return actionable && !cyclicNodeIds.includes(impact.nodeId) && !recomputeAdmission(nodeById.get(impact.nodeId));
+                })
+                .map((impact) => impact.nodeId),
+        [visible, cyclicNodeIds, nodeById],
+    );
     const executableSelection = orderedSelection.filter((nodeId) => !cyclicNodeIds.includes(nodeId) && !recomputeAdmission(nodeById.get(nodeId)));
+    const allSelected = selectableNodeIds.length > 0 && selectableNodeIds.every((id) => selected.has(id));
 
     const toggle = (nodeId: string, checked: boolean) => {
         setSelected((current) => {
@@ -83,11 +138,22 @@ export function CanvasDependencyImpact({ view }: { view: CanvasPageModel }) {
         });
     };
 
+    const toggleSelectAll = () => {
+        if (running || !selectableNodeIds.length) return;
+        setSelected(allSelected ? new Set() : new Set(selectableNodeIds));
+    };
+
+    const locateNode = (nodeId: string) => {
+        if (!view.nodeLayout) return;
+        view.nodeLayout.focusNode(nodeId);
+    };
+
     const recompute = () => {
         if (running || !executableSelection.length) return;
         const targets = executableSelection.map((nodeId) => nodeById.get(nodeId)).filter((node): node is CanvasNodeData => Boolean(node));
         setRunning(true);
         setOpen(false);
+        setCanvasAgentHoverHighlight(null);
         void (async () => {
             const receipts: GenerationRunReceipt[] = [];
             const unavailable = new Set<string>();
@@ -189,99 +255,251 @@ export function CanvasDependencyImpact({ view }: { view: CanvasPageModel }) {
 
     if (!visible.length) return null;
 
+    const triggerBorder = open
+        ? (dark ? "rgba(255,255,255,.16)" : "rgba(24,24,27,.16)")
+        : (dark ? "rgba(255,255,255,.09)" : "rgba(24,24,27,.09)");
+    const triggerBg = open
+        ? (dark ? "rgba(20,20,23,.96)" : "rgba(255,255,255,.96)")
+        : (dark ? "rgba(24,24,27,.84)" : "rgba(255,255,255,.88)");
+    const triggerShadow = dark ? "0 1px 3px rgba(0,0,0,.32)" : "0 1px 2px rgba(15,15,20,.045)";
+    const dividerColor = dark ? "rgba(255,255,255,.07)" : "rgba(24,24,27,.065)";
+    const checkBorder = dark ? "rgba(255,255,255,.22)" : "rgba(24,24,27,.22)";
+    const primaryBg = dark ? "#fafafa" : "#18181b";
+    const primaryFg = dark ? "#09090b" : "#fafafa";
+    const amberDot = dark ? "#f59e0b" : "#d97706";
+    const amberText = dark ? "#fbbf24" : "#b45309";
+    const dangerText = dark ? "#f87171" : "#dc2626";
+    const popoverStyle = {
+        background: dark ? "rgba(20,20,23,.96)" : "rgba(255,255,255,.96)",
+        borderColor: dark ? "rgba(255,255,255,.09)" : "rgba(24,24,27,.09)",
+        boxShadow: dark ? "0 16px 40px rgba(0,0,0,.56)" : "0 12px 32px rgba(15,15,20,.09), 0 1px 2px rgba(15,15,20,.04)",
+        color: theme.node.text,
+    };
+
+    const statusColor = (status: string) => {
+        if (status === "input-changed") return amberText;
+        if (status === "cyclic") return dangerText;
+        return theme.node.faint;
+    };
+
     return (
-        <div data-canvas-dependency-impact className="pointer-events-auto fixed right-4 top-16 z-30">
-            <Button
-                size="small"
-                type="text"
-                icon={<GitBranch className="size-3.5" />}
-                className="!h-7 rounded-full border border-border bg-card/85 px-2.5 text-xs text-foreground backdrop-blur"
-                onClick={() => setOpen(true)}
+        <div
+            ref={rootRef}
+            data-canvas-dependency-impact
+            data-canvas-no-zoom
+            className={embedded ? "pointer-events-auto" : "pointer-events-auto absolute right-4 top-16"}
+            style={embedded ? undefined : { zIndex: overlayLayer.zIndex }}
+            onPointerDownCapture={embedded ? undefined : overlayLayer.activate}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+        >
+            <button
+                type="button"
+                aria-expanded={open}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${CANVAS_GLASS_FROSTED_CLASS} ${CANVAS_DOCK_HOVER_CLASS}`}
+                style={{
+                    background: triggerBg,
+                    borderColor: triggerBorder,
+                    boxShadow: triggerShadow,
+                    color: theme.node.text,
+                }}
+                onClick={() => setOpen((value) => !value)}
             >
-                输入影响 {visible.length}
-            </Button>
-            <Modal
-                open={open}
-                title="输入影响与受控重算"
-                width={640}
-                footer={null}
-                centered
-                destroyOnHidden
-                onCancel={() => (running ? undefined : setOpen(false))}
-            >
-                <div className="space-y-3">
-                    <Alert
-                        type="info"
-                        showIcon
-                        title="检测本身不建单；重算按依赖顺序逐节点提交，每个任务仍按当前模型与输入重新报价和授权，未知输入标为待报价。"
-                    />
-                    {analysis.cyclicNodeIds.length ? (
-                        <Alert
-                            type="warning"
-                            showIcon
-                            title={`存在循环依赖：${analysis.cyclicNodeIds.map((id) => nodeById.get(id)?.title || id).join(" ↔ ")}，环路节点不会自动重算。`}
-                        />
+                <span className="size-1.5 shrink-0 rounded-full" style={{ background: amberDot }} aria-hidden="true" />
+                <span>输入影响</span>
+                {" "}
+                <span className="tabular-nums" style={{ color: theme.node.muted }}>{visible.length}</span>
+            </button>
+
+            {open ? (
+                <div
+                    role="dialog"
+                    aria-label="输入影响与受控重算"
+                    className={`absolute right-0 top-full mt-1.5 w-[min(336px,calc(100vw-2rem))] overflow-hidden rounded-xl border text-xs ${CANVAS_GLASS_FROSTED_CLASS}`}
+                    style={popoverStyle}
+                >
+                    <div
+                        className="flex items-center justify-between gap-2 border-b px-3 py-2.5"
+                        style={{ borderColor: dividerColor }}
+                    >
+                        <div className="flex items-center gap-1.5">
+                            <span className="text-[13px] font-medium" style={{ color: theme.node.text }}>
+                                输入影响与受控重算
+                            </span>
+                            <button
+                                type="button"
+                                className={`grid size-5 cursor-pointer place-items-center rounded transition-colors ${CANVAS_DOCK_HOVER_CLASS}`}
+                                style={{ color: theme.node.faint }}
+                                title="查看重算规则"
+                                aria-label="查看重算规则"
+                                aria-expanded={showRuleHint}
+                                onClick={() => setShowRuleHint((value) => !value)}
+                            >
+                                <Info className="size-3" strokeWidth={1.75} aria-hidden="true" />
+                            </button>
+                        </div>
+                        {selectableNodeIds.length > 0 ? (
+                            <button
+                                type="button"
+                                className="cursor-pointer text-xs opacity-65 transition-opacity hover:opacity-100"
+                                style={{ color: theme.node.text }}
+                                disabled={running}
+                                onClick={toggleSelectAll}
+                            >
+                                {allSelected ? "取消全选" : "全选"}
+                            </button>
+                        ) : null}
+                    </div>
+
+                    {showRuleHint ? (
+                        <div
+                            className="border-b px-3 py-2 text-xs leading-relaxed"
+                            style={{
+                                borderColor: dividerColor,
+                                background: dark ? "rgba(255,255,255,.04)" : "rgba(24,24,27,.035)",
+                                color: theme.node.muted,
+                            }}
+                        >
+                            检测本身不建单；重算按上游依赖顺序逐节点提交，每个任务仍按当前模型与输入重新报价和授权，未知输入标为待报价。
+                        </div>
                     ) : null}
-                    <div className="max-h-[46vh] space-y-2 overflow-y-auto">
-                        {visible.map((impact) => {
+
+                    {analysis.cyclicNodeIds.length ? (
+                        <div
+                            className="border-b px-3 py-2 text-xs leading-relaxed"
+                            style={{
+                                borderColor: dividerColor,
+                                color: dangerText,
+                            }}
+                        >
+                            存在循环依赖：{analysis.cyclicNodeIds.map((id) => nodeById.get(id)?.title || id).join(" ↔ ")}，环路节点不会自动重算。
+                        </div>
+                    ) : null}
+
+                    <div className="max-h-72 overflow-y-auto">
+                        {visible.map((impact, index) => {
                             const node = nodeById.get(impact.nodeId);
                             const actionable = impact.status === "input-changed" || impact.status === "potentially-affected";
                             const blockReason = actionable ? recomputeAdmission(node) : "";
+                            const disabled = Boolean(blockReason) || running;
+                            const checked = selected.has(impact.nodeId);
                             const titles = impact.paths.map((path) => path.map((id) => nodeById.get(id)?.title || id).join(" → "));
+                            const summaryText =
+                                impact.changes[0]?.message ||
+                                (titles[0] ? `路径：${titles[0]}` : "") ||
+                                impact.reason ||
+                                (impact.cycle?.length ? `环路：${impact.cycle.join(" ↔ ")}` : "");
+                            const nodeTitle = node?.title || impact.nodeId;
                             return (
-                                <div key={impact.nodeId} className="rounded-lg border border-border p-3 text-sm">
-                                    <div className="flex items-start gap-2">
-                                        {actionable ? (
-                                            <Checkbox
-                                                checked={selected.has(impact.nodeId)}
-                                                disabled={Boolean(blockReason) || running}
+                                <div
+                                    key={impact.nodeId}
+                                    className={`group/impact-row flex items-start gap-2.5 px-3 py-2.5 transition-colors ${actionable && !disabled ? "cursor-pointer" : ""} ${CANVAS_DOCK_HOVER_CLASS}`}
+                                    style={index > 0 ? { borderTop: `1px solid ${dividerColor}` } : undefined}
+                                    onMouseEnter={() => {
+                                        if (node) setCanvasAgentHoverHighlight(impact.nodeId);
+                                    }}
+                                    onMouseLeave={() => setCanvasAgentHoverHighlight(null)}
+                                    onClick={(event) => {
+                                        if (!actionable || disabled) return;
+                                        const target = event.target as HTMLElement | null;
+                                        if (target?.closest("button,label,input")) return;
+                                        toggle(impact.nodeId, !checked);
+                                    }}
+                                >
+                                    {actionable ? (
+                                        <label
+                                            className={`mt-0.5 inline-flex shrink-0 items-center ${disabled ? "cursor-not-allowed opacity-40" : "cursor-pointer"}`}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                className="sr-only"
+                                                checked={checked}
+                                                disabled={disabled}
+                                                aria-label={`选择 ${nodeTitle}`}
                                                 onChange={(event) => toggle(impact.nodeId, event.target.checked)}
                                             />
-                                        ) : null}
-                                        <div className="min-w-0 flex-1">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <span className="truncate font-medium">{node?.title || impact.nodeId}</span>
-                                                <Tag color={IMPACT_COLOR[impact.status]}>{IMPACT_LABEL[impact.status] || impact.status}</Tag>
-                                                {actionable && blockReason ? <Tag>{blockReason}</Tag> : null}
-                                            </div>
-                                            {impact.changes.length ? (
-                                                <ul className="mt-1 space-y-0.5 text-xs opacity-75">
-                                                    {impact.changes.map((change, index) => (
-                                                        <li key={`${change.slot}-${index}`}>{change.message}</li>
-                                                    ))}
-                                                </ul>
-                                            ) : null}
-                                            {titles.length ? (
-                                                <div className="mt-1 text-xs opacity-60">
-                                                    {titles.map((title) => (
-                                                        <div key={title}>影响路径：{title}</div>
-                                                    ))}
-                                                </div>
-                                            ) : null}
-                                            {impact.reason ? <div className="mt-1 text-xs opacity-70">{impact.reason}</div> : null}
-                                            {impact.cycle?.length ? <div className="mt-1 text-xs opacity-70">环路：{impact.cycle.join(" ↔ ")}</div> : null}
+                                            <span
+                                                aria-hidden="true"
+                                                className="grid size-[15px] place-items-center rounded-[4px] border transition-colors"
+                                                style={{
+                                                    borderColor: checked ? primaryBg : checkBorder,
+                                                    background: checked ? primaryBg : "transparent",
+                                                    color: primaryFg,
+                                                }}
+                                            >
+                                                {checked ? <Check className="size-2.5" strokeWidth={3} /> : null}
+                                            </span>
+                                        </label>
+                                    ) : null}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-2">
+                                            <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-tight" style={{ color: theme.node.text }}>
+                                                {nodeTitle}
+                                            </span>
+                                            <span className="shrink-0 text-xs" style={{ color: statusColor(impact.status) }}>
+                                                {IMPACT_LABEL[impact.status] || impact.status}
+                                            </span>
                                         </div>
+                                        {blockReason ? (
+                                            <div className="mt-1 text-xs leading-snug" style={{ color: amberText }}>
+                                                {blockReason}
+                                            </div>
+                                        ) : null}
+                                        {summaryText ? (
+                                            <div className="mt-0.5 truncate text-xs leading-snug" style={{ color: theme.node.muted }} title={summaryText}>
+                                                {summaryText}
+                                            </div>
+                                        ) : null}
+                                        {impact.changes.length > 1 ? (
+                                            <div className="mt-0.5 space-y-0.5 text-xs leading-snug" style={{ color: theme.node.faint }}>
+                                                {impact.changes.slice(1).map((change, changeIndex) => (
+                                                    <div key={`${change.slot}-${changeIndex}`} className="truncate">
+                                                        {change.message}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ) : null}
                                     </div>
+                                    {node && Boolean(view.nodeLayout) ? (
+                                        <button
+                                            type="button"
+                                            className={`mt-0.5 grid size-6 shrink-0 cursor-pointer place-items-center rounded-md opacity-0 transition-opacity group-hover/impact-row:opacity-100 group-focus-within/impact-row:opacity-100 ${CANVAS_DOCK_HOVER_CLASS}`}
+                                            style={{ color: theme.node.muted }}
+                                            title={`定位到：${nodeTitle}`}
+                                            aria-label={`定位 ${nodeTitle}`}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                locateNode(impact.nodeId);
+                                            }}
+                                        >
+                                            <ArrowUpRight className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                                        </button>
+                                    ) : null}
                                 </div>
                             );
                         })}
                     </div>
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-xs opacity-65">
-                            {executableSelection.length ? `已选 ${executableSelection.length} 个可重算节点（按上游优先排序）` : "请选择可重算节点"}
+
+                    <div
+                        className="flex items-center justify-between gap-2 border-t px-3 py-2"
+                        style={{ borderColor: dividerColor }}
+                    >
+                        <span className="tabular-nums text-xs" style={{ color: theme.node.muted }}>
+                            {executableSelection.length ? `已选 ${executableSelection.length} 项 · 上游优先` : "勾选要重算的节点"}
                         </span>
-                        <Button
-                            type="primary"
-                            size="small"
-                            icon={<RefreshCw className="size-3.5" />}
+                        <button
+                            type="button"
                             disabled={!executableSelection.length || running}
+                            className="inline-flex h-7 cursor-pointer items-center rounded-lg px-2.5 text-xs font-medium transition-opacity disabled:cursor-not-allowed disabled:opacity-35"
+                            style={{ background: primaryBg, color: primaryFg }}
                             onClick={recompute}
                         >
                             重算所选
-                        </Button>
+                        </button>
                     </div>
                 </div>
-            </Modal>
+            ) : null}
         </div>
     );
 }

@@ -8,7 +8,7 @@ import { connectionPolicy } from "../../../connection/policy";
 import type { CanvasInteractionMode } from "../../../interaction/interaction-machine";
 import { getCanvasNodesBounds } from "../../../viewport/geometry";
 import type { CanvasCompareImageItem } from "../../components/canvas-image-compare-modal";
-import type { CanvasCollageImageItem } from "../../components/canvas-collage-dialog";
+import type { CanvasCollageImageItem } from "../../../media/domain/image-collage";
 import type { PanoramaFourViewItem } from "../../components/canvas-panorama-viewer";
 import { batchDownloadCanvasNodesMedia, copyImageUrlAsPngToClipboard } from "../../utils/canvas-media-clipboard";
 import { getNextDirectorOutputY, imageMetadata } from "../../utils/canvas-node-helpers";
@@ -36,7 +36,7 @@ type CanvasExtraToolsDeps = Pick<
     | "setBatchConnectActive"
     | "interactionMode"
     | "cancelInteractionMode"
-> & Partial<Pick<CanvasPageState, "referencePickerNodeId" | "setDialogNodeId">>;
+> & Partial<Pick<CanvasPageState, "referencePickerNodeId" | "setDialogNodeId" | "currentProject">>;
 
 /** Escape 优先退场的活跃交互模态（优先于专注模式与清空选区）。 */
 const ESCAPE_PRIORITY_INTERACTION_MODES: ReadonlySet<CanvasInteractionMode> = new Set<CanvasInteractionMode>([
@@ -50,6 +50,8 @@ const ESCAPE_PRIORITY_INTERACTION_MODES: ReadonlySet<CanvasInteractionMode> = ne
 type CanvasExtraToolsExtras = {
     getCanvasCenter: ReturnType<typeof useCanvasViewport>["getCanvasCenter"];
     createImageFileNode: ReturnType<typeof useCanvasImports>["createImageFileNode"];
+    /** 由组合根注入单源媒体下载端口（统一兑现 imageOutputFormat 转码与跨平台安全命名）。 */
+    downloadNodeMedia?: (node: CanvasNodeData) => Promise<void>;
 };
 
 function isValidImageNode(node: CanvasNodeData): boolean {
@@ -79,6 +81,7 @@ export function useCanvasExtraTools(page: CanvasExtraToolsDeps, extras: CanvasEx
     const {
         message,
         projectId,
+        currentProject,
         effectiveConfig,
         nodes,
         nodesRef,
@@ -96,7 +99,7 @@ export function useCanvasExtraTools(page: CanvasExtraToolsDeps, extras: CanvasEx
         interactionMode,
         cancelInteractionMode,
     } = page;
-    const { getCanvasCenter, createImageFileNode } = extras;
+    const { getCanvasCenter, createImageFileNode, downloadNodeMedia } = extras;
 
     const [historyOpen, setHistoryOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
@@ -325,7 +328,10 @@ export function useCanvasExtraTools(page: CanvasExtraToolsDeps, extras: CanvasEx
             }
             const hide = message.loading(`正在批量下载 ${downloadable.length} 个媒体文件...`, 0);
             try {
-                const result = await batchDownloadCanvasNodesMedia(downloadable);
+                const result = await batchDownloadCanvasNodesMedia(downloadable, {
+                    projectTitle: currentProject?.title,
+                    downloadNode: downloadNodeMedia,
+                });
                 if (result.downloaded > 0) {
                     message.success(
                         result.skipped > 0
@@ -341,7 +347,7 @@ export function useCanvasExtraTools(page: CanvasExtraToolsDeps, extras: CanvasEx
                 hide();
             }
         },
-        [message, nodesRef, selectedNodeIdsRef],
+        [currentProject?.title, downloadNodeMedia, message, nodesRef, selectedNodeIdsRef],
     );
 
     const handlePanoramaCaptureCurrentView = useCallback(

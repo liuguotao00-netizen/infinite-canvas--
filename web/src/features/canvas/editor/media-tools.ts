@@ -13,7 +13,7 @@ export function nodeMediaTools(node: CanvasNodeData) {
     return {
         hasSource,
         preview: hasSource && !audio,
-        // 与影策一致：可编辑文本通过“文本生成”打开生成设置；锁定/角色卡不提供该入口。
+        // 可编辑文本通过“文本生成”打开生成设置；锁定/角色卡不提供该入口。
         settings: image || video || audio || config || (text && editable),
         editable,
     };

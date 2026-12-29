@@ -18,7 +18,7 @@ const receivedProps = vi.hoisted(
             string,
             {
                 mentionReferences: unknown;
-                onConvertDraft: unknown;
+                panelWidth?: number;
                 mediaActive?: boolean;
                 onMediaPlayRequest?: (nodeId: string) => void;
                 onMediaDeactivate?: (nodeId: string) => void;
@@ -29,10 +29,10 @@ const receivedProps = vi.hoisted(
 type MockCanvasNodeProps = {
     data: CanvasNodeData;
     showPanel?: boolean;
+    panelWidth?: number;
     renderPanel?: (node: CanvasNodeData) => React.ReactNode;
     renderNodeContent?: (node: CanvasNodeData) => React.ReactNode;
     mentionReferences?: unknown;
-    onConvertDraft?: unknown;
     mediaActive?: boolean;
     onMediaPlayRequest?: (nodeId: string) => void;
     onMediaDeactivate?: (nodeId: string) => void;
@@ -72,9 +72,9 @@ function areMockCanvasNodePropsEqual(prev: MockCanvasNodeProps, next: MockCanvas
         prev.isConnectionTarget === next.isConnectionTarget &&
         prev.isConnecting === next.isConnecting &&
         prev.showPanel === next.showPanel &&
+        (prev.panelWidth === next.panelWidth || (!prev.showPanel && !next.showPanel)) &&
         prev.readOnly === next.readOnly &&
         prev.mentionReferences === next.mentionReferences &&
-        prev.onConvertDraft === next.onConvertDraft &&
         prev.batchCount === next.batchCount &&
         prev.groupChildCount === next.groupChildCount &&
         prev.isGroupDropTarget === next.isGroupDropTarget &&
@@ -96,7 +96,7 @@ vi.mock("./canvas-node", () => ({
         renderCounts.set(props.data.id, (renderCounts.get(props.data.id) || 0) + 1);
         receivedProps.set(props.data.id, {
             mentionReferences: props.mentionReferences,
-            onConvertDraft: props.onConvertDraft,
+            panelWidth: props.panelWidth,
             mediaActive: props.mediaActive,
             onMediaPlayRequest: props.onMediaPlayRequest,
             onMediaDeactivate: props.onMediaDeactivate,
@@ -168,8 +168,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
         const emptyMap = new Map();
         const emptySet = new Set<string>();
         const noop = vi.fn();
-        const canConvertDraft = (node: CanvasNodeData) => Boolean(node.metadata?.videoDraft);
-        const onConvertDraft = vi.fn(async () => undefined);
 
         const baseProps = {
             nodes,
@@ -201,7 +199,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             showImageInfo: false,
             mentionReferencesByNodeId: emptyMap,
             nodeDragging: false,
-            convertingDraftTaskIds: emptySet,
             renderPanel: () => null,
             renderNodeContent: () => null,
             onSelectConnection: noop,
@@ -217,8 +214,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             onSetBatchPrimary: noop,
             onRetryNode: noop,
             onUploadNode: noop,
-            canConvertDraft,
-            onConvertDraft,
             onViewImage: noop,
             onOpenMediaVersions: noop,
             onOpenTextEditor: noop,
@@ -231,8 +226,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
         expect(renderCounts.get("n-static")).toBe(1);
 
         const firstRefs = receivedProps.get("n-static")!.mentionReferences;
-        const firstConvert = receivedProps.get("n-static")!.onConvertDraft;
-        expect(typeof firstConvert).toBe("function");
 
         // 推进 5 秒：只有 LoadingContent 内部计时更新，CanvasNode 本身不重渲染。
         act(() => {
@@ -243,11 +236,12 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
         expect(renderCounts.get("n-static")).toBe(1);
 
         // 模拟无关属性（如 viewportScale 不变但仅改变 dialogNodeId 指向 loadingNode）触发 CanvasWorldLayers 重渲染：
-        // 静止节点收到的 mentionReferences（模块级空数组）与 onConvertDraft（稳定回调）引用不变，React.memo 命中零重渲染！
-        rerender(<CanvasWorldLayers {...baseProps} dialogNodeId="n-loading" />);
+        // 静止节点收到的 mentionReferences（模块级空数组）引用不变，React.memo 命中零重渲染！
+        rerender(<CanvasWorldLayers {...baseProps} dialogNodeId="n-loading" panelWidth={300} />);
         expect(renderCounts.get("n-static")).toBe(1);
         expect(receivedProps.get("n-static")!.mentionReferences).toBe(firstRefs);
-        expect(receivedProps.get("n-static")!.onConvertDraft).toBe(firstConvert);
+        expect(receivedProps.get("n-loading")!.panelWidth).toBe(300);
+        expect(receivedProps.get("n-static")!.panelWidth).toBeUndefined();
     });
 
     it("按 nodeId 局部订阅运行状态：切换节点 A 运行状态仅重渲染 A，节点 B 与宿主零重渲染", () => {
@@ -337,7 +331,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             showImageInfo: false,
             mentionReferencesByNodeId: emptyMap,
             nodeDragging: false,
-            convertingDraftTaskIds: emptySet,
             renderPanel: () => null,
             renderNodeContent: () => null,
             onSelectConnection: noop,
@@ -353,8 +346,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             onSetBatchPrimary: noop,
             onRetryNode: noop,
             onUploadNode: noop,
-            canConvertDraft: () => false,
-            onConvertDraft: vi.fn(async () => undefined),
             onViewImage: noop,
             onOpenMediaVersions: noop,
             onOpenTextEditor: noop,
@@ -460,7 +451,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             showImageInfo: false,
             mentionReferencesByNodeId: mentions,
             nodeDragging: false,
-            convertingDraftTaskIds: emptySet,
             renderPanel: () => null,
             renderNodeContent: () => null,
             onSelectConnection: noop,
@@ -476,8 +466,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             onSetBatchPrimary: noop,
             onRetryNode: noop,
             onUploadNode: noop,
-            canConvertDraft: () => false,
-            onConvertDraft: vi.fn(async () => undefined),
             onViewImage: noop,
             onOpenMediaVersions: noop,
             onOpenTextEditor: noop,
@@ -548,7 +536,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             showImageInfo: false,
             mentionReferencesByNodeId: emptyMap,
             nodeDragging: false,
-            convertingDraftTaskIds: emptySet,
             renderPanel: () => null,
             renderNodeContent: () => null,
             onSelectConnection: noop,
@@ -565,8 +552,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             onSetBatchPrimary: noop,
             onRetryNode: noop,
             onUploadNode: noop,
-            canConvertDraft: () => false,
-            onConvertDraft: vi.fn(async () => undefined),
             onViewImage: noop,
             onOpenMediaVersions: noop,
             onOpenTextEditor: noop,
@@ -658,7 +643,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
                         showImageInfo={false}
                         mentionReferencesByNodeId={emptyMap}
                         nodeDragging={nodeDragging}
-                        convertingDraftTaskIds={emptySet}
                         renderPanel={() => null}
                         renderNodeContent={() => null}
                         onSelectConnection={noop}
@@ -675,8 +659,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
                         onSetBatchPrimary={noop}
                         onRetryNode={noop}
                         onUploadNode={noop}
-                        canConvertDraft={() => false}
-                        onConvertDraft={vi.fn(async () => undefined)}
                         onViewImage={noop}
                         onOpenMediaVersions={noop}
                         onOpenTextEditor={noop}
@@ -776,7 +758,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             showImageInfo: false,
             mentionReferencesByNodeId: emptyMap,
             nodeDragging: false,
-            convertingDraftTaskIds: emptySet,
             renderPanel,
             renderNodeContent,
             onSelectConnection: noop,
@@ -792,8 +773,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
             onSetBatchPrimary: noop,
             onRetryNode: noop,
             onUploadNode: noop,
-            canConvertDraft: () => false,
-            onConvertDraft: vi.fn(async () => undefined),
             onViewImage: noop,
             onOpenMediaVersions: noop,
             onOpenTextEditor: noop,
@@ -906,7 +885,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
                     showImageInfo={false}
                     mentionReferencesByNodeId={emptyMap}
                     nodeDragging={false}
-                    convertingDraftTaskIds={emptySet}
                     renderPanel={() => null}
                     renderNodeContent={() => null}
                     onSelectConnection={noop}
@@ -923,8 +901,6 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
                     onSetBatchPrimary={noop}
                     onRetryNode={noop}
                     onUploadNode={noop}
-                    canConvertDraft={() => false}
-                    onConvertDraft={vi.fn(async () => undefined)}
                     onViewImage={noop}
                     onOpenMediaVersions={noop}
                     onOpenTextEditor={noop}
@@ -957,5 +933,79 @@ describe("CanvasWorldLayers React.memo 防击穿与按 nodeId 局部订阅 (HIGH
         });
         expect(hitTestConnection).toHaveBeenCalledTimes(1);
         expect(container.querySelector('svg path[data-connection-id="edge-in-group"]')).toBeNull();
+    });
+
+    it("打开全屏预览（fullscreenPreviewOpen=true）时立即卸载主画布 activeVideoNodeId，维持单解码器红线", () => {
+        const videoA = makeNode("v-full-1", { type: CanvasNodeType.Video });
+        const nodes = [videoA];
+        const emptyMap = new Map();
+        const emptySet = new Set<string>();
+        const noop = vi.fn();
+
+        const buildProps = (fullscreenPreviewOpen: boolean) => ({
+            nodes,
+            visibleNodes: nodes,
+            visibleNodeIds: new Set(["v-full-1"]),
+            visibleConnections: [],
+            nodeById: new Map([["v-full-1", videoA]]),
+            nodeRenderLODById: emptyMap,
+            viewportScale: 1,
+            selectedNodeIds: emptySet,
+            relatedNodeIds: emptySet,
+            relatedConnectionIds: emptySet,
+            activeNodeId: null,
+            selectedConnectionId: null,
+            connectionTargetNodeId: null,
+            connectionApproach: null,
+            nodeStackOrder: [],
+            connectingParams: null,
+            referencePickerNodeId: null,
+            referenceConnectedNodeIds: emptySet,
+            dialogNodeId: null,
+            fullscreenPreviewOpen,
+            selectionBoxActive: false,
+            batchChildCountById: emptyMap,
+            groupChildCountById: emptyMap,
+            dropTargetGroupId: null,
+            collapsingBatchIds: emptySet,
+            openingBatchIds: emptySet,
+            batchMotionById: emptyMap,
+            showImageInfo: false,
+            mentionReferencesByNodeId: emptyMap,
+            nodeDragging: false,
+            renderPanel: () => null,
+            renderNodeContent: () => null,
+            onSelectConnection: noop,
+            onConnectionContextMenu: noop,
+            onNodeMouseDown: noop,
+            onNodeHoverStart: noop,
+            onNodeHoverEnd: noop,
+            onConnectStart: noop,
+            onNodeResize: noop,
+            onNodeContentChange: noop,
+            onNodeTitleChange: noop,
+            onToggleBatch: noop,
+            onSetBatchPrimary: noop,
+            onRetryNode: noop,
+            onUploadNode: noop,
+            onViewImage: noop,
+            onOpenMediaVersions: noop,
+            onOpenTextEditor: noop,
+            onSelectReference: noop,
+            onNodeContextMenu: noop,
+        });
+
+        const { rerender } = render(<CanvasWorldLayers {...buildProps(false)} />);
+        act(() => {
+            receivedProps.get("v-full-1")!.onMediaPlayRequest!("v-full-1");
+        });
+        expect(screen.getByTestId("node-v-full-1")).toHaveAttribute("data-media-active", "true");
+
+        rerender(<CanvasWorldLayers {...buildProps(true)} />);
+        expect(screen.getByTestId("node-v-full-1")).toHaveAttribute("data-media-active", "false");
+
+        // 关闭全屏预览后主画布保持已释放态，不会无故复活后台解码器
+        rerender(<CanvasWorldLayers {...buildProps(false)} />);
+        expect(screen.getByTestId("node-v-full-1")).toHaveAttribute("data-media-active", "false");
     });
 });

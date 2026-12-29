@@ -7,6 +7,7 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { useCanvasStore } from "@/features/canvas";
+import { persistCanvasAgentCameraFollow } from "@/features/canvas/lib/canvas-agent-camera-follow";
 import { agentNodeEntranceDelay, clearAgentCanvasEntrance } from "@/features/canvas/lib/canvas-agent-entrance";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasProject, type ViewportTransform } from "@/shared/types/canvas";
@@ -63,11 +64,13 @@ function createPage(projectId: string, viewport: ViewportTransform) {
 
 beforeEach(() => {
     vi.useFakeTimers();
+    window.localStorage.clear();
     clearAgentCanvasEntrance();
     useCanvasStore.setState({ projects: [] });
 });
 afterEach(() => {
     vi.useRealTimers();
+    window.localStorage.clear();
     document.body.innerHTML = "";
     clearAgentCanvasEntrance();
     useCanvasStore.setState({ projects: [] });
@@ -167,6 +170,54 @@ test("切换项目会清理未执行的镜头聚焦", async () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(first.setViewport).not.toHaveBeenCalled();
     first.container.remove();
+});
+
+test("关闭镜头跟随开关后仅轻闪提示目标节点，不移动视口且不修改选区", async () => {
+    persistCanvasAgentCameraFollow(false);
+    const a = node("a", 0, 0);
+    setProject("p1", [a]);
+    const { page, container, nodesRef, setViewport, setSelectedNodeIds } = createPage("p1", { x: 0, y: 0, k: 1 });
+    const createdEl = document.createElement("div");
+    createdEl.setAttribute("data-node-id", "created");
+    container.appendChild(createdEl);
+    nodesRef.current = [a];
+    renderHook(() => useTestFocus(page));
+
+    const created = node("created", 3000, 2000);
+    nodesRef.current = [a, created];
+    runWithCanvasChangeOrigin({ kind: "agent" }, () => {
+        setProject("p1", [a, created]);
+    });
+    await vi.advanceTimersByTimeAsync(220);
+
+    expect(setViewport).not.toHaveBeenCalled();
+    expect(setSelectedNodeIds).not.toHaveBeenCalled();
+    expect(createdEl.dataset.agentFocusPulse).toBe("true");
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(createdEl.dataset.agentFocusPulse).toBeUndefined();
+    container.remove();
+});
+
+test("镜头飞行途中关闭跟随开关会立即中断飞行", async () => {
+    const a = node("a", 0, 0);
+    setProject("p1", [a]);
+    const { page, container, nodesRef, setViewport } = createPage("p1", { x: 0, y: 0, k: 1 });
+    nodesRef.current = [a];
+    renderHook(() => useTestFocus(page));
+
+    const created = node("created", 3000, 2000);
+    nodesRef.current = [a, created];
+    runWithCanvasChangeOrigin({ kind: "agent" }, () => {
+        setProject("p1", [a, created]);
+    });
+    await vi.advanceTimersByTimeAsync(220);
+    persistCanvasAgentCameraFollow(false);
+    const callsAfterDisable = setViewport.mock.calls.length;
+    expect(callsAfterDisable).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(setViewport.mock.calls.length).toBe(callsAfterDisable);
+    container.remove();
 });
 
 function useTestFocus(page: ReturnType<typeof createPage>["page"]) {

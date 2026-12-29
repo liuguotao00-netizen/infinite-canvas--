@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AutoComplete, Button, Dropdown } from "antd";
 import { Cpu, Gauge } from "lucide-react";
 
-import type { CodexConfirmationRequest } from "../agent/assistant-panel-store";
+import type { CodexConfirmationRequest } from "../agent/hooks/assistant-panel-store";
 import { AssistantPanelCard } from "./canvas-codex-panel-parts";
 
 const CODEX_EFFORT_LABELS: Record<string, string> = {
@@ -113,9 +113,9 @@ export function CodexControlsBar({
             >
                 <Button
                     type="text"
-                    className="!h-9 !min-w-8 !shrink-0 !px-2"
+                    className="!h-7 !min-w-7 !shrink-0 !rounded-lg !px-2"
                     style={{ color: textColor }}
-                    icon={<Cpu className="size-4" />}
+                    icon={<Cpu className="size-3.5" />}
                     aria-label="选择 Codex 模型"
                 >
                     <span className="hidden max-w-28 truncate @[660px]:inline">{selectedModel?.displayName || "选择模型"}</span>
@@ -137,9 +137,9 @@ export function CodexControlsBar({
             >
                 <Button
                     type="text"
-                    className="!h-9 !min-w-8 !shrink-0 !px-2"
+                    className="!h-7 !min-w-7 !shrink-0 !rounded-lg !px-2"
                     style={{ color: textColor }}
-                    icon={<Gauge className="size-4" />}
+                    icon={<Gauge className="size-3.5" />}
                     aria-label="选择 Codex 推理强度"
                 >
                     <span className="hidden @[660px]:inline">{CODEX_EFFORT_LABELS[selectedEffort || ""] || selectedEffort}</span>

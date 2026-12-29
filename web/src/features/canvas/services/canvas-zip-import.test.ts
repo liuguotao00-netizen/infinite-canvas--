@@ -448,4 +448,144 @@ describe("importCanvasZipFile", () => {
         expect(result.uploadedFiles).toBe(1);
         expect((result.projects[0]?.nodes[0]?.metadata as Record<string, unknown>).storageKey).toBe("resource:new-iso-1");
     });
+
+    test("重写 metadata.mask 与 metadata.references 为新账号存储键、剥离未打包跨账号断链并联动清理悬空 edit 及全部 videoDraft* 瞬态", async () => {
+        const imgBytes = new Uint8Array([137, 80, 78, 71]);
+        const p = baseProject("p-mask-draft", [
+            {
+                id: "node-edit-packed",
+                type: CanvasNodeType.Image,
+                title: "完整打包的区域编辑图",
+                position: { x: 0, y: 0 },
+                width: 300,
+                height: 300,
+                metadata: {
+                    storageKey: "resource:old-main",
+                    content: "/api/resources/old-main/file",
+                    generationType: "edit",
+                    mask: "resource:old-mask",
+                    references: [
+                        "resource:old-ref",
+                        "image:other-user:unpacked-local-ref",
+                        "resource:unpacked-cross-account-ref",
+                        "https://public.example.com/keep.png",
+                    ],
+                    mediaVersions: [
+                        {
+                            id: "v-mask",
+                            number: 1,
+                            createdAt: "2026-01-01T00:00:00.000Z",
+                            source: "generate",
+                            media: { storageKey: "resource:old-main", content: "/api/resources/old-main/file" },
+                            generation: {
+                                mask: "resource:old-mask",
+                                references: ["/api/resources/old-ref/file", "resource:unpacked-version-ref"],
+                            },
+                        },
+                    ],
+                } as never,
+            },
+            {
+                id: "node-edit-orphaned",
+                type: CanvasNodeType.Image,
+                title: "跨账号未打包参考与蒙版",
+                position: { x: 360, y: 0 },
+                width: 300,
+                height: 300,
+                metadata: {
+                    storageKey: "resource:old-main",
+                    content: "/api/resources/old-main/file",
+                    generationType: "edit",
+                    mask: "resource:unpacked-old-mask",
+                    references: ["resource:unpacked-old-ref", "image:other-user:stale-local", "blob:https://old.example/x"],
+                } as never,
+            },
+            {
+                id: "node-video-draft",
+                type: CanvasNodeType.Video,
+                title: "历史样片视频",
+                position: { x: 720, y: 0 },
+                width: 360,
+                height: 220,
+                metadata: {
+                    storageKey: "resource:old-main",
+                    content: "/api/resources/old-main/file",
+                    status: "loading",
+                    taskBackend: "account",
+                    videoDraft: true,
+                    videoDraftStage: "draft_ready",
+                    videoDraftSourceTaskId: "old-draft-task-1",
+                    videoDraftResolution: "1080p",
+                    videoDraftError: "升级超时",
+                    videoDraftReferenceOnly: true,
+                    prompt: "保留视频提示词",
+                } as never,
+            },
+        ]);
+
+        const zip = await createZip([
+            {
+                name: "projects.json",
+                data: JSON.stringify({
+                    app: "mfncanvas",
+                    version: 3,
+                    exportedAt: "2026-12-28T00:00:00Z",
+                    projects: [
+                        {
+                            project: p,
+                            files: [
+                                { storageKey: "resource:old-main", path: "projects/p-mask-draft/files/main.png", mimeType: "image/png", bytes: imgBytes.byteLength },
+                                { storageKey: "resource:old-mask", path: "projects/p-mask-draft/files/mask.png", mimeType: "image/png", bytes: imgBytes.byteLength },
+                                { storageKey: "resource:old-ref", path: "projects/p-mask-draft/files/ref.png", mimeType: "image/png", bytes: imgBytes.byteLength },
+                            ],
+                        },
+                    ],
+                }),
+            },
+            { name: "projects/p-mask-draft/files/main.png", data: imgBytes },
+            { name: "projects/p-mask-draft/files/mask.png", data: imgBytes },
+            { name: "projects/p-mask-draft/files/ref.png", data: imgBytes },
+        ]);
+
+        mocks.uploadImage.mockImplementation(async (input: Blob) => {
+            const name = input instanceof File ? input.name : "img.png";
+            if (name.includes("mask")) {
+                return { storageKey: "resource:new-mask", url: "/api/resources/new-mask/file", width: 100, height: 100, bytes: imgBytes.byteLength, mimeType: "image/png" };
+            }
+            if (name.includes("ref")) {
+                return { storageKey: "resource:new-ref", url: "/api/resources/new-ref/file", width: 100, height: 100, bytes: imgBytes.byteLength, mimeType: "image/png" };
+            }
+            return { storageKey: "resource:new-main", url: "/api/resources/new-main/file", width: 100, height: 100, bytes: imgBytes.byteLength, mimeType: "image/png" };
+        });
+
+        const result = await importCanvasZipFile(zip);
+        const imported = result.projects[0]!;
+
+        // 1. 打包的 mask 与 references 准确重写为新账号 storageKey，未打包项被剥离，仍有有效参考时保留 generationType="edit"
+        const packedMeta = imported.nodes[0]?.metadata as Record<string, unknown>;
+        expect(packedMeta.mask).toBe("resource:new-mask");
+        expect(packedMeta.references).toEqual(["resource:new-ref", "https://public.example.com/keep.png"]);
+        expect(packedMeta.generationType).toBe("edit");
+        const packedVersions = packedMeta.mediaVersions as Array<{ generation?: { mask?: string; references?: string[] } }>;
+        expect(packedVersions[0]?.generation?.mask).toBe("resource:new-mask");
+        expect(packedVersions[0]?.generation?.references).toEqual(["resource:new-ref"]);
+
+        // 2. 未打包的跨账号 mask 与 references 彻底剥离，且无剩余有效参考时同步删除 generationType="edit"
+        const orphanMeta = imported.nodes[1]?.metadata as Record<string, unknown>;
+        expect(orphanMeta.mask).toBeUndefined();
+        expect(orphanMeta.references).toBeUndefined();
+        expect(orphanMeta.generationType).toBeUndefined();
+
+        // 3. 全部 6 个 videoDraft* 与 taskBackend 瞬态字段彻底清空，仅保留业务提示词
+        const videoMeta = imported.nodes[2]?.metadata as Record<string, unknown>;
+        expect(videoMeta.status).toBe("success");
+        expect(videoMeta.prompt).toBe("保留视频提示词");
+        expect(videoMeta.taskBackend).toBeUndefined();
+        expect(videoMeta.videoDraft).toBeUndefined();
+        expect(videoMeta.videoDraftStage).toBeUndefined();
+        expect(videoMeta.videoDraftSourceTaskId).toBeUndefined();
+        expect(videoMeta.videoDraftResolution).toBeUndefined();
+        expect(videoMeta.videoDraftError).toBeUndefined();
+        expect(videoMeta.videoDraftReferenceOnly).toBeUndefined();
+    });
 });

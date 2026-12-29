@@ -38,24 +38,32 @@ export function useCanvasClipboard({
 }: UseCanvasClipboardOptions) {
     const clipboardRef = useRef<CanvasClipboard | null>(null);
 
-    const copySelectedNodes = useCallback(
-        (event: ClipboardEvent) => {
-            const selectedIds = selectedNodeIdsRef.current;
-            if (!selectedIds.size || !event.clipboardData) return;
-            if (canvasClipboardSelectionSize(nodesRef.current, connectionsRef.current, selectedIds) > CANVAS_CLIPBOARD_MAX_ITEMS) {
+    const copyNodesToClipboard = useCallback(
+        (targetIds?: ReadonlySet<string>): boolean => {
+            const ids = targetIds && targetIds.size ? new Set(targetIds) : new Set(selectedNodeIdsRef.current);
+            if (!ids.size) return false;
+            if (canvasClipboardSelectionSize(nodesRef.current, connectionsRef.current, ids) > CANVAS_CLIPBOARD_MAX_ITEMS) {
                 onWarning?.(`选中的节点与连线超过 ${CANVAS_CLIPBOARD_MAX_ITEMS} 条，请拆小选区后再复制`);
-                return;
+                return false;
             }
             const token = nanoid();
-            const clipboard = buildCanvasClipboard(nodesRef.current, connectionsRef.current, selectedIds, token);
-            if (!clipboard) return;
-
-            event.clipboardData.setData(CANVAS_CLIPBOARD_TYPE, token);
-            event.preventDefault();
+            const clipboard = buildCanvasClipboard(nodesRef.current, connectionsRef.current, ids, token);
+            if (!clipboard) return false;
             clipboardRef.current = clipboard;
             void saveCanvasClipboard(clipboard).catch(() => onWarning?.("剪贴板内容无法本地保存，刷新后可能无法粘贴"));
+            return true;
         },
         [connectionsRef, nodesRef, onWarning, selectedNodeIdsRef],
+    );
+
+    const copySelectedNodes = useCallback(
+        (event: ClipboardEvent) => {
+            if (!selectedNodeIdsRef.current.size || !event.clipboardData) return;
+            if (!copyNodesToClipboard(selectedNodeIdsRef.current) || !clipboardRef.current) return;
+            event.clipboardData.setData(CANVAS_CLIPBOARD_TYPE, clipboardRef.current.token);
+            event.preventDefault();
+        },
+        [copyNodesToClipboard, selectedNodeIdsRef],
     );
 
     const applyClipboard = useCallback(
@@ -116,5 +124,5 @@ export function useCanvasClipboard({
         [applyClipboard, onWarning],
     );
 
-    return { clipboardRef, copySelectedNodes, pasteCopiedNodes };
+    return { clipboardRef, copyNodesToClipboard, copySelectedNodes, pasteCopiedNodes };
 }

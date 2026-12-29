@@ -151,7 +151,7 @@ export function placeCanvasNodeToolbar(node: CanvasNodeData, viewport: ViewportT
     return { left, top: clear ?? candidates[0] ?? min };
 }
 
-/** 与影策一致：节点编辑面板最小宽度 720（配置节点 680），随节点屏幕宽度放大，最大 920。 */
+/** 节点编辑面板最小宽度 720（配置节点 680），随节点屏幕宽度放大，最大 920。 */
 export function resolveCanvasNodePanelWidth(node: CanvasNodeData, viewport: ViewportTransform) {
     const minimum = node.type === CanvasNodeType.Config ? 680 : 720;
     return Math.min(920, Math.max(minimum, Math.round(node.width * viewport.k * 1.5)));
@@ -170,6 +170,54 @@ export function placeCanvasNodePanel(node: CanvasNodeData, viewport: ViewportTra
         left: Math.min(Math.max(center - width / 2, bounds.left), bounds.right - width),
         top: Math.min(Math.max(placement === "above" ? above : below, bounds.top), bounds.bottom - height),
         placement,
+    };
+}
+
+/**
+ * 画布内无暗罩悬浮工具面板定位（供 3D 视角球 / AI 打光等工具面板共用）：
+ * - 默认锚定在目标节点右侧 16px；右侧超出安全区时自动翻转至节点左侧；
+ * - 两侧均不足时在可用安全区内居中钳位；叠加用户手动拖拽偏移后仍钳位在安全区内。
+ */
+export function placeCanvasFloatingToolPanel(
+    node: CanvasNodeData,
+    viewport: ViewportTransform,
+    bounds: CanvasOverlayBounds,
+    size: Size,
+    manualOffset?: Position | null,
+) {
+    const availWidth = Math.max(0, bounds.right - bounds.left);
+    const availHeight = Math.max(0, bounds.bottom - bounds.top);
+    const width = Math.min(size.width, availWidth);
+    const height = Math.min(size.height, availHeight);
+    const gap = 16;
+    const nodeLeft = viewport.x + node.position.x * viewport.k;
+    const nodeRight = nodeLeft + node.width * viewport.k;
+    const nodeCenterY = viewport.y + (node.position.y + node.height / 2) * viewport.k;
+
+    const rightCandidate = nodeRight + gap;
+    const leftCandidate = nodeLeft - gap - width;
+    let baseLeft: number;
+    let side: "right" | "left" | "center";
+    if (rightCandidate + width <= bounds.right) {
+        baseLeft = rightCandidate;
+        side = "right";
+    } else if (leftCandidate >= bounds.left) {
+        baseLeft = leftCandidate;
+        side = "left";
+    } else {
+        baseLeft = bounds.left + (availWidth - width) / 2;
+        side = "center";
+    }
+    const baseTop = nodeCenterY - height / 2;
+    const offsetX = manualOffset?.x || 0;
+    const offsetY = manualOffset?.y || 0;
+
+    return {
+        left: Math.round(Math.min(Math.max(baseLeft + offsetX, bounds.left), Math.max(bounds.left, bounds.right - width))),
+        top: Math.round(Math.min(Math.max(baseTop + offsetY, bounds.top), Math.max(bounds.top, bounds.bottom - height))),
+        width: Math.round(width),
+        maxHeight: Math.round(availHeight),
+        side,
     };
 }
 

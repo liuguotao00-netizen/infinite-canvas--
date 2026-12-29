@@ -1,5 +1,5 @@
 import type { CanvasAssistantReference, CanvasAssistantSession, CanvasNodeData } from "@/shared/types/canvas";
-import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/canvas-agent-session";
+import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import { assistantReferenceContentFromNode, type CanvasResourceReference } from "../utils/canvas-resource-references";
 
 /** 画布节点转换为助手引用；无可用媒体内容时返回 null。 */

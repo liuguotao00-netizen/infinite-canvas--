@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
         {
             renderLOD?: string;
             mediaActive?: boolean;
+            readOnly?: boolean;
+            showImageInfo?: boolean;
+            showPanel?: boolean;
             onMediaPlayRequest?: (id: string) => void;
             onMediaDeactivate?: (id: string) => void;
             onViewImage?: (node: CanvasNodeData) => void;
@@ -46,6 +49,9 @@ vi.mock("./components/canvas-node", () => ({
         data: CanvasNodeData;
         renderLOD?: string;
         mediaActive?: boolean;
+        readOnly?: boolean;
+        showImageInfo?: boolean;
+        showPanel?: boolean;
         onMediaPlayRequest?: (id: string) => void;
         onMediaDeactivate?: (id: string) => void;
         onViewImage?: (node: CanvasNodeData) => void;
@@ -54,6 +60,9 @@ vi.mock("./components/canvas-node", () => ({
         mocks.nodePropsById.set(props.data.id, {
             renderLOD: props.renderLOD,
             mediaActive: props.mediaActive,
+            readOnly: props.readOnly,
+            showImageInfo: props.showImageInfo,
+            showPanel: props.showPanel,
             onMediaPlayRequest: props.onMediaPlayRequest,
             onMediaDeactivate: props.onMediaDeactivate,
             onViewImage: props.onViewImage,
@@ -182,13 +191,16 @@ describe("SharedCanvasPage 虚拟化、Leafer 连线与单槽视频", () => {
         expect(screen.getByTestId("shared-node-v2")).toBeInTheDocument();
         expect(screen.queryByTestId("shared-node-far-node")).toBeNull();
 
-        // 2. 静态连线全交 Leafer 渲染，常态未选节点时 SVG 0 条连线 DOM
+        // 2. 静态连线全交 Leafer 渲染，常态未选节点时 SVG 0 条连线 DOM，且 SVG 尺寸与主画布 10000px 对齐
         const leaferLayer = screen.getByTestId("mock-leafer-layer");
         expect(leaferLayer).toHaveAttribute("data-connection-count", "2");
         const latestLeafer = mocks.leaferProps[mocks.leaferProps.length - 1];
         expect(latestLeafer?.selectionBox).toBeNull();
         expect(latestLeafer?.selectedNodeIds.size).toBe(0);
         expect(container.querySelectorAll("svg path[data-connection-id]").length).toBe(0);
+        const overlaySvg = container.querySelector("svg.overflow-visible");
+        expect(overlaySvg?.getAttribute("class")).toContain("h-[10000px]");
+        expect(overlaySvg?.getAttribute("class")).toContain("w-[10000px]");
 
         // 3. 点击选中节点 v1：仅挂载其关联边 c-v1-v2 的流光，不挂载无关边 c-v2-n3
         fireEvent.pointerDown(screen.getByTestId("shared-node-v1"));
@@ -231,5 +243,31 @@ describe("SharedCanvasPage 虚拟化、Leafer 连线与单槽视频", () => {
 
         fireEvent.click(screen.getByRole("button", { name: "关闭全屏预览" }));
         expect(screen.queryByTestId("mock-fullscreen-preview")).toBeNull();
+    });
+
+    it("showImageInfo=true 时透传只读态 readOnly=true、showPanel=false 且不渲染任何未上传文本", async () => {
+        mocks.getPublicCanvasShare.mockResolvedValue({
+            project: {
+                ...makeProject(),
+                showImageInfo: true,
+            },
+        });
+
+        const { container } = render(
+            <MemoryRouter initialEntries={["/share/tok-info"]}>
+                <Routes>
+                    <Route path="/share/:token" element={<SharedCanvasPage />} />
+                </Routes>
+            </MemoryRouter>,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId("shared-node-v1")).toBeInTheDocument();
+        });
+
+        expect(mocks.nodePropsById.get("v1")?.readOnly).toBe(true);
+        expect(mocks.nodePropsById.get("v1")?.showImageInfo).toBe(true);
+        expect(mocks.nodePropsById.get("v1")?.showPanel).toBe(false);
+        expect(container.textContent).not.toContain("未上传");
     });
 });

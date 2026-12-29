@@ -1,5 +1,6 @@
 import { getProxyUrl } from "@/shared/media/image-storage";
 import { resolveUpscaleSize, type ImageCropRect, type ImageSplitParams, type ImageUpscaleAlgorithm, type ImageUpscaleParams } from "../domain/media";
+import { imageDownloadMimeType, type ImageDownloadFormat } from "../domain/media-download";
 import { imageRegionToPixelRect } from "../domain/media-recipe";
 import type { ImageLayerRegion } from "../domain/image-layer-strategy";
 
@@ -89,4 +90,38 @@ export async function extractRegionDataUrl(url: string, region: ImageLayerRegion
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     ctx.restore();
     return ctx.canvas.toDataURL("image/png");
+}
+
+/** 使用离屏 Canvas 将图片 Blob 转换为目标格式；转 JPEG 时先铺纯白底防止透明像素发黑。 */
+export async function convertImageBlobFormat(blob: Blob, targetFormat: ImageDownloadFormat): Promise<Blob> {
+    const targetMime = imageDownloadMimeType(targetFormat);
+    const currentMime = (blob.type || "").split(";")[0].trim().toLowerCase();
+    if (currentMime === targetMime || (targetFormat === "jpeg" && currentMime === "image/jpg")) {
+        return blob;
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+        const image = await loadImage(objectUrl);
+        const width = image.naturalWidth || image.width;
+        const height = image.naturalHeight || image.height;
+        const ctx = surface(width, height);
+        if (targetFormat === "jpeg") {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, width, height);
+        }
+        ctx.drawImage(image, 0, 0, width, height);
+        const quality = targetFormat === "png" ? undefined : 0.92;
+        return await new Promise<Blob>((resolve, reject) => {
+            ctx.canvas.toBlob(
+                (converted) => {
+                    if (!converted) reject(new Error(`图片转换为 ${targetFormat.toUpperCase()} 失败`));
+                    else resolve(converted);
+                },
+                targetMime,
+                quality,
+            );
+        });
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+    }
 }

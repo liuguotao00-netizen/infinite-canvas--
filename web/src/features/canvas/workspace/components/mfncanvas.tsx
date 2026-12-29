@@ -31,6 +31,9 @@ type InfiniteCanvasProps = {
     onCanvasDoubleClick?: (event: React.MouseEvent<HTMLDivElement>) => void;
     onContextMenu?: (event: React.MouseEvent) => void;
     onDrop?: (event: React.DragEvent<HTMLDivElement>) => void;
+    onFileDragEnter?: (event: React.DragEvent<HTMLDivElement>) => void;
+    onFileDragLeave?: (event: React.DragEvent<HTMLDivElement>) => void;
+    onFileDragOver?: (event: React.DragEvent<HTMLDivElement>) => void;
     /** 纯数学几何连线命中查询（客户端坐标 -> 命中的最近 connectionId）。 */
     hitTestConnection?: (clientX: number, clientY: number) => string | null;
     /** 左键命中连线时的选中回调，阻断背景框选与取消选中。 */
@@ -40,7 +43,7 @@ type InfiniteCanvasProps = {
     children: React.ReactNode;
 };
 
-export function InfiniteCanvas({ controller: supplied, containerRef, viewport, tool, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onCanvasDoubleClick, onContextMenu, onDrop, hitTestConnection, onConnectionSelect, allowNodeInteractionInPan = false, children }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ controller: supplied, containerRef, viewport, tool, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onCanvasDoubleClick, onContextMenu, onDrop, onFileDragEnter, onFileDragLeave, onFileDragOver, hitTestConnection, onConnectionSelect, allowNodeInteractionInPan = false, children }: InfiniteCanvasProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const onViewportChangeRef = useRef(onViewportChange);
     const onCanvasDeselectRef = useRef(onCanvasDeselect);
@@ -158,8 +161,11 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
         if (target?.closest(".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,[role='dialog'],[role='menu'],[role='listbox'],[data-canvas-resource-mention-menu]")) return;
 
         const native = event;
-        const absX = Math.abs(event.deltaX);
-        const absY = Math.abs(event.deltaY);
+        const deltaMode = native.deltaMode ?? 0;
+        const deltaX = wheelDeltaToPixels(event.deltaX, deltaMode);
+        const deltaY = wheelDeltaToPixels(event.deltaY, deltaMode);
+        const absX = Math.abs(deltaX);
+        const absY = Math.abs(deltaY);
         const isPinchZoom = event.ctrlKey || event.metaKey;
         const intentTarget = canvasWheelIntentTarget(target);
         const forceCanvas = isPinchZoom || event.shiftKey || absX > absY;
@@ -169,17 +175,16 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
             if (event.shiftKey || absX > absY) event.preventDefault();
             return;
         }
-        const deltaMode = native.deltaMode ?? 0;
         const looksLikeMouseWheel = isDiscreteCanvasWheel(event.deltaY, deltaMode);
-        const looksLikeTrackpadPan = !isPinchZoom && (event.shiftKey || Math.abs(event.deltaX) > 0 || (!looksLikeMouseWheel && Math.abs(event.deltaY) > 0));
+        const looksLikeTrackpadPan = !isPinchZoom && (event.shiftKey || absX > 0 || (!looksLikeMouseWheel && absY > 0));
 
         event.preventDefault();
         if (event instanceof WheelEvent) event.stopPropagation();
 
         const currentViewport = manual.current?.view ?? controller.current;
         if (looksLikeTrackpadPan) {
-            const panX = event.shiftKey && Math.abs(event.deltaX) < 1 ? event.deltaY : event.deltaX;
-            const panY = event.shiftKey && Math.abs(event.deltaX) < 1 ? 0 : event.deltaY;
+            const panX = event.shiftKey && absX < 1 ? deltaY : deltaX;
+            const panY = event.shiftKey && absX < 1 ? 0 : deltaY;
             wheel({
                 x: currentViewport.x - panX,
                 y: currentViewport.y - panY,
@@ -189,7 +194,7 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
         }
 
         const zoomDelta = isPinchZoom && !looksLikeMouseWheel ? 24 : 72;
-        const factor = Math.pow(1.1, -event.deltaY / zoomDelta);
+        const factor = Math.pow(1.1, -deltaY / zoomDelta);
         const newScale = Math.min(Math.max(currentViewport.k * factor, CANVAS_MIN_SCALE), CANVAS_MAX_SCALE);
         const rect = container.getBoundingClientRect();
         const mouseX = event.clientX - rect.left;
@@ -432,15 +437,27 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
         const container = containerRef.current;
         if (!container) return;
 
+        const handleWheelPointerMove = (event: PointerEvent) => {
+            const target = event.target instanceof Element ? event.target : null;
+            const belongs = canvasWheelBelongsToViewport(target, container);
+            const promptEditorModal = target?.closest(".canvas-prompt-editor-modal");
+            const popup = target?.closest(
+                ".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,[role='dialog'],[role='menu'],[role='listbox'],[data-canvas-resource-mention-menu]",
+            );
+            const intentTarget = belongs && (!popup || promptEditorModal) ? canvasWheelIntentTarget(target) : null;
+            wheelIntentRef.current.move(intentTarget, { clientX: event.clientX, clientY: event.clientY }, performance.now());
+        };
         const preventWheelScroll = (event: WheelEvent) => {
             const target = event.target instanceof Element ? event.target : null;
-            if (target?.closest("[data-canvas-no-zoom],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
+            if (target?.closest("[data-canvas-no-zoom],[data-canvas-wheel-intent],.ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown")) return;
             event.preventDefault();
         };
         const handleDocumentWheel = (event: WheelEvent) => handleWheelRef.current(event);
+        window.addEventListener("pointermove", handleWheelPointerMove, true);
         container.addEventListener("wheel", preventWheelScroll, { passive: false });
         document.addEventListener("wheel", handleDocumentWheel, { capture: true, passive: false });
         return () => {
+            window.removeEventListener("pointermove", handleWheelPointerMove, true);
             container.removeEventListener("wheel", preventWheelScroll);
             document.removeEventListener("wheel", handleDocumentWheel, true);
         };
@@ -461,7 +478,7 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
             ref={containerRef}
             data-canvas-viewport
             className={`relative h-full w-full select-none overflow-hidden touch-none data-[canvas-connection-hover=true]:cursor-pointer ${activeTool === "pan" || isPanning ? "[&_*]:!cursor-[inherit]" : ""}`}
-            style={{ background: theme.canvas.background, cursor, "--canvas-committed-scale": viewport.k, "--canvas-live-scale": viewport.k, "--canvas-live-inverse-scale": 1 / Math.max(viewport.k, 0.05) } as React.CSSProperties}
+            style={{ background: theme.canvas.background, cursor, overscrollBehavior: "none", "--canvas-committed-scale": viewport.k, "--canvas-live-scale": viewport.k, "--canvas-live-inverse-scale": 1 / Math.max(viewport.k, 0.05) } as React.CSSProperties}
             onPointerDown={handlePointerDown}
             onPointerDownCapture={handlePointerDownCapture}
             onDoubleClick={handleDoubleClick}
@@ -490,7 +507,16 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
             onAuxClick={(event) => {
                 if (event.button === 1) event.preventDefault();
             }}
-            onDragOver={(event) => event.preventDefault()}
+            onDragEnter={(event) => {
+                onFileDragEnter?.(event);
+            }}
+            onDragLeave={(event) => {
+                onFileDragLeave?.(event);
+            }}
+            onDragOver={(event) => {
+                event.preventDefault();
+                onFileDragOver?.(event);
+            }}
             onDrop={onDrop}
         >
             {backgroundMode !== "blank" ? (
@@ -508,4 +534,10 @@ export function InfiniteCanvas({ controller: supplied, containerRef, viewport, t
             </div>
         </div>
     );
+}
+
+function wheelDeltaToPixels(delta: number, deltaMode: number) {
+    if (deltaMode === 1) return delta * 16;
+    if (deltaMode === 2) return delta * 720;
+    return delta;
 }

@@ -43,13 +43,13 @@ export function MarkdownTextPreview({ content, theme, fontSize, placeholder = "å
     };
     if (!content.trim()) {
         return (
-            <div className={cn("h-full w-full overflow-y-auto break-words bg-transparent px-4 py-4", className)} style={style} data-canvas-no-zoom onWheelCapture={(event) => event.stopPropagation()}>
+            <div className={cn("h-full w-full overflow-y-auto break-words bg-transparent px-4 py-4", className)} style={style} data-canvas-wheel-intent>
                 <span style={{ color: theme.node.placeholder }}>{placeholder}</span>
             </div>
         );
     }
     return (
-        <div className={cn("h-full w-full overflow-y-auto overflow-x-hidden break-words bg-transparent px-4 py-4", className)} style={style} data-canvas-no-zoom onWheelCapture={(event) => event.stopPropagation()}>
+        <div className={cn("h-full w-full overflow-y-auto overflow-x-hidden break-words bg-transparent px-4 py-4", className)} style={style} data-canvas-wheel-intent>
             <div className={MARKDOWN_CLASS}>
                 <Streamdown mode="static" components={MARKDOWN_COMPONENTS}>
                     {content}

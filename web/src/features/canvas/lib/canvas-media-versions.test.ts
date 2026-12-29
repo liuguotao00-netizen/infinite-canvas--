@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { adoptMediaVersion, adoptMediaVersionCandidate, applyRegisteredMediaVersions, collectPendingMediaVersions, createNodeFromMediaVersion, createNodeFromMediaVersionCandidate, ensureCurrentMediaVersion, hasMediaVersionHistory, mediaVersionCandidates, mediaVersionFieldsBeforeReplace, mediaVersionHasGenerationConfig, mediaVersionWithCandidate, mergeMediaVersions, recordCommittedMediaVersion, restoreGenerationConfigFromVersion } from "./canvas-media-versions";
+import { adoptMediaVersion, adoptMediaVersionCandidate, applyRegisteredMediaVersions, collectPendingMediaVersions, createNodeFromMediaVersion, createNodeFromMediaVersionCandidate, ensureCurrentMediaVersion, hasMediaVersionHistory, mediaVersionCandidates, mediaVersionFieldsBeforeReplace, mediaVersionHasGenerationConfig, mediaVersionWithCandidate, mergeMediaVersions, recordCommittedMediaVersion, resetGenerationTaskMetadata, restoreGenerationConfigFromVersion } from "./canvas-media-versions";
 
 function imageNode(metadata: CanvasNodeData["metadata"]): CanvasNodeData {
     return { id: "img", type: CanvasNodeType.Image, title: "图", position: { x: 0, y: 0 }, width: 100, height: 100, metadata };
@@ -278,4 +278,80 @@ test("跨端合并以服务端版本为准，采用远端旧版时裁剪项进�
     );
     assert.equal(withCandidate?.metadata?.storageKey, "resource:cand");
     assert.equal(withCandidate?.metadata?.currentMediaCandidateIndex, 1);
+});
+
+test("resetGenerationTaskMetadata 彻底清除全部 videoDraft* 运行态字段", () => {
+    const reset = resetGenerationTaskMetadata(
+        {
+            status: "success",
+            taskId: "t-draft-1",
+            clientTaskId: "c-draft-1",
+            videoDraft: true,
+            videoDraftStage: "draft_ready",
+            videoDraftSourceTaskId: "t-draft-1",
+            videoDraftResolution: "1080p",
+            videoDraftError: "超时",
+            videoDraftReferenceOnly: true,
+            prompt: "保留提示词",
+        },
+        "idle",
+    );
+    assert.equal(reset.status, "idle");
+    assert.equal(reset.prompt, "保留提示词");
+    assert.equal(reset.videoDraft, undefined);
+    assert.equal(reset.videoDraftStage, undefined);
+    assert.equal(reset.videoDraftSourceTaskId, undefined);
+    assert.equal(reset.videoDraftResolution, undefined);
+    assert.equal(reset.videoDraftError, undefined);
+    assert.equal(reset.videoDraftReferenceOnly, undefined);
+});
+
+test("版本快照保存并恢复 mask 与 references，从无蒙版版本恢复参数时清除残留 mask 与 references", () => {
+    const plain = recordCommittedMediaVersion(
+        imageNode({
+            content: "/v1",
+            storageKey: "resource:v1",
+            status: "success",
+            prompt: "无蒙版生图",
+            model: "m-plain",
+            taskId: "t-plain",
+        }),
+    );
+    const plainVersionId = plain.metadata!.mediaVersions![0]!.id;
+    assert.equal(plain.metadata!.mediaVersions![0]!.generation?.mask, undefined);
+    assert.equal(plain.metadata!.mediaVersions![0]!.generation?.references, undefined);
+
+    const beforeEdit = mediaVersionFieldsBeforeReplace(plain);
+    const masked = recordCommittedMediaVersion({
+        ...plain,
+        metadata: {
+            ...plain.metadata,
+            ...beforeEdit,
+            content: "/v2",
+            storageKey: "resource:v2",
+            status: "success",
+            prompt: "局部蒙版重绘",
+            model: "m-edit",
+            mask: "resource:region-mask-v2",
+            references: ["resource:source-ref-v2"],
+            taskId: "t-edit",
+        },
+    });
+    const maskedVersion = masked.metadata!.mediaVersions![1]!;
+    assert.equal(maskedVersion.generation?.mask, "resource:region-mask-v2");
+    assert.deepEqual(maskedVersion.generation?.references, ["resource:source-ref-v2"]);
+
+    // 从无蒙版 V1 恢复参数：必须清除当前节点残留的 mask 与 references，且保持当前媒体 V2 不变
+    const restoredPlain = restoreGenerationConfigFromVersion(masked, plainVersionId);
+    assert.deepEqual(restoredPlain.blockedReasons, []);
+    assert.equal("mask" in (restoredPlain.node.metadata || {}), false);
+    assert.equal("references" in (restoredPlain.node.metadata || {}), false);
+    assert.equal(restoredPlain.node.metadata?.storageKey, "resource:v2");
+
+    // 再从含蒙版 V2 恢复参数：准确还原 mask 与 references（且为独立深拷贝）
+    const restoredMasked = restoreGenerationConfigFromVersion(restoredPlain.node, maskedVersion.id);
+    assert.deepEqual(restoredMasked.blockedReasons, []);
+    assert.equal(restoredMasked.node.metadata?.mask, "resource:region-mask-v2");
+    assert.deepEqual(restoredMasked.node.metadata?.references, ["resource:source-ref-v2"]);
+    assert.notEqual(restoredMasked.node.metadata?.references, maskedVersion.generation?.references);
 });

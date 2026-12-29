@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
 import { Button } from "antd";
 
-import { AudioSettingsPanel, type AudioSettingKey } from "@/features/canvas/workspace/components/audio-settings-panel";
+import { ContractAudioSettingsPanel, type ContractAudioSettingKey } from "@/shared/components/workbench/contract-audio-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@/shared/lib/audio-generation";
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
 import { isMimoVoiceCloneModel } from "@/shared/lib/mimo-tts";
@@ -13,7 +13,7 @@ import type { AiConfig } from "@/shared/lib/model-config-pure";
 import { ResourceSinglePicker, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
 import type { CanvasNodeMetadata } from "@/shared/types/canvas";
 
-export type CanvasAudioSettingKey = AudioSettingKey;
+export type CanvasAudioSettingKey = ContractAudioSettingKey;
 
 type CanvasAudioSettingsPopoverProps = {
     config: AiConfig;
@@ -60,7 +60,7 @@ export function CanvasAudioSettingsPopover({ config, onConfigChange, resourceOpt
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.toolbar.glass, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
+                <Button size="small" type="text" className={buttonClassName || "!h-[30px] !max-w-[170px] !justify-start !rounded-full !bg-transparent !px-2.5 !text-xs hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]"} style={{ color: theme.node.muted }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">{audioSettingsSummary(config, selectedAudioNodeId, audioOptions)}</span>
                 </Button>
             </span>
@@ -96,7 +96,6 @@ function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
     return createPortal(
         <div ref={panelRef} className={`canvas-image-settings-popover ${CANVAS_GLASS_BACKDROP_CLASS}`} style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
             <div className="space-y-4">
-                <div className="text-lg font-semibold">音频设置</div>
                 {needsPrimaryAudioReference(model, config, audioOptions.length) ? (
                     <ResourceSinglePicker
                         label="参考音频"
@@ -108,7 +107,7 @@ function AudioSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
                         onChange={(value) => onMetadataChange?.({ referenceAudioNodeId: value || undefined })}
                     />
                 ) : null}
-                <AudioSettingsPanel
+                <ContractAudioSettingsPanel
                     config={{ ...config, audioVoiceBindings: metadata?.audioVoiceBindings }}
                     onConfigChange={onConfigChange}
                     theme={theme}

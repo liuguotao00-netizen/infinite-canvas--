@@ -173,4 +173,65 @@ describe("exportCanvasProjects", () => {
         await expect(exportCanvasProjects([p], "残缺包")).rejects.toThrow(/resource:missing-1.*资源读取失败（404）/);
         expect(mocks.saveAs).not.toHaveBeenCalled();
     });
+
+    test("打包节点 metadata.mask、metadata.references 与版本快照中的云端/本地存储键，并忽略外链与 blob URL", async () => {
+        const p = project("canvas-mask-refs", {
+            storageKey: "resource:main-img",
+            mask: "resource:region-mask-1",
+            references: [
+                "resource:ref-cloud-1",
+                "image:user-1:ref-local-1",
+                "/api/resources/ref-url-2/file",
+                "https://cdn.example.com:8443/public-ref.png",
+                "blob:https://app.example.com/transient-uuid",
+            ],
+            mediaVersions: [
+                {
+                    id: "v1",
+                    number: 1,
+                    createdAt: "2026-01-01T00:00:00.000Z",
+                    source: "generate",
+                    media: { storageKey: "resource:main-img" },
+                    generation: {
+                        mask: "image:user-1:version-mask-2",
+                        references: ["resource:version-ref-2"],
+                    },
+                },
+            ],
+        });
+
+        const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+        mocks.getImageBlob.mockImplementation(async (key: string) =>
+            key === "image:user-1:ref-local-1" || key === "image:user-1:version-mask-2" ? pngBlob : null,
+        );
+        mocks.getMediaBlob.mockResolvedValue(null);
+        mocks.getResourceBlob.mockImplementation(async (key: string) =>
+            ["resource:main-img", "resource:region-mask-1", "resource:ref-cloud-1", "resource:ref-url-2", "resource:version-ref-2"].includes(key)
+                ? pngBlob
+                : null,
+        );
+
+        await exportCanvasProjects([p], "蒙版与参考图导出");
+
+        expect(mocks.saveAs).toHaveBeenCalledTimes(1);
+        const [zipBlob] = mocks.saveAs.mock.calls[0] as [Blob, string];
+        const unzipped = await readZip(zipBlob);
+        const manifest = parseCanvasExportFile(JSON.parse(await unzipped.get("projects.json")!.text()));
+        const exportedKeys = new Set(manifest.projects[0]?.files.map((item) => item.storageKey));
+
+        expect(exportedKeys).toEqual(
+            new Set([
+                "resource:main-img",
+                "resource:region-mask-1",
+                "resource:ref-cloud-1",
+                "image:user-1:ref-local-1",
+                "resource:ref-url-2",
+                "image:user-1:version-mask-2",
+                "resource:version-ref-2",
+            ]),
+        );
+        for (const item of manifest.projects[0]!.files) {
+            expect(unzipped.has(item.path)).toBe(true);
+        }
+    });
 });

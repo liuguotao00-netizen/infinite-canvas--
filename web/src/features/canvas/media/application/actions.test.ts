@@ -15,18 +15,36 @@ function fixture() {
 
 test("仅有资源键的节点下载、提音频、裁剪均解析原件，不写回临时 URL", async () => {
     const { actions, ports, node } = fixture();
-    await actions.download(node);
+    const fixedDate = new Date(2026, 11, 29);
+    await actions.download(node, { projectTitle: "分镜画布", date: fixedDate });
     await actions.audio(node, { start: 0, end: 1 }, 1);
     const crop = { x: 0, y: 0, width: 1, height: 0.5 };
     await actions.crop({ ...node, type: CanvasNodeType.Image }, crop);
-    expect(ports.download).toHaveBeenCalledWith("original", expect.objectContaining({ storageKey: "resource:abc" }), "canvas-video-v");
+    expect(ports.download).toHaveBeenCalledWith("original", expect.objectContaining({ storageKey: "resource:abc" }), "分镜画布_片段_20261229", undefined);
     expect(ports.audio).toHaveBeenCalledWith("original", "片段 截取.wav", { start: 0, end: 1 });
     expect(ports.crop).toHaveBeenCalledWith("original", crop);
     expect(node.metadata).toEqual({ storageKey: "resource:abc" });
 
-    // 节点 ID 已含类型前缀时下载文件名不重复拼接 canvas-image-image-
-    await actions.download({ ...node, id: "image-1798031139481-40iel", type: CanvasNodeType.Image });
-    expect(ports.download).toHaveBeenLastCalledWith("original", expect.objectContaining({ storageKey: "resource:abc" }), "canvas-image-1798031139481-40iel");
+    // 节点无标题且 ID 已含类型前缀时回退 canvas-image-id，并透传节点声明的 imageOutputFormat
+    await actions.download(
+        { ...node, id: "image-1798031139481-40iel", title: "", type: CanvasNodeType.Image, metadata: { storageKey: "resource:abc", imageOutputFormat: "webp" } },
+        { date: fixedDate },
+    );
+    expect(ports.download).toHaveBeenLastCalledWith(
+        "original",
+        expect.objectContaining({ storageKey: "resource:abc" }),
+        "canvas-image-1798031139481-40iel_20261229",
+        { preferredFormat: "webp" },
+    );
+
+    // 图层组仍在合成时禁止下载残缺结果
+    await expect(
+        actions.download({
+            ...node,
+            type: CanvasNodeType.Image,
+            metadata: { storageKey: "resource:abc", imageLayerGroup: { layers: [], compositeStatus: "updating" } },
+        }),
+    ).rejects.toThrow("图层正在合成中");
 });
 
 test("无效范围与失效原件不执行转码", async () => {

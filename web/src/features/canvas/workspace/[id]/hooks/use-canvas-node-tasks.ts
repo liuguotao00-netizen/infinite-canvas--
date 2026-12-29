@@ -3,7 +3,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { stopCanvasTask } from "@/shared/api/canvas-tasks";
 import { canvasActiveTasksQueryKey } from "../use-canvas-active-tasks";
 import { useCanvasGenerationExecutor } from "../../use-canvas-generation-executor";
-import { canvasStoredTaskCompleted, canvasTaskMediaURL } from "../../canvas-generation-task-sync";
+import type { CompositeEmotionPort } from "../../canvas-image-emotion";
+import { canvasStoredTaskCompleted, canvasTaskMediaURL, restoreVideoDraftAfterUpgradeFailure } from "../../canvas-generation-task-sync";
+import { setCanvasNodeTaskProgress } from "./use-canvas-generation-store";
 import { generationTaskFailedStatus } from "@/shared/lib/generation-task-status";
 import { restoreMediaFromCurrentVersion, restoreReplacedMedia } from "@/features/canvas/lib/canvas-media-versions";
 import type { CanvasAudioTask } from "@/shared/api/audio";
@@ -27,18 +29,18 @@ type CanvasNodeTasksDeps = Pick<CanvasPageState,
     | "setSelectedConnectionId"
     | "setRunningNodeId"
     | "setDialogNodeId"
-    | "setMaskEditNodeId"
     | "setAngleNodeId"
+    | "setLightingNodeId"
     | "connectionsRef"
     | "generationRuntime"
     | "runningRequestRef"
     | "nodeTaskRunsRef"
     | "projectId"
->;
+> & Partial<Pick<CanvasPageState, "setEmotionNodeId">>;
 
 /** 节点生成任务编排：提交/记住任务、判定活动、停止任务并挂载生成执行器。 */
-export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
-    const { message, historyCommitTimerRef, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setRunningNodeId, setDialogNodeId, setMaskEditNodeId, setAngleNodeId, connectionsRef, generationRuntime, runningRequestRef, nodeTaskRunsRef, projectId } = page;
+export function useCanvasNodeTasks(page: CanvasNodeTasksDeps, options?: { compositeEmotion?: CompositeEmotionPort }) {
+    const { message, historyCommitTimerRef, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setRunningNodeId, setDialogNodeId, setAngleNodeId, setLightingNodeId, setEmotionNodeId, connectionsRef, generationRuntime, runningRequestRef, nodeTaskRunsRef, projectId } = page;
     const taskSetNodes = useCallback<typeof setNodes>((update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setNodes(update)), [setNodes]);
     const taskSetConnections = useCallback<typeof setConnections>((update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setConnections(update)), [setConnections]);
     const runtimeKey = useCallback((nodeId: string) => `${projectId}:${nodeId}`, [projectId]);
@@ -119,7 +121,7 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
                         ((item.id === nodeId && item.metadata?.clientTaskId === id)
                             || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata?.taskId === root?.metadata?.taskId))
                             && item.metadata?.status === "stopping"
-                            ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, ...(item.id === nodeId && run.backend === "workflow" && run.task?.id ? { [`${kind}TaskId`]: run.task.id } : {}) } }
+                            ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, ...(item.id === nodeId && run.backend === "workflow" && run.task?.id ? { taskId: run.task.id } : {}) } }
                             : item,
                     ));
                     return;
@@ -129,10 +131,30 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
             generationRuntime.cancel(runtimeKey(nodeId));
             if (root) generationRuntime.cancel(runtimeKey(root.id));
             if (!run.runtimeManaged) run.controller.abort();
+            setCanvasNodeTaskProgress(projectId, nodeId, null);
             updateTaskNodes((prev) => prev.map((item) => {
                 const stoppingTarget = (item.id === nodeId && item.metadata?.clientTaskId === id && item.metadata?.status === "stopping")
                     || (item.id === root?.id && item.metadata?.primaryImageId === nodeId && item.metadata.taskId === root?.metadata?.taskId && item.metadata.status === "stopping");
                 if (!stoppingTarget) return item;
+                // 原地升成片中停止（含刷新后无内存 previousMedia 场景）：统一回滚至原样片，防止永久卡死「升成片中」。
+                if (item.type === CanvasNodeType.Video && item.metadata?.videoDraftStage === "final_generating") {
+                    const hasRecoverableDraft = Boolean(
+                        run.previousMedia?.content ||
+                            run.previousMedia?.storageKey ||
+                            item.metadata.videoDraftSourceTaskId ||
+                            item.metadata.mediaVersions?.some(
+                                (version) =>
+                                    version.id === item.metadata?.currentMediaVersionId &&
+                                    (version.media.content || version.media.storageKey),
+                            ),
+                    );
+                    if (hasRecoverableDraft) {
+                        return {
+                            ...item,
+                            metadata: restoreVideoDraftAfterUpgradeFailure(item.metadata, "已停止生成成片", run.previousMedia),
+                        };
+                    }
+                }
                 const stoppedMetadata = {
                     ...item.metadata,
                     ...(item.metadata?.batchRootId ? { count: 1 } : {}),
@@ -151,9 +173,9 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         } finally {
             run.stopping = false;
         }
-    }, [generationRuntime, message, nodesRef, runtimeKey, taskSetNodes]);
+    }, [generationRuntime, message, nodesRef, projectId, runtimeKey, taskSetNodes]);
 
-    const { executeGeneration, executeRetry, recomputeNode, executeImageMaskEdit, executeImageAngle, syncRunningCanvasTasks } = useCanvasGenerationExecutor({
+    const { executeGeneration, upgradeVideoDraftInPlace, executeRetry, recomputeNode, executeImageAngle, executeImageLighting, executeImageEmotion, syncRunningCanvasTasks } = useCanvasGenerationExecutor({
         projectId,
         generationRuntime,
         nodesRef,
@@ -167,12 +189,14 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         setSelectedConnectionId,
         setDialogNodeId,
         setRunningNodeId,
-        setMaskEditNodeId,
         setAngleNodeId,
+        setLightingNodeId,
+        setEmotionNodeId,
         submitNodeTask,
         isNodeTaskActive,
         handleStopNode,
         rememberNodeTask,
+        compositeEmotion: options?.compositeEmotion,
     });
 
     // 运行中任务统一轮询：周期调用运行时同步入口（shared/generation-runtime 状态机/版本/ACK）。
@@ -188,10 +212,12 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps) {
         isNodeTaskActive,
         handleStopNode,
         executeGeneration,
+        upgradeVideoDraftInPlace,
         executeRetry,
         recomputeNode,
-        executeImageMaskEdit,
         executeImageAngle,
+        executeImageLighting,
+        executeImageEmotion,
         syncRunningCanvasTasks,
     };
 }

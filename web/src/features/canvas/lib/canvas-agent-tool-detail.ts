@@ -29,7 +29,7 @@ const NODE_TYPE_ORDER = ["image", "panorama", "video", "audio", "text", "group",
 const RECOGNIZED_ARG_KEYS = new Set([
     "mode", "type", "size", "quality", "vquality", "seconds", "count", "generateAudio", "detailed",
     "startMs", "endMs", "page", "pageSize", "limit", "videoOperation", "audioFormat", "audioSpeed",
-    "phase", "title", "prompt", "query", "question", "content", "instructions", "brief", "approvedPlan",
+    "phase", "title", "prompt", "query", "question", "purpose", "refresh", "annotations", "content", "instructions", "brief", "approvedPlan",
     "voice", "path", "nodeId", "nodeIds", "sourceNodeIds", "referenceNodeIds", "fromNodeId", "toNodeId",
     "connectionId", "actions", "steps", "fields", "operations", "approvedNodeIds", "skillId", "workVersion",
 ]);
@@ -330,6 +330,18 @@ function receiptSummary(name: string, result: UnknownRecord, outcome: CanvasAgen
         const layers = result.layers;
         const count = Array.isArray(layers) ? layers.length : isRecord(layers) ? Object.keys(layers).length : undefined;
         add(count !== undefined ? `已读取长期偏好（${count} 项）` : "已读取长期偏好");
+    } else if (name === "skill_search") {
+        const items = Array.isArray(result.skills) ? result.skills : [];
+        const total = finiteNumber(result.total) ?? items.length;
+        const names = items
+            .map((item) => (isRecord(item) ? clean(item.name, 32) : ""))
+            .filter(Boolean)
+            .slice(0, 3);
+        if (total > 0) {
+            add(names.length ? `命中 ${Math.trunc(total)} 项技能：${names.join("、")}` : `命中 ${Math.trunc(total)} 项可用技能`);
+        } else {
+            add("未命中匹配技能");
+        }
     } else if (name === "read_skill_file") {
         const path = clean(result.path, 80);
         const file = path.split("/").filter(Boolean).pop() || "";
@@ -348,6 +360,20 @@ function receiptSummary(name: string, result: UnknownRecord, outcome: CanvasAgen
         if (!message) add("长期记忆已处理");
     } else if (name === "apply_canvas_batch") {
         if (Array.isArray(result.results)) add(`已执行 ${result.results.length} 项画布修改`);
+    } else if (name === "canvas_inspect_image") {
+        const attached = integerInRange(result.attached, 1, 64);
+        const remaining = integerInRange(result.remaining, 0, 64);
+        if (attached !== undefined) add(`已附送 ${attached} 张真实画布图片供模型观察${remaining !== undefined ? `（本轮剩余预算 ${remaining} 张）` : ""}`);
+        const purpose = clean(result.purpose, 80);
+        if (purpose) add(`观察目标：${purpose}`);
+    } else if (name === "image_text_detect") {
+        const title = clean(result.title, 48);
+        add(title ? `已就绪文字识别输入：${title}` : "已就绪图片文字识别输入");
+    } else if (name === "image_annotation_render") {
+        const count = integerInRange(result.annotationCount, 1, 64);
+        const width = integerInRange(result.width, 1, 16384);
+        const height = integerInRange(result.height, 1, 16384);
+        if (count !== undefined) add(`已渲染 ${count} 处标注覆层${width && height ? `（${width}×${height}）` : ""}`);
     } else if (["generate_image", "edit_image", "generate_video", "generate_audio"].includes(name)) {
         const type = typeLabel(result.type);
         const status = statusLabel(result.status);
@@ -472,9 +498,12 @@ function projectArguments(args: UnknownRecord, clean: (value: unknown, limit?: n
     if (/^[\w.-]{1,16}$/.test(audioSpeed)) add("语速", audioSpeed);
     const textFields: Array<[string, string, number]> = [
         ["title", "标题", 60], ["prompt", "提示词", 180], ["query", "关键词", 80], ["question", "问题", 140],
-        ["content", "内容", 180], ["instructions", "要求", 140], ["brief", "创作简述", 160],
+        ["purpose", "观察目标", 140], ["content", "内容", 180], ["instructions", "要求", 140], ["brief", "创作简述", 160],
         ["approvedPlan", "已确认计划", 180], ["voice", "音色", 36],
     ];
+    if (Array.isArray(args.annotations) && args.annotations.length > 0) {
+        add("标注点", `${args.annotations.length} 处`, `${args.annotations.length} 处标注`);
+    }
     for (const [key, label, max] of textFields) {
         const value = clean(args[key], max);
         if (value) add(label, value, value.includes("已隐藏") ? undefined : `「${truncate(value, 16)}」`);

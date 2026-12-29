@@ -14,7 +14,7 @@ import { resolveImageUrl } from "@/shared/media/image-storage";
 import { CanvasNodeType } from "@/shared/types/canvas";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { exportCanvasProjects } from "../utils/canvas-export";
-import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
+import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 import { loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/shared/runtime-bridge";
 import { type CanvasLibrarySummary } from "@/shared/api/user-data";
 import { localSavedRemotePendingMessage } from "@/shared/lib/sync-pending-message";

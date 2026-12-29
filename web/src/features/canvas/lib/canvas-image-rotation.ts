@@ -27,8 +27,7 @@ export function canRotateCanvasImage(node: CanvasNodeData) {
         node.metadata?.status !== "loading" &&
         !node.metadata?.fileUpload &&
         !node.metadata?.imageLayerGroup &&
-        !node.metadata?.imageLayer &&
-        !node.metadata?.layerExtraction
+        !node.metadata?.imageLayer
     );
 }
 

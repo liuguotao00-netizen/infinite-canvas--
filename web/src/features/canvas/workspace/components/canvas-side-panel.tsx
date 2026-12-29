@@ -36,7 +36,7 @@ const PANEL_LEFT = "4.75rem";
 export { CANVAS_ASSET_DRAG_TYPE } from "./canvas-side-panel-constants";
 import { CanvasAssetsTab } from "./canvas-side-panel-assets";
 import { CanvasPromptsTab } from "./canvas-side-panel-prompts";
-import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
+import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 import { getCanvasNodeIcon } from "./canvas-node-icons";
 
 export type CanvasSidePanelTab = "canvas" | "assets" | "prompts";

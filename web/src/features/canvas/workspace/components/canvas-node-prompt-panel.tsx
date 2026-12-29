@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, Square, X } from "lucide-react";
-import { Button, Modal, Segmented, Tooltip } from "antd";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, LoaderCircle, Maximize2, Plus, Square, X } from "lucide-react";
+import { Button, InputNumber, Modal, Segmented, Tooltip } from "antd";
 
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
-import { videoProfileForOperation, videoSupportsFrameReferences } from "@/shared/lib/catalog-capability";
+import {
+    videoDraftCapabilityFor,
+    videoDraftSupportsReferenceOnly,
+    videoProfileForOperation,
+    videoSupportsFrameReferences,
+} from "@/shared/lib/catalog-capability";
 import { canvasModelSelectionPatch, modelRequestOptions, type ModelRequirements } from "@/shared/lib/model-selection";
 import { validateVideoInput } from "@/shared/lib/video-input-plan";
-import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
+import { canvasGlassFrostedSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { CreditSymbol } from "@/shared/constant/credits";
@@ -14,16 +19,37 @@ import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-q
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { buildGenerationConfig, defaultMode } from "../../generation/domain/config";
 import { effectiveInputCandidateFromNode, resolveGenerationInputs, type EffectiveInputCandidate } from "../../generation/domain/effective-inputs";
+import {
+    clampPromptModalSize,
+    PROMPT_INPUT_DEFAULT_HEIGHT,
+    PROMPT_MODAL_DEFAULT_HEIGHT,
+    PROMPT_MODAL_DEFAULT_WIDTH,
+    PROMPT_MODAL_VIEWPORT_MARGIN,
+} from "../../lib/canvas-prompt-editor-size";
+import { autoMentionCanvasResourceReferences, extractReferencedMediaNodeIds, formatReferenceMentionLabel } from "../../lib/canvas-prompt-tokens";
 import { readNodeGenerationSpec } from "../../lib/generation-contract";
 import { coalesceCanvasImageConfigChange } from "../image-config-change";
 import type { CanvasGenerationMode as CanvasNodeGenerationMode } from "@/shared/types/canvas";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
+import { CanvasPortraitTexturePopover } from "./canvas-portrait-texture-popover";
 import { CanvasCameraControl } from "./canvas-camera-control";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
-import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
+import { CanvasPromptChipInput, type CanvasPromptChipInputActions } from "../shared/canvas-prompt-chip-input";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
-import { CanvasVideoSettingsPopover, FrameReferencePicker, type CanvasVideoFrameOption, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
+import {
+    PromptFontSizeControl,
+    PromptHeightResizeHandle,
+    PromptModalResizeHandles,
+    useCanvasPromptFontSize,
+} from "./canvas-node-prompt-resize";
+import { CanvasPromptReferenceTools } from "./canvas-prompt-reference-tools";
+import { CanvasVideoSettingsPopover, FrameReferenceTile, type CanvasVideoFrameOption, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
+import {
+    CanvasVideoDraftActions,
+    isUpgradeableVideoDraftNode,
+    type CanvasVideoDraftActionMode,
+} from "./canvas-video-draft-actions";
 import { CanvasImageLayerControls } from "./canvas-image-layer-controls";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
@@ -59,10 +85,12 @@ type CanvasNodePromptPanelProps = {
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
     onImageSettingsOpenChange?: (open: boolean) => void;
+    onUpgradeVideoDraft?: (node: CanvasNodeData, resolution: string) => Promise<void> | void;
+    onCompactPanelWidthChange?: (width: number | undefined) => void;
     onClose?: () => void;
 };
 
-export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onReplaceReferenceWithNode, onReplaceReferenceWithFile, onStartReferenceSelection, onImageSettingsOpenChange, onClose }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onReplaceReferenceWithNode, onReplaceReferenceWithFile, onStartReferenceSelection, onImageSettingsOpenChange, onUpgradeVideoDraft, onCompactPanelWidthChange, onClose }: CanvasNodePromptPanelProps) {
     const subscribedRunning = useIsCanvasNodeRunning(projectId, node.id);
     const effectiveRunning = isRunning ?? subscribedRunning;
     const globalConfig = useEffectiveConfig();
@@ -72,6 +100,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
     const mode = defaultMode(node.type);
     const config = buildGenerationConfig(globalConfig, node, mode, connectedNodes);
     const isPanorama = isPanoramaNodeType(node.type);
+    const isPortraitTexture = mode === "image" && node.metadata?.workflowKind === "portrait-texture";
     const textOverwrite = node.type === CanvasNodeType.Text && node.metadata?.status === "loading";
     const mediaLoading = (isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio || textOverwrite) && node.metadata?.status === "loading";
     const isStopping = node.metadata?.status === "stopping";
@@ -84,6 +113,72 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
     const sourcePrompt = isPanorama ? node.metadata?.panoramaSourcePrompt || "" : node.metadata?.composerContent || node.metadata?.prompt || "";
     const [prompt, setPrompt] = useState(sourcePrompt);
     const [expanded, setExpanded] = useState(false);
+    const [autoLinkEnabled, setAutoLinkEnabled] = useState(true);
+    const [compactEditorHeight, setCompactEditorHeight] = useState<number>(PROMPT_INPUT_DEFAULT_HEIGHT);
+    const [expandedModalSize, setExpandedModalSize] = useState<{ width: number; height: number } | null>(null);
+    const expandedModalBodyRef = useRef<HTMLDivElement>(null);
+    const compactInputActionsRef = useRef<CanvasPromptChipInputActions | null>(null);
+    const expandedInputActionsRef = useRef<CanvasPromptChipInputActions | null>(null);
+    const { fontSize, setFontSize } = useCanvasPromptFontSize();
+    const showVideoDraftActions = mode === "video" && isUpgradeableVideoDraftNode(node, config);
+    const draftCapability = useMemo(
+        () =>
+            mode === "video"
+                ? videoDraftCapabilityFor(
+                      config,
+                      node.metadata?.model || config.model || config.videoModel,
+                      node.metadata?.channelId || config.videoChannelId || config.activeChannelId,
+                  )
+                : null,
+        [config, mode, node.metadata?.channelId, node.metadata?.model],
+    );
+    const defaultDraftResolution = useMemo(() => {
+        const resolutions = draftCapability?.finalResolutions || [];
+        const saved = node.metadata?.videoDraftResolution?.trim() || "";
+        if (saved && resolutions.includes(saved)) return saved;
+        return resolutions[0] || "";
+    }, [draftCapability?.finalResolutions, node.metadata?.videoDraftResolution]);
+    const [draftActionMode, setDraftActionMode] = useState<CanvasVideoDraftActionMode>("final");
+    const [selectedDraftResolution, setSelectedDraftResolution] = useState<string>(defaultDraftResolution);
+    const [submittingUpgrade, setSubmittingUpgrade] = useState(false);
+    const showCompactDraftFinalCard = showVideoDraftActions && draftActionMode === "final";
+    const draftUpgrading = submittingUpgrade || generating || node.metadata?.videoDraftStage === "final_generating";
+
+    useEffect(() => {
+        setDraftActionMode("final");
+    }, [node.id]);
+
+    useEffect(() => {
+        setSelectedDraftResolution((current) => {
+            const resolutions = draftCapability?.finalResolutions || [];
+            if (current && resolutions.includes(current)) return current;
+            return defaultDraftResolution;
+        });
+    }, [node.id, defaultDraftResolution, draftCapability?.finalResolutions]);
+
+    useEffect(() => {
+        onCompactPanelWidthChange?.(showCompactDraftFinalCard ? 300 : undefined);
+        return () => {
+            onCompactPanelWidthChange?.(undefined);
+        };
+    }, [onCompactPanelWidthChange, showCompactDraftFinalCard]);
+
+    const handleDraftActionModeChange = (nextMode: CanvasVideoDraftActionMode) => {
+        setDraftActionMode(nextMode);
+        if (nextMode === "draft" && node.metadata?.videoDraft && node.metadata?.mode !== "draft") {
+            onConfigChange(node.id, { videoDraft: true, mode: "draft" });
+        }
+    };
+
+    const handleUpgradeVideoDraft = async (resolution: string) => {
+        if (!onUpgradeVideoDraft || draftUpgrading) return;
+        setSubmittingUpgrade(true);
+        try {
+            await onUpgradeVideoDraft(node, resolution);
+        } finally {
+            setSubmittingUpgrade(false);
+        }
+    };
     const effectiveInputState = useMemo(() => {
         const candidates: EffectiveInputCandidate[] = [];
         const seenNodeIds = new Set<string>();
@@ -173,19 +268,78 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
         setPrompt(sourcePrompt);
     }, [node.id, sourcePrompt]);
 
+    useEffect(() => {
+        setCompactEditorHeight(PROMPT_INPUT_DEFAULT_HEIGHT);
+        setExpanded(false);
+        setExpandedModalSize(null);
+    }, [node.id]);
+
+    useEffect(() => {
+        if (!expanded) return;
+        const onWindowResize = () => {
+            setExpandedModalSize((current) =>
+                current ? clampPromptModalSize(current, { width: window.innerWidth, height: window.innerHeight }) : current,
+            );
+        };
+        window.addEventListener("resize", onWindowResize);
+        return () => window.removeEventListener("resize", onWindowResize);
+    }, [expanded]);
+
     const updatePrompt = (value: string) => {
         setPrompt(value);
         onPromptChange(node.id, value);
     };
 
-    const mediaMentionIds = useMemo(() => Array.from(prompt.matchAll(/@\[node:([^\]]+)\]/g), (match) => match[1]), [prompt]);
+    const autoMentionedPrompt = useMemo(
+        () => autoMentionCanvasResourceReferences(prompt, mentionReferences),
+        [mentionReferences, prompt],
+    );
+    const canAutoMention = autoMentionedPrompt !== prompt;
+
+    const handleInsertReference = (reference: CanvasResourceReference) => {
+        const matched = mentionReferences.find((item) => item.nodeId === reference.nodeId) ?? reference;
+        const activeActions = expanded ? expandedInputActionsRef.current : compactInputActionsRef.current;
+        if (activeActions) {
+            activeActions.insertReference(matched);
+            return;
+        }
+        const token = formatReferenceMentionLabel(matched.label, matched.mentionToken);
+        const trimmed = prompt.replace(/\s+$/, "");
+        updatePrompt(trimmed ? `${trimmed} ${token} ` : `${token} `);
+    };
+
+    const measureExpandedModalSize = () => {
+        const rect = expandedModalBodyRef.current?.getBoundingClientRect();
+        if (!rect?.width || !rect.height) {
+            return { width: PROMPT_MODAL_DEFAULT_WIDTH, height: PROMPT_MODAL_DEFAULT_HEIGHT };
+        }
+        return { width: Math.round(rect.width), height: Math.round(rect.height) };
+    };
+
+    const mediaMentionIds = useMemo(
+        () => extractReferencedMediaNodeIds(prompt, mentionReferences),
+        [mentionReferences, prompt],
+    );
     const frameNodeIds = [node.metadata?.firstFrameNodeId, node.metadata?.lastFrameNodeId].filter((id): id is string => Boolean(id));
     const videoMentionIssue =
         mode === "video" && (videoReferenceModeValue === "text" || videoReferenceModeValue === "frames")
         && mediaMentionIds.some((id) => videoReferenceModeValue === "text" || !frameNodeIds.includes(id))
             ? videoMediaMentionIssue(videoReferenceModeValue === "frames" ? "frames" : "text")
             : "";
-    const canSubmit = !videoMentionIssue && !videoLimitIssue && (node.metadata?.status === "stopped" || Boolean(prompt.trim()) || (isPanorama && (hasImageContent || mentionReferences.length > 0)));
+    const videoDraftMode = mode === "video" && config.videoMode === "draft";
+    const hasEffectiveVideoReference = mode === "video" && imageCount + videoCount + audioCount > 0;
+    const canDraftReferenceOnly =
+        videoDraftMode &&
+        videoDraftSupportsReferenceOnly(videoPlan?.capability) &&
+        hasEffectiveVideoReference;
+    const canSubmit =
+        !videoMentionIssue &&
+        !videoLimitIssue &&
+        (node.metadata?.status === "stopped" ||
+            Boolean(prompt.trim()) ||
+            canDraftReferenceOnly ||
+            (isPortraitTexture && (hasImageContent || connectedNodes.length > 0 || mentionReferences.length > 0)) ||
+            (isPanorama && (hasImageContent || mentionReferences.length > 0)));
 
     const changeVideoReferenceMode = (next: CanvasVideoReferenceMode) => {
         if (next === videoReferenceModeValue) return;
@@ -213,93 +367,85 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
         });
     };
 
-    const submit = () => {
+    const submit = (closeExpandedOnSubmit = false) => {
         const text = prompt.trim();
         if (!canSubmit || generating || isStopping) return;
+        if (!text && canDraftReferenceOnly) {
+            onConfigChange(node.id, { videoDraft: true, mode: "draft", videoDraftReferenceOnly: true });
+            onGenerate(node.id, mode, "生成样片");
+            if (closeExpandedOnSubmit) setExpanded(false);
+            return;
+        }
+        if (node.metadata?.videoDraftReferenceOnly) {
+            onConfigChange(node.id, { videoDraftReferenceOnly: undefined });
+        }
         onGenerate(node.id, mode, text);
+        if (closeExpandedOnSubmit) setExpanded(false);
     };
 
     const showCameraControl = mode === "image" && !isPanorama;
-    const referenceBarPaddingRight = showCameraControl && onClose ? "pr-[5.75rem]" : onClose ? "pr-[4.25rem]" : showCameraControl ? "pr-12" : "pr-9";
-    const panelIconButtonClass = "!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0";
-    const settingsPillClass = "!h-10 !w-[148px] !shrink-0 !justify-start !rounded-full !px-3";
+    const showVideoFrameTiles = mode === "video" && videoReferenceModeValue === "frames" && videoSupportsFrameReferences(videoPlan?.capability);
+    const panelIconButtonClass = "!h-[30px] !w-[30px] !min-w-[30px] shrink-0 !rounded-full !bg-transparent !p-0";
+    const settingsPillClass = "!h-8 !max-w-[172px] !shrink-0 !justify-start !rounded-full !bg-transparent !px-2.5 !text-[12.5px] hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]";
+    const modelPickerPillClass = "!h-8 !max-w-[188px] !min-w-0 !shrink-0 !text-[12.5px]";
     const frameValue = (id?: string) => (id && videoFrameOptions.some((item) => item.nodeId === id) ? id : "");
+    const compactQuoteNumber = quoteLabel.replace(/^预估\s*/, "");
 
-    return (
-        <div
-            data-canvas-no-zoom
-            className={`relative rounded-2xl border p-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
-            style={canvasGlassPanelSurface(colorTheme)}
-            onMouseDown={(event) => event.stopPropagation()}
-            onPointerDown={(event) => event.stopPropagation()}
-            onWheel={(event) => event.stopPropagation()}
-        >
-            <div className="absolute right-2 top-2 z-10 flex items-center gap-0.5">
-                {showCameraControl ? (
-                    <CanvasCameraControl
-                        iconOnly
-                        value={node.metadata?.cameraControl}
-                        onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })}
-                    />
-                ) : null}
-                <Tooltip title="放大编辑">
-                    <Button type="text" className={panelIconButtonClass} style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={() => setExpanded(true)} aria-label="放大编辑" />
-                </Tooltip>
-                {onClose ? (
-                    <Tooltip title="关闭">
-                        <Button type="text" className={panelIconButtonClass} style={{ color: theme.node.text }} icon={<X className="size-3.5" />} onClick={onClose} aria-label="关闭" />
-                    </Tooltip>
-                ) : null}
-            </div>
-            <div className={referenceBarPaddingRight}>
-                <CanvasNodeReferenceBar
-                    nodeId={node.id}
-                    connectedNodes={connectedNodes}
-                    onDisconnect={onDisconnectReference}
-                    movableIds={movableReferenceIds}
-                    onMove={onMoveReference}
-                    onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
-                    onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
-                    onStartSelection={onStartReferenceSelection}
-                />
-            </div>
-            <CanvasPromptChipInput
-                value={prompt}
-                references={mentionReferences}
-                onChange={updatePrompt}
-                onSubmit={submit}
-                className="h-32 w-full resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text }}
-                placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
+    if (showCompactDraftFinalCard) {
+        return (
+            <CanvasVideoDraftActions
+                node={node}
+                config={config}
+                mode="final"
+                onModeChange={handleDraftActionModeChange}
+                selectedResolution={selectedDraftResolution || defaultDraftResolution}
+                onResolutionChange={setSelectedDraftResolution}
+                upgrading={draftUpgrading}
+                onUpgrade={(resolution) => void handleUpgradeVideoDraft(resolution)}
+                onClose={onClose}
             />
-            {videoUnusedIssue ? (
-                <div className="mt-1 px-1 text-[11px] leading-4 text-amber-600 dark:text-amber-400">{videoUnusedIssue}</div>
-            ) : null}
+        );
+    }
 
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+    const effectivePlaceholder = isPanorama
+        ? "描述想生成的全景，或上传/连接图片作为参考"
+        : isPortraitTexture
+          ? "可补充额外人像细节要求，或直接按左上角「人像质感」预设生成"
+          : canDraftReferenceOnly
+            ? "描述要生成的视频内容（可留空，直接按参考素材生成样片）"
+            : promptPlaceholder(mode, hasImageContent, hasTextContent);
+
+    const textGenerationCount = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(node.metadata?.count || config.count) || 1))));
+
+    const renderFooterControls = (inExpandedModal: boolean) => {
+        const modalPopupContainer = inExpandedModal
+            ? (trigger: HTMLElement) => trigger.closest<HTMLElement>(".ant-modal") ?? document.body
+            : undefined;
+        return (
+            <div className="mt-2.5 flex min-w-0 items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1">
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {mode === "image" ? (
                         <>
-                            <ModelPicker canvasPill className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.imageChannelId} requirements={imageRequirements} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "image") })} capability="image" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                            <ModelPicker canvasPill className={modelPickerPillClass} config={config} value={config.model} channelId={config.imageChannelId} requirements={imageRequirements} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "image") })} capability="image" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                             <CanvasImageSettingsPopover
                                 config={config}
-                                placement="topLeft"
+                                placement={inExpandedModal ? "topRight" : "topLeft"}
                                 buttonClassName={settingsPillClass}
                                 onConfigChange={handleImageConfigChange}
                                 onMissingConfig={() => openConfigDialog(true)}
-                                onOpenChange={onImageSettingsOpenChange}
+                                onOpenChange={inExpandedModal ? undefined : onImageSettingsOpenChange}
                                 showSize={!isPanorama}
                             />
                             {node.metadata?.imageLayerGroup ? <CanvasImageLayerControls node={node} onChange={(patch) => onConfigChange(node.id, patch)} /> : null}
                         </>
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker canvasPill className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.videoChannelId} requirements={{ capability: "video", videoOperation: videoOperation } satisfies ModelRequirements} videoDraftMode={Boolean(node.metadata?.videoDraft || config.videoMode === "draft")} onVideoDraftModeChange={(enabled) => onConfigChange(node.id, { videoDraft: enabled, mode: enabled ? "draft" : undefined })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "video") })} capability="video" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                            <ModelPicker canvasPill className={modelPickerPillClass} config={config} value={config.model} channelId={config.videoChannelId} requirements={{ capability: "video", videoOperation: videoOperation } satisfies ModelRequirements} videoDraftMode={videoDraftMode} onVideoDraftModeChange={(enabled) => onConfigChange(node.id, { videoDraft: enabled, mode: enabled ? "draft" : undefined })} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId, ...canvasModelSelectionPatch(config, model, channelId, "video") })} capability="video" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                             {videoReferenceModeValue ? (
                                 <Segmented
                                     size="small"
-                                    className="shrink-0"
+                                    className="mx-0.5 shrink-0"
                                     value={videoReferenceModeValue}
                                     disabled={generating}
                                     options={[
@@ -310,74 +456,284 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                                     onChange={(value) => changeVideoReferenceMode(value as CanvasVideoReferenceMode)}
                                 />
                             ) : null}
-                            {videoReferenceModeValue === "frames" && videoSupportsFrameReferences(videoPlan?.capability) ? (
-                                <div className="flex min-w-0 items-center gap-1">
-                                    <FrameReferencePicker label="首帧" value={frameValue(node.metadata?.firstFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ first: value || "" })} />
-                                    <FrameReferencePicker label="尾帧" value={frameValue(node.metadata?.lastFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ last: value || "" })} />
-                                </div>
-                            ) : null}
-                            <CanvasVideoSettingsPopover config={config} operation={videoOperation} buttonClassName={settingsPillClass} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <CanvasVideoSettingsPopover config={config} operation={videoOperation} placement={inExpandedModal ? "topRight" : "topLeft"} buttonClassName={settingsPillClass} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker canvasPill className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.audioChannelId || config.activeChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="audio" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
-                            <CanvasAudioSettingsPopover config={config} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} buttonClassName={settingsPillClass} onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            <ModelPicker canvasPill className={modelPickerPillClass} config={config} value={config.model} channelId={config.audioChannelId || config.activeChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="audio" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                            <CanvasAudioSettingsPopover config={config} placement={inExpandedModal ? "topRight" : "topLeft"} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} buttonClassName={settingsPillClass} onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (
-                        <ModelPicker canvasPill className="!w-[180px] !min-w-0 !shrink-0" config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                        <>
+                            <ModelPicker canvasPill className={modelPickerPillClass} config={config} value={config.model} channelId={config.textChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="text" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
+                            <Tooltip title="文本生成份数（1~15 份；超过 1 份将在右侧并发派生多个文本结果节点）">
+                                <InputNumber
+                                    size="small"
+                                    min={1}
+                                    max={15}
+                                    precision={0}
+                                    value={textGenerationCount}
+                                    aria-label="文本生成份数"
+                                    suffix="份"
+                                    className="!w-16 shrink-0"
+                                    onChange={(next) => {
+                                        const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(next) || 1))));
+                                        onConfigChange(node.id, { count });
+                                    }}
+                                />
+                            </Tooltip>
+                        </>
                     )}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
+                    {mentionReferences.length > 0 ? (
+                        <CanvasPromptReferenceTools
+                            canAutoMention={canAutoMention}
+                            autoLinkEnabled={autoLinkEnabled}
+                            onAutoMention={() => updatePrompt(autoMentionedPrompt)}
+                            onAutoLinkChange={setAutoLinkEnabled}
+                            getPopupContainer={modalPopupContainer}
+                        />
+                    ) : null}
+                    {!showStop ? (
+                        <span
+                            className="inline-flex items-center gap-1 text-[12.5px] font-medium tabular-nums"
+                            style={{ color: theme.node.muted }}
+                            title={quoteLabel}
+                        >
+                            <CreditSymbol />
+                            <span>{compactQuoteNumber}</span>
+                        </span>
+                    ) : null}
                     <Button
                         type={showStop ? "primary" : "default"}
                         danger={showStop}
-                        className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3 !shadow-none"
+                        className="!grid !size-[34px] !min-w-[34px] shrink-0 !place-items-center !rounded-full !border-0 !p-0 !shadow-none transition-transform active:scale-95"
                         style={showStop ? undefined : {
-                            background: theme.node.fill,
-                            borderColor: theme.node.stroke,
-                            color: theme.node.text,
+                            background: theme.node.text,
+                            color: theme.node.panel,
                         }}
                         disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit))}
-                        title={videoMentionIssue || videoLimitIssue || undefined}
-                        onClick={canStop ? () => onStop(node.id) : submit}
+                        title={videoMentionIssue || videoLimitIssue || (canStop ? "停止" : `${quoteLabel} · 点击生成`)}
+                        onClick={canStop ? () => onStop(node.id) : () => submit(inExpandedModal)}
                         aria-label={canStop ? stopFailed ? "重试停止" : "停止" : isStopping ? "停止中" : "生成"}
                     >
-                        <span className="relative inline-flex">
-                            <span className={`flex items-center gap-1.5${showStop ? " invisible" : ""}`}>
-                                <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums"><CreditSymbol />{quoteLabel}</span>
-                                {generating ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-                            </span>
-                            {showStop ? <span className="absolute inset-0 flex items-center justify-center">
-                                {isStopping && !stopFailed ? <LoaderCircle className="size-4 animate-spin" /> : <Square className="size-3.5" fill="currentColor" />}
-                            </span> : null}
-                        </span>
+                        {showStop ? (
+                            isStopping && !stopFailed ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3" fill="currentColor" />
+                        ) : generating ? (
+                            <LoaderCircle className="size-3.5 animate-spin" />
+                        ) : (
+                            <ArrowUp className="size-4" strokeWidth={2.3} />
+                        )}
                     </Button>
                 </div>
             </div>
-            <Modal title="编辑提示词" open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
-                <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
+        );
+    };
+
+    const promptPanelBody = (
+        <div
+            data-canvas-no-zoom
+            className="relative pt-9"
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+        >
+            {/* 顶部左上角向左微斜探头参考卡片轨道：置于毛玻璃面板同级外层并预留顶部缓冲，彻底杜绝裁切 */}
+            <div className="absolute left-4 top-2 z-20 flex items-end gap-2">
+                {showVideoFrameTiles ? (
+                    <div className="flex items-end gap-2">
+                        <FrameReferenceTile label="首帧" value={frameValue(node.metadata?.firstFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ first: value || "" })} />
+                        <FrameReferenceTile label="尾帧" value={frameValue(node.metadata?.lastFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ last: value || "" })} />
+                        <button
+                            type="button"
+                            className="mb-0.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[12px] border-[1.5px] border-dashed transition-all duration-150 hover:-translate-y-0.5 hover:border-solid"
+                            style={{
+                                borderColor: theme.toolbar.border,
+                                color: theme.node.muted,
+                                background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
+                                boxShadow: colorTheme === "dark" ? "0 6px 16px rgba(0, 0, 0, 0.32)" : "0 6px 16px rgba(15, 23, 42, 0.08)",
+                            }}
+                            title="从画布选择参考节点"
+                            onClick={() => onStartReferenceSelection?.(node.id)}
+                        >
+                            <Plus className="size-4" />
+                        </button>
+                    </div>
+                ) : (
                     <CanvasNodeReferenceBar
+                        variant="peek"
                         nodeId={node.id}
                         connectedNodes={connectedNodes}
                         onDisconnect={onDisconnectReference}
+                        onInsertReference={handleInsertReference}
                         movableIds={movableReferenceIds}
                         onMove={onMoveReference}
                         onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
                         onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
-                        onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }}
+                        onStartSelection={onStartReferenceSelection}
                     />
+                )}
+                {isPortraitTexture ? (
+                    <div className="mb-1 flex items-center">
+                        <CanvasPortraitTexturePopover
+                            value={node.metadata?.portraitTexture}
+                            placement="topLeft"
+                            onChange={(portraitTexture) => onConfigChange(node.id, { portraitTexture })}
+                        />
+                    </div>
+                ) : null}
+            </div>
+        <div
+            className={`relative rounded-[22px] border px-4 pb-3 pt-4 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            style={{
+                ...canvasGlassFrostedSurface(colorTheme),
+                background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
+                boxShadow: colorTheme === "dark"
+                    ? "0 24px 56px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.07)"
+                    : "0 20px 48px rgba(15, 23, 42, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.96)",
+            }}
+        >
+            <div className="absolute right-3 top-3 z-10 flex items-center gap-0.5">
+                {showCameraControl ? (
+                    <CanvasCameraControl
+                        iconOnly
+                        value={node.metadata?.cameraControl}
+                        onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })}
+                    />
+                ) : null}
+                <PromptFontSizeControl fontSize={fontSize} onChange={setFontSize} />
+                <Tooltip title="放大编辑">
+                    <Button type="text" className={panelIconButtonClass} style={{ color: theme.node.muted }} icon={<Maximize2 className="size-3.5" />} onClick={() => setExpanded(true)} aria-label="放大编辑" />
+                </Tooltip>
+                {onClose ? (
+                    <Tooltip title="关闭">
+                        <Button type="text" className={panelIconButtonClass} style={{ color: theme.node.muted }} icon={<X className="size-3.5" />} onClick={onClose} aria-label="关闭" />
+                    </Tooltip>
+                ) : null}
+            </div>
+            <CanvasPromptChipInput
+                value={prompt}
+                references={mentionReferences}
+                actionsRef={compactInputActionsRef}
+                autoLinkEnabled={autoLinkEnabled}
+                onChange={updatePrompt}
+                onSubmit={() => submit(false)}
+                className="mt-4 w-full resize-none overflow-y-auto rounded-xl px-1 py-1 leading-relaxed outline-none"
+                style={{ background: "transparent", color: theme.node.text, height: compactEditorHeight, fontSize }}
+                placeholder={effectivePlaceholder}
+            />
+            <PromptHeightResizeHandle height={compactEditorHeight} onResize={setCompactEditorHeight} />
+            {videoMentionIssue ? (
+                <div role="alert" className="mt-1 px-1 text-[11px] leading-4 text-destructive">{videoMentionIssue}</div>
+            ) : videoUnusedIssue ? (
+                <div className="mt-1 px-1 text-[11px] leading-4 text-amber-600 dark:text-amber-400">{videoUnusedIssue}</div>
+            ) : null}
+
+            {renderFooterControls(false)}
+
+            <Modal
+                className="canvas-prompt-editor-modal"
+                title={
+                    <div className="flex items-center justify-between pr-8">
+                        <span className="text-sm font-semibold">编辑提示词</span>
+                        <div className="flex items-center gap-1">
+                            {showCameraControl ? (
+                                <CanvasCameraControl
+                                    iconOnly
+                                    value={node.metadata?.cameraControl}
+                                    onChange={(cameraControl) => onConfigChange(node.id, { cameraControl })}
+                                />
+                            ) : null}
+                            <PromptFontSizeControl fontSize={fontSize} onChange={setFontSize} />
+                        </div>
+                    </div>
+                }
+                open={expanded}
+                centered
+                width={expandedModalSize ? expandedModalSize.width : PROMPT_MODAL_DEFAULT_WIDTH}
+                style={{ maxWidth: `calc(100vw - ${PROMPT_MODAL_VIEWPORT_MARGIN}px)` }}
+                footer={null}
+                onCancel={() => setExpanded(false)}
+                destroyOnHidden
+            >
+                <div
+                    ref={expandedModalBodyRef}
+                    data-canvas-no-zoom
+                    className="relative flex flex-col pt-2"
+                    style={{
+                        height: expandedModalSize ? expandedModalSize.height : PROMPT_MODAL_DEFAULT_HEIGHT,
+                        maxHeight: `calc(100dvh - ${PROMPT_MODAL_VIEWPORT_MARGIN + 72}px)`,
+                    }}
+                    onWheelCapture={(event) => event.stopPropagation()}
+                >
+                    {isPortraitTexture ? (
+                        <div className="mb-2 flex shrink-0 items-center gap-2">
+                            <CanvasPortraitTexturePopover
+                                value={node.metadata?.portraitTexture}
+                                placement="topLeft"
+                                onChange={(portraitTexture) => onConfigChange(node.id, { portraitTexture })}
+                            />
+                        </div>
+                    ) : null}
+                    <div className="shrink-0">
+                        <CanvasNodeReferenceBar
+                            nodeId={node.id}
+                            connectedNodes={connectedNodes}
+                            onDisconnect={onDisconnectReference}
+                            onInsertReference={handleInsertReference}
+                            movableIds={movableReferenceIds}
+                            onMove={onMoveReference}
+                            onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
+                            onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
+                            onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }}
+                        />
+                    </div>
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}
+                        actionsRef={expandedInputActionsRef}
+                        autoLinkEnabled={autoLinkEnabled}
                         onChange={updatePrompt}
-                        className="h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-2xl border p-4 text-[15px] leading-6 outline-none"
-                        style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
-                        placeholder={isPanorama ? "描述想生成的全景，或上传/连接图片作为参考" : promptPlaceholder(mode, hasImageContent, hasTextContent)}
+                        onSubmit={() => submit(true)}
+                        containerClassName="min-h-0 flex-1"
+                        className="h-full w-full cursor-text overflow-y-auto rounded-2xl border p-4 leading-relaxed outline-none"
+                        style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text, fontSize }}
+                        placeholder={effectivePlaceholder}
                     />
+                    {videoMentionIssue ? (
+                        <div role="alert" className="mt-1 shrink-0 px-1 text-[11px] leading-4 text-destructive">{videoMentionIssue}</div>
+                    ) : videoUnusedIssue ? (
+                        <div className="mt-1 shrink-0 px-1 text-[11px] leading-4 text-amber-600 dark:text-amber-400">{videoUnusedIssue}</div>
+                    ) : null}
+                    <div className="shrink-0">{renderFooterControls(true)}</div>
+                    <PromptModalResizeHandles size={expandedModalSize} measure={measureExpandedModalSize} onResize={setExpandedModalSize} />
                 </div>
             </Modal>
         </div>
+        </div>
     );
+
+    if (showVideoDraftActions) {
+        return (
+            <div className="flex flex-col gap-2">
+                <CanvasVideoDraftActions
+                    node={node}
+                    config={config}
+                    mode="draft"
+                    onModeChange={handleDraftActionModeChange}
+                    selectedResolution={selectedDraftResolution || defaultDraftResolution}
+                    onResolutionChange={setSelectedDraftResolution}
+                    upgrading={draftUpgrading}
+                    onUpgrade={(resolution) => void handleUpgradeVideoDraft(resolution)}
+                    onClose={onClose}
+                />
+                {promptPanelBody}
+            </div>
+        );
+    }
+
+    return promptPanelBody;
 }
 
 function promptPlaceholder(mode: CanvasNodeGenerationMode, hasImageContent: boolean, hasTextContent: boolean) {

@@ -4,9 +4,11 @@ import {
     Image as ImageIcon,
     Layers3,
     Music2,
+    Palette,
     Settings2,
     Type,
     Video,
+    WandSparkles,
     type LucideIcon,
 } from "lucide-react";
 
@@ -23,6 +25,8 @@ const CANVAS_NODE_TYPE_ICONS = {
     [CanvasNodeType.Video]: Video,
     [CanvasNodeType.Audio]: Music2,
     [CanvasNodeType.Panorama]: Globe2,
+    [CanvasNodeType.ColorGrade]: Palette,
+    [CanvasNodeType.MediaConversion]: WandSparkles,
     [CanvasNodeType.Director]: Layers3,
     [CanvasNodeType.Config]: Settings2,
     [CanvasNodeType.Group]: FolderOpen,

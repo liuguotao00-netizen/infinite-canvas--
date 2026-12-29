@@ -1,0 +1,520 @@
+/* 交互式 CSS 3D 轨道球与天空盒视角编辑器样式，全部作用域限定在 .canvas-angle-* 内，兼容浅色与深色主题。 */
+.canvas-angle-scene {
+    --mae-fg: var(--foreground, #18181b);
+    --mae-bg: var(--background, #ffffff);
+    --mae-border: var(--border, #e4e4e7);
+    --mae-face-bg: color-mix(in srgb, var(--mae-fg) 8%, var(--mae-bg));
+    --mae-face-edge: color-mix(in srgb, var(--mae-fg) 28%, transparent);
+    --mae-face-edge-soft: color-mix(in srgb, var(--mae-fg) 12%, transparent);
+    --mae-face-label: color-mix(in srgb, var(--mae-fg) 42%, transparent);
+    --mae-wire: color-mix(in srgb, var(--mae-fg) 26%, transparent);
+    --mae-wire-axis: color-mix(in srgb, var(--mae-fg) 32%, transparent);
+    --mae-arrow: color-mix(in srgb, var(--mae-fg) 58%, transparent);
+    --mae-arrow-hover-bg: color-mix(in srgb, var(--mae-fg) 10%, transparent);
+    --mae-subject-border: color-mix(in srgb, var(--mae-fg) 18%, transparent);
+    --mae-subject-bg: color-mix(in srgb, var(--mae-fg) 6%, var(--mae-bg));
+    --mae-subject-shadow: 0 2px 10px color-mix(in srgb, var(--mae-fg) 18%, transparent);
+    --mae-cam-front: color-mix(in srgb, var(--mae-fg) 10%, var(--mae-bg));
+    --mae-cam-body: color-mix(in srgb, var(--mae-fg) 16%, var(--mae-bg));
+    --mae-cam-side: color-mix(in srgb, var(--mae-fg) 22%, var(--mae-bg));
+    --mae-cam-lens: color-mix(in srgb, var(--mae-fg) 44%, var(--mae-bg));
+    --mae-cam-lens-core: var(--mae-fg);
+    --mae-cam-edge: color-mix(in srgb, var(--mae-fg) 16%, transparent);
+    --mae-globe-size: 168px;
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 300px;
+    overflow: hidden;
+    user-select: none;
+    background: var(--mae-bg);
+}
+
+.canvas-angle-scene .canvas-angle-unified {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 300px;
+    perspective: 1200px;
+    cursor: grab;
+    touch-action: none;
+}
+
+.canvas-angle-scene .canvas-angle-unified.is-camera {
+    transform-style: preserve-3d;
+}
+
+.canvas-angle-scene .canvas-angle-unified.is-dragging {
+    cursor: grabbing;
+}
+
+.canvas-angle-scene .canvas-angle-subject-wrap {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-skybox-space {
+    perspective: 1200px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.canvas-angle-scene .canvas-angle-cube-wrap {
+    transform-style: preserve-3d;
+    transition: transform 120ms ease-out;
+}
+
+.canvas-angle-scene .canvas-angle-cube {
+    position: relative;
+    transform-style: preserve-3d;
+}
+
+.canvas-angle-scene .canvas-angle-cube-face {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 6px;
+    border: 1px solid var(--mae-face-edge-soft);
+    background: var(--mae-face-bg);
+    color: var(--mae-face-label);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    backface-visibility: hidden;
+}
+
+.canvas-angle-scene .is-skybox .canvas-angle-cube-face {
+    border: none;
+    box-shadow:
+        inset 0 0 0 1px var(--mae-face-edge),
+        0 0 0 0.5px var(--mae-face-edge-soft);
+    background: var(--mae-face-bg);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--mae-face-label);
+    backface-visibility: visible;
+}
+
+.canvas-angle-scene .is-skybox .canvas-angle-cube-face.has-image img {
+    width: 74%;
+    height: 74%;
+    object-fit: contain;
+    border-radius: 4px;
+    pointer-events: none;
+    user-select: none;
+}
+
+.canvas-angle-scene .canvas-angle-subject {
+    position: relative;
+    width: 68px;
+    height: 68px;
+    max-width: 68px;
+    max-height: 68px;
+    transform-style: flat;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-subject img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    object-position: center;
+    border-radius: 6px;
+    border: 1px solid var(--mae-subject-border);
+    background: var(--mae-subject-bg);
+    box-shadow: var(--mae-subject-shadow);
+    user-select: none;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-cube-face.is-front { transform: translateZ(var(--angle-cube-half, 56px)); }
+.canvas-angle-scene .canvas-angle-cube-face.is-back { transform: rotateY(180deg) translateZ(var(--angle-cube-half, 56px)); }
+.canvas-angle-scene .canvas-angle-cube-face.is-right { transform: rotateY(90deg) translateZ(var(--angle-cube-half, 56px)); }
+.canvas-angle-scene .canvas-angle-cube-face.is-left { transform: rotateY(-90deg) translateZ(var(--angle-cube-half, 56px)); }
+.canvas-angle-scene .canvas-angle-cube-face.is-top { transform: rotateX(90deg) translateZ(var(--angle-cube-half, 56px)); }
+.canvas-angle-scene .canvas-angle-cube-face.is-bottom { transform: rotateX(-90deg) translateZ(var(--angle-cube-half, 56px)); }
+
+.canvas-angle-scene .canvas-angle-orbit {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-orbit-core {
+    position: relative;
+    width: var(--mae-globe-size);
+    height: var(--mae-globe-size);
+    transform-style: preserve-3d;
+}
+
+.canvas-angle-scene .canvas-angle-orbit-ring {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: var(--mae-globe-size);
+    height: var(--mae-globe-size);
+    margin-left: calc(var(--mae-globe-size) / -2);
+    margin-top: calc(var(--mae-globe-size) / -2);
+    box-sizing: border-box;
+    border: 1px solid var(--mae-wire);
+    border-radius: 50%;
+    opacity: 0.52;
+    transform-style: preserve-3d;
+    backface-visibility: visible;
+}
+
+.canvas-angle-scene .canvas-angle-orbit-axis {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 1px;
+    height: var(--mae-globe-size);
+    transform: translate(-50%, -50%);
+    background: var(--mae-wire-axis);
+    opacity: 0.65;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-orbit-nav {
+    --mae-orbit-arrow-size: 20px;
+    --mae-orbit-arrow-gap: 12px;
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: calc(var(--mae-globe-size) + 2 * (var(--mae-orbit-arrow-gap) + var(--mae-orbit-arrow-size)));
+    height: calc(var(--mae-globe-size) + 2 * (var(--mae-orbit-arrow-gap) + var(--mae-orbit-arrow-size)));
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-camera-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-cam-pivot {
+    position: relative;
+    width: 1px;
+    height: 1px;
+    transform-style: preserve-3d;
+    pointer-events: none;
+}
+
+.canvas-angle-scene .canvas-angle-cam-pos {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    transform-style: preserve-3d;
+}
+
+.canvas-angle-scene .canvas-angle-cam-body {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    box-sizing: border-box;
+    background: var(--mae-cam-body);
+    transform-style: preserve-3d;
+}
+
+.canvas-angle-scene .canvas-angle-cam-body.is-front,
+.canvas-angle-scene .canvas-angle-cam-body.is-back {
+    width: 22px;
+    height: 16px;
+    border-radius: 4px;
+}
+
+.canvas-angle-scene .canvas-angle-cam-body.is-front {
+    background: var(--mae-cam-front);
+    box-shadow: 0 0 0 1px var(--mae-cam-edge);
+}
+
+.canvas-angle-scene .canvas-angle-cam-body.is-back {
+    background: var(--mae-cam-body);
+    box-shadow: 0 0 0 1px var(--mae-cam-edge);
+}
+
+.canvas-angle-scene .canvas-angle-cam-lens {
+    position: relative;
+    width: 10px;
+    height: 10px;
+    margin: 3px auto 0;
+    border-radius: 50%;
+    background: var(--mae-cam-lens);
+}
+
+.canvas-angle-scene .canvas-angle-cam-lens span {
+    position: absolute;
+    inset: 2px;
+    border-radius: 50%;
+    background: var(--mae-cam-lens-core);
+}
+
+.canvas-angle-scene .canvas-angle-cam-screen {
+    position: absolute;
+    inset: 2px;
+    border-radius: 3px;
+    background-color: color-mix(in srgb, var(--mae-fg) 88%, var(--mae-bg));
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+.canvas-angle-scene .canvas-angle-cam-body.is-top,
+.canvas-angle-scene .canvas-angle-cam-body.is-bottom {
+    width: 22px;
+    height: 16px;
+    border-radius: 3px;
+    background: var(--mae-cam-body);
+}
+
+.canvas-angle-scene .canvas-angle-cam-body.is-side {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    background: var(--mae-cam-side);
+}
+
+.canvas-angle-scene .canvas-angle-cam-shutter {
+    display: block;
+    width: 6px;
+    height: 6px;
+    margin: 4px auto 0;
+    border-radius: 50%;
+    background: var(--mae-cam-lens);
+}
+
+.canvas-angle-scene .canvas-angle-cam-hotshoe {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 1px;
+    height: 1px;
+    transform-style: preserve-3d;
+}
+
+.canvas-angle-scene .canvas-angle-cam-hotshoe-body {
+    width: 10px;
+    height: 4px;
+    margin-left: -4px;
+    border-radius: 4px;
+    background: var(--mae-cam-side);
+}
+
+.canvas-angle-scene .canvas-angle-cam-hotshoe-body span {
+    display: block;
+    width: 6px;
+    height: 2px;
+    margin: 1px auto 0;
+    border-radius: 4px;
+    background: var(--mae-cam-lens);
+}
+
+.canvas-angle-scene .canvas-angle-cam-line {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 1px;
+    background: var(--mae-cam-lens);
+    opacity: 0.75;
+    transform-origin: top center;
+}
+
+.canvas-angle-scene .canvas-angle-dir {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--mae-arrow);
+    cursor: pointer;
+    pointer-events: auto;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.canvas-angle-scene .canvas-angle-dir:hover {
+    color: var(--mae-fg);
+    background: var(--mae-arrow-hover-bg);
+}
+
+.canvas-angle-scene .canvas-angle-orbit-nav .canvas-angle-dir.is-up {
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+}
+.canvas-angle-scene .canvas-angle-orbit-nav .canvas-angle-dir.is-down {
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+}
+.canvas-angle-scene .canvas-angle-orbit-nav .canvas-angle-dir.is-left {
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+}
+.canvas-angle-scene .canvas-angle-orbit-nav .canvas-angle-dir.is-right {
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.canvas-angle-scene .is-skybox .canvas-angle-skybox-stage {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: inherit;
+    pointer-events: none;
+}
+
+.canvas-angle-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    color: var(--foreground);
+}
+
+.canvas-angle-body {
+    display: grid;
+    grid-template-columns: minmax(280px, 1fr) 310px;
+    gap: 12px;
+    padding: 12px;
+    min-height: 0;
+    flex: 1;
+}
+
+@media (max-width: 720px) {
+    .canvas-angle-body {
+        grid-template-columns: 1fr;
+    }
+}
+
+.canvas-angle-stage {
+    position: relative;
+    min-height: 300px;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--background);
+}
+
+.canvas-angle-seg {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.canvas-angle-seg button {
+    height: 28px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.canvas-angle-seg button[aria-pressed="true"] {
+    background: var(--foreground);
+    color: var(--background);
+}
+
+.canvas-angle-tab {
+    height: 28px;
+    flex-shrink: 0;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.canvas-angle-tab:hover {
+    background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.canvas-angle-tab[aria-pressed="true"] {
+    background: var(--foreground);
+    color: var(--background);
+    border-color: var(--foreground);
+}
+
+.canvas-angle-preset {
+    height: 32px;
+    border: 0;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--foreground) 7%, transparent);
+    color: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.canvas-angle-preset:hover {
+    background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.canvas-angle-preset[aria-pressed="true"] {
+    background: var(--foreground);
+    color: var(--background);
+}
+
+.canvas-angle-slider.ant-slider .ant-slider-rail {
+    background: color-mix(in srgb, var(--foreground) 16%, transparent) !important;
+}
+
+.canvas-angle-slider.ant-slider .ant-slider-track {
+    background: var(--foreground) !important;
+}
+
+.canvas-angle-slider.ant-slider .ant-slider-handle::after {
+    box-shadow: 0 0 0 2px var(--foreground) !important;
+    background: var(--background) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-angle-scene .canvas-angle-cube-wrap,
+    .canvas-angle-scene .canvas-angle-orbit-core,
+    .canvas-angle-scene .canvas-angle-subject {
+        transition: none !important;
+    }
+}

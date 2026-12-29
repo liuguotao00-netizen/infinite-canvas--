@@ -19,13 +19,14 @@ export async function executeTextGeneration(host: CanvasGenerationHost, run: Can
     const { nodeId, prompt, sourceNode, generationConfig, generationContext, effectivePrompt, textTaskId, overwriteExisting, runningRequest, editingTextNode } = run;
     let streamed = "";
     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
-    const textCount = isConfigNode ? getGenerationCount(generationConfig.count) : 1;
+    const textCount = getGenerationCount(generationConfig.count);
     const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : CanvasNodeType.Text];
     const textConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
     const parentPosition = sourceNode?.position || { x: 0, y: 0 };
-    const childIds = isConfigNode || editingTextNode ? Array.from({ length: textCount }, () => nanoid()) : [];
+    const shouldSpawnChildren = isConfigNode || editingTextNode || textCount > 1;
+    const childIds = shouldSpawnChildren ? Array.from({ length: textCount }, () => nanoid()) : [];
     run.pendingChildIds.push(...childIds);
-    if (isConfigNode || editingTextNode) {
+    if (shouldSpawnChildren) {
         const childNodes: CanvasNodeData[] = childIds.map((id, index) => ({
             id,
             type: CanvasNodeType.Text,

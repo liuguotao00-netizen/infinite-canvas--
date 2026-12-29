@@ -253,7 +253,7 @@ export function useCanvasUiStore(options?: UseCanvasUiStoreOptions) {
         sendInteraction({ type: "CANCEL_INTERACTION" });
     }, [sendInteraction]);
 
-    const [initialAgentRequest, setInitialAgentRequest] = useState<{ prompt: CanvasPendingAgentRequest["prompt"]; references: CanvasAssistantReference[]; skills: CanvasPendingAgentRequest["skills"] } | null>(null);
+    const [initialAgentRequest, setInitialAgentRequest] = useState<{ prompt: CanvasPendingAgentRequest["prompt"]; references: CanvasAssistantReference[]; pinnedSkillIds: CanvasPendingAgentRequest["pinnedSkillIds"] } | null>(null);
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const [canvasTool, setCanvasTool] = useState<"select" | "pan">("select");
     const [size, setSize] = useState({ width: 1200, height: 720 });

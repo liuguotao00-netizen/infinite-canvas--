@@ -1,5 +1,5 @@
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle, prepareCanvasNodeForClipboard } from "@/features/canvas/lib/canvas-node-copy";
-import { CONFIG_REFERENCE_PATTERN } from "../components/canvas-config-composer";
+import { CONFIG_REFERENCE_PATTERN } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 
 export type CanvasClipboard = {
@@ -95,7 +95,7 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
         delete next.inputSnapshot;
         delete next.deliveryReceipt;
         delete next.previewContent;
-        for (const key of ["groupId", "firstFrameNodeId", "lastFrameNodeId", "regionMaskNodeId", "referenceAudioNodeId"] as const) {
+        for (const key of ["groupId", "firstFrameNodeId", "lastFrameNodeId", "referenceAudioNodeId"] as const) {
             const reference = next[key];
             if (!reference) continue;
             const mapped = resolveMappedRef(reference);
@@ -106,7 +106,6 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
                     groupId: "所属分组",
                     firstFrameNodeId: "首帧引用",
                     lastFrameNodeId: "尾帧引用",
-                    regionMaskNodeId: "蒙版引用",
                     referenceAudioNodeId: "参考音频引用",
                 };
                 noteUnresolved(node, `的${label[key]}来自选区外，已移除`);

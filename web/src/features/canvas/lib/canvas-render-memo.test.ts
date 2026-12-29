@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
+    reuseCanvasReferenceList,
     reuseStableMapValues,
     sameBatchMotion,
     sameMentionReferences,
@@ -220,8 +221,74 @@ describe("5 个结构比较器相等/不等分支全覆盖", () => {
         expect(sameMentionReferences(list, [{ ...base, previewSource: "p1:t2:k1" }])).toBe(false);
         expect(sameMentionReferences(list, [{ ...base, storageKey: "k2" }])).toBe(false);
         expect(sameMentionReferences(list, [{ ...base, mimeType: "image/webp" }])).toBe(false);
+        expect(sameMentionReferences(list, [{ ...base, mentionToken: "@区域1" }])).toBe(false);
         expect(sameMentionReferences(list, [{ ...base, text: "说明" }])).toBe(false);
         expect(sameMentionReferences(list, [{ ...base, active: false }])).toBe(false);
+    });
+
+    test("reuseCanvasReferenceList 支持空单例、整表复用、元素级结构共享与重排保引用", () => {
+        const ref1: CanvasResourceReference = {
+            id: "n1",
+            nodeId: "n1",
+            kind: "image",
+            label: "图片1",
+            title: "主图",
+            previewUrl: "https://cdn.example/1.png",
+            previewSource: "p1:t1:k1",
+            storageKey: "k1",
+            mimeType: "image/png",
+            active: true,
+        };
+        const ref2: CanvasResourceReference = {
+            id: "n2",
+            nodeId: "n2",
+            kind: "video",
+            label: "视频1",
+            title: "镜头A",
+            previewUrl: "https://cdn.example/2.mp4",
+            previewSource: "p2:t2:k2",
+            storageKey: "k2",
+            mimeType: "video/mp4",
+            active: true,
+        };
+
+        // 空列表统一复用冻结单例
+        const emptyA = reuseCanvasReferenceList(undefined, []);
+        const emptyB = reuseCanvasReferenceList(undefined, []);
+        expect(emptyA).toBe(emptyB);
+        expect(emptyA).toHaveLength(0);
+        expect(reuseCanvasReferenceList([ref1], [])).toBe(emptyA);
+
+        // 内容全等时直接返回原数组与原元素引用
+        const initial = reuseCanvasReferenceList(undefined, [ref1, ref2]);
+        const same = reuseCanvasReferenceList(initial, [{ ...ref1 }, { ...ref2 }]);
+        expect(same).toBe(initial);
+        expect(same[0]).toBe(ref1);
+        expect(same[1]).toBe(ref2);
+
+        // 新增元素时未变元素保持原对象引用，且不污染 previous
+        const ref3: CanvasResourceReference = { ...ref1, id: "n3", nodeId: "n3", label: "图片2", title: "副图" };
+        const appended = reuseCanvasReferenceList(initial, [{ ...ref1 }, { ...ref2 }, ref3]);
+        expect(appended).not.toBe(initial);
+        expect(appended).toHaveLength(3);
+        expect(appended[0]).toBe(ref1);
+        expect(appended[1]).toBe(ref2);
+        expect(appended[2]).toBe(ref3);
+        expect(initial).toHaveLength(2);
+
+        // 仅修改单项字段时，其余项保持原引用，修改项更新为新对象
+        const modified = reuseCanvasReferenceList(appended, [{ ...ref1 }, { ...ref2, title: "镜头B" }, { ...ref3 }]);
+        expect(modified).not.toBe(appended);
+        expect(modified[0]).toBe(ref1);
+        expect(modified[1]).not.toBe(ref2);
+        expect(modified[1].title).toBe("镜头B");
+        expect(modified[2]).toBe(ref3);
+
+        // 顺序重排时通过 id 索引回退复用原元素引用
+        const reordered = reuseCanvasReferenceList(initial, [{ ...ref2 }, { ...ref1 }]);
+        expect(reordered).not.toBe(initial);
+        expect(reordered[0]).toBe(ref2);
+        expect(reordered[1]).toBe(ref1);
     });
 
     test("sameNodeGenerationInputs", () => {

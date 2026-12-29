@@ -222,7 +222,7 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
                 );
             }
             updateProject(projectId, { pendingAgentRequest: undefined });
-            setInitialAgentRequest({ prompt: request.prompt, references, skills: request.skills });
+            setInitialAgentRequest({ prompt: request.prompt, references, pinnedSkillIds: request.pinnedSkillIds || [] });
         })().catch((error) => {
             consumedAgentRequestProjectRef.current = null;
             message.error(error instanceof Error ? error.message : "首页素材插入失败");

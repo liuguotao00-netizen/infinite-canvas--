@@ -117,3 +117,43 @@ test("环路标记为 cyclic，不会无限传播；缺少消费快照标记 blo
     expect(blocked.impacts[0]).toMatchObject({ status: "blocked" });
     expect(blocked.changedNodeIds).toEqual([]);
 });
+
+test("对象键经后端或数据库重排顺序后不误报生成参数已变化，真实参数修改仍准确检出", () => {
+    const refs = currentFor([input("a", "resource:a1")]);
+    // 模拟历史旧快照中未排序的对象键（如前端重试写入）与重读后的字典序对象键对比
+    const legacyConsumed = {
+        entries: createGenerationInputSnapshot(refs).entries,
+        prompt: "主图",
+        model: "qwen-image-3.0@ch-1",
+        parameters: JSON.stringify([
+            "1024x1024",
+            "auto",
+            "{\"b\":\"2\",\"a\":\"1\"}",
+            { size: "1024x1024", imageParameters: "{\"b\":\"2\",\"a\":\"1\"}", quality: "auto", count: 1 },
+        ]),
+    };
+    const reorderedCurrent = {
+        prompt: "主图",
+        model: "qwen-image-3.0@ch-1",
+        parameters: JSON.stringify([
+            "1024x1024",
+            "auto",
+            "{\"a\":\"1\",\"b\":\"2\"}",
+            { count: 1, imageParameters: "{\"a\":\"1\",\"b\":\"2\"}", quality: "auto", size: "1024x1024" },
+        ]),
+    };
+    expect(diffGenerationInputSnapshots(legacyConsumed, refs, reorderedCurrent)).toEqual([]);
+
+    const actuallyChanged = {
+        ...reorderedCurrent,
+        parameters: JSON.stringify([
+            "2048x2048",
+            "auto",
+            "{\"a\":\"1\",\"b\":\"2\"}",
+            { count: 1, imageParameters: "{\"a\":\"1\",\"b\":\"2\"}", quality: "auto", size: "2048x2048" },
+        ]),
+    };
+    expect(diffGenerationInputSnapshots(legacyConsumed, refs, actuallyChanged)).toEqual([
+        { kind: "changed", slot: "config", message: "生成参数已变化" },
+    ]);
+});

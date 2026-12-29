@@ -8,7 +8,7 @@ function session(id: string, status: "success" | "thinking" | "running", updated
     return {
         id,
         provider: "api",
-        uiSchema: 2,
+        uiSchema: 3,
         title: id,
         messages: [{ id: "m1", role: "assistant", text: "", status }],
         createdAt: updatedAt,

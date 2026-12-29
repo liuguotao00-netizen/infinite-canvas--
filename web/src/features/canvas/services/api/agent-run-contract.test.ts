@@ -136,7 +136,7 @@ describe("Agent Run 终态事件协议样例", () => {
             ...validToolEvents.map((item) => item.kind),
             "run_status", "message_start", "message_delta", "message_end", "reasoning_delta", "task_facts", "context_usage",
             "thinking_adjusted", "model_retry", "route_changed", "canvas_changed", "canvas_undone", "compaction", "waiting_call",
-            "memory_updated", "run_completed", "run_failed", "run_cancelled",
+            "media_batch_progress", "memory_updated", "run_completed", "run_failed", "run_cancelled",
         ]);
         expect([...covered].sort()).toEqual([...AGENT_RUN_EVENT_KINDS].sort());
     });
@@ -158,6 +158,18 @@ describe("Agent Run 终态事件协议样例", () => {
             { kind: "message_end", payload: { messageId: "m1", text: "你好", reasoning: "思考" } },
             { kind: "reasoning_delta", payload: { messageId: "m1", delta: "思考" } },
             { kind: "task_facts", payload: { taskId: "task-1", status: "running" } },
+            {
+                kind: "media_batch_progress",
+                payload: {
+                    batchId: "batch-1",
+                    mode: "image",
+                    phase: "running",
+                    concurrency: 3,
+                    total: 2,
+                    delta: true,
+                    items: [{ index: 0, nodeId: "n-1", title: "分镜1", status: "succeeded", attempts: 1 }],
+                },
+            },
             { kind: "context_usage", payload: contractFixtures[0] },
             { kind: "thinking_adjusted", payload: { from: "high", to: "off", reason: "timeout", attempt: 1 } },
             { kind: "model_retry", payload: { attempt: 1, step: 2, errorCode: "step_timeout", discardTextRunes: 3, discardReasoningRunes: 1 } },
@@ -214,6 +226,9 @@ describe("Agent Run 终态事件协议样例", () => {
         ["waiting_call 未知字段", rawEvent(1, "waiting_call", { waitingCallId: "w1", runtime: "api", callId: "c1", formId: "f1", formVersion: 1, status: "waiting", answer: "x" }), "unknown_field"],
         ["缺少 payload 对象", rawEvent(1, "tool_started", undefined as unknown as Record<string, unknown>), "invalid_event"],
         ["非法 sequence", { ...rawEvent(0, "run_status", { status: "running", revision: 1 }) }, "invalid_event"],
+        ["旧 media_batch_progress 未知字段", rawEvent(1, "media_batch_progress", { batchId: "b1", mode: "image", phase: "running", concurrency: 2, total: 2, completed: 1, items: [] }), "unknown_field"],
+        ["media_batch_progress 非法 phase", rawEvent(1, "media_batch_progress", { batchId: "b1", mode: "image", phase: "preparing", concurrency: 2, total: 2, items: [] }), "invalid_event"],
+        ["media_batch_progress 非法 item status", rawEvent(1, "media_batch_progress", { batchId: "b1", mode: "video", phase: "running", concurrency: 2, total: 2, items: [{ index: 0, nodeId: "n1", status: "queued" }] }), "invalid_event"],
         ["旧 context_usage 结构", rawEvent(1, "context_usage", { tokens: 1200, contextWindow: 128000 }), "invalid_event"],
         ["context_usage 版本不支持", rawEvent(1, "context_usage", { ...contractFixtures[0], schemaVersion: 2 }), "invalid_event"],
         ["context_usage 未知字段", rawEvent(1, "context_usage", { ...contractFixtures[1], extra: true }), "unknown_field"],
@@ -282,6 +297,17 @@ describe("版本化快照协议样例", () => {
                 { kind: "tool_deferred", payload: { callId: "c3", name: "generate_image", code: "approval_deferred", requiredAction: "resend" } },
             ],
             waitingCall: { waitingCallId: "w1", runtime: "api", kind: "approval", callId: "c1", tool: "generate_image", formId: "ap-1", formVersion: 1, status: "waiting" },
+            mediaBatch: {
+                batchId: "batch-snap-1",
+                mode: "video",
+                phase: "canary_done",
+                concurrency: 2,
+                total: 3,
+                items: [
+                    { index: 0, nodeId: "n1", title: "试跑分镜", status: "succeeded", attempts: 1 },
+                    { index: 1, nodeId: "n2", status: "pending" },
+                ],
+            },
             contextUsage: [
                 { sequence: 4, payload: contractFixtures[0] },
                 { sequence: 5, payload: contractFixtures[1] },
@@ -306,6 +332,13 @@ describe("版本化快照协议样例", () => {
             expect(parsed.snapshot.projection?.eventWatermark).toBe(5);
             expect(parsed.snapshot.projection?.tools).toHaveLength(3);
             expect(parsed.snapshot.projection?.waitingCall?.status).toBe("waiting");
+            expect(parsed.snapshot.projection?.mediaBatch).toMatchObject({
+                batchId: "batch-snap-1",
+                mode: "video",
+                phase: "canary_done",
+                concurrency: 2,
+                total: 3,
+            });
             expect(parsed.snapshot.projection?.contextUsage).toHaveLength(2);
         }
     });

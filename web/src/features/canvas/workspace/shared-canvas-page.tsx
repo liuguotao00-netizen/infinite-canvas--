@@ -351,7 +351,7 @@ export default function SharedCanvasPage() {
                                     selectionBox={null}
                                     selectedNodeIds={EMPTY_STRING_SET}
                                 />
-                                <svg className="pointer-events-none absolute left-0 top-0 z-[6] overflow-visible">
+                                <svg className="pointer-events-none absolute left-0 top-0 z-[6] h-[10000px] w-[10000px] overflow-visible">
                                     {activeRelatedConnections.map((connection) => {
                                         const from = nodeById.get(connection.fromNodeId);
                                         const to = nodeById.get(connection.toNodeId);

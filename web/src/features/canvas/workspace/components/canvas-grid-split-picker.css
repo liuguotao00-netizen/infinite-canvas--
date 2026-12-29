@@ -1,0 +1,185 @@
+/* 快捷宫格拆分浮层（1:1 复刻 yingce 质感并适配本仓库暗/亮双主题变量） */
+.canvas-grid-split-host {
+    position: relative;
+    overflow: visible;
+}
+
+.canvas-grid-split-host > .canvas-grid-split-picker {
+    position: absolute;
+    z-index: 4;
+    top: 0;
+    left: calc(100% + 6px);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    transform-origin: top left;
+    animation: canvas-grid-split-picker-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.canvas-grid-split-host > .canvas-grid-split-picker.is-flipped-left {
+    left: auto;
+    right: calc(100% + 6px);
+    transform-origin: top right;
+}
+
+@media (max-width: 520px) {
+    .canvas-grid-split-host > .canvas-grid-split-picker {
+        flex-direction: column;
+    }
+
+    .canvas-grid-split-host .canvas-grid-split-custom {
+        width: 100%;
+        border-top: 1px solid var(--grid-split-border);
+        border-left: 0;
+    }
+}
+
+@keyframes canvas-grid-split-picker-in {
+    from {
+        opacity: 0;
+        transform: translateX(-6px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-grid-split-host > .canvas-grid-split-picker {
+        animation: none;
+    }
+}
+
+.canvas-grid-split-picker {
+    display: flex;
+    align-items: stretch;
+    border: 1px solid var(--grid-split-border);
+    border-radius: 12px;
+    background: var(--grid-split-surface);
+    color: var(--grid-split-fg);
+    box-shadow: var(--grid-split-shadow);
+    backdrop-filter: blur(24px) saturate(1.2);
+}
+
+.canvas-grid-split-presets {
+    display: flex;
+    width: 11.25rem;
+    flex-direction: column;
+    padding: 4px 0;
+}
+
+.canvas-grid-split-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.25;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+}
+
+.canvas-grid-split-item:hover,
+.canvas-grid-split-item.is-active {
+    background: var(--grid-split-hover);
+}
+
+.canvas-grid-split-item:focus-visible {
+    outline: 1.5px solid var(--grid-split-fg);
+    outline-offset: -2px;
+}
+
+.canvas-grid-split-item-label {
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+}
+
+.canvas-grid-split-icon {
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    align-items: center;
+    justify-content: center;
+}
+
+.canvas-grid-split-chevron {
+    display: block;
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    opacity: 0.48;
+}
+
+.canvas-grid-split-divider {
+    height: 1px;
+    margin: 4px 10px;
+    background: var(--grid-split-border);
+}
+
+.canvas-grid-split-mini {
+    display: grid;
+    width: 12px;
+    height: 12px;
+    gap: 1px;
+}
+
+.canvas-grid-split-mini span {
+    border-radius: 2px;
+    background: currentColor;
+    opacity: 0.72;
+}
+
+.canvas-grid-split-custom {
+    display: flex;
+    width: 9.75rem;
+    flex-direction: column;
+    gap: 8px;
+    border-left: 1px solid var(--grid-split-border);
+    padding: 12px;
+    background: var(--grid-split-custom-bg);
+}
+
+.canvas-grid-split-custom-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.canvas-grid-split-custom-size {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.7;
+}
+
+.canvas-grid-split-board {
+    display: grid;
+    gap: 4px;
+}
+
+.canvas-grid-split-cell {
+    aspect-ratio: 1;
+    border: 0;
+    border-radius: 4px;
+    background: var(--grid-split-cell-bg);
+    box-shadow: inset 0 0 0 1px var(--grid-split-cell-ring);
+    cursor: pointer;
+    transition: background-color 100ms ease, transform 100ms ease;
+}
+
+.canvas-grid-split-cell.is-active {
+    background: var(--grid-split-fg);
+    box-shadow: none;
+}

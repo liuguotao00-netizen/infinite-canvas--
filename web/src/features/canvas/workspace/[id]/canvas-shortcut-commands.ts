@@ -11,6 +11,9 @@ type ShortcutActions = {
     searchNodes?: () => void;
     toggleFocusMode?: () => void;
     startBatchConnect?: () => void;
+    toggleAgent?: () => void;
+    saveCanvas?: () => void;
+    openShortcuts?: () => void;
 };
 
 /** 工作区快捷键命令：统一登记到命令注册表，由快捷键与菜单共用定义、快捷键与执行入口。 */
@@ -79,6 +82,33 @@ export function registerCanvasShortcutCommands(tools: CanvasToolRegistry, action
                       definition: { title: "批量连线", category: "edit", shortcut: "Alt+L" },
                       presentation: { label: "批量连线", priority: 70 },
                       layout: { group: "edit", order: 70 },
+                  }),
+              ]
+            : []),
+        ...(actions.toggleAgent
+            ? [
+                  tools.register("toggleAgent", () => run(actions.toggleAgent!), {
+                      definition: { title: "打开或收起 Agent", category: "view", shortcut: "Mod+J" },
+                      presentation: { label: "Agent", priority: 130 },
+                      layout: { group: "view", order: 130 },
+                  }),
+              ]
+            : []),
+        ...(actions.saveCanvas
+            ? [
+                  tools.register("saveCanvas", () => run(actions.saveCanvas!), {
+                      definition: { title: "保存画布", category: "edit", shortcut: "Mod+S" },
+                      presentation: { label: "保存画布", priority: 80 },
+                      layout: { group: "edit", order: 80 },
+                  }),
+              ]
+            : []),
+        ...(actions.openShortcuts
+            ? [
+                  tools.register("openShortcuts", () => run(actions.openShortcuts!), {
+                      definition: { title: "打开快捷键中心", category: "view", shortcut: "?" },
+                      presentation: { label: "快捷键中心", priority: 140 },
+                      layout: { group: "view", order: 140 },
                   }),
               ]
             : []),

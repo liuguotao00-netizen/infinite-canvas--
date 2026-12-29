@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { nanoid } from "nanoid";
 
 import type { CanvasEditor } from "@/features/canvas/editor/canvas-editor";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/features/canvas/lib/canvas-node-copy";
@@ -7,7 +8,7 @@ import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-cha
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
-import { CONFIG_REFERENCE_PATTERN } from "../../components/canvas-config-composer";
+import { CONFIG_REFERENCE_PATTERN } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { useCanvasUiStore } from "../../stores/use-canvas-ui-store";
 import { applyBatchPrimary, applyNodeConfigPatch, createCanvasNode } from "../../utils/canvas-node-helpers";
 import { GROUP_PADDING, getCanvasHiddenNodeIds, getNodeBounds, toggleGroupCollapsedNodes } from "../../utils/canvas-group";
@@ -37,8 +38,8 @@ type CanvasNodeActionsDeps = Pick<CanvasPageState,
     | "setCropNodeId"
     | "setAudioTrimNodeId"
     | "setAudioStemNodeId"
-    | "setMaskEditNodeId"
     | "setAngleNodeId"
+    | "setLightingNodeId"
     | "setLayerDecomposeNodeId"
     | "setTextEditNodeId"
     | "setPreviewNodeId"
@@ -46,6 +47,7 @@ type CanvasNodeActionsDeps = Pick<CanvasPageState,
     | "setSplitNodeId"
     | "setUpscaleNodeId"
     | "setRegionEditNodeId"
+    | "setAnnotationDialog"
     | "setMediaVersionNodeId"
     | "setVideoFrameNodeId"
     | "setVideoSegmentNodeId"
@@ -71,7 +73,7 @@ function nodePromptValue(node: CanvasNodeData): string {
 
 /** 节点增删改、复制/分组、批量展开及配置变更动作。 */
 export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: CanvasNodeActionExtras) {
-    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setMaskEditNodeId, setAngleNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
+    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setAngleNodeId, setLightingNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setAnnotationDialog, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
     const { editor, cleanupCanvasFiles, getCanvasCenter } = extras;
     const batchAnimTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -120,8 +122,8 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         clearIfDeleted(setCropNodeId);
         clearIfDeleted(setAudioTrimNodeId);
         clearIfDeleted(setAudioStemNodeId);
-        clearIfDeleted(setMaskEditNodeId);
         clearIfDeleted(setAngleNodeId);
+        clearIfDeleted(setLightingNodeId);
         clearIfDeleted(setLayerDecomposeNodeId);
         clearIfDeleted(setTextEditNodeId);
         clearIfDeleted(setPreviewNodeId);
@@ -130,6 +132,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         clearIfDeleted(setSplitNodeId);
         clearIfDeleted(setUpscaleNodeId);
         clearIfDeleted(setRegionEditNodeId);
+        setAnnotationDialog?.((current) => (current && deletedIds.has(current.nodeId) ? null : current));
         clearIfDeleted(setMediaVersionNodeId);
         clearIfDeleted(setVideoFrameNodeId);
         clearIfDeleted(setVideoSegmentNodeId);
@@ -187,29 +190,39 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         setClearConfirmOpen(false);
     }, [deleteNodes, deselectCanvas, message, readCurrentProject]);
 
-    const duplicateNode = useCallback((nodeId: string, configOnly = false) => {
+    const duplicateNode = useCallback((nodeId: string, mode: "copy" | "variant" = "copy") => {
         const source = nodesRef.current.find((node) => node.id === nodeId);
         if (!source) return;
+        const isVariant = mode === "variant";
+        const incomingConnections = isVariant
+            ? connectionsRef.current.filter((edge) => edge.toNodeId === source.id)
+            : [];
+        const preservedUpstreamIds = new Set(incomingConnections.map((edge) => edge.fromNodeId));
+        const filterNodeRefs = (text?: string) =>
+            text?.replace(CONFIG_REFERENCE_PATTERN, (token, refId: string) => (preservedUpstreamIds.has(refId) ? token : ""));
 
-        let configMetadata: CanvasNodeMetadata | undefined;
-        if (configOnly && source.metadata) {
+        let variantMetadata: CanvasNodeMetadata | undefined;
+        if (isVariant && source.metadata) {
             const metadata = source.metadata;
             const keys = [
                 "generationMode", "generationSpec", "model", "channelId", "logicalModelId", "size", "imageSizeSource", "quality",
                 "imageResolution", "imageParameters", "transparentBackground", "imageOutputFormat", "count",
-                "cameraControl", "excludeUpstreamText", "seconds", "vquality", "mode", "negativePrompt",
+                "cameraControl", "excludeUpstreamText", "seconds", "vquality", "mode", "videoDraft", "negativePrompt",
                 "multiShot", "shotType", "generateAudio", "characterOrientation", "watermark",
                 "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "audioMode",
+                "firstFrameNodeId", "lastFrameNodeId", "videoReferenceMode", "videoEditOperation",
             ] as const satisfies readonly (keyof CanvasNodeMetadata)[];
-            const composerContent = metadata.composerContent?.replace(CONFIG_REFERENCE_PATTERN, "");
+            const composerContent = filterNodeRefs(metadata.composerContent);
+            const prompt = filterNodeRefs(metadata.prompt);
             const generationSpec = metadata.generationSpec && typeof metadata.generationSpec === "object" && !Array.isArray(metadata.generationSpec)
-                ? { ...metadata.generationSpec, prompt: composerContent || "" }
+                ? { ...metadata.generationSpec, prompt: composerContent || prompt || "" }
                 : undefined;
-            configMetadata = {
+            variantMetadata = {
                 ...Object.fromEntries(keys.map((key) => [key, metadata[key]])),
                 ...(generationSpec ? { generationSpec } : {}),
                 composerContent,
-                panoramaSourcePrompt: metadata.panoramaSourcePrompt?.replace(CONFIG_REFERENCE_PATTERN, ""),
+                ...(prompt !== undefined ? { prompt } : {}),
+                panoramaSourcePrompt: filterNodeRefs(metadata.panoramaSourcePrompt),
                 status: "idle",
             };
         }
@@ -221,9 +234,9 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         const idMap = new Map([[source.id, id]]);
         const next: CanvasNodeData = {
             ...draft,
-            title: configOnly ? `${source.title} Copy` : nextCopiedNodeTitle(source.title, nodesRef.current.map((node) => node.title)),
-            metadata: configOnly
-                ? configMetadata
+            title: isVariant ? `${source.title} · 变体` : nextCopiedNodeTitle(source.title, nodesRef.current.map((node) => node.title)),
+            metadata: isVariant
+                ? variantMetadata
                 : source.metadata
                   ? isolateCopiedNodeMetadata(draft, idMap)
                   : undefined,
@@ -243,6 +256,16 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
                 x = occupied.position.x + occupied.width + gap;
             }
         });
+        if (incomingConnections.length > 0) {
+            setConnections((prev) => [
+                ...prev,
+                ...incomingConnections.map((edge) => ({
+                    id: nanoid(),
+                    fromNodeId: edge.fromNodeId,
+                    toNodeId: id,
+                })),
+            ]);
+        }
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
         setDialogNodeId(id);

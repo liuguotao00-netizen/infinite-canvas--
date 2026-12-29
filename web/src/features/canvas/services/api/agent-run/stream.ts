@@ -61,10 +61,9 @@ type SubscribeCanvasAgentRunInput = {
     onSequenceGap?: (gap: { expected: number; received: number }) => void;
 };
 
-/** 订阅服务端 Run 事件流：Last-Event-ID/after 游标续放 + agent_delta 零游标直推 + 缺口回读 + p-retry 指数退避重连，终态停止。 */
+/** 订阅服务端 Run 事件流：Last-Event-ID/after 连续游标续放 + agent_delta 零游标直推 + 缺口回读 + p-retry 指数退避重连，终态停止。 */
 export async function subscribeCanvasAgentRunEvents(input: SubscribeCanvasAgentRunInput): Promise<void> {
     let cursor = Math.max(0, input.after || 0);
-    let projectionWatermark = 0;
     let latestSnapshotSeq = 0;
     let terminalEventSeq: number | null = null;
     const runOnce = async () => {
@@ -128,9 +127,6 @@ export async function subscribeCanvasAgentRunEvents(input: SubscribeCanvasAgentR
                     if (snapshot.latestEventSeq > latestSnapshotSeq) {
                         latestSnapshotSeq = snapshot.latestEventSeq;
                     }
-                    if (snapshot.projection && snapshot.projection.eventWatermark > projectionWatermark) {
-                        projectionWatermark = snapshot.projection.eventWatermark;
-                    }
                     // 只有终态水位已被当前连续游标完全消费才停止；先到的终态快照不阻止续放剩余正文。
                     if (isAgentRunTerminalStatus(snapshot.status) && snapshot.latestEventSeq <= cursor) {
                         completed = true;
@@ -162,13 +158,8 @@ export async function subscribeCanvasAgentRunEvents(input: SubscribeCanvasAgentR
                 }
                 const event = parsed.event;
                 if (event.sequence <= cursor) return;
-                // 若服务端以已收到的 snapshot.projection.eventWatermark 为基线续发事件，同步推进本地游标而不触发虚假缺口重连；
-                // 若服务端仍从 cursor+1 连续回放正文/思考，则保留连续消费不跳号。
-                if (event.sequence > cursor + 1 && projectionWatermark > cursor && event.sequence === projectionWatermark + 1) {
-                    cursor = projectionWatermark;
-                }
                 if (event.sequence > cursor + 1) {
-                    // 序列缺口：先把事件交给归约器缓冲，游标保持不动并中断当前流，回读补齐缺口。
+                    // 严守 cursor === lastEventSeq 连续契约：出现序列缺口绝不跳号，交给归约器缓冲并中断重连回读。
                     input.onEvent?.(event);
                     input.onSequenceGap?.({ expected: cursor + 1, received: event.sequence });
                     throw new Error(`Agent 事件存在序列缺口：期望 ${cursor + 1}，收到 ${event.sequence}`);

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Image } from "antd";
-import { ArrowLeftRight, Check, Copy, History, ImageOff, Maximize2 } from "lucide-react";
+import { ArrowLeftRight, Check, Copy, History, ImageOff, Maximize2, Video } from "lucide-react";
 
+import { ResourceVideo } from "@/shared/components/media/resource-media";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { formatBytes } from "@/shared/lib/image-utils";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
@@ -9,8 +10,10 @@ import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasMediaVersion, type CanvasNodeData } from "@/shared/types/canvas";
 import { CanvasAudioPlayer } from "./canvas-audio-player";
+import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 import { useCanvasMediaRuntime } from "./canvas-media-runtime";
 
+/** 节点版本历史主预览舞台：大画幅纯净呈现，左上角不叠版本号浮标，仅对比态保留左右极轻版本参照标。 */
 export function VersionStage({
     node,
     version,
@@ -24,24 +27,19 @@ export function VersionStage({
     comparing: boolean;
     onPreview: (version: CanvasMediaVersion) => void;
 }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const isCurrent = version.id === current?.id;
     return (
-        <div className="relative h-[clamp(240px,46vh,400px)] min-w-0 overflow-hidden rounded-2xl" style={{ background: theme.node.fill }}>
+        <div
+            className="relative flex size-full max-h-[430px] max-w-[680px] min-w-0 items-center justify-center overflow-hidden rounded-xl"
+            style={{ background: "transparent" }}
+        >
             {comparing && current ? (
                 <CompareStage node={node} version={version} current={current} />
             ) : (
-                <>
-                    <StageMedia
-                        node={node}
-                        version={version}
-                        onPreview={node.type === CanvasNodeType.Image ? () => onPreview(version) : undefined}
-                    />
-                    <span className="pointer-events-none absolute left-3 top-3 inline-flex h-6 items-center gap-1 rounded-md bg-black/55 px-2 text-xs font-medium text-white">
-                        {isCurrent ? <Check className="size-3" /> : null}V{version.number}
-                        {isCurrent ? " · 当前" : " · 预览"}
-                    </span>
-                </>
+                <StageMedia
+                    node={node}
+                    version={version}
+                    onPreview={node.type === CanvasNodeType.Image ? () => onPreview(version) : undefined}
+                />
             )}
         </div>
     );
@@ -69,7 +67,7 @@ function StageMedia({ node, version, onPreview }: { node: CanvasNodeData; versio
         return (
             <div className="flex size-full items-center justify-center px-4">
                 {url ? (
-                    <div className="h-36 w-full max-w-[560px]">
+                    <div className="h-36 w-full max-w-[540px]">
                         <CanvasAudioPlayer node={previewNode} theme={theme} />
                     </div>
                 ) : (
@@ -81,29 +79,39 @@ function StageMedia({ node, version, onPreview }: { node: CanvasNodeData; versio
     if (!url) return <MediaUnavailable />;
     if (node.type === CanvasNodeType.Video) {
         return (
-            <video
+            <ResourceVideo
                 ref={videoRef}
                 src={url}
                 controls
                 playsInline
-                className="block size-full object-contain"
+                className="block max-h-full max-w-full rounded-xl object-contain"
+                style={{ boxShadow: "var(--a-art-shadow)" }}
                 onPlay={() => playback.claimExternal(previewOwner)}
             />
         );
     }
     return (
-        <div className="relative size-full" onDoubleClick={onPreview}>
-            <img src={url} alt={`V${version.number}`} draggable={false} className="block size-full select-none object-contain" />
-            {onPreview ? (
-                <button
-                    type="button"
-                    aria-label={`放大 V${version.number}`}
-                    className="absolute bottom-3 right-3 grid size-8 place-items-center rounded-md bg-black/55 text-white"
-                    onClick={onPreview}
-                >
-                    <Maximize2 className="size-4" />
-                </button>
-            ) : null}
+        <div className="relative flex size-full items-center justify-center" onDoubleClick={onPreview}>
+            <div className="relative inline-flex max-h-full max-w-full items-center justify-center">
+                <img
+                    src={url}
+                    alt={`V${version.number}`}
+                    draggable={false}
+                    className="block max-h-[420px] max-w-full select-none rounded-xl object-contain"
+                    style={{ boxShadow: "var(--a-art-shadow)" }}
+                />
+                {onPreview ? (
+                    <button
+                        type="button"
+                        aria-label={`放大 V${version.number}`}
+                        className="atelier-hud absolute bottom-3 right-3 grid size-7 cursor-pointer place-items-center rounded-lg"
+                        style={{ color: "var(--a-text)" }}
+                        onClick={onPreview}
+                    >
+                        <Maximize2 className="size-3.5" strokeWidth={1.7} />
+                    </button>
+                ) : null}
+            </div>
         </div>
     );
 }
@@ -118,7 +126,8 @@ function CompareStage({ node, version, current }: { node: CanvasNodeData; versio
     return (
         <div
             ref={host}
-            className="relative size-full cursor-ew-resize touch-none select-none overflow-hidden"
+            className="relative size-full cursor-ew-resize touch-none select-none overflow-hidden rounded-xl"
+            style={{ boxShadow: "var(--a-art-shadow)" }}
             onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 event.currentTarget.setPointerCapture(event.pointerId);
@@ -139,116 +148,132 @@ function CompareStage({ node, version, current }: { node: CanvasNodeData; versio
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={Math.round(split)}
-                className="absolute inset-y-0 z-[1] w-0.5 -translate-x-1/2 bg-white"
-                style={{ left: `${split}%` }}
+                className="absolute inset-y-0 z-[1] w-px -translate-x-1/2 bg-white/90"
+                style={{ left: `${split}%`, boxShadow: "0 0 10px rgba(0,0,0,.45)" }}
             >
-                <span className="absolute left-1/2 top-1/2 grid size-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-black">
-                    <ArrowLeftRight className="size-4" />
+                <span className="absolute left-1/2 top-1/2 grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-black shadow-md">
+                    <ArrowLeftRight className="size-3.5" strokeWidth={2} />
                 </span>
             </div>
-            <span className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-black/55 px-2 py-1 text-xs text-white">
-                V{version.number} 预览
+            <span className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-black/55 px-2 py-0.5 font-mono text-[11px] text-white backdrop-blur-sm">
+                V{version.number}
             </span>
-            <span className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-black/55 px-2 py-1 text-xs text-white">
+            <span className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-black/55 px-2 py-0.5 font-mono text-[11px] text-white backdrop-blur-sm">
                 V{current.number} 当前
             </span>
         </div>
     );
 }
 
+/** 右侧杂志排印式版本详情：大号轻体等宽版本号 + 静默元数据列 + 无框留白提示词。 */
 export function VersionDetails({ node, version, current }: { node: CanvasNodeData; version: CanvasMediaVersion; current?: CanvasMediaVersion }) {
     const copyText = useCopyText();
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [expanded, setExpanded] = useState(false);
     const [copied, setCopied] = useState(false);
     const prompt = version.generation?.prompt?.trim() || "";
     const promptDiffers = Boolean(current && version.id !== current.id && prompt && prompt !== (current.generation?.prompt?.trim() || ""));
     const { media, generation } = version;
+    const isCurrent = version.id === current?.id;
     const rows: Array<[string, string]> = [];
     if (generation?.model) rows.push(["模型", generation.model]);
     const resolution = media.naturalWidth && media.naturalHeight ? `${media.naturalWidth}×${media.naturalHeight}` : "";
     const ratio = generation?.size && generation.size !== "auto" ? generation.size : "";
-    if (ratio || resolution) rows.push(["比例", [ratio, resolution].filter(Boolean).join(" · ")]);
+    if (ratio || resolution) rows.push(["画幅", [ratio, resolution].filter(Boolean).join(" · ")]);
     if (media.durationMs && node.type !== CanvasNodeType.Image) rows.push(["时长", formatSeconds(media.durationMs)]);
     if (generation?.references?.length) rows.push(["参考", `${generation.references.length} 张`]);
     if (media.bytes) rows.push(["大小", formatBytes(media.bytes)]);
+    rows.push(["来源", version.source === "upload" ? "上传" : "AI 生成"]);
     useEffect(() => {
         setExpanded(false);
         setCopied(false);
     }, [version.id]);
+
+    const versionCode = String(version.number).padStart(2, "0");
+
     return (
-        <aside className="flex min-w-0 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-baseline justify-between gap-2">
-                <span className="text-lg font-semibold" style={{ color: theme.node.text }}>
-                    V{version.number}
-                </span>
-                <span className="text-xs" style={{ color: theme.node.muted }}>
+                <div className="flex items-baseline gap-2">
+                    <span className="font-mono text-[26px] font-light leading-none tracking-tight tabular-nums" style={{ color: "var(--a-text)" }}>
+                        V{versionCode}
+                    </span>
+                    {isCurrent ? (
+                        <span className="text-xs font-medium" style={{ color: "var(--a-reticle)" }}>
+                            当前
+                        </span>
+                    ) : null}
+                </div>
+                <span className="text-xs" style={{ color: "var(--a-faint)" }} title={formatAbsolute(version.createdAt)}>
                     {formatRelativeTime(version.createdAt)}
                 </span>
             </div>
-            <span className="mt-2 text-xs" style={{ color: theme.node.muted }}>
-                {formatAbsolute(version.createdAt)} · {version.source === "upload" ? "上传" : "生成"}
-                {version.id === current?.id ? " · 当前" : ""}
-            </span>
+
             {rows.length ? (
-                <dl className="m-0 mt-4 flex flex-col gap-2 border-t pt-4 text-sm" style={{ borderColor: theme.toolbar.border }}>
+                <dl className="m-0 mt-5 flex flex-col gap-2.5 text-xs">
                     {rows.map(([label, value]) => (
                         <div key={label} className="flex items-baseline justify-between gap-3">
-                            <dt style={{ color: theme.node.muted }}>{label}</dt>
-                            <dd className="m-0 min-w-0 truncate text-right" style={{ color: theme.node.text }} title={value}>
+                            <dt style={{ color: "var(--a-faint)" }}>{label}</dt>
+                            <dd className="m-0 min-w-0 truncate text-right font-medium tabular-nums" style={{ color: "var(--a-secondary)" }} title={value}>
                                 {value}
                             </dd>
                         </div>
                     ))}
                 </dl>
             ) : null}
-            <div className="mt-4 border-t pt-4" style={{ borderColor: theme.toolbar.border }}>
-                <div className="mb-2 flex items-center gap-2 text-sm">
-                    <span style={{ color: theme.node.muted }}>提示词</span>
-                    {promptDiffers ? (
-                        <span className="rounded px-2 py-0.5 text-[11px]" style={{ background: theme.toolbar.activeBg, color: theme.node.text }}>
-                            与当前不同
-                        </span>
+
+            <div className="my-5 h-px w-full" style={{ background: "var(--a-hairline)" }} />
+
+            <div className="flex min-h-0 flex-1 flex-col">
+                <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-1.5" style={{ color: "var(--a-faint)" }}>
+                        <span>提示词</span>
+                        {promptDiffers ? (
+                            <span style={{ color: "var(--a-reticle)" }}>· 已变更</span>
+                        ) : null}
+                    </span>
+                    {prompt ? (
+                        <button
+                            type="button"
+                            className="atelier-ghost inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs"
+                            onClick={() => {
+                                copyText(prompt, "已复制提示词");
+                                setCopied(true);
+                            }}
+                        >
+                            {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+                            <span>{copied ? "已复制" : "复制"}</span>
+                        </button>
                     ) : null}
                 </div>
                 {prompt ? (
                     <>
                         <p
-                            className={`m-0 whitespace-pre-wrap break-words text-sm leading-relaxed ${expanded ? "max-h-48 overflow-y-auto" : "line-clamp-5"}`}
-                            style={{ color: theme.node.text }}
+                            className={`m-0 whitespace-pre-wrap break-words text-[13px] leading-6 ${expanded ? "max-h-48 overflow-y-auto" : "line-clamp-6"}`}
+                            style={{ color: "var(--a-secondary)" }}
                         >
                             {prompt}
                         </p>
-                        <div className="mt-2 flex items-center gap-3 text-xs">
+                        {prompt.length > 90 ? (
                             <button
                                 type="button"
-                                className="inline-flex items-center gap-1"
-                                style={{ color: theme.node.muted }}
-                                onClick={() => {
-                                    copyText(prompt, "已复制提示词");
-                                    setCopied(true);
-                                }}
+                                className="atelier-ghost mt-2 self-start rounded px-1 py-0.5 text-xs"
+                                onClick={() => setExpanded((value) => !value)}
                             >
-                                {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-                                {copied ? "已复制" : "复制提示词"}
+                                {expanded ? "收起" : "展开全部"}
                             </button>
-                            {prompt.length > 90 ? (
-                                <button type="button" style={{ color: theme.node.muted }} onClick={() => setExpanded((value) => !value)}>
-                                    {expanded ? "收起" : "展开全部"}
-                                </button>
-                            ) : null}
-                        </div>
+                        ) : null}
                     </>
                 ) : (
-                    <p className="m-0 text-sm" style={{ color: theme.node.muted }}>
-                        {version.source === "upload" ? "上传版本没有提示词" : "这一版没有提示词"}
+                    <p className="m-0 text-xs" style={{ color: "var(--a-faint)" }}>
+                        {version.source === "upload" ? "上传版本无提示词" : "此版本无提示词"}
                     </p>
                 )}
             </div>
-        </aside>
+        </div>
     );
 }
 
+/** 电影级 Filmstrip 胶片缩略帧：选中微微上浮 + 发丝亮框，当前版下缘一颗极细微光点。 */
 export function VersionThumb({
     node,
     version,
@@ -266,8 +291,11 @@ export function VersionThumb({
     onSelect: () => void;
     onAdopt: () => void;
 }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const url = useResourceAccessUrl(version.media.storageKey, version.media.content, { variant: "original" });
+    const isVideo = node.type === CanvasNodeType.Video;
+    const url = useResourceAccessUrl(version.media.storageKey, version.media.content, {
+        variant: "original",
+        enabled: node.type !== CanvasNodeType.Audio && !isVideo,
+    });
     return (
         <button
             type="button"
@@ -275,45 +303,55 @@ export function VersionThumb({
             aria-selected={selected}
             data-version-id={version.id}
             title={current ? `V${version.number} 当前版本` : `双击切换到 V${version.number}`}
-            className="flex w-32 shrink-0 flex-col gap-2 text-left outline-none"
+            className="atelier-film-thumb flex shrink-0 cursor-pointer flex-col items-center gap-1.5 border-0 bg-transparent p-0 outline-none"
+            style={{ opacity: selected ? 1 : 0.56 }}
             onPointerEnter={onHover}
             onFocus={onSelect}
             onClick={onSelect}
             onDoubleClick={onAdopt}
         >
             <span
-                className="relative block h-[72px] w-full overflow-hidden rounded-lg"
+                className="relative block h-11 w-[72px] overflow-hidden rounded-md"
                 style={{
-                    background: theme.node.fill,
-                    boxShadow: selected ? `0 0 0 2px ${theme.node.text}` : `inset 0 0 0 1px ${theme.toolbar.border}`,
+                    background: "var(--a-well)",
+                    boxShadow: selected
+                        ? "0 0 0 1.5px var(--a-text), 0 8px 18px -6px rgba(0, 0, 0, 0.36)"
+                        : "0 0 0 1px var(--a-hairline-strong)",
                 }}
             >
                 {node.type === CanvasNodeType.Audio ? (
-                    <span className="grid size-full place-items-center text-xs" style={{ color: theme.node.muted }}>
+                    <span className="grid size-full place-items-center text-[11px]" style={{ color: "var(--a-muted)" }}>
                         音频
                     </span>
+                ) : isVideo ? (
+                    <CanvasVideoPosterThumb
+                        storageKey={version.media.storageKey}
+                        fallbackUrl={version.media.content}
+                        previewContent={version.media.previewContent}
+                        alt=""
+                        className="size-full object-cover"
+                        fallbackIcon={
+                            <span className="grid size-full place-items-center">
+                                <Video className="size-3.5 opacity-55" />
+                            </span>
+                        }
+                    />
                 ) : url ? (
-                    <img src={url} alt="" className="size-full object-contain" />
+                    <img src={url} alt="" className="size-full object-cover" />
                 ) : (
-                    <span className="grid size-full place-items-center">
-                        <ImageOff className="size-4" />
+                    <span className="grid size-full place-items-center" style={{ color: "var(--a-muted)" }}>
+                        <ImageOff className="size-3.5" />
                     </span>
                 )}
-                {current ? (
-                    <span className="absolute left-1.5 top-1.5 inline-flex h-5 items-center gap-0.5 rounded bg-black/60 px-1.5 text-[10px] text-white">
-                        <Check className="size-2.5" />
-                        当前
-                    </span>
-                ) : null}
-            </span>
-            <span className="flex items-baseline justify-between px-0.5 text-xs">
-                <span className="font-semibold" style={{ color: theme.node.text }}>
+                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/60 px-1 font-mono text-[10px] leading-4 text-white">
                     V{version.number}
                 </span>
-                <span className="truncate" style={{ color: theme.node.muted }}>
-                    {formatThumbTime(version.createdAt)}
-                </span>
             </span>
+            <span
+                aria-hidden="true"
+                className="size-1 rounded-full"
+                style={{ background: current ? "var(--a-text)" : "transparent" }}
+            />
         </button>
     );
 }
@@ -329,10 +367,10 @@ export function VersionLightbox({ version, nodeType, onClose }: { version: Canva
             alt={`V${version.number}`}
             style={{ display: "none" }}
             preview={{
-                visible: true,
+                open: true,
                 src: url,
-                onVisibleChange: (visible) => {
-                    if (!visible) onClose();
+                onOpenChange: (open) => {
+                    if (!open) onClose();
                 },
             }}
         />
@@ -341,8 +379,8 @@ export function VersionLightbox({ version, nodeType, onClose }: { version: Canva
 
 function MediaUnavailable() {
     return (
-        <span className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-xs text-white/70">
-            <History className="size-5" />
+        <span className="flex flex-col items-center justify-center gap-2 text-xs" style={{ color: "var(--a-muted)" }}>
+            <History className="size-5 opacity-60" />
             媒体不可用
         </span>
     );
@@ -363,12 +401,6 @@ function formatRelativeTime(value: string) {
 function formatAbsolute(value: string) {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-}
-
-function formatThumbTime(value: string) {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return "";
-    return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 function formatSeconds(ms: number) {

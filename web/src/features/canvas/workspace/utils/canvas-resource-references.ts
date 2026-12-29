@@ -2,27 +2,6 @@ import { imageReferenceLabel } from "@/shared/lib/image-reference-prompt";
 import { CanvasNodeType, type CanvasAssistantReference, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import { isCanvasImageNodeType } from "./canvas-panorama";
 
-export function canvasSkillMentionToken(skillId: string) {
-    return `@[skill:${skillId}]`;
-}
-
-/** 幂等拼接 Skill Mention 前缀：已包含的 @[skill:id] 与重复项不二次拼接，保证消息重试不膨胀。 */
-export function composePromptWithSkillMentions(text: string, skills: ReadonlyArray<{ id: string }>) {
-    const body = text.trim();
-    const seen = new Set<string>();
-    const missingTokens: string[] = [];
-    for (const skill of skills) {
-        const token = canvasSkillMentionToken(skill.id);
-        if (seen.has(token) || body.includes(token)) continue;
-        seen.add(token);
-        missingTokens.push(token);
-    }
-    const prefix = missingTokens.join(" ");
-    if (!prefix) return body;
-    if (!body) return prefix;
-    return `${prefix} ${body}`;
-}
-
 type CanvasResourceKind = "image" | "video" | "audio" | "text";
 
 export type CanvasResourceReference = {
@@ -31,6 +10,8 @@ export type CanvasResourceReference = {
     kind: CanvasResourceKind;
     label: string;
     title: string;
+    /** 可选自定义引用标记（如区域编辑的 `@区域1`）；省略时回退为 `label`。 */
+    mentionToken?: string;
     previewUrl?: string;
     previewSource?: string;
     storageKey?: string;

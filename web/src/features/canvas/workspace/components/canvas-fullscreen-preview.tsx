@@ -1,18 +1,27 @@
 import { lazy, Suspense, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronLeft, ChevronRight, Download, Maximize, Pause, Play, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Loader2, Maximize, Pause, Play, RefreshCw, VideoOff, Volume2, VolumeX, X } from "lucide-react";
 
-import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
+import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
+import { ResourceVideo } from "@/shared/components/media/resource-media";
+import { useResourceAccessState } from "@/shared/hooks/use-resource-access-url";
 import { formatPreviewTime } from "@/features/canvas/workspace/utils/canvas-node-helpers";
+import type { PanoramaProjection } from "@/features/canvas/workspace/utils/canvas-panorama";
 import type { PanoramaFourViewItem } from "./canvas-panorama-viewer";
 import { useCanvasMediaRuntime } from "./canvas-media-runtime";
 
 const CanvasPanoramaViewer = lazy(() => import("@/features/canvas/workspace/components/canvas-panorama-viewer"));
 const VIDEO_PREVIEW_CONTROL_CLASS = "flex size-9 items-center justify-center rounded-lg text-white transition-colors hover:bg-white/10";
 
-export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, onDownload, onClose, hasPrev, hasNext, onPrev, onNext, onCapturePanoramaView, onExportPanoramaFourViews }: { src: string; storageKey?: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; onDownload: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void; onCapturePanoramaView?: (blob: Blob) => void | Promise<void>; onExportPanoramaFourViews?: (views: PanoramaFourViewItem[]) => void | Promise<void> }) {
+export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, proxyGeneratedPanorama = false, panoramaProjection, onPanoramaProjectionChange, onDownload, onClose, hasPrev, hasNext, onPrev, onNext, onCapturePanoramaView, onExportPanoramaFourViews }: { src: string; storageKey?: string; alt: string; isVideo?: boolean; isPanorama?: boolean; proxyGeneratedPanorama?: boolean; panoramaProjection?: PanoramaProjection; onPanoramaProjectionChange?: (next: PanoramaProjection) => void; onDownload: () => void; onClose: () => void; hasPrev?: boolean; hasNext?: boolean; onPrev?: () => void; onNext?: () => void; onCapturePanoramaView?: (blob: Blob) => void | Promise<void>; onExportPanoramaFourViews?: (views: PanoramaFourViewItem[]) => void | Promise<void> }) {
     const { playback } = useCanvasMediaRuntime();
     const previewOwner = "fullscreen-preview";
-    const resolvedSrc = useResourceAccessUrl(storageKey, src, { variant: isVideo ? "playback" : "original" });
+    const panoramaResourceId = isPanorama ? resourceIdFromStorageKey(storageKey) : null;
+    const { url: resolvedAccessSrc, missing: resourceMissing } = useResourceAccessState(storageKey, src, {
+        variant: isVideo ? "playback" : "original",
+        enabled: !panoramaResourceId,
+        fallbackWhileLoading: !isVideo || !storageKey,
+    });
+    const resolvedSrc = panoramaResourceId ? resourceFileUrl(panoramaResourceId, undefined, { proxy: true }) : resolvedAccessSrc;
     const [zoom, setZoom] = useState<number>(1);
     const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
     const [isDragging, setIsDragging] = useState<boolean>(false);
@@ -20,10 +29,15 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
     const [videoTime, setVideoTime] = useState(0);
     const [isVideoPlaying, setIsVideoPlaying] = useState(false);
     const [videoVolume, setVideoVolume] = useState(1);
+    const [videoLoadErrorSrc, setVideoLoadErrorSrc] = useState("");
+    const [videoRetryCount, setVideoRetryCount] = useState(0);
     const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number }>({ x: 0, y: 0, panX: 0, panY: 0 });
     const imgRef = useRef<HTMLImageElement>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
     const videoPlayerRef = useRef<HTMLDivElement>(null);
+
+    const videoBroken = isVideo && (resourceMissing || (Boolean(resolvedSrc) && videoLoadErrorSrc === resolvedSrc));
+    const videoLoading = isVideo && !resolvedSrc && !videoBroken;
 
     useEffect(() => playback.registerExternal(previewOwner, () => videoRef.current?.pause()), [playback, previewOwner]);
 
@@ -105,22 +119,47 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
                 </>
             ) : null}
             {isPanorama ? (
-                <div className="h-[85vh] w-[85vw] supports-[height:round(1px,1px)]:h-[round(85vh,1px)] supports-[height:round(1px,1px)]:w-[round(85vw,1px)] overflow-hidden rounded-2xl shadow-[0_24px_72px_rgba(0,0,0,0.4)]" onClick={(event) => event.stopPropagation()}>
-                    <Suspense fallback={null}>
-                        <CanvasPanoramaViewer
-                            src={resolvedSrc}
-                            alt={alt}
-                            proxyGeneratedPanorama={proxyGeneratedPanorama}
-                            immersive
-                            onCaptureCurrentView={onCapturePanoramaView}
-                            onExportFourViews={onExportPanoramaFourViews}
-                        />
-                    </Suspense>
+                <div
+                    className="flex h-[min(88vh,920px)] w-[min(94vw,1440px)] flex-col overflow-hidden rounded-2xl border border-white/15 bg-black shadow-[0_24px_72px_rgba(0,0,0,0.5)]"
+                    onClick={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                >
+                    <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-2.5">
+                        <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-white">{alt || "全景环视"}</div>
+                            <div className="mt-0.5 text-[11px] text-white/50">
+                                {panoramaProjection === "cylinder" ? "360° 柱面" : "720° 球面"} · 拖拽环视 · 方向键旋转 · 滚轮缩放
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            aria-label="退出全屏"
+                            title="退出全屏"
+                            onClick={onClose}
+                            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+                        >
+                            <X className="size-4" />
+                        </button>
+                    </div>
+                    <div className="relative min-h-0 flex-1">
+                        <Suspense fallback={null}>
+                            <CanvasPanoramaViewer
+                                src={resolvedSrc}
+                                alt={alt}
+                                proxyGeneratedPanorama={proxyGeneratedPanorama}
+                                projection={panoramaProjection}
+                                onProjectionChange={onPanoramaProjectionChange}
+                                immersive
+                                onCaptureCurrentView={onCapturePanoramaView}
+                                onExportFourViews={onExportPanoramaFourViews}
+                            />
+                        </Suspense>
+                    </div>
                 </div>
             ) : isVideo ? (
                 <div
                     ref={videoPlayerRef}
-                    className="relative flex max-h-[85vh] max-w-[85vw] items-center justify-center overflow-hidden rounded-2xl bg-black shadow-[0_24px_72px_rgba(0,0,0,0.4)] fullscreen:h-screen fullscreen:w-screen fullscreen:max-h-none fullscreen:max-w-none fullscreen:rounded-none [&:fullscreen>video]:h-screen [&:fullscreen>video]:w-screen [&:fullscreen>video]:max-h-none [&:fullscreen>video]:max-w-none"
+                    className={`relative flex max-h-[85vh] max-w-[85vw] items-center justify-center overflow-hidden rounded-2xl bg-black shadow-[0_24px_72px_rgba(0,0,0,0.4)] fullscreen:h-screen fullscreen:w-screen fullscreen:max-h-none fullscreen:max-w-none fullscreen:rounded-none [&:fullscreen>video]:h-screen [&:fullscreen>video]:w-screen [&:fullscreen>video]:max-h-none [&:fullscreen>video]:max-w-none ${videoLoading || videoBroken ? "min-h-[280px] min-w-[420px]" : ""}`}
                     onClick={(event) => event.stopPropagation()}
                     onKeyDownCapture={(event) => {
                         if (event.code !== "Space") return;
@@ -130,9 +169,10 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
                     }}
                     data-canvas-no-zoom
                 >
-                    <video
+                    <ResourceVideo
                         ref={videoRef}
-                        src={resolvedSrc}
+                        src={videoBroken ? "" : resolvedSrc}
+                        resetToken={String(videoRetryCount)}
                         aria-label={alt}
                         tabIndex={-1}
                         playsInline
@@ -142,10 +182,36 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
                         onTimeUpdate={(event) => setVideoTime(event.currentTarget.currentTime)}
                         onPlay={() => { playback.claimExternal(previewOwner); setIsVideoPlaying(true); }}
                         onPause={() => setIsVideoPlaying(false)}
+                        onError={() => { if (resolvedSrc) setVideoLoadErrorSrc(resolvedSrc); }}
                         onVolumeChange={(event) => setVideoVolume(event.currentTarget.muted ? 0 : event.currentTarget.volume)}
                         onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
                         className="block max-h-[85vh] max-w-[85vw] object-contain outline-none"
                     />
+                    {videoLoading ? (
+                        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-white/70">
+                            <Loader2 className="size-6 animate-spin" />
+                            <span className="text-xs">正在加载视频…</span>
+                        </div>
+                    ) : null}
+                    {videoBroken ? (
+                        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 px-6 text-center text-white/75">
+                            <VideoOff className="size-7 opacity-60" />
+                            <span className="text-sm">{resourceMissing ? "视频素材已清理" : "视频加载失败"}</span>
+                            {!resourceMissing && resolvedSrc ? (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setVideoLoadErrorSrc("");
+                                        setVideoRetryCount((count) => count + 1);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs text-white transition-colors hover:bg-white/15"
+                                >
+                                    <RefreshCw className="size-3.5" />
+                                    重试加载
+                                </button>
+                            ) : null}
+                        </div>
+                    ) : null}
                     <button type="button" aria-label="关闭预览" onClick={onClose} className="absolute right-4 top-4 z-20 flex size-9 items-center justify-center rounded-lg text-white transition-colors hover:bg-black/25">
                         <X className="size-6" />
                     </button>

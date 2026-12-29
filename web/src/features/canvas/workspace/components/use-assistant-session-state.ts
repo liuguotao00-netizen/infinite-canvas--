@@ -7,13 +7,12 @@ import { deleteCanvasAgentConversation } from "@/features/canvas/services/api/ag
 import type { useEffectiveConfig } from "@/shared/stores/use-config-store";
 import type { CanvasAgentConfig, CanvasAssistantSession } from "@/shared/types/canvas";
 
-import type { AssistantPanelMode, AssistantPanelStore } from "../agent/assistant-panel-store";
+import type { AssistantPanelMode, AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
 import {
     executePendingSessionCleanups,
     executeRemovedSessionCleanup,
-    isCodexCanvasAgentSession,
     nextSessionsAfterRemoval,
-} from "../agent/canvas-agent-session";
+} from "../agent/core/canvas-agent-session";
 import { createSession } from "./canvas-assistant-helpers";
 
 export type EffectiveAgentConfig = ReturnType<typeof useEffectiveConfig>;
@@ -51,17 +50,49 @@ export function buildAgentMediaSelection(
     };
 }
 
+function throwIfSignalAborted(signal?: AbortSignal) {
+    if (signal?.aborted) {
+        throw new DOMException("用户已取消画布同步", "AbortError");
+    }
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(new DOMException("用户已取消画布同步", "AbortError"));
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(new DOMException("用户已取消画布同步", "AbortError"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener("abort", onAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
 /**
- * 在发起 Agent 运行或平台写/读工具前刷盘并同步脏画布。
+ * 在发起 Agent 运行或平台写/读工具前刷盘并同步脏画布；支持传入 AbortSignal 立即中断等待。
  * requireSyncSession=true 时（Codex/外部 MCP 平台通道）要求存在远端同步会话，否则拒绝发起操作。
  */
-export async function syncCanvasBeforeAgentAction(targetCanvasId: string, requireSyncSession = false) {
-    await flushCanvasStorePersistence();
+export async function syncCanvasBeforeAgentAction(
+    targetCanvasId: string,
+    requireSyncSession = false,
+    signal?: AbortSignal,
+) {
+    throwIfSignalAborted(signal);
+    await awaitWithAbort(flushCanvasStorePersistence(), signal);
+    throwIfSignalAborted(signal);
     if (!hasRemoteUserDataSyncSession()) {
         if (requireSyncSession) throw new Error("画布未同步，不能发起操作");
         return;
     }
-    await saveRemoteCanvasIfDirty(targetCanvasId);
+    await awaitWithAbort(saveRemoteCanvasIfDirty(targetCanvasId), signal);
+    throwIfSignalAborted(signal);
 }
 
 type UseAssistantSessionCleanupOptions = {
@@ -164,11 +195,6 @@ export function useAssistantSessionState(options: UseAssistantSessionCleanupOpti
             () => createSession(removedMode),
         );
         cbs.commitSessions(next.sessions, next.activeSessionId);
-        if (!next.sessions.some((session) => (isCodexCanvasAgentSession(session) ? "codex" : "api") === removedMode && session.messages.length)) {
-            const currentSkills = store.selectedSkills;
-            store.clearDraftSkillsIfMatches(removedMode, currentSkills);
-            store.setSelectedSkills((current) => (current === currentSkills ? [] : current));
-        }
         cbs.cleanupImages({ sessions: next.sessions });
         store.setCheckedChatIds((previous) => previous.filter((id) => !removedIds.includes(id)));
     }, [activeSessionIdRef, panelStore, sessionsRef]);
@@ -177,16 +203,21 @@ export function useAssistantSessionState(options: UseAssistantSessionCleanupOpti
         const targetCanvasId = canvasIdRef.current;
         const targetAccountId = accountIdRef.current;
         const targetMode = mode;
-        const activeIdBefore = activeSessionIdRef.current;
         const store = panelStore.getState();
-        if (targetMode === "codex" && activeIdBefore && store.isSessionRunning(activeIdBefore) && ids.includes(activeIdBefore)) {
-            try {
-                await callbacksRef.current.stopCodexActive();
-            } catch {
-                /* 归档/清理会返回真实失败阶段，不静默成功 */
+        if (targetMode === "codex") {
+            const runningIds = ids.filter((id) => store.isSessionRunning(id));
+            if (runningIds.length > 0) {
+                try {
+                    await callbacksRef.current.stopCodexActive();
+                } catch (error) {
+                    const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "停止运行中的 Codex 会话失败";
+                    throw new Error(`停止运行中的 Codex 会话失败，已中止删除：${detail}`);
+                }
+                for (const runningId of runningIds) {
+                    callbacksRef.current.abortSession(runningId);
+                    store.markSessionRunning(runningId, false);
+                }
             }
-            callbacksRef.current.setSessionAbort(activeIdBefore, null);
-            store.markSessionRunning(activeIdBefore, false);
         }
         const { result } = await executeRemovedSessionCleanup({
             sessions: sessionsRef.current,

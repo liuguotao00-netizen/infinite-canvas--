@@ -12,6 +12,8 @@ const selectionControllerSpy = vi.hoisted(() => ({
 
 vi.mock("@/shared/runtime-bridge", () => ({
     deleteCanvasProjectsWithRemoteSync: bridgeMocks.deleteCanvasProjectsWithRemoteSync,
+    hasRemoteUserDataSyncSession: vi.fn(() => false),
+    saveRemoteCanvasIfDirty: vi.fn(async () => false),
 }));
 
 vi.mock("./use-canvas-selection-controller", () => ({
@@ -94,7 +96,6 @@ function renderInteractions(projectId: string, isDraftProject: boolean) {
         setDialogNodeId: vi.fn(),
         setInfoNodeId: vi.fn(),
         setCropNodeId: vi.fn(),
-        setMaskEditNodeId: vi.fn(),
         setTitleEditing: vi.fn(),
         titleDraft: "",
         setTitleDraft: vi.fn(),

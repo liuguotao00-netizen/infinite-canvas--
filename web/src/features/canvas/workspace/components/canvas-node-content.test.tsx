@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { canvasMediaBaseName } from "@/features/canvas/media/domain/media";
+import { CanvasMediaRuntimeProvider, type CanvasMediaRuntime } from "./canvas-media-runtime";
 import { formatMediaDimensionLabel, MediaBottomInfoOverlay, NodeContent, NodeExternalHeader } from "./canvas-node-content";
 
 afterEach(cleanup);
@@ -101,6 +102,80 @@ describe("画布媒体节点底部悬浮信息条与标题编辑", () => {
         expect(overlay.textContent).toContain("未上传");
     });
 
+    test("MediaBottomInfoOverlay 在 hideUploadStatus=true（公开分享只读态）隐藏未上传状态，无尺寸时不渲染空遮罩", () => {
+        const sharedNode = makeMediaNode(CanvasNodeType.Image, {
+            metadata: {
+                content: "/api/public/canvas-shares/tok-1/resources/res-1/file",
+                storageKey: undefined,
+                naturalWidth: 1024,
+                naturalHeight: 1024,
+            },
+        });
+        const { container, rerender } = render(
+            <MediaBottomInfoOverlay node={sharedNode} dimensionLabel="1024x1024" visible hideUploadStatus />,
+        );
+        const overlay = container.querySelector("[data-media-bottom-info-overlay]") as HTMLElement;
+        expect(overlay).toBeTruthy();
+        expect(overlay.textContent).toContain("尺寸：1024x1024");
+        expect(overlay.textContent).not.toContain("未上传");
+        expect(overlay.textContent).not.toContain("已上传");
+        expect(overlay.textContent).not.toContain("仅本机");
+
+        rerender(<MediaBottomInfoOverlay node={sharedNode} dimensionLabel={null} visible hideUploadStatus />);
+        expect(container.querySelector("[data-media-bottom-info-overlay]")).toBeNull();
+    });
+
+    test("NodeContent 在只读分享态收到 videoDraft 投影时左上角展示只读样片徽标且无升级按钮", () => {
+        const sharedDraftVideo = makeMediaNode(CanvasNodeType.Video, {
+            metadata: {
+                content: "/api/public/canvas-shares/tok-1/resources/vid-draft-1/file",
+                storageKey: undefined,
+                status: "success",
+                videoDraft: true,
+                videoDraftStage: "draft_ready",
+                naturalWidth: 1280,
+                naturalHeight: 720,
+            },
+        });
+        const mediaRuntime = {
+            playback: {
+                registerExternal: () => () => undefined,
+                claimExternal: vi.fn(),
+                hasActiveAudio: () => false,
+                dispose: vi.fn(),
+            },
+            waveform: { load: vi.fn(async () => []) },
+            persistNodeMetadata: () => false,
+        } as unknown as CanvasMediaRuntime;
+        const { container } = render(
+            <CanvasMediaRuntimeProvider value={mediaRuntime}>
+                <NodeContent
+                    node={sharedDraftVideo}
+                    theme={canvasThemes.dark}
+                    scale={1}
+                    isSelected={false}
+                    isEditingContent={false}
+                    isBatchRoot={false}
+                    batchCount={0}
+                    batchExpanded={false}
+                    batchOpening={false}
+                    batchRecovering={false}
+                    textareaRef={createRef()}
+                    mentionReferences={[]}
+                    onResize={vi.fn()}
+                    onContentChange={vi.fn()}
+                    onStopEditing={vi.fn()}
+                />
+            </CanvasMediaRuntimeProvider>,
+        );
+        const badge = container.querySelector('[data-video-draft-badge="draft"]');
+        expect(badge).not.toBeNull();
+        expect(badge?.textContent).toBe("样片");
+        expect(container.textContent).not.toContain("生成成片");
+        expect(container.textContent).not.toContain("升级成片");
+        expect(container.textContent).not.toContain("未上传");
+    });
+
     test("NodeExternalHeader 编辑长标题聚焦时倒序全选并将 scrollLeft 归零，避免前缀被卷出左侧", () => {
         const node = makeMediaNode(CanvasNodeType.Image, { title: "canvas-image-image-1798031139481-40iel.png" });
         const inputRef = createRef<HTMLInputElement>();
@@ -108,7 +183,6 @@ describe("画布媒体节点底部悬浮信息条与标题编辑", () => {
             <NodeExternalHeader
                 node={node}
                 scale={1}
-                dimensionLabel={null}
                 active
                 editing
                 draft={node.title}

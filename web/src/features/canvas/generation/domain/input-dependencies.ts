@@ -1,3 +1,5 @@
+import { canonicalize } from "json-canonicalize";
+
 import type { CanvasGenerationInputSnapshot, CanvasGenerationInputSnapshotEntry } from "@/shared/types/canvas";
 import type { EffectiveInput, ResolvedGenerationInputs } from "./effective-inputs";
 
@@ -21,11 +23,44 @@ type InputChange = {
     message: string;
 };
 
+function normalizeNestedJsonStrings(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(normalizeNestedJsonStrings);
+    if (value && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+            if (entry !== undefined) out[key] = normalizeNestedJsonStrings(entry);
+        }
+        return out;
+    }
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            try {
+                return canonicalize(normalizeNestedJsonStrings(JSON.parse(trimmed)));
+            } catch {
+                return value;
+            }
+        }
+    }
+    return value;
+}
+
+/** 复用全仓统一的 RFC 8785 json-canonicalize 规范化参数快照（含嵌套 JSON 字符串），彻底杜绝跨端/数据库重排键序产生假变更。 */
+function canonicalizeParameters(raw?: string): string {
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    try {
+        return canonicalize(normalizeNestedJsonStrings(JSON.parse(trimmed)));
+    } catch {
+        return trimmed;
+    }
+}
+
 function normalizedContext(context?: GenerationInputSnapshotContext) {
     return {
         prompt: (context?.prompt || "").trim(),
         model: (context?.model || "").trim(),
-        parameters: (context?.parameters || "").trim(),
+        parameters: canonicalizeParameters(context?.parameters),
     };
 }
 
@@ -54,7 +89,7 @@ export function createGenerationInputSnapshot(
 }
 
 function snapshotFingerprint(snapshot: { entries: CanvasGenerationInputSnapshotEntry[]; prompt: string; model: string; parameters: string }) {
-    return JSON.stringify([
+    return canonicalize([
         snapshot.entries.map((entry) => [entry.role, entry.order, entry.kind, entry.resourceId || entry.nodeId || "", entry.resolution, entry.kind === "text" ? entry.text || "" : ""]),
         snapshot.prompt,
         snapshot.model,
@@ -113,7 +148,7 @@ export function diffGenerationInputSnapshots(
         changes.push({ kind: "changed", slot: "prompt", message: "提示词已修改" });
     }
     const modelChanged = (consumed.model || "").trim() !== nextContext.model;
-    const parametersChanged = (consumed.parameters || "").trim() !== nextContext.parameters;
+    const parametersChanged = canonicalizeParameters(consumed.parameters) !== nextContext.parameters;
     if (modelChanged || parametersChanged) {
         changes.push({ kind: "changed", slot: "config", message: modelChanged ? "模型或渠道已变化" : "生成参数已变化" });
     }

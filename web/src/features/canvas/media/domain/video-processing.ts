@@ -1,5 +1,6 @@
 import { catalogVideoCapability } from "@/shared/lib/catalog-capability";
 import { catalogModelProtocol, selectableModelsByCapability, type AiConfig } from "@/shared/lib/model-config-pure";
+import { fpsBandForFps } from "@/shared/lib/video-fps";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 import type { ReferenceVideo } from "@/shared/types/media";
 
@@ -72,8 +73,7 @@ export function videoEnhanceResolutionShortEdge(resolution: string) {
 }
 
 export function videoEnhanceFpsBand(fps?: number) {
-    if (!fps || fps <= 30) return "le30";
-    return fps <= 60 ? "le60" : "le120";
+    return fpsBandForFps(fps && fps > 0 ? fps : 30);
 }
 
 export function videoEnhanceSourceError(node: CanvasNodeData, maxSourceSeconds: number) {

@@ -96,7 +96,7 @@ test("删除同步修正云端批次主图、连线和聊天引用；整组撤�
         node("a", { batchRootId: "root" }), node("b", { batchRootId: "root", storageKey: "resource:b" }), node("kept", { locked: true }),
     ]);
     read().connections.push({ id: "edge", fromNodeId: "a", toNodeId: "kept" });
-    read().chatSessions.push({ provider: "api", uiSchema: 2, id: "s", title: "", createdAt: "", updatedAt: "", messages: [{ id: "m", role: "user", text: "", references: [{ id: "a", type: CanvasNodeType.Image, title: "a", storageKey: "resource:a" }] }] });
+    read().chatSessions.push({ provider: "api", uiSchema: 3, id: "s", title: "", createdAt: "", updatedAt: "", messages: [{ id: "m", role: "user", text: "", references: [{ id: "a", type: CanvasNodeType.Image, title: "a", storageKey: "resource:a" }] }] });
     editor.select(["a", "kept"]);
     expect(tools.run("delete")).toBe(true);
     expect(commit).toHaveBeenCalledTimes(1);

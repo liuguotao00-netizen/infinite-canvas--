@@ -37,6 +37,7 @@ const GENERATION_KEYS = [
     "mode",
     "negativePrompt",
     "references",
+    "mask",
     "taskId",
     "generationSpec",
     "firstFrameNodeId",
@@ -67,6 +68,8 @@ const RESTORE_CONFIG_KEYS = [
     "vquality",
     "mode",
     "negativePrompt",
+    "references",
+    "mask",
     "generationSpec",
     "firstFrameNodeId",
     "lastFrameNodeId",
@@ -89,7 +92,7 @@ function isMediaVersionNode(node: CanvasNodeData | null | undefined): node is Ca
     if (!node) return false;
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) return false;
     const metadata = node.metadata;
-    return !metadata?.isBatchRoot && !metadata?.batchRootId && !metadata?.imageLayerGroup && !metadata?.imageLayer && !metadata?.layerExtraction;
+    return !metadata?.isBatchRoot && !metadata?.batchRootId && !metadata?.imageLayerGroup && !metadata?.imageLayer;
 }
 
 function hasMedia(media: Pick<CanvasNodeMetadata, "content" | "storageKey"> | undefined) {
@@ -137,7 +140,12 @@ export function resetGenerationTaskMetadata(metadata: CanvasNodeMetadata | undef
         generationFailure: undefined,
         clientTaskId: undefined,
         taskId: undefined,
+        videoDraft: undefined,
+        videoDraftStage: undefined,
         videoDraftSourceTaskId: undefined,
+        videoDraftResolution: undefined,
+        videoDraftError: undefined,
+        videoDraftReferenceOnly: undefined,
         taskBackend: undefined,
     };
 }
@@ -432,9 +440,6 @@ export function createNodeFromMediaVersionCandidate(node: CanvasNodeData, versio
     delete metadata.mediaVersionArchive;
     delete metadata.currentMediaVersionId;
     delete metadata.currentMediaCandidateIndex;
-    delete metadata.versionOfNodeId;
-    delete metadata.versionLabel;
-    delete metadata.versionPrimary;
     delete metadata.assetId;
     metadata.prompt = version.generation?.prompt ?? metadata.prompt;
     metadata.composerContent = version.generation?.prompt ?? metadata.composerContent;
@@ -472,9 +477,6 @@ export function createNodeFromMediaVersion(node: CanvasNodeData, versionId: stri
     delete metadata.mediaVersionArchive;
     delete metadata.currentMediaVersionId;
     delete metadata.currentMediaCandidateIndex;
-    delete metadata.versionOfNodeId;
-    delete metadata.versionLabel;
-    delete metadata.versionPrimary;
     delete metadata.assetId;
     metadata.prompt = version.generation?.prompt ?? metadata.prompt;
     metadata.composerContent = version.generation?.prompt ?? metadata.composerContent;

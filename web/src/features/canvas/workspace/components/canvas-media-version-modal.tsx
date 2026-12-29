@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Button, Modal, Popconfirm, Segmented } from "antd";
-import { SquareArrowOutUpRight, Trash2, X } from "lucide-react";
+import { Modal, Popconfirm, Tooltip } from "antd";
+import { PenLine, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
 
-import { canvasThemes } from "@/shared/lib/canvas-theme";
 import {
     adoptMediaVersion,
     adoptMediaVersionCandidate,
@@ -10,7 +9,6 @@ import {
     createNodeFromMediaVersionCandidate,
     currentMediaVersion,
     listMediaVersions,
-    MEDIA_VERSION_LIMIT,
     mediaVersionAdoptBlock,
     mediaVersionCandidates,
     mediaVersionHasGenerationConfig,
@@ -23,6 +21,7 @@ import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasMediaVersion, type CanvasNodeData } from "@/shared/types/canvas";
 import { sortMediaVersionsTopologically, useMediaVersionRemoteSync } from "./canvas-media-version-sync";
 import { VersionDetails, VersionLightbox, VersionStage, VersionThumb } from "./canvas-media-version-views";
+import "./canvas-studio-modal.css";
 
 export { sortMediaVersionsTopologically };
 
@@ -41,6 +40,7 @@ type MediaVersionActionsProps = {
     onVersionsSynced?: (nodeId: string, records: CanvasMediaVersion[]) => void;
 };
 
+/** 节点媒体版本历史暗房选片台弹窗：左大画幅预览与胶片缩略轨，右排印式元数据与克制操作栏。 */
 export function CanvasMediaVersionModal({
     node,
     projectId,
@@ -64,10 +64,19 @@ export function CanvasMediaVersionModal({
                 keyboard={!preview}
                 footer={null}
                 closable={false}
-                width={940}
+                width="min(1040px, calc(100vw - 48px))"
+                className="atelier-modal"
                 destroyOnHidden
                 onCancel={preview ? undefined : onClose}
-                styles={{ body: { padding: 0 } }}
+                modalRender={(content) => (
+                    <div
+                        data-canvas-no-zoom
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onWheel={(event) => event.stopPropagation()}
+                    >
+                        {content}
+                    </div>
+                )}
             >
                 {node ? (
                     <MediaVersionPanel
@@ -104,7 +113,7 @@ function MediaVersionPanel({
     onVersionsSynced,
     onPreview,
 }: MediaVersionActionsProps & { onPreview: (version: CanvasMediaVersion) => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
     const localVersions = useMemo(() => listMediaVersions(node), [node]);
     const sync = useMediaVersionRemoteSync({ node, projectId, onVersionsSynced });
 
@@ -119,24 +128,32 @@ function MediaVersionPanel({
 
     const selected = versions.find((version) => version.id === selectedId) || current || versions[versions.length - 1];
     const previewed = versions.find((version) => version.id === hoverId) || selected;
+
     const candidateIndexFor = useCallback(
         (version: CanvasMediaVersion | undefined) => {
             if (!version) return 0;
-            const candidates = mediaVersionCandidates(version);
-            const stored = candidateByVersion[version.id];
-            if (stored !== undefined && candidates[stored]) return stored;
-            const currentIndex = node.metadata?.currentMediaCandidateIndex;
-            if (version.id === current?.id && typeof currentIndex === "number" && candidates[currentIndex]) return currentIndex;
+            const list = mediaVersionCandidates(version);
+            if (!list.length) return 0;
+            const explicit = candidateByVersion[version.id];
+            if (explicit !== undefined) return Math.min(list.length - 1, Math.max(0, explicit));
+            if (version.id === current?.id && typeof node.metadata?.currentMediaCandidateIndex === "number") {
+                return Math.min(list.length - 1, Math.max(0, node.metadata.currentMediaCandidateIndex));
+            }
             return 0;
         },
         [candidateByVersion, current?.id, node.metadata?.currentMediaCandidateIndex],
     );
-    const selectedCandidates = useMemo(() => mediaVersionCandidates(selected), [selected]);
+
+    const selectedCandidates = useMemo(() => (selected ? mediaVersionCandidates(selected) : []), [selected]);
     const selectedCandidateIndex = candidateIndexFor(selected);
     const currentCandidateIndex = useMemo(() => {
-        const candidates = mediaVersionCandidates(current);
-        const index = node.metadata?.currentMediaCandidateIndex;
-        return typeof index === "number" && candidates[index] ? index : 0;
+        if (!current) return 0;
+        const list = mediaVersionCandidates(current);
+        if (!list.length) return 0;
+        if (typeof node.metadata?.currentMediaCandidateIndex === "number") {
+            return Math.min(list.length - 1, Math.max(0, node.metadata.currentMediaCandidateIndex));
+        }
+        return 0;
     }, [current, node.metadata?.currentMediaCandidateIndex]);
     const previewedVersion = useMemo(
         () => (previewed ? mediaVersionWithCandidate(previewed, candidateIndexFor(previewed)) : undefined),
@@ -209,113 +226,264 @@ function MediaVersionPanel({
     };
 
     if (!selected || !previewed) {
-        return <div className="px-6 py-16 text-center text-sm" style={{ color: theme.node.muted }}>暂无版本</div>;
+        return (
+            <div className="atelier-shell rounded-2xl px-6 py-16 text-center text-sm" data-atelier-theme={colorTheme}>
+                <span style={{ color: "var(--a-muted)" }}>暂无版本</span>
+            </div>
+        );
     }
 
+    const canRestoreParams = mediaVersionHasGenerationConfig(selected) && adoptBlock !== "loading";
+    const canDelete = !selectedIsCurrent && !adoptBlock;
+
     return (
-        <div ref={rootRef} tabIndex={-1} className="flex max-h-[calc(100vh-48px)] flex-col outline-none" onKeyDown={handleKeyDown}>
-            <header className="flex items-center gap-3 px-6 pb-4 pt-5">
-                <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <h2 className="m-0 shrink-0 text-base font-semibold" style={{ color: theme.node.text }}>版本历史</h2>
-                    <span className="truncate text-sm" style={{ color: theme.node.muted }} title={node.title}>{node.title}</span>
-                </div>
+        <div
+            ref={rootRef}
+            tabIndex={-1}
+            data-atelier-theme={colorTheme}
+            className="atelier-shell grid h-[min(620px,calc(100dvh-48px))] grid-cols-1 overflow-hidden rounded-2xl outline-none md:grid-cols-[minmax(0,1fr)_272px]"
+            onKeyDown={handleKeyDown}
+        >
+            {/* 左：沉浸式暗房选片舞台 + 电影级 Filmstrip 胶片轨 */}
+            <section className="atelier-stage relative flex min-h-0 flex-col">
                 {isImage ? (
-                    <Segmented<ViewMode>
-                        size="small"
-                        value={canCompare ? viewMode : "single"}
-                        disabled={!canCompare}
-                        onChange={setViewMode}
-                        options={[{ value: "single", label: "单张" }, { value: "compare", label: "对比当前" }]}
-                    />
-                ) : null}
-                <button type="button" aria-label="关闭" className="grid size-8 shrink-0 place-items-center rounded-md" style={{ color: theme.node.muted }} onClick={onClose}>
-                    <X className="size-4" />
-                </button>
-            </header>
-
-            <div className="grid min-h-0 grid-cols-1 gap-5 overflow-y-auto px-6 md:grid-cols-[minmax(0,1fr)_256px]">
-                <VersionStage node={node} version={previewedVersion || previewed} current={currentVersionView} comparing={comparing} onPreview={onPreview} />
-                <VersionDetails node={node} version={previewedVersion || previewed} current={currentVersionView} />
-            </div>
-
-            {selectedCandidates.length > 1 ? (
-                <section className="px-6 pt-3" aria-label="版本候选">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="font-medium" style={{ color: theme.node.text }}>版本候选</span>
-                        {selectedCandidates.map((candidate, index) => (
+                    <div className="pointer-events-none absolute right-4 top-4 z-20 flex items-center">
+                        <div className="pointer-events-auto atelier-hud inline-flex h-7 items-center rounded-full p-0.5 text-xs">
                             <button
-                                key={`${selected.id}:${candidate.outputIndex}:${index}`}
                                 type="button"
-                                data-version-candidate-index={index}
-                                aria-pressed={index === selectedCandidateIndex}
-                                className={`rounded-md border px-2.5 py-1 text-xs transition ${index === selectedCandidateIndex ? "font-medium" : "opacity-70"}`}
-                                style={{ borderColor: theme.toolbar.border, color: theme.node.text, background: index === selectedCandidateIndex ? theme.toolbar.activeBg : "transparent" }}
-                                onClick={() => setCandidateByVersion((currentMap) => ({ ...currentMap, [selected.id]: index }))}
+                                className="cursor-pointer rounded-full px-2.5 py-0.5 font-medium transition-colors"
+                                style={
+                                    !comparing
+                                        ? { background: "var(--a-primary-bg)", color: "var(--a-primary-fg)" }
+                                        : { color: "var(--a-muted)" }
+                                }
+                                onClick={() => setViewMode("single")}
                             >
-                                候选 {index + 1}{candidate.label ? ` · ${candidate.label}` : ""}
+                                单张
                             </button>
+                            <button
+                                type="button"
+                                disabled={!canCompare}
+                                className="cursor-pointer rounded-full px-2.5 py-0.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-30"
+                                style={
+                                    comparing
+                                        ? { background: "var(--a-primary-bg)", color: "var(--a-primary-fg)" }
+                                        : { color: "var(--a-muted)" }
+                                }
+                                onClick={() => setViewMode("compare")}
+                            >
+                                对比
+                            </button>
+                        </div>
+                    </div>
+                ) : null}
+
+                {/* 作品绝对主角展示区 */}
+                <div className="flex min-h-0 flex-1 items-center justify-center px-7 pb-3 pt-12">
+                    <VersionStage
+                        node={node}
+                        version={previewedVersion || previewed}
+                        current={currentVersionView}
+                        comparing={comparing}
+                        onPreview={onPreview}
+                    />
+                </div>
+
+                {/* 多候选切换（仅多候选版本时轻浮呈现） */}
+                {selectedCandidates.length > 1 ? (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 px-6 pb-2 text-xs" aria-label="版本候选">
+                        {selectedCandidates.map((candidate, index) => {
+                            const activeCandidate = index === selectedCandidateIndex;
+                            return (
+                                <button
+                                    key={`${selected.id}:${candidate.outputIndex}:${index}`}
+                                    type="button"
+                                    data-version-candidate-index={index}
+                                    aria-pressed={activeCandidate}
+                                    className="cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors"
+                                    style={
+                                        activeCandidate
+                                            ? { background: "var(--a-primary-bg)", color: "var(--a-primary-fg)" }
+                                            : { background: "var(--a-well)", color: "var(--a-muted)" }
+                                    }
+                                    onClick={() => setCandidateByVersion((currentMap) => ({ ...currentMap, [selected.id]: index }))}
+                                >
+                                    候选 {index + 1}{candidate.label ? ` · ${candidate.label}` : ""}
+                                </button>
+                            );
+                        })}
+                    </div>
+                ) : null}
+
+                {/* 底部电影级 Filmstrip 胶片缩略轨 */}
+                <section className="shrink-0 px-6 pb-5 pt-2" aria-label="全部版本">
+                    <div
+                        ref={stripRef}
+                        role="listbox"
+                        aria-label="版本列表"
+                        className="flex items-center justify-center gap-2.5 overflow-x-auto px-1 py-1"
+                        onPointerLeave={() => setHoverId(null)}
+                    >
+                        {versions.map((version) => (
+                            <VersionThumb
+                                key={version.id}
+                                node={node}
+                                version={version}
+                                selected={version.id === selected.id}
+                                current={version.id === current?.id}
+                                onHover={() => setHoverId(version.id)}
+                                onSelect={() => {
+                                    setHoverId(null);
+                                    setSelectedId(version.id);
+                                }}
+                                onAdopt={() => {
+                                    if (version.id !== current?.id && !adoptBlock && onAdopt(node.id, version.id, versions)) onClose();
+                                }}
+                            />
                         ))}
+                        {projectId && sync.remoteHasMore ? (
+                            <button
+                                type="button"
+                                disabled={sync.remoteLoading}
+                                className="atelier-well mb-2.5 flex h-11 shrink-0 cursor-pointer items-center rounded-md px-3 text-xs font-medium"
+                                style={{ color: "var(--a-muted)" }}
+                                onClick={() => void sync.loadMoreVersions()}
+                            >
+                                {sync.remoteLoading ? "加载中…" : "更多历史"}
+                            </button>
+                        ) : null}
                     </div>
                 </section>
-            ) : null}
-
-            <section className="px-6 pt-5" aria-label="全部版本">
-                <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-                    <span className="font-medium" style={{ color: theme.node.text }}>
-                        全部版本 <span style={{ color: theme.node.muted }}>{Math.max(versions.length, sync.remoteTotal)}</span>
-                    </span>
-                    <span className="flex items-center gap-2 text-xs" style={{ color: theme.node.muted }}>
-                        悬停预览 · ← → 浏览 · Enter 切换
-                        {projectId && sync.remoteHasMore ? (
-                            <Button size="small" type="link" loading={sync.remoteLoading} onClick={() => void sync.loadMoreVersions()}>加载更多历史</Button>
-                        ) : sync.remoteLoading ? <span>正在加载历史…</span> : null}
-                    </span>
-                </div>
-                <div ref={stripRef} role="listbox" aria-label="版本列表" className="-mx-1 flex gap-3 overflow-x-auto px-1 pb-2 pt-1" onPointerLeave={() => setHoverId(null)}>
-                    {versions.map((version) => (
-                        <VersionThumb
-                            key={version.id}
-                            node={node}
-                            version={version}
-                            selected={version.id === selected.id}
-                            current={version.id === current?.id}
-                            onHover={() => setHoverId(version.id)}
-                            onSelect={() => { setHoverId(null); setSelectedId(version.id); }}
-                            onAdopt={() => { if (version.id !== current?.id && !adoptBlock && onAdopt(node.id, version.id, versions)) onClose(); }}
-                        />
-                    ))}
-                </div>
             </section>
 
-            {sync.registrationError ? (
-                <div role="alert" data-failed-count={sync.failedRegistrationCount} className="flex items-center justify-between gap-2 px-6 pb-1 text-xs text-red-500">
-                    <span>{sync.registrationError}</span>
-                    <Button size="small" type="link" loading={sync.remoteLoading} onClick={sync.retryRegistration}>重试登记</Button>
+            {/* 右：杂志排印式元数据与克制操作栏 */}
+            <aside className="atelier-panel flex min-h-0 flex-col px-5 pb-5 pt-4">
+                <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-medium" style={{ color: "var(--a-muted)" }} title={node.title || "版本历史"}>
+                        {node.title || "版本历史"}
+                    </span>
+                    <button
+                        type="button"
+                        aria-label="关闭"
+                        className="atelier-ghost grid size-7 shrink-0 place-items-center rounded-lg"
+                        onClick={onClose}
+                    >
+                        <X className="size-3.5" strokeWidth={1.75} />
+                    </button>
                 </div>
-            ) : null}
-            {sync.remoteError ? <div role="alert" className="px-6 pb-1 text-xs text-red-500">{sync.remoteError}</div> : null}
 
-            <footer className="mt-3 flex flex-wrap items-center gap-3 border-t px-6 py-4" style={{ borderColor: theme.toolbar.border }}>
-                <div className="flex items-center gap-1">
-                    <Button size="small" disabled={!mediaVersionHasGenerationConfig(selected) || adoptBlock === "loading"} onClick={() => onRestore?.(node.id, selected.id, versions)}>恢复此版参数</Button>
-                    <Button type="text" size="small" icon={<SquareArrowOutUpRight className="size-3.5" />} title="以该版本或候选创建独立分支节点" onClick={() => { if (selectedCandidates.length > 1 && onExtractCandidate) onExtractCandidate(node.id, selected.id, selectedCandidateIndex, versions); else onExtract(node.id, selected.id, versions); }}>取出为节点</Button>
-                    <Popconfirm title={`删除 V${selected.number}？`} description="删除后不能从这张图恢复。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" disabled={selectedIsCurrent || Boolean(adoptBlock)} onConfirm={() => void deleteSelected()}>
-                        <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} disabled={selectedIsCurrent || Boolean(adoptBlock)}>删除此版本</Button>
-                    </Popconfirm>
+                <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-y-auto">
+                    <VersionDetails node={node} version={previewedVersion || previewed} current={currentVersionView} />
                 </div>
-                <span className="min-w-0 flex-1 truncate text-center text-xs" style={{ color: theme.node.muted }}>{adoptBlock === "loading" ? "生成中不能切换版本" : `节点保留最近 ${MEDIA_VERSION_LIMIT} 个版本，更早历史从画布版本库分页读取`}</span>
-                <div className="flex items-center gap-2">
-                    <Button onClick={onClose}>取消</Button>
-                    <Button
-                        type="primary"
-                        title={selectedCandidateIsCurrent ? "已是当前版本/候选" : selectedCandidates.length > 1 ? `将 V${selected.number} 候选 ${selectedCandidateIndex + 1} 指定为当前` : `将 V${selected.number} 指定为当前版本`}
+
+                {sync.registrationError ? (
+                    <div
+                        role="alert"
+                        data-failed-count={sync.failedRegistrationCount}
+                        className="mt-2 flex items-center justify-between gap-2 text-xs"
+                        style={{ color: "var(--a-danger)" }}
+                    >
+                        <span className="min-w-0 truncate">{sync.registrationError}</span>
+                        <button
+                            type="button"
+                            disabled={sync.remoteLoading}
+                            className="shrink-0 cursor-pointer underline underline-offset-2"
+                            style={{ color: "var(--a-danger)" }}
+                            onClick={sync.retryRegistration}
+                        >
+                            重试登记
+                        </button>
+                    </div>
+                ) : null}
+                {sync.remoteError ? (
+                    <div role="alert" className="mt-2 text-xs" style={{ color: "var(--a-danger)" }}>
+                        {sync.remoteError}
+                    </div>
+                ) : null}
+                {adoptBlock === "loading" ? (
+                    <div className="mt-2 text-xs" style={{ color: "var(--a-faint)" }}>
+                        生成中暂不可切换版本
+                    </div>
+                ) : null}
+
+                {/* 底部极简操作：轻图标行 + 单一通栏主按钮 */}
+                <footer className="mt-4 space-y-2.5 pt-4" style={{ borderTop: "1px solid var(--a-hairline)" }}>
+                    <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1">
+                            <Tooltip title="恢复此版参数">
+                                <button
+                                    type="button"
+                                    aria-label="恢复此版参数"
+                                    disabled={!canRestoreParams}
+                                    className="atelier-ghost inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs"
+                                    onClick={() => onRestore?.(node.id, selected.id, versions)}
+                                >
+                                    <PenLine className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+                                    <span>恢复参数</span>
+                                </button>
+                            </Tooltip>
+                            <Tooltip title="取出为节点">
+                                <button
+                                    type="button"
+                                    aria-label="取出为节点"
+                                    className="atelier-ghost grid size-7 place-items-center rounded-lg"
+                                    onClick={() => {
+                                        if (selectedCandidates.length > 1 && onExtractCandidate) {
+                                            onExtractCandidate(node.id, selected.id, selectedCandidateIndex, versions);
+                                        } else {
+                                            onExtract(node.id, selected.id, versions);
+                                        }
+                                    }}
+                                >
+                                    <SquareArrowOutUpRight className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+                                </button>
+                            </Tooltip>
+                        </div>
+                        <Popconfirm
+                            title={`删除 V${selected.number}？`}
+                            description="删除后无法从此节点恢复。"
+                            okText="删除"
+                            okButtonProps={{ danger: true }}
+                            cancelText="取消"
+                            disabled={!canDelete}
+                            onConfirm={() => void deleteSelected()}
+                        >
+                            <Tooltip title="删除此版本">
+                                <button
+                                    type="button"
+                                    aria-label="删除此版本"
+                                    disabled={!canDelete}
+                                    className="atelier-ghost grid size-7 place-items-center rounded-lg hover:!text-red-500"
+                                >
+                                    <Trash2 className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+                                </button>
+                            </Tooltip>
+                        </Popconfirm>
+                    </div>
+
+                    <button
+                        type="button"
+                        title={
+                            selectedCandidateIsCurrent
+                                ? "已是当前版本/候选"
+                                : selectedCandidates.length > 1
+                                  ? `将 V${selected.number} 候选 ${selectedCandidateIndex + 1} 指定为当前`
+                                  : `将 V${selected.number} 指定为当前版本`
+                        }
                         disabled={selectedCandidateIsCurrent || Boolean(adoptBlock)}
+                        className="atelier-cta flex h-9 w-full items-center justify-center rounded-xl text-xs font-medium"
                         onClick={adopt}
                     >
-                        {selectedCandidateIsCurrent ? (selectedCandidates.length > 1 ? "已是当前候选" : "已是当前版本") : selectedCandidates.length > 1 ? "设为当前候选" : `切换到 V${selected.number}`}
-                    </Button>
-                </div>
-            </footer>
+                        {selectedCandidateIsCurrent
+                            ? selectedCandidates.length > 1
+                                ? "已是当前候选"
+                                : "当前正在使用"
+                            : selectedCandidates.length > 1
+                              ? "设为当前候选"
+                              : `切换到 V${selected.number}`}
+                    </button>
+                </footer>
+            </aside>
         </div>
     );
 }

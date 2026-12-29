@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, InputNumber, Modal } from "antd";
-import { Check, Images, SkipBack, SkipForward, Trash2 } from "lucide-react";
+import { App, Button, InputNumber, Modal } from "antd";
+import { Check, Images, Loader2, SkipBack, SkipForward, Trash2 } from "lucide-react";
 import { nanoid } from "nanoid";
 
+import { ResourceVideo } from "@/shared/components/media/resource-media";
+import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 import { MAX_VIDEO_FRAME_COUNT, clampVideoFrameTime, formatVideoFrameTime, normalizeVideoFrameTimes } from "../../media/domain/video-frame";
 
@@ -21,12 +23,20 @@ export function CanvasVideoFrameDialog({
     onClose: () => void;
     onConfirm: (params: CanvasVideoFrameParams) => void;
 }) {
-    const videoRef = useRef<HTMLVideoElement>(null);
+    const { message } = App.useApp();
+    const videoRef = useRef<HTMLVideoElement | null>(null);
     const [durationMs, setDurationMs] = useState(0);
     const [currentTimeMs, setCurrentTimeMs] = useState(0);
     const [videoError, setVideoError] = useState(false);
     const [frames, setFrames] = useState<SelectedFrame[]>([]);
-    const videoUrl = node.metadata?.content || "";
+    const rawContent = node.metadata?.content || "";
+    const storageKey = node.metadata?.storageKey;
+    const hasVideoSource = Boolean(rawContent || storageKey);
+    const videoUrl = useResourceAccessUrl(storageKey, rawContent, {
+        variant: "playback",
+        enabled: open,
+        fallbackWhileLoading: !storageKey,
+    });
 
     useEffect(() => {
         if (!open) return;
@@ -44,10 +54,19 @@ export function CanvasVideoFrameDialog({
     };
 
     const addFrame = (timeMs: number) => {
-        if (durationMs <= 0) return;
+        if (durationMs <= 0) {
+            message.warning("视频时长尚未加载完成，请稍候");
+            return;
+        }
         const normalized = clampVideoFrameTime(timeMs, durationMs);
-        if (frames.some((frame) => frame.timeMs === normalized)) return;
-        if (frames.length >= MAX_VIDEO_FRAME_COUNT) return;
+        if (frames.some((frame) => frame.timeMs === normalized)) {
+            message.info("该时间点画面已在提取列表中");
+            return;
+        }
+        if (frames.length >= MAX_VIDEO_FRAME_COUNT) {
+            message.warning(`单次最多提取 ${MAX_VIDEO_FRAME_COUNT} 帧画面`);
+            return;
+        }
         setFrames((current) => [...current, { id: nanoid(), timeMs: normalized }].sort((left, right) => left.timeMs - right.timeMs));
     };
 
@@ -55,11 +74,11 @@ export function CanvasVideoFrameDialog({
     const timesMs = normalizeVideoFrameTimes(frames.map((frame) => frame.timeMs), durationMs);
 
     return (
-        <Modal title={`提取视频画面 · ${node.title || "视频"}`} open={open && Boolean(videoUrl)} onCancel={onClose} footer={null} width={760} centered destroyOnHidden>
+        <Modal title={`提取视频画面 · ${node.title || "视频"}`} open={open && hasVideoSource} onCancel={onClose} footer={null} width={760} centered destroyOnHidden>
             <div className="space-y-4">
-                <div className="flex min-h-0 items-center justify-center overflow-hidden rounded-xl bg-black">
+                <div className="flex min-h-[200px] items-center justify-center overflow-hidden rounded-xl bg-black">
                     {videoUrl ? (
-                        <video
+                        <ResourceVideo
                             ref={videoRef}
                             src={videoUrl}
                             controls
@@ -77,7 +96,12 @@ export function CanvasVideoFrameDialog({
                             onSeeked={(event) => setCurrentTimeMs(Math.round(event.currentTarget.currentTime * 1000))}
                             onError={() => setVideoError(true)}
                         />
-                    ) : null}
+                    ) : (
+                        <div className="flex items-center gap-2 text-xs text-white/70">
+                            <Loader2 className="size-4 animate-spin" />
+                            <span>正在加载视频…</span>
+                        </div>
+                    )}
                 </div>
                 {videoError ? <p role="alert" className="text-xs text-destructive">视频预览加载失败，请检查素材是否仍然可用</p> : null}
 

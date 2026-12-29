@@ -2,7 +2,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 
-import { CanvasCollageDialog, type CanvasCollageImageItem } from "./canvas-collage-dialog";
+import type { CanvasCollageImageItem } from "../../media/domain/image-collage";
+import { CanvasCollageDialog } from "./canvas-collage-dialog";
 
 const SAMPLE_ITEMS: CanvasCollageImageItem[] = [
     { id: "img-1", title: "图 1", src: "data:image/png;base64,iVBORw0KGgo=" },

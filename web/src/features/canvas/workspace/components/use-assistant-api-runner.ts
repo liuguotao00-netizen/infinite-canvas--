@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type MutableRefObject 
 import { useQueryClient } from "@tanstack/react-query";
 import { nanoid } from "nanoid";
 
+import { extractSkillMentionIds } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { canvasAgentUserErrorMessage } from "@/features/canvas/lib/canvas-agent-error";
 import {
     normalizeCanvasAgentLimit,
@@ -9,6 +10,7 @@ import {
     resolveCanvasAgentTextSelection,
     resolveCanvasAgentThinkingLevel,
 } from "@/features/canvas/lib/canvas-agent-config";
+import { isAbortError } from "@/shared/lib/abort-error";
 import { catalogModelCostFor, channelIdForActiveModel } from "@/shared/lib/model-config-pure";
 import { useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -20,25 +22,23 @@ import {
     type ApiCanvasAssistantSession,
     type CanvasAgentConfig,
     type CanvasAgentRetryContext,
-    type CanvasAgentSkillSelection,
     type CanvasAssistantMessage,
     type CanvasAssistantReference,
     type CanvasAssistantSession,
     type CanvasNodeData,
 } from "@/shared/types/canvas";
 
-import type { AssistantPanelMode, AssistantPanelStore } from "../agent/assistant-panel-store";
-import { isApiCanvasAgentSession } from "../agent/canvas-agent-session";
+import type { AssistantPanelMode, AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
+import { isApiCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import {
     buildCanvasAgentRunInputFromRetryContext,
     cloneRetryMediaSelection,
     validateCanvasAgentRetryModels,
-} from "../agent/canvas-agent-run-request";
-import { fetchAgentWork, type CanvasAgentWork } from "../agent/canvas-agent-work";
-import { CanvasAgentRunController, type CanvasAgentRunUpdate } from "../agent/canvas-agent-run-controller";
-import { preserveUndoneToolStatus } from "../agent/agent-canvas-undo";
-import { invalidateCanvasAgentQueries } from "../agent/assistant-ui-hooks";
-import { composePromptWithSkillMentions } from "../utils/canvas-resource-references";
+} from "../agent/core/canvas-agent-run-request";
+import { fetchAgentWork, type CanvasAgentWork } from "../agent/core/canvas-agent-work";
+import { CanvasAgentRunController, type CanvasAgentRunUpdate } from "../agent/core/canvas-agent-run-controller";
+import { preserveUndoneToolStatus } from "../agent/core/agent-canvas-undo";
+import { invalidateCanvasAgentQueries } from "../agent/hooks/assistant-ui-hooks";
 import {
     buildAgentMediaSelection,
     syncCanvasBeforeAgentAction,
@@ -51,15 +51,14 @@ type SendApiMessageInput = {
     assistantId: string;
     text: string;
     references: CanvasAssistantReference[];
-    activeSkills: CanvasAgentSkillSelection[];
+    pinnedSkillIds: string[];
     activeSkillContents: Array<{
         id: string;
-        source: CanvasAgentSkillSelection["source"];
+        source: "system" | "user";
         name: string;
         content: string;
         hasFiles?: boolean;
     }>;
-    showSelectedSkills: boolean;
 };
 
 type UseAssistantApiRunnerOptions = {
@@ -127,14 +126,21 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
 
     const handleRunUpdate = useCallback((update: CanvasAgentRunUpdate) => {
         // 已删除会话的迟到 Run/SSE 事件直接丢弃，不能重新创建或污染会话。
-        if (!sessionsRef.current.some((session) => session.id === update.sessionId)) return;
-        updateMessage(update.sessionId, update.messageId, (message) => ({
-            ...update.patch,
-            ...(update.patch.toolEvents
-                ? { toolEvents: preserveUndoneToolStatus(message.toolEvents, update.patch.toolEvents) }
-                : {}),
-            runId: update.runId,
-        }));
+        const targetSession = sessionsRef.current.find((session) => session.id === update.sessionId);
+        if (!targetSession) return;
+        const targetMessageId = update.messageId
+            || [...targetSession.messages].reverse().find((message) => message.role === "assistant" && message.runId === update.runId)?.id
+            || [...targetSession.messages].reverse().find((message) => message.role === "assistant")?.id
+            || "";
+        if (targetMessageId) {
+            updateMessage(update.sessionId, targetMessageId, (message) => ({
+                ...update.patch,
+                ...(update.patch.toolEvents
+                    ? { toolEvents: preserveUndoneToolStatus(message.toolEvents, update.patch.toolEvents) }
+                    : {}),
+                runId: update.runId,
+            }));
+        }
         updateSession(update.sessionId, (current) => {
             if (!isApiCanvasAgentSession(current)) return current;
             const next: ApiCanvasAssistantSession = { ...current, updatedAt: new Date().toISOString() };
@@ -183,6 +189,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             },
             onCanvasChanged: (event) => {
                 if (!hasRemoteUserDataSyncSession()) return;
+                if (event.projectId && event.projectId !== canvasIdRef.current) return;
                 void applyRemoteAgentCanvasChange(canvasIdRef.current, {
                     ...event,
                     canvasId: canvasIdRef.current,
@@ -243,30 +250,47 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
                 abort.abort(new DOMException("恢复查询已取消", "AbortError"));
             }
         };
-    }, [mode, activeSession?.id, activeApiRunId, resolvedActiveSessionId, panelStore, sessionAbortsRef, setSessionAbort]);
+    }, [canvasId, mode, activeSession?.id, activeApiRunId, resolvedActiveSessionId, panelStore, sessionAbortsRef, setSessionAbort]);
 
     const stopApiSessionLocal = useCallback((sessionId: string) => {
         if (runControllerRef.current?.isActive(sessionId)) runControllerRef.current.stopLocal(sessionId);
     }, []);
 
-    /** API Run 唯一启动入口：按 sessionId 维护运行互斥，失败写回助手消息并向上抛出真实启动结果。 */
-    const launchApiRun = async (sessionId: string, messageId: string, request: CreateCanvasAgentRunInput) => {
+    /** API Run 唯一启动入口：按 sessionId 维护运行互斥，支持复用前置同步阶段登记的 AbortController。 */
+    const launchApiRun = async (
+        sessionId: string,
+        messageId: string,
+        request: CreateCanvasAgentRunInput,
+        existingController?: AbortController,
+    ) => {
         const runController = runControllerRef.current;
         if (!runController) throw new Error("Agent 控制器尚未就绪");
-        const controller = new AbortController();
+        const controller = existingController ?? new AbortController();
+        if (controller.signal.aborted) {
+            if (sessionAbortsRef.current.get(sessionId) === controller) setSessionAbort(sessionId, null);
+            panelStore.getState().markSessionRunning(sessionId, false);
+            return;
+        }
         setSessionAbort(sessionId, controller);
         panelStore.getState().markSessionRunning(sessionId, true);
         try {
             await runController.startRun({ sessionId, messageId, request }, controller.signal);
         } catch (error) {
-            updateMessage(sessionId, messageId, {
-                text: canvasAgentUserErrorMessage(error, "启动 Agent 失败"),
-                status: "error",
-                activity: undefined,
-            });
+            const aborted = controller.signal.aborted || isAbortError(error);
+            if (aborted) {
+                updateMessage(sessionId, messageId, { status: "success", activity: undefined });
+            } else {
+                const errorText = canvasAgentUserErrorMessage(error, "启动 Agent 失败");
+                updateMessage(sessionId, messageId, {
+                    text: errorText,
+                    error: errorText,
+                    status: "error",
+                    activity: undefined,
+                });
+            }
             if (sessionAbortsRef.current.get(sessionId) === controller) setSessionAbort(sessionId, null);
             panelStore.getState().markSessionRunning(sessionId, false);
-            throw error;
+            if (!aborted) throw error;
         }
     };
 
@@ -277,9 +301,8 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
         assistantId,
         text,
         references,
-        activeSkills,
+        pinnedSkillIds,
         activeSkillContents,
-        showSelectedSkills,
     }: SendApiMessageInput): Promise<boolean> => {
         const textSelection = resolveCanvasAgentTextSelection(agentConfig, effectiveConfig);
         const media = buildAgentMediaSelection(effectiveConfig, agentConfig);
@@ -297,8 +320,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             prompt: text,
             references: references.map(({ id, type, title, label }) => ({ id, type, title, label })),
             selectedNodeIds: Array.from(selectedNodeIds),
-            skills: activeSkills.map(({ id, name, source }) => ({ id, name, source })),
-            skillsSelected: showSelectedSkills,
+            pinnedSkillIds: [...pinnedSkillIds],
             textModel: textSelection.model,
             textChannelId: channelId,
             textThinkingLevel: resolvedThinking.level,
@@ -321,24 +343,50 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
                 : current
         ));
         if (!isAiConfigReady(effectiveConfig, textSelection.model)) {
+            const errorText = "文本模型尚未配置完成。请先选择文本模型和渠道，然后再继续。";
             updateMessage(session.id, assistantId, {
-                text: "文本模型尚未配置完成。请先选择文本模型和渠道，然后再继续。",
+                text: errorText,
+                error: errorText,
                 status: "error",
                 activity: undefined,
             });
             return false;
         }
+        // 在画布同步之前就创建并登记 AbortController，确保同步飞行中点击停止 100% 立即中断且不再建单。
+        const controller = new AbortController();
+        const { signal } = controller;
+        setSessionAbort(session.id, controller);
+        panelStore.getState().markSessionRunning(session.id, true);
+        const releasePendingStart = () => {
+            if (sessionAbortsRef.current.get(session.id) === controller) setSessionAbort(session.id, null);
+            panelStore.getState().markSessionRunning(session.id, false);
+        };
         try {
-            await syncCanvasBeforeAgentAction(targetCanvasId);
+            await syncCanvasBeforeAgentAction(targetCanvasId, false, signal);
         } catch (error) {
+            releasePendingStart();
+            if (signal.aborted || isAbortError(error)) {
+                updateMessage(session.id, assistantId, { status: "success", activity: undefined });
+                return false;
+            }
+            const errorText = canvasAgentUserErrorMessage(error, "画布同步失败，无法启动 Agent");
             updateMessage(session.id, assistantId, {
-                text: canvasAgentUserErrorMessage(error, "画布同步失败，无法启动 Agent"),
+                text: errorText,
+                error: errorText,
                 status: "error",
                 activity: undefined,
             });
             return false;
         }
-        if (!mountedRef.current || canvasIdRef.current !== targetCanvasId) return false;
+        if (signal.aborted) {
+            releasePendingStart();
+            updateMessage(session.id, assistantId, { status: "success", activity: undefined });
+            return false;
+        }
+        if (!mountedRef.current || canvasIdRef.current !== targetCanvasId) {
+            releasePendingStart();
+            return false;
+        }
         const revision = useCanvasStore.getState().projects.find((project) => project.id === targetCanvasId)?.revision;
         const request = buildCanvasAgentRunInputFromRetryContext({
             conversationId: session.id,
@@ -348,43 +396,55 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             idempotencyKey: nanoid(),
         });
         try {
-            await launchApiRun(session.id, assistantId, request);
-            return true;
+            await launchApiRun(session.id, assistantId, request, controller);
+            return !signal.aborted;
         } catch {
             // 启动失败的真实原因已写回助手消息；重试仍可沿用原请求快照。
             return false;
         }
     };
 
-    /** 取消 API 会话 Run：取消失败或未收到终态确认时保持订阅与运行态，不伪造成功。 */
+    /**
+     * 取消 API 会话 Run：
+     * - 若仍处于建单飞行中（尚未拿到 runId），先中止建单 AbortController；
+     * - 有活跃 Run 或 session.runId 时唯一委托 `CanvasAgentRunController.cancel` 经服务端权威终态收敛，绝不强行覆写 `status: "success"`。
+     */
     const stopApiAgent = async (session: ApiCanvasAssistantSession) => {
         const runId = session.runId;
         const lastAssistant = [...session.messages].reverse().find((message) => message.role === "assistant");
-        if (runControllerRef.current?.isActive(session.id) || runId) {
-            let terminalConfirmed = false;
-            try {
-                terminalConfirmed = Boolean(await runControllerRef.current?.cancel(session.id, runId));
-            } catch (error) {
-                appMessage.error(canvasAgentUserErrorMessage(error, "取消 Agent 失败"));
-                if (lastAssistant) updateMessage(session.id, lastAssistant.id, { activity: "取消失败，等待服务端确认终态" });
-                return;
+        const hasActiveBinding = Boolean(runControllerRef.current?.isActive(session.id));
+        if (!hasActiveBinding && !runId) {
+            const pendingAbort = sessionAbortsRef.current.get(session.id);
+            if (pendingAbort && !pendingAbort.signal.aborted) {
+                pendingAbort.abort(new DOMException("用户已取消启动 Agent", "AbortError"));
             }
-            if (!terminalConfirmed) {
-                if (lastAssistant) updateMessage(session.id, lastAssistant.id, { activity: "取消已提交，等待服务端确认终态" });
-                return;
-            }
+            setSessionAbort(session.id, null);
+            panelStore.getState().markSessionRunning(session.id, false);
+            return;
         }
-        if (lastAssistant) updateMessage(session.id, lastAssistant.id, { status: "success", activity: undefined });
+        let terminalConfirmed = false;
+        try {
+            terminalConfirmed = Boolean(await runControllerRef.current?.cancel(session.id, runId, lastAssistant?.id));
+        } catch (error) {
+            appMessage.error(canvasAgentUserErrorMessage(error, "取消 Agent 失败"));
+            if (lastAssistant) updateMessage(session.id, lastAssistant.id, { activity: "取消失败，等待服务端确认终态" });
+            return;
+        }
+        if (!terminalConfirmed) {
+            if (lastAssistant) updateMessage(session.id, lastAssistant.id, { activity: "取消已提交，等待服务端确认终态" });
+            return;
+        }
         setSessionAbort(session.id, null);
         panelStore.getState().markSessionRunning(session.id, false);
     };
 
     /**
      * API 消息重新生成：按原助手 ID 与父用户消息精确定位，
-     * 校验原请求快照、画布/引用/Skill/模型与阻塞等待后，以新 Run 创建键追加一次新尝试；不改动当前草稿。
+     * 与 sendMessage 共享 `sendingSessionIdsRef` 互斥锁，并在每个 await 后校验画布与会话作用域。
      */
     const reloadMessage = async (parentId: string | null, sourceId: string) => {
         if (mode !== "api") throw new Error("仅创作 Agent 会话支持重新生成");
+        const targetCanvasId = canvasIdRef.current;
         const currentId = activeSessionIdRef.current;
         const current = sessionsRef.current.find((item) => item.id === currentId);
         if (!current || !isApiCanvasAgentSession(current)) throw new Error("当前会话不存在，无法重新生成");
@@ -406,20 +466,25 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
         const retry = current.retryContexts?.[sourceId];
         if (!retry) throw new Error("缺少原请求信息，无法重新生成");
         retryInFlightRef.current = true;
+        sendingSessionIdsRef.current.add(current.id);
+        const ensureStillInScope = () => {
+            if (!mountedRef.current || canvasIdRef.current !== targetCanvasId || activeSessionIdRef.current !== current.id) {
+                throw new Error("会话已切换，重新生成已取消");
+            }
+        };
         try {
             let latestWork: CanvasAgentWork;
             try {
-                latestWork = await fetchAgentWork({ projectId: canvasId, conversationId: current.id });
+                latestWork = await fetchAgentWork({ projectId: targetCanvasId, conversationId: current.id });
             } catch (error) {
                 throw new Error(canvasAgentUserErrorMessage(error, "无法确认当前会话状态，请稍后重试"));
             }
+            ensureStillInScope();
             if (latestWork.waiting && ["waiting", "ready", "resuming"].includes(latestWork.waiting.status)) {
                 throw new Error("当前有待处理的确认或回答，处理后再重新生成");
             }
-            if (activeSessionIdRef.current !== current.id) throw new Error("会话已切换，重新生成已取消");
             if (
-                sendingSessionIdsRef.current.has(current.id)
-                || panelStore.getState().isSessionRunning(current.id)
+                panelStore.getState().isSessionRunning(current.id)
                 || sessionAbortsRef.current.has(current.id)
                 || runControllerRef.current?.isActive(current.id)
             ) {
@@ -430,34 +495,34 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             const resolvedReferences = resolveReferences(retry.references.map((reference) => reference.id));
             if (resolvedReferences.length !== retry.references.length) throw new Error("原引用素材已不可用，请重新发送");
             if (retry.selectedNodeIds.some((nodeId) => !nodeById.has(nodeId))) throw new Error("原选中的画布素材已不可用，请重新发送");
-            let restoredSkills: CanvasAgentSkillSelection[] = [];
-            if (retry.skills.length) {
+            const requiredSkillIds = Array.from(new Set([...retry.pinnedSkillIds, ...extractSkillMentionIds(retry.prompt)]));
+            if (requiredSkillIds.length) {
                 const skillStore = useAgentSkillStore.getState();
                 if (!skillStore.systemSkills.length && !skillStore.userSkills.length) {
                     try {
                         await skillStore.loadSkills();
                     } catch (error) {
-                        throw new Error(error instanceof Error ? error.message : "Skill 加载失败");
+                        throw new Error(error instanceof Error ? error.message : "技能目录加载失败");
                     }
                 }
+                ensureStillInScope();
                 const availableSkills = [...useAgentSkillStore.getState().systemSkills, ...useAgentSkillStore.getState().userSkills];
-                restoredSkills = retry.skills.map((selected) => {
-                    const matched = availableSkills.find((skill) => skill.id === selected.id && skill.source === selected.source && skill.enabled);
-                    if (!matched) throw new Error(`Skill「${selected.name}」已不可用，请重新发送`);
-                    return { id: matched.id, name: matched.name, source: matched.source };
-                });
+                const enabledIds = new Set(availableSkills.filter((skill) => skill.enabled).map((skill) => skill.id));
+                if (requiredSkillIds.some((id) => !enabledIds.has(id))) {
+                    throw new Error("原消息使用的技能已不可用，请重新发送");
+                }
             }
-            if (activeSessionIdRef.current !== current.id) throw new Error("会话已切换，重新生成已取消");
+            ensureStillInScope();
             try {
-                await syncCanvasBeforeAgentAction(canvasId);
+                await syncCanvasBeforeAgentAction(targetCanvasId);
             } catch (error) {
                 throw new Error(canvasAgentUserErrorMessage(error, "画布同步失败，无法重新发送"));
             }
-            if (activeSessionIdRef.current !== current.id) throw new Error("会话已切换，重新生成已取消");
-            const revision = useCanvasStore.getState().projects.find((project) => project.id === canvasId)?.revision;
+            ensureStillInScope();
+            const revision = useCanvasStore.getState().projects.find((project) => project.id === targetCanvasId)?.revision;
             const request = buildCanvasAgentRunInputFromRetryContext({
                 conversationId: current.id,
-                projectId: canvasId,
+                projectId: targetCanvasId,
                 retry,
                 expectedRevision: revision,
                 idempotencyKey: nanoid(),
@@ -465,10 +530,8 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             const newUserMessage: CanvasAssistantMessage = {
                 id: nanoid(),
                 role: "user",
-                text: composePromptWithSkillMentions(retry.prompt, restoredSkills),
+                text: retry.prompt,
                 references: resolvedReferences,
-                skills: restoredSkills,
-                skillsSelected: retry.skillsSelected,
                 status: "success",
             };
             const newAssistantId = nanoid();
@@ -488,9 +551,15 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             ));
             await launchApiRun(current.id, newAssistantId, request);
         } finally {
+            sendingSessionIdsRef.current.delete(current.id);
             retryInFlightRef.current = false;
         }
     };
 
-    return { stopApiSessionLocal, sendApiMessage, stopApiAgent, reloadMessage };
+    return {
+        sendMessage: sendApiMessage,
+        reloadMessage,
+        stop: stopApiAgent,
+        stopApiSessionLocal,
+    };
 }

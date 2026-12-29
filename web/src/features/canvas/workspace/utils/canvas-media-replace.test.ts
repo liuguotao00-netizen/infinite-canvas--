@@ -26,7 +26,11 @@ test("替换媒体清除旧任务身份、交付回执、派生缓存与资源�
         waveformVersion: 2,
         subtitleEntries: [{ index: 1, startMs: 0, endMs: 1000, text: "字幕" }],
         videoDraft: true,
+        videoDraftStage: "draft_ready",
         videoDraftSourceTaskId: "draft-old",
+        videoDraftResolution: "1080p",
+        videoDraftError: "上次升成片失败",
+        videoDraftReferenceOnly: true,
         videoEnhance: { sourceNodeId: "src", model: "m", resolution: "1080p" },
         imageLayerGroup: { layers: [{ nodeId: "layer", visible: true }] },
         mediaRecipe: { version: 1, sourceNodeId: "n1", steps: [] } as never,
@@ -39,6 +43,8 @@ test("替换媒体清除旧任务身份、交付回执、派生缓存与资源�
         fileUpload: "uploading",
         panoramaSourcePrompt: "旧全景",
         panoramaProjection: "equirectangular",
+        references: ["resource:ref-old"],
+        mask: "resource:mask-old",
     };
     const next = replaceMediaMetadata(previous, {
         content: "https://cdn.example/new.png",
@@ -52,9 +58,9 @@ test("替换媒体清除旧任务身份、交付回执、派生缓存与资源�
     for (const key of [
         "taskId", "clientTaskId", "taskBackend", "assetId", "previewContent", "errorDetails", "generationFailure",
         "generationEffectKeys", "deliveryReceipt", "inputSnapshot", "startedAt", "durationMs", "waveform",
-        "waveformVersion", "subtitleEntries", "videoDraft", "videoDraftSourceTaskId", "videoEnhance", "imageLayerGroup",
+        "waveformVersion", "subtitleEntries", "videoDraft", "videoDraftStage", "videoDraftSourceTaskId", "videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly", "videoEnhance", "imageLayerGroup",
         "mediaRecipe", "imageRotation", "isBatchRoot", "batchChildIds", "primaryImageId", "fileUpload", "panoramaSourcePrompt",
-        "panoramaProjection",
+        "panoramaProjection", "references", "mask",
     ] as const) {
         expect(next[key], key).toBeUndefined();
     }

@@ -183,7 +183,7 @@ function buildCanvasNodeMoreMenuGroups(
         node.metadata?.subtitleEntries?.length
     ) {
         assets.push({
-            key: "downloadSubtitles",
+            key: "subtitles",
             label: "下载字幕",
             title: "将视频字幕导出为 SRT 文件",
             icon: <Captions className="size-4" />,
@@ -242,7 +242,7 @@ function MoreMenuPanel({
 
     return (
         <div
-            className={`canvas-node-more-menu grid w-[360px] max-w-[calc(100vw-24px)] grid-cols-2 gap-x-4 gap-y-3 rounded-2xl border p-3 ${CANVAS_GLASS_FROSTED_CLASS}`}
+            className={`grid w-[360px] max-w-[calc(100vw-24px)] grid-cols-2 gap-x-4 gap-y-3 rounded-2xl border p-3 ${CANVAS_GLASS_FROSTED_CLASS}`}
             style={canvasGlassFrostedSurface(colorTheme)}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}

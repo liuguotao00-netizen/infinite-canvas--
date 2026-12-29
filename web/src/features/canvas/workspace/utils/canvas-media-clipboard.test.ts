@@ -148,15 +148,63 @@ describe("canvas-media-clipboard", () => {
         ];
 
         const progressCalls: number[] = [];
+        const fixedDate = new Date(2026, 11, 29);
         const result = await batchDownloadCanvasNodesMedia(nodes, {
             throttleMs: 0,
+            projectTitle: "分镜/项目",
+            date: fixedDate,
             onProgress: (done) => progressCalls.push(done),
         });
 
         expect(result).toEqual({ downloaded: 3, skipped: 2 });
         expect(progressCalls).toEqual([1, 2, 3, 4, 5]);
-        expect(mocks.saveAs).toHaveBeenNthCalledWith(1, "https://cdn.example/img1.png", "封面图.png");
-        expect(mocks.saveAs).toHaveBeenNthCalledWith(2, "https://cdn.example/clip.mp4", "镜头_A.mp4");
-        expect(mocks.saveAs).toHaveBeenNthCalledWith(3, "https://cdn.example/bgm.mp3", "配乐.mp3");
+        expect(mocks.saveAs).toHaveBeenNthCalledWith(1, "https://cdn.example/img1.png", "分镜_项目_封面图_20261229.png");
+        expect(mocks.saveAs).toHaveBeenNthCalledWith(2, "https://cdn.example/clip.mp4", "分镜_项目_镜头_A_20261229.mp4");
+        expect(mocks.saveAs).toHaveBeenNthCalledWith(3, "https://cdn.example/bgm.mp3", "分镜_项目_配乐_20261229.mp3");
+    });
+
+    test("batchDownloadCanvasNodesMedia 跳过图层合成中的图片节点", async () => {
+        mocks.resolveImageUrl.mockResolvedValue("https://cdn.example/layer.png");
+        const updatingNode: CanvasNodeData = {
+            id: "n-updating",
+            type: CanvasNodeType.Image,
+            title: "拆层合成中",
+            position: { x: 0, y: 0 },
+            width: 300,
+            height: 300,
+            metadata: { storageKey: "resource:img2", imageLayerGroup: { layers: [], compositeStatus: "updating" } },
+        };
+        const result = await batchDownloadCanvasNodesMedia([updatingNode], { throttleMs: 0 });
+        expect(result).toEqual({ downloaded: 0, skipped: 1 });
+        expect(mocks.saveAs).not.toHaveBeenCalled();
+    });
+
+    test("batchDownloadCanvasNodesMedia 提供 downloadNode 时委托单源下载端口并过滤不可下载节点", async () => {
+        const downloadNode = vi.fn(async () => undefined);
+        const nodes: CanvasNodeData[] = [
+            {
+                id: "n-img",
+                type: CanvasNodeType.Image,
+                title: "成图",
+                position: { x: 0, y: 0 },
+                width: 300,
+                height: 300,
+                metadata: { storageKey: "resource:img1", imageOutputFormat: "webp" },
+            },
+            {
+                id: "n-updating",
+                type: CanvasNodeType.Image,
+                title: "合成中",
+                position: { x: 0, y: 0 },
+                width: 300,
+                height: 300,
+                metadata: { storageKey: "resource:img2", imageLayerGroup: { layers: [], compositeStatus: "updating" } },
+            },
+        ];
+        const result = await batchDownloadCanvasNodesMedia(nodes, { throttleMs: 0, downloadNode });
+        expect(result).toEqual({ downloaded: 1, skipped: 1 });
+        expect(downloadNode).toHaveBeenCalledTimes(1);
+        expect(downloadNode).toHaveBeenCalledWith(nodes[0]);
+        expect(mocks.saveAs).not.toHaveBeenCalled();
     });
 });

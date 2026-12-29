@@ -1,16 +1,17 @@
-import { useCallback, useLayoutEffect, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { CanvasTopBar } from "../../components/canvas-top-bar";
 import { CanvasShareModal } from "../../components/canvas-share-modal";
 import { CanvasFloatingNav } from "../../components/canvas-floating-nav";
-import { CanvasSidePanel } from "../../components/canvas-side-panel";
+import { CanvasSidePanel, CANVAS_ASSET_DRAG_TYPE } from "../../components/canvas-side-panel";
 import { InfiniteCanvas } from "../../components/mfncanvas";
+import { CanvasFileDropOverlay } from "../../components/canvas-file-drop-overlay";
 import { CanvasGestureRenderWindow } from "../../components/canvas-gesture-render-window";
 import { CanvasAlignmentQueryProvider } from "../../components/canvas-alignment-query-context";
 import { CanvasWorldLayers } from "../../components/canvas-world-layers";
 import { CanvasLeaferGraphicsLayer } from "../../components/canvas-leafer-graphics-layer";
 import { CanvasConnectionDrafts } from "../../components/canvas-connection-drafts";
 import { CanvasConfigComposer } from "../../components/canvas-config-composer";
-import { CanvasNodeReferenceBar } from "../../components/canvas-node-reference-bar";
+import { CanvasNodeReferenceBar, CANVAS_NODE_DRAG_MIME } from "../../components/canvas-node-reference-bar";
 import { CanvasNodePromptPanel, type CanvasVideoFrameOption } from "../../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../../components/canvas-video-settings-popover";
 import type { NodeGenerationInput } from "../../components/canvas-node-generation";
@@ -22,8 +23,6 @@ import { saveRemoteUserDataNow } from "@/shared/runtime-bridge";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import { filterCanvasDisplayConnections } from "../../utils/canvas-connection-visibility";
 import { getInputSummary } from "../../utils/canvas-node-helpers";
-import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
-import { NODE_STATUS_LOADING, NODE_STATUS_SUCCESS } from "../canvas-page-shared";
 import type { CanvasPageModel } from "../canvas-page-model";
 
 const EMPTY_CONFIG_INPUTS: NodeGenerationInput[] = [];
@@ -31,12 +30,11 @@ const EMPTY_CONNECTED_NODES: CanvasNodeData[] = [];
 const EMPTY_MENTION_REFERENCES: CanvasResourceReference[] = [];
 const EMPTY_VIDEO_FRAME_OPTIONS: CanvasVideoFrameOption[] = [];
 const EMPTY_VIDEO_RESOURCE_OPTIONS: CanvasVideoResourceOption[] = [];
-const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 /** CanvasPageStage：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
     const { state, tasks, history, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, interactions, extraTools } = view;
-    const { navigate, message, containerRef, assetInsertPositionRef, draggedAssetPayloadRef, effectiveConfig, currentProject, isDraftProject, theme, nodesRef, shareOpen, setShareOpen, nodes, viewport, canvasTool, size, selectedNodeIds, setSelectedNodeIds, selectedConnectionId, setSelectedConnectionId, reconnectingConnectionId, hoveredNodeId, setHoveredNodeId, connectingParams, connectionTargetNodeId, connectionApproach, pendingConnectionCreate, selectionBox, setContextMenu, nodeCreatePosition, setNodeCreatePosition, backgroundMode, connectionStyle, showImageInfo, hideNodeConnections, sidePanel, setSidePanel, sidePanelTab, shortcutsOpen, setShortcutsOpen, setAssetPickerOpen, setAssetPickerTab, setToolbarNodeId, setNodeImageSettingsOpen, dialogNodeId, setDialogNodeId, setOpenDirectorNodeId, setPreviewNodeId, setMediaVersionNodeId, agentPanel, setAgentPanel, setAssistantMounted, titleEditing, setTitleEditing, titleDraft, setTitleDraft, historyState, collapsingBatchIds, openingBatchIds, dropTargetGroupId, nodeStackOrder, referencePickerNodeId, isNodeDragging, projectId, registerPendingConnectionMenuLeaveHandler } = state;
+    const { navigate, message, containerRef, assetInsertPositionRef, draggedAssetPayloadRef, currentProject, isDraftProject, theme, nodesRef, shareOpen, setShareOpen, nodes, viewport, canvasTool, size, selectedNodeIds, setSelectedNodeIds, selectedConnectionId, setSelectedConnectionId, reconnectingConnectionId, hoveredNodeId, setHoveredNodeId, connectingParams, connectionTargetNodeId, connectionApproach, pendingConnectionCreate, selectionBox, setContextMenu, nodeCreatePosition, setNodeCreatePosition, backgroundMode, connectionStyle, showImageInfo, hideNodeConnections, sidePanel, setSidePanel, sidePanelTab, shortcutsOpen, setShortcutsOpen, setAssetPickerOpen, setAssetPickerTab, setToolbarNodeId, setNodeImageSettingsOpen, dialogNodeId, setDialogNodeId, setOpenDirectorNodeId, previewNodeId, setPreviewNodeId, setMediaVersionNodeId, agentPanel, setAgentPanel, setAssistantMounted, titleEditing, setTitleEditing, titleDraft, setTitleDraft, historyState, collapsingBatchIds, openingBatchIds, dropTargetGroupId, nodeStackOrder, referencePickerNodeId, isNodeDragging, projectId, registerPendingConnectionMenuLeaveHandler } = state;
 
     // 当 xstate 从 pendingConnectionMenu 被任意转换抢占或取消时，同步释放 InteractionCoordinator 的 connection-menu 租约，杜绝画布交互死锁。
     useLayoutEffect(() => {
@@ -46,7 +44,7 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
             }
         });
     }, [registerPendingConnectionMenuLeaveHandler, view.editor.interaction]);
-    const { handleStopNode, executeGeneration, executeRetry } = tasks;
+    const { handleStopNode, executeGeneration, upgradeVideoDraftInPlace, executeRetry } = tasks;
     const { undoCanvas, redoCanvas } = history;
     const { hiddenGroupChildIds, hiddenRenderNodeIds, visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview, spatialIndex, nodeById, activeNodeId, batchChildCountById, groupChildCountById, batchMotionById, relatedHighlight, visibleConnections, configInputsById, mentionReferencesByNodeId, mediaReferencePanel, connectedNodesByNodeId, referenceConnectedNodeIds, videoFrameOptionsByNodeId, videoResourceOptionsByNodeId } = renderData;
     const { toggleSidePanelTab } = viewportDomain;
@@ -68,21 +66,75 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         });
     }, [activeNodeId, hiddenGroupChildIds, hideNodeConnections, hoveredNodeId, reconnectingConnectionId, selectedConnectionId, selectedNodeIds]);
 
-    const convertingDraftTaskIds = useMemo<ReadonlySet<string>>(() => {
-        let taskIds: Set<string> | null = null;
-        for (const item of nodes) {
-            if (
-                item.type === CanvasNodeType.Video &&
-                !item.metadata?.videoDraft &&
-                item.metadata?.videoDraftSourceTaskId &&
-                (item.metadata.status === NODE_STATUS_LOADING || item.metadata.status === "stopping")
-            ) {
-                if (!taskIds) taskIds = new Set<string>();
-                taskIds.add(item.metadata.videoDraftSourceTaskId);
-            }
-        }
-        return taskIds ?? EMPTY_STRING_SET;
-    }, [nodes]);
+    const [compactPanelWidth, setCompactPanelWidth] = useState<number | undefined>(undefined);
+    const [fileDropActive, setFileDropActive] = useState(false);
+    const fileDragDepthRef = useRef(0);
+    useEffect(() => {
+        setCompactPanelWidth(undefined);
+    }, [dialogNodeId]);
+
+    // 兜底清零外部文件拖放态，避免拖离浏览器窗口或异常结束时蒙层滞留。
+    useEffect(() => {
+        const resetFileDrop = () => {
+            fileDragDepthRef.current = 0;
+            setFileDropActive(false);
+        };
+        window.addEventListener("dragend", resetFileDrop);
+        window.addEventListener("drop", resetFileDrop);
+        window.addEventListener("blur", resetFileDrop);
+        return () => {
+            window.removeEventListener("dragend", resetFileDrop);
+            window.removeEventListener("drop", resetFileDrop);
+            window.removeEventListener("blur", resetFileDrop);
+        };
+    }, []);
+
+    const isExternalFileDrag = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+        const types = Array.from(event.dataTransfer?.types || []);
+        if (!types.includes("Files")) return false;
+        return !types.some(
+            (type) =>
+                type === CANVAS_ASSET_DRAG_TYPE ||
+                type === CANVAS_NODE_DRAG_MIME ||
+                type.startsWith("application/x-canvas-reference-"),
+        );
+    }, []);
+
+    const handleFileDragEnter = useCallback(
+        (event: ReactDragEvent<HTMLDivElement>) => {
+            if (!isExternalFileDrag(event)) return;
+            fileDragDepthRef.current += 1;
+            setFileDropActive(true);
+        },
+        [isExternalFileDrag],
+    );
+
+    const handleFileDragLeave = useCallback(
+        (event: ReactDragEvent<HTMLDivElement>) => {
+            if (!isExternalFileDrag(event)) return;
+            fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1);
+            if (fileDragDepthRef.current === 0) setFileDropActive(false);
+        },
+        [isExternalFileDrag],
+    );
+
+    const handleFileDragOver = useCallback(
+        (event: ReactDragEvent<HTMLDivElement>) => {
+            if (!isExternalFileDrag(event)) return;
+            event.dataTransfer.dropEffect = "copy";
+            if (!fileDropActive) setFileDropActive(true);
+        },
+        [fileDropActive, isExternalFileDrag],
+    );
+
+    const handleStageDrop = useCallback(
+        (event: ReactDragEvent<HTMLDivElement>) => {
+            fileDragDepthRef.current = 0;
+            setFileDropActive(false);
+            handleDrop(event);
+        },
+        [handleDrop],
+    );
 
     const handleConnectionContextMenu = useCallback((event: ReactMouseEvent<SVGPathElement>, connection: CanvasConnection) => {
         if (extraTools.batchConnectActive) {
@@ -107,24 +159,6 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
     const handleUploadNode = useCallback((node: CanvasNodeData) => {
         handleUploadRequest(node.id);
     }, [handleUploadRequest]);
-
-    const canConvertDraft = useCallback((node: CanvasNodeData) => Boolean(
-        node.type === CanvasNodeType.Video &&
-        node.metadata?.videoDraft &&
-        node.metadata?.status === NODE_STATUS_SUCCESS &&
-        node.metadata?.videoDraftSourceTaskId &&
-        videoSupportsDraftFinalize(
-            catalogVideoCapability(
-                effectiveConfig,
-                node.metadata.model || effectiveConfig.videoModel || effectiveConfig.model,
-                node.metadata.channelId || effectiveConfig.videoChannelId,
-            ),
-        ),
-    ), [effectiveConfig]);
-
-    const handleConvertDraft = useCallback((draftNode: CanvasNodeData) => (
-        executeGeneration(draftNode.id, "video", draftNode.metadata?.composerContent || "", draftNode.metadata?.videoDraftSourceTaskId)
-    ), [executeGeneration]);
 
     const handleViewImage = useCallback((node: CanvasNodeData) => {
         setPreviewNodeId(node.id);
@@ -152,7 +186,7 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         panelNode.type === CanvasNodeType.Config ? (
             <CanvasConfigComposer
                 value={panelNode.metadata?.composerContent ?? ""}
-                inputs={configInputsById.get(panelNode.id) ?? EMPTY_CONFIG_INPUTS}
+                references={mediaReferencePanel?.mentions ?? mentionReferencesByNodeId.get(panelNode.id) ?? EMPTY_MENTION_REFERENCES}
                 onChange={(composerContent) => handleConfigNodeChange(panelNode.id, { composerContent })}
                 onClose={() => setDialogNodeId(null)}
             >
@@ -192,11 +226,12 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     setNodeImageSettingsOpen(open);
                     if (open) setToolbarNodeId(null);
                 }}
+                onUpgradeVideoDraft={upgradeVideoDraftInPlace}
+                onCompactPanelWidthChange={setCompactPanelWidth}
                 onClose={() => setDialogNodeId(null)}
             />
         )
     ), [
-        configInputsById,
         connectedNodesByNodeId,
         disconnectNodeReference,
         executeGeneration,
@@ -214,6 +249,7 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         setNodeImageSettingsOpen,
         setToolbarNodeId,
         startNodeReferenceSelection,
+        upgradeVideoDraftInPlace,
         videoFrameOptionsByNodeId,
         videoResourceOptionsByNodeId,
     ]);
@@ -393,7 +429,10 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 onCanvasDeselect={referencePickerNodeId ? undefined : handleStageCanvasDeselect}
                 onCanvasDoubleClick={handleStageCanvasDoubleClick}
                 onContextMenu={handleStageCanvasContextMenu}
-                onDrop={handleDrop}
+                onFileDragEnter={handleFileDragEnter}
+                onFileDragLeave={handleFileDragLeave}
+                onFileDragOver={handleFileDragOver}
+                onDrop={handleStageDrop}
             >
                 <CanvasGestureRenderWindow
                     containerRef={containerRef}
@@ -453,6 +492,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     referencePickerNodeId={referencePickerNodeId}
                     referenceConnectedNodeIds={referenceConnectedNodeIds}
                     dialogNodeId={dialogNodeId}
+                    panelWidth={compactPanelWidth}
+                    fullscreenPreviewOpen={Boolean(previewNodeId)}
                     selectionBoxActive={Boolean(selectionBox)}
                     batchChildCountById={batchChildCountById}
                     groupChildCountById={groupChildCountById}
@@ -463,7 +504,6 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     showImageInfo={showImageInfo}
                     mentionReferencesByNodeId={mentionReferencesByNodeId}
                     nodeDragging={isNodeDragging}
-                    convertingDraftTaskIds={convertingDraftTaskIds}
                     renderPanel={renderPanel}
                     renderNodeContent={renderNodeContent}
                     onSelectConnection={handleSelectConnection}
@@ -482,8 +522,6 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     onSetBatchPrimary={setBatchPrimary}
                     onRetryNode={handleRetryNode}
                     onUploadNode={handleUploadNode}
-                    canConvertDraft={canConvertDraft}
-                    onConvertDraft={handleConvertDraft}
                     onViewImage={handleViewImage}
                     onCapturePanoramaView={extraTools.handlePanoramaCaptureCurrentView}
                     onExportPanoramaFourViews={extraTools.handlePanoramaExportFourViews}
@@ -498,6 +536,7 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     )}
                 </CanvasGestureRenderWindow>
             </InfiniteCanvas>
+            <CanvasFileDropOverlay active={fileDropActive} />
             <CanvasConnectionDrafts
                 containerRef={containerRef}
                 viewport={viewport}

@@ -5,7 +5,7 @@ import type { CanvasPageModel } from "../canvas-page-model";
 export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
     const { state, nodeLayout, imports, agent, interactions, extraTools } = view;
     const { assetInsertPositionRef, nodes, chatSessions, activeChatId, initialAgentRequest, setInitialAgentRequest, selectedNodeIds, agentReferenceNodeClick, setAssetPickerOpen, setAssetPickerTab, agentPanel, setAgentPanel, assistantMounted, setAssistantMounted, resolvedAgentConfig, projectId, isDraftProject } = state;
-    const { focusNode } = nodeLayout;
+    const { focusNode, focusNodes } = nodeLayout;
     const { handleUploadRequest, pasteAssistantImage } = imports;
     const { getCanvasAgentContext } = agent;
     const { handleAssistantSessionsChange, handleAgentConfigChange } = interactions;
@@ -27,6 +27,7 @@ export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
                     width={agentPanel.width}
                     onWidthChange={(width) => setAgentPanel((current) => ({ ...current, width }))}
                     onFocusNode={focusNode}
+                    onFocusNodes={focusNodes}
                     onSessionsChange={handleAssistantSessionsChange}
                     onAgentConfigChange={handleAgentConfigChange}
                     onPasteImage={pasteAssistantImage}

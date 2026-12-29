@@ -26,7 +26,6 @@ function setupShortcuts(overrides?: { onEscapePriority?: () => boolean; cancelIn
             setDialogNodeId: noop,
             setInfoNodeId: noop,
             setCropNodeId: noop,
-            setMaskEditNodeId: noop,
             copySelectedNodes: noop,
             pasteCopiedNodes: () => false,
             pasteSystemClipboard: async () => undefined,
@@ -101,5 +100,27 @@ describe("useCanvasShortcuts 全局快捷键隔离边界", () => {
             window.removeEventListener("keydown", trailingCaptureSpy, true);
             unmount();
         }
+    });
+
+    test("Mod+S、Mod+J 在任意位置触发；Mod+1 与 ? 仅在非文本编辑态触发", () => {
+        const { getByTestId, runTool, unmount } = setupShortcuts();
+        const surface = getByTestId("canvas-surface");
+        const textInput = getByTestId("text-input");
+
+        // 输入框内 Mod+S / Mod+J 仍生效（拦截浏览器保存 / 开关 Agent），但 ? 和 Mod+1 不误触
+        fireEvent.keyDown(textInput, { key: "s", metaKey: true });
+        fireEvent.keyDown(textInput, { key: "j", ctrlKey: true });
+        fireEvent.keyDown(textInput, { key: "?" });
+        fireEvent.keyDown(textInput, { key: "1", metaKey: true });
+        expect(runTool).toHaveBeenNthCalledWith(1, "saveCanvas");
+        expect(runTool).toHaveBeenNthCalledWith(2, "toggleAgent");
+        expect(runTool).toHaveBeenCalledTimes(2);
+
+        // 画布区 ? 呼出快捷键中心，Mod+1 恢复 100%
+        fireEvent.keyDown(surface, { key: "?" });
+        fireEvent.keyDown(surface, { key: "1", metaKey: true });
+        expect(runTool).toHaveBeenNthCalledWith(3, "openShortcuts");
+        expect(runTool).toHaveBeenNthCalledWith(4, "zoomActual");
+        unmount();
     });
 });

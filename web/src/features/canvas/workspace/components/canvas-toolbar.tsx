@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dropdown } from "antd";
-import { Eraser, Globe2, Hand, Image as ImageIcon, Layers3, MoreHorizontal, MousePointer2, Music2, Redo2, Settings2, Trash2, Type, Undo2, Upload, Video } from "lucide-react";
+import { Eraser, Hand, MoreHorizontal, MousePointer2, Redo2, Settings2, Trash2, Undo2 } from "lucide-react";
 
 import { CANVAS_DOCK_BUTTON_CLASS, canvasDockActiveStyle, canvasDockSurface, CANVAS_FLOATING_DOCK_SHELL_CLASS, canvasThemes, type CanvasBackgroundMode, type CanvasTheme } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -9,9 +9,9 @@ import { CanvasAppearanceMenu } from "./canvas-appearance-menu";
 import { useCanvasOverlayLayout } from "./use-canvas-overlay-layout";
 import { resolveCanvasToolbarLevel } from "@/features/canvas/lib/canvas-overlay-layout";
 
-const TIER1_HIDDEN = new Set(["config", "upload", "clear"]);
-const TIER2_HIDDEN = new Set([...TIER1_HIDDEN, "director", "panorama", "audio"]);
-const TOOLBAR_ITEM_ORDER = ["select", "undo", "redo", "text", "image", "video", "audio", "panorama", "director", "config", "upload", "delete", "appearance", "clear"];
+const TIER1_HIDDEN = new Set(["clear"]);
+const TIER2_HIDDEN = new Set([...TIER1_HIDDEN]);
+const TOOLBAR_ITEM_ORDER = ["select", "pan", "undo", "redo", "delete", "appearance", "clear"];
 
 type ToolbarActionItem = {
     id: string;
@@ -29,16 +29,8 @@ export function CanvasToolbar({
     canvasTool,
     canUndo,
     canRedo,
-    onAddImage,
-    onAddVideo,
-    onAddAudio,
-    onAddText,
-    onAddPanorama,
-    onAddDirector,
-    onAddConfig,
     onUndo,
     onRedo,
-    onUpload,
     onDelete,
     onClear,
     onCanvasToolChange,
@@ -52,16 +44,8 @@ export function CanvasToolbar({
     canvasTool: "select" | "pan";
     canUndo: boolean;
     canRedo: boolean;
-    onAddImage: () => void;
-    onAddVideo: () => void;
-    onAddAudio: () => void;
-    onAddText: () => void;
-    onAddPanorama: () => void;
-    onAddDirector: () => void;
-    onAddConfig: () => void;
     onUndo: () => void;
     onRedo: () => void;
-    onUpload: () => void;
     onDelete: () => void;
     onClear: () => void;
     onCanvasToolChange: (tool: "select" | "pan") => void;
@@ -87,21 +71,14 @@ export function CanvasToolbar({
         : { left: 356, right: 16 };
 
     const actions = useMemo<Record<string, ToolbarActionItem>>(() => ({
-        select: { id: `tool-${canvasTool}`, title: canvasTool === "select" ? "选择" : "移动", label: canvasTool === "select" ? "选择" : "移动", icon: canvasTool === "select" ? <MousePointer2 className="size-4" /> : <Hand className="size-4" />, active: true, onClick: () => onCanvasToolChange(canvasTool === "select" ? "pan" : "select") },
+        select: { id: "tool-select", title: "选择", label: "选择", icon: <MousePointer2 className="size-4" />, active: canvasTool === "select", onClick: () => onCanvasToolChange("select") },
+        pan: { id: "tool-pan", title: "移动", label: "移动", icon: <Hand className="size-4" />, active: canvasTool === "pan", onClick: () => onCanvasToolChange("pan") },
         undo: { id: "tool-undo", title: "撤销", label: "撤销", icon: <Undo2 className="size-4" />, disabled: !canUndo, onClick: onUndo },
         redo: { id: "tool-redo", title: "重做", label: "重做", icon: <Redo2 className="size-4" />, disabled: !canRedo, onClick: onRedo },
-        text: { id: "tool-text", title: "文本", label: "文本", icon: <Type className="size-4" />, onClick: onAddText },
-        image: { id: "tool-image", title: "图片", label: "图片", icon: <ImageIcon className="size-4" />, onClick: onAddImage },
-        video: { id: "tool-video", title: "视频", label: "视频", icon: <Video className="size-4" />, onClick: onAddVideo },
-        audio: { id: "tool-audio", title: "音频", label: "音频", icon: <Music2 className="size-4" />, onClick: onAddAudio },
-        panorama: { id: "tool-panorama", title: "全景图", label: "全景图", icon: <Globe2 className="size-4" />, onClick: onAddPanorama },
-        director: { id: "tool-director", title: "导演台", label: "导演台", icon: <Layers3 className="size-4" />, onClick: onAddDirector },
-        config: { id: "tool-config", title: "生成配置", label: "生成配置", icon: <Settings2 className="size-4" />, onClick: onAddConfig },
-        upload: { id: "tool-upload", title: "上传素材", label: "上传素材", icon: <Upload className="size-4" />, onClick: onUpload },
         ...(selectedCount ? { delete: { id: "tool-delete", title: "删除选中", label: "删除选中", icon: <Trash2 className="size-4" />, onClick: onDelete, danger: true } } : {}),
         appearance: { id: "tool-appearance", title: "画布外观", label: "画布外观", icon: <Settings2 className="size-4" />, onClick: () => undefined },
         clear: { id: "tool-clear", title: "清空画布", label: "清空画布", icon: <Eraser className="size-4" />, onClick: onClear, danger: true },
-    }), [canvasTool, canRedo, canUndo, onAddAudio, onAddConfig, onAddDirector, onAddImage, onAddPanorama, onAddText, onClear, onCanvasToolChange, onDelete, onRedo, onUndo, onUpload, selectedCount]);
+    }), [canvasTool, canRedo, canUndo, onClear, onCanvasToolChange, onDelete, onRedo, onUndo, selectedCount]);
 
     const hiddenIds = layoutLevel >= 2 ? TIER2_HIDDEN : layoutLevel === 1 ? TIER1_HIDDEN : new Set<string>();
     const hiddenActionIds = TOOLBAR_ITEM_ORDER.filter((id) => hiddenIds.has(id) && actions[id]);
@@ -173,17 +150,10 @@ export function CanvasToolbar({
             {tip ? <DockTip label={tip} x={tipX} theme={theme} /> : null}
             <div ref={wrapRef} className={`pointer-events-auto flex h-10 max-w-full items-center gap-0.5 overflow-x-auto [&>*]:shrink-0 ${CANVAS_FLOATING_DOCK_SHELL_CLASS}`} style={dockStyle}>
                 {visible("select") ? renderAction(actions.select) : null}
+                {visible("pan") ? renderAction(actions.pan) : null}
+                {divider("d1")}
                 {visible("undo") ? renderAction(actions.undo) : null}
                 {visible("redo") ? renderAction(actions.redo) : null}
-                {divider("d1")}
-                {visible("text") ? renderAction(actions.text) : null}
-                {visible("image") ? renderAction(actions.image) : null}
-                {visible("video") ? renderAction(actions.video) : null}
-                {visible("audio") ? renderAction(actions.audio) : null}
-                {visible("panorama") ? renderAction(actions.panorama) : null}
-                {visible("director") ? renderAction(actions.director) : null}
-                {visible("config") ? renderAction(actions.config) : null}
-                {visible("upload") ? renderAction(actions.upload) : null}
                 {visible("delete") ? (
                     <>
                         {divider("d2")}
@@ -297,9 +267,12 @@ function Divider({ theme }: { theme: CanvasTheme }) {
     return <div className="mx-1 h-4 w-px shrink-0" style={{ background: theme.toolbar.glassBorder }} />;
 }
 
-function DockTip({ label, x, theme }: { label: string; x: number; theme: CanvasTheme }) {
+function DockTip({ label, x }: { label: string; x: number; theme: CanvasTheme }) {
     return (
-        <span className="absolute bottom-[calc(100%+8px)] -translate-x-1/2 rounded-md px-2 py-1 text-xs shadow-lg" style={{ left: x, background: theme.node.text, color: theme.node.panel }}>
+        <span
+            className="pointer-events-none absolute bottom-[calc(100%+8px)] -translate-x-1/2 whitespace-nowrap rounded-lg bg-[#18181b] px-2.5 py-1 text-xs text-white shadow-lg dark:border dark:border-white/10 dark:bg-[#27272a] dark:text-[#f4f4f5]"
+            style={{ left: x }}
+        >
             {label}
         </span>
     );
@@ -310,14 +283,6 @@ function toolLabel(id: string) {
     if (id === "tool-pan") return "移动";
     if (id === "tool-undo") return "撤销";
     if (id === "tool-redo") return "重做";
-    if (id === "tool-text") return "文本";
-    if (id === "tool-image") return "图片";
-    if (id === "tool-video") return "视频";
-    if (id === "tool-audio") return "音频";
-    if (id === "tool-panorama") return "全景图";
-    if (id === "tool-director") return "导演台";
-    if (id === "tool-config") return "生成配置";
-    if (id === "tool-upload") return "上传素材";
     if (id === "tool-delete") return "删除选中";
     if (id === "tool-clear") return "清空画布";
     if (id === "tool-more") return "更多";

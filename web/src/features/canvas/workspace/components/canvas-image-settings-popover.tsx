@@ -119,8 +119,8 @@ export function CanvasImageSettingsPopover({
                 <Button
                     size="small"
                     type="text"
-                    className={buttonClassName || "!h-8 !max-w-[200px] !justify-start !rounded-full !px-2.5"}
-                    style={{ background: theme.toolbar.glass, color: theme.node.text }}
+                    className={buttonClassName || "!h-[30px] !max-w-[200px] !justify-start !rounded-full !bg-transparent !px-2.5 !text-xs hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]"}
+                    style={{ color: theme.node.muted }}
                     icon={buttonIcon || <Settings2 className="size-3.5" />}
                     onClick={() => updateOpen(!open)}
                 >
@@ -189,6 +189,7 @@ function ImageSettingsPortal({
                 onConfigChange={(key, value) => onConfigChange(key, value)}
                 onImageParametersChange={(value) => onConfigChange("imageParameters", value)}
                 theme={theme}
+                showTitle={false}
                 className="space-y-4"
                 showSize={showSize}
                 showCount={showCount}

@@ -3,6 +3,8 @@ import { nanoid } from "nanoid";
 
 import { deleteStoredImages, uploadImage, type UploadedImage } from "@/shared/media/image-storage";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { normalizePortraitTextureSettings } from "../../../media/domain/portrait-texture";
+import { buildUniformGridSplitParams, isValidGridSplit, layoutGridSplitCells, type GridSplitSize } from "../../../media/domain/grid-split";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import type { CanvasImageCropRect } from "../../components/canvas-node-crop-dialog";
 import { appendMediaRecipeStep, createDerivedMediaRecipe, imageCropToPixelRect } from "../../../media/domain/media-recipe";
@@ -10,6 +12,8 @@ import type { CanvasImageSplitParams } from "../../components/canvas-node-split-
 import type { CanvasImageUpscaleParams } from "../../components/canvas-node-upscale-dialog";
 import { getNodeSpec } from "@/features/canvas/editor/node-registry";
 import { createCanvasNode, imageMetadata } from "../../utils/canvas-node-helpers";
+import type { PanoramaConfigConfirmPayload } from "../../components/canvas-panorama-config-modal";
+import { PANORAMA_IMAGE_SIZE } from "../../utils/canvas-panorama";
 import { canvasNodePrompt } from "../../utils/canvas-resource-references";
 import { fitNodeSize } from "../../utils/canvas-node-size";
 import type { CanvasSession } from "./use-canvas-editor";
@@ -26,6 +30,8 @@ type CanvasImageEditDeps = Pick<CanvasPageState,
     | "size"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
+    | "setHoveredNodeId"
+    | "setToolbarNodeId"
     | "setDialogNodeId"
     | "setCropNodeId"
     | "setSplitNodeId"
@@ -36,7 +42,7 @@ type CanvasImageEditDeps = Pick<CanvasPageState,
 
 /** 图片裁剪/切分/放大与文本节点生图配置等编辑动作。 */
 export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, media, signal }: CanvasSession) {
-    const { message, effectiveConfig, nodesRef, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setCropNodeId, setSplitNodeId, setUpscaleNodeId, connectionsRef, projectId } = page;
+    const { message, effectiveConfig, nodesRef, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setToolbarNodeId, setDialogNodeId, setCropNodeId, setSplitNodeId, setUpscaleNodeId, connectionsRef, projectId } = page;
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
         const image = await media.crop(node, crop);
@@ -75,18 +81,13 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
             try {
                 const pieces = await media.split(node, params);
                 if (signal.aborted) return;
-                const rows = params.horizontalLines.length + 1;
-                const columns = params.verticalLines.length + 1;
-                const gap = 16;
-                const cellWidth = node.width / columns;
-                const cellHeight = node.height / rows;
                 const startX = node.position.x + node.width + 96;
                 const startY = node.position.y;
                 const uploadResults = await Promise.allSettled(
-                    pieces.map(async (piece) => ({
-                        piece,
-                        image: await uploadImage(piece.dataUrl),
-                    })),
+                    pieces.map(async (piece) => {
+                        const image = await uploadImage(piece.dataUrl);
+                        return { piece, image, size: fitNodeSize(image.width, image.height) };
+                    }),
                 );
                 const uploadedPieces = uploadResults.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
                 uploadedImages = uploadedPieces.map(({ image }) => image);
@@ -94,15 +95,24 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
 
                 if (failedUpload?.status === "rejected") throw failedUpload.reason;
 
-                const childNodes = uploadedPieces.map(({ piece, image }) => {
+                const positions = layoutGridSplitCells(
+                    { x: startX, y: startY },
+                    uploadedPieces.map(({ piece, size }) => ({
+                        row: piece.row,
+                        column: piece.column,
+                        width: size.width,
+                        height: size.height,
+                    })),
+                );
+                const childNodes = uploadedPieces.map(({ piece, image, size }, index) => {
                     const id = nanoid();
                     return {
                         id,
                         type: CanvasNodeType.Image,
                         title: `${node.title || "图片"} ${piece.row + 1}-${piece.column + 1}`,
-                        position: { x: startX + piece.column * (cellWidth + gap), y: startY + piece.row * (cellHeight + gap) },
-                        width: cellWidth,
-                        height: cellHeight,
+                        position: positions[index] || { x: startX, y: startY },
+                        width: size.width,
+                        height: size.height,
                         metadata: {
                             ...imageMetadata(image),
                             composerContent: canvasNodePrompt(node),
@@ -201,11 +211,104 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message],
     );
 
+    const createPanoramaFromImageNode = useCallback(
+        (node: CanvasNodeData, config?: PanoramaConfigConfirmPayload) => {
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id);
+            if (!sourceNode) return;
+            const nodeSize = getNodeSpec(CanvasNodeType.Panorama);
+            const persistedProjection = config?.projection === "cylinder" ? "cylinder" : "equirectangular";
+            const isDirectImage = config?.sourceMode === "image";
+            const panoramaNode = createCanvasNode(
+                CanvasNodeType.Panorama,
+                {
+                    x: sourceNode.position.x + sourceNode.width + 96 + nodeSize.width / 2,
+                    y: sourceNode.position.y + sourceNode.height / 2,
+                },
+                {
+                    model: effectiveConfig.imageModel || effectiveConfig.model,
+                    size: PANORAMA_IMAGE_SIZE,
+                    count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
+                    panoramaProjection: persistedProjection,
+                    ...(config?.prompt ? { prompt: config.prompt, panoramaSourcePrompt: config.prompt } : {}),
+                },
+            );
+            const refIds = config?.referenceNodeIds?.length ? config.referenceNodeIds : [sourceNode.id];
+            const extraConnections = refIds
+                .filter((id) => id !== sourceNode.id && nodesRef.current.some((item) => item.id === id))
+                .map((fromNodeId) => ({ id: nanoid(), fromNodeId, toNodeId: panoramaNode.id }));
+            const primaryFromId = refIds[0] && nodesRef.current.some((item) => item.id === refIds[0]) ? refIds[0] : sourceNode.id;
+            const connection = { id: nanoid(), fromNodeId: primaryFromId, toNodeId: panoramaNode.id };
+            const nextNodes = [...nodesRef.current, panoramaNode];
+            const nextConnections = [...connectionsRef.current, connection, ...extraConnections];
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            commitProjectPatch({ nodes: nextNodes, connections: nextConnections });
+            setSelectedNodeIds(new Set([panoramaNode.id]));
+            setSelectedConnectionId(null);
+            // 图片直出模式直接连线进入查看器，不弹生成提示词框；AI 补全模式打开提示词面板方便直接生成。
+            setDialogNodeId(isDirectImage ? null : panoramaNode.id);
+        },
+        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model],
+    );
+
+    const openPortraitTextureEditor = useCallback(
+        (node: CanvasNodeData) => {
+            if (node.type !== CanvasNodeType.Image || (!node.metadata?.content && !node.metadata?.storageKey)) {
+                message.warning("请先提供可用的图片再进行人像质感微调");
+                return;
+            }
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id) ?? node;
+            const childId = nanoid();
+            const portraitTexture = normalizePortraitTextureSettings(sourceNode.metadata?.portraitTexture);
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title: `${sourceNode.title || "图片"} · 人像质感`,
+                position: { x: sourceNode.position.x + sourceNode.width + 96, y: sourceNode.position.y },
+                width: sourceNode.width,
+                height: sourceNode.height,
+                metadata: {
+                    prompt: "",
+                    composerContent: "",
+                    model: effectiveConfig.imageModel || effectiveConfig.model,
+                    size: effectiveConfig.size,
+                    count: 1,
+                    manualTitle: true,
+                    workflowKind: "portrait-texture",
+                    portraitTexture,
+                },
+            };
+            const connection = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: childId };
+            const nextNodes = [...nodesRef.current, child];
+            const nextConnections = [...connectionsRef.current, connection];
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            commitProjectPatch({ nodes: nextNodes, connections: nextConnections });
+            setHoveredNodeId(null);
+            setToolbarNodeId(null);
+            setSelectedNodeIds(new Set([childId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(childId);
+        },
+        [commitProjectPatch, connectionsRef, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, nodesRef, setDialogNodeId, setHoveredNodeId, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId],
+    );
+
+    const quickSplitImageNode = useCallback(
+        async (node: CanvasNodeData, grid: GridSplitSize) => {
+            if (!isValidGridSplit(grid)) return;
+            await splitImageNode(node, buildUniformGridSplitParams(grid));
+        },
+        [splitImageNode],
+    );
+
     return {
         cropImageNode,
         splitImageNode,
+        quickSplitImageNode,
         upscaleImageNode,
         generateImageFromTextNode,
+        createPanoramaFromImageNode,
+        openPortraitTextureEditor,
     };
 }
 

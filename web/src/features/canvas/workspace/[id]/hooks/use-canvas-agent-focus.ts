@@ -2,6 +2,10 @@ import { useEffect, useRef } from "react";
 
 import { selectCanvasProject, useCanvasStore } from "@/features/canvas";
 import {
+    readCanvasAgentCameraFollow,
+    subscribeCanvasAgentCameraFollow,
+} from "@/features/canvas/lib/canvas-agent-camera-follow";
+import {
     agentCanvasFocusTargets,
     agentFocusDuration,
     canvasNodesVisibleInArea,
@@ -93,7 +97,13 @@ export function useCanvasAgentFocus(page: CanvasAgentFocusDeps, controller: View
         window.addEventListener("wheel", onWheel, true);
         window.addEventListener("keydown", onKeyDown, true);
         document.addEventListener("visibilitychange", onVisibility);
+        const unsubscribeCameraFollow = subscribeCanvasAgentCameraFollow(() => {
+            if (!readCanvasAgentCameraFollow() && controller.interaction.current?.kind === "agent") {
+                controller.interrupt();
+            }
+        });
         return () => {
+            unsubscribeCameraFollow();
             window.removeEventListener("pointerdown", onPointer, true);
             window.removeEventListener("wheel", onWheel, true);
             window.removeEventListener("keydown", onKeyDown, true);
@@ -112,6 +122,11 @@ export function useCanvasAgentFocus(page: CanvasAgentFocusDeps, controller: View
         const nodes = nodesRefCurrent.current;
         const targets = nodes.filter((node) => pending.nodeIds.has(node.id) && !isHiddenBatchChild(node, nodes));
         if (!targets.length) return;
+        if (!readCanvasAgentCameraFollow()) {
+            // 用户关闭镜头跟随时，仅轻闪提示目标节点，不移动视口且不覆盖当前选区/弹窗。
+            pulseNodesRef.current(targets);
+            return;
+        }
         const activeElement = document.activeElement;
         const editing = activeElement instanceof HTMLElement && (activeElement.isContentEditable || activeElement.tagName === "INPUT" || activeElement.tagName === "TEXTAREA" || activeElement.tagName === "SELECT");
         const transitioning = controller.transitioning;

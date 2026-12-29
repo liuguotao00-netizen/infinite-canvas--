@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { listGenerationTasks } from "@/shared/api/generation-task/generation-task";
 import type { GenerationTask } from "@/shared/api/generation-task/generation-task-types";
-import { TASKS_ACTIVE_POLL_MS, TASKS_IDLE_POLL_MS } from "../agent/canvas-agent-polling";
+import { TASKS_ACTIVE_POLL_MS, TASKS_IDLE_POLL_MS } from "../agent/core/canvas-agent-polling";
 
 export const canvasActiveTasksQueryKey = (projectId: string) => ["canvas-active-tasks", projectId] as const;
 

@@ -15,7 +15,7 @@ import { useAssetStore, type Asset } from "@/features/asset-state";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { InsertAssetPayload } from "@/features/assets";
 import { ASSET_PAGE_SIZE, ASSET_TYPE_OPTIONS, CANVAS_ASSET_DRAG_TYPE } from "./canvas-side-panel-constants";
-import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
+import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 
 /** 画布侧栏“素材”页：我的素材（云端分页+本地未同步）与公共素材库拖拽/添加。 */
 export const CanvasAssetsTab = memo(function CanvasAssetsTab({ theme, onAssetDragStart, onAssetDragEnd }: { theme: CanvasTheme; onAssetDragStart: (payload: InsertAssetPayload) => void; onAssetDragEnd: () => void }) {

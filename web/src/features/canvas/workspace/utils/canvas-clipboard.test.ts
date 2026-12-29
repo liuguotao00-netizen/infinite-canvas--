@@ -70,3 +70,28 @@ test("可分享地址与媒体地址识别：仅单个 http(s)，普通文本保
     expect(classifyClipboardUrl("https://cdn.example/page")).toBeNull();
     expect(classifyClipboardUrl("ftp://cdn.example/a.png")).toBeNull();
 });
+
+test("区域标注节点经剪贴板复制与跨画布粘贴后彻底清除 mask、references 与悬空 generationType=edit", () => {
+    const regionEditNode = image("region-1", {
+        prompt: "修改背景天空",
+        generationType: "edit",
+        mask: "resource:mask-region-1",
+        references: ["resource:ref-origin-1"],
+    });
+    const clipboard = buildCanvasClipboard([regionEditNode], [], new Set(["region-1"]), "token-mask");
+    expect(clipboard).not.toBeNull();
+    expect(clipboard!.nodes[0]?.metadata?.mask).toBeUndefined();
+    expect(clipboard!.nodes[0]?.metadata?.references).toBeUndefined();
+    expect(clipboard!.nodes[0]?.metadata?.generationType).toBeUndefined();
+
+    // 即使直接构造未经 buildCanvasClipboard 清洗的旧剪贴板载荷，粘贴出口也必须兜底清除 mask/references/edit
+    const pasted = buildPastedCanvasNodes(
+        { token: "legacy", nodes: [regionEditNode], connections: [] },
+        { x: 300, y: 300 },
+    );
+    const meta = pasted.pastedNodes[0]?.metadata;
+    expect(meta?.mask).toBeUndefined();
+    expect(meta?.references).toBeUndefined();
+    expect(meta?.generationType).toBeUndefined();
+    expect(meta?.prompt).toBe("修改背景天空");
+});

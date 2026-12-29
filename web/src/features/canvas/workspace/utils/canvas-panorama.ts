@@ -1,7 +1,9 @@
-import { CanvasNodeType } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 
 export { PANORAMA_IMAGE_SIZE } from "@/features/canvas/generation/domain/config";
 export { PANORAMA_NODE_SIZE } from "@/features/canvas/editor/node-registry";
+
+export type PanoramaProjection = "sphere" | "cylinder";
 
 const SPHERICAL_PROMPT = "最终图片必须是等距柱状投影的完整球形全景图，比例2比1，宽度是高度的2倍，只输出一张连续画面，适合作为 3D 导演台环境球内壁贴图。水平视角覆盖完整360度，垂直视角覆盖从天空或天花板到地面或地板的完整180度，观看者位于场景中心，可以向上、向下、向左、向右完整环视整个环境，地平线必须位于画面垂直中心附近，左右边缘必须自然无缝衔接，不要普通横幅照片、不要21比9电影宽银幕截图、不要鱼眼圆形边框、不要多图拼接、不要文字、水印、边框或明显接缝";
 const IMAGE_FALLBACK = "这是图生{{projectionLabel}}全景任务。如果参考图已经是全景环境图，请保留它的场景主体并只修正为全景查看器可用的几何结构；如果参考图不是全景比例，请把它作为场景参考，生成四周缺失的环境内容，不要简单拉伸原图。{{projectionPrompt}}, {{commonPrompt}}, {{userPrompt}}";
@@ -29,4 +31,32 @@ export function buildPanoramaPrompt(userPrompt: string, hasReferenceImages: bool
         "{{commonPrompt}}": COMMON_PROMPT,
         "{{userPrompt}}": userPrompt.trim(),
     }).reduce((result, [token, value]) => result.split(token).join(value), hasReferenceImages ? IMAGE_FALLBACK : TEXT_FALLBACK);
+}
+
+/**
+ * 解析全景节点可预览的媒体来源：
+ * - 若全景节点自身已有媒体载荷（content / storageKey / previewContent），优先使用自身；
+ * - 否则查找连入该全景节点的首个有效上游图片/全景节点，允许零复制直连预览。
+ */
+export function resolvePanoramaSourceNode(
+    node: CanvasNodeData,
+    nodes: readonly CanvasNodeData[],
+    connections: readonly CanvasConnection[],
+): { sourceNode: CanvasNodeData; fromUpstream: boolean } | null {
+    if (node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent) {
+        return { sourceNode: node, fromUpstream: false };
+    }
+    const incomingIds = connections
+        .filter((edge) => edge.toNodeId === node.id)
+        .map((edge) => edge.fromNodeId);
+    if (!incomingIds.length) return null;
+    const byId = new Map(nodes.map((item) => [item.id, item]));
+    for (const sourceId of incomingIds) {
+        const candidate = byId.get(sourceId);
+        if (!candidate || !isCanvasImageNodeType(candidate.type)) continue;
+        if (candidate.metadata?.content || candidate.metadata?.storageKey || candidate.metadata?.previewContent) {
+            return { sourceNode: candidate, fromUpstream: true };
+        }
+    }
+    return null;
 }

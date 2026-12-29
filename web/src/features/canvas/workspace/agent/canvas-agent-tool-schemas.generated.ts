@@ -142,6 +142,44 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
     {
         "type": "function",
         "function": {
+            "name": "canvas_inspect_image",
+            "description": "真正读取并查看画布上 1 到 16 个图片或全景图节点的真实画面像素，把真实图片随本批结果附送给当前视觉模型（仅存资源引用，不改画布、不扣生成费）。不要凭节点标题或提示词猜测画面；需要看图判断构图、角色外观、画风、细节或图内文字时先调用本工具。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "nodeIds": {
+                        "description": "要真实查看画面的图片或全景图节点 ID 列表（1–16 个，去重，需与当前画布一致）。",
+                        "items": {
+                            "maxLength": 80,
+                            "minLength": 1,
+                            "type": "string"
+                        },
+                        "maxItems": 16,
+                        "minItems": 1,
+                        "type": "array"
+                    },
+                    "purpose": {
+                        "description": "本次看图要核查的具体视觉目标，例如主体外观、构图光线、风格细节或图内文字。",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "type": "string"
+                    },
+                    "refresh": {
+                        "description": "是否强制重新查看已看过的图片节点。",
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "nodeIds",
+                    "purpose"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "create_connection",
             "description": "在两个真实节点之间创建来源连线。",
             "parameters": {
@@ -441,6 +479,132 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
     {
         "type": "function",
         "function": {
+            "name": "generate_media_batch",
+            "description": "为画布上多个已有占位节点批量并发生成图片、视频或音频（同一批只能是一种模式，最多 40 条）。先经单张审批卡确认全部条目与总积分上限（auto 模式在预算内直接放行），批准后由服务端按并发槽提交并逐条回写画布；支持 canary 试跑第 1 条后暂停抽查，再用 media_batch_control 放行或重试。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "aspectRatio": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "audioFormat": {
+                        "maxLength": 32,
+                        "type": "string"
+                    },
+                    "audioSpeed": {
+                        "maximum": 4,
+                        "minimum": 0.25,
+                        "type": "number"
+                    },
+                    "canary": {
+                        "description": "为 true 时先试跑第 1 条，落定后交回 Agent 抽查，再通过 media_batch_control 放行其余条目",
+                        "type": "boolean"
+                    },
+                    "channelId": {
+                        "maxLength": 120,
+                        "type": "string"
+                    },
+                    "concurrency": {
+                        "description": "并发槽数量（默认 3，受账号并发上限约束）",
+                        "maximum": 10,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "generateAudio": {
+                        "type": "boolean"
+                    },
+                    "instructions": {
+                        "maxLength": 4000,
+                        "type": "string"
+                    },
+                    "items": {
+                        "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "durationSeconds": {
+                                    "description": "仅 video 模式可用，覆盖单条视频时长（秒）",
+                                    "maximum": 60,
+                                    "minimum": 1,
+                                    "type": "integer"
+                                },
+                                "nodeId": {
+                                    "description": "画布上已创建的同类型占位节点 ID",
+                                    "maxLength": 80,
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "prompt": {
+                                    "description": "可选提示词覆盖；留空则读取占位节点内已保存的提示词",
+                                    "maxLength": 16000,
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "nodeId"
+                            ],
+                            "type": "object"
+                        },
+                        "maxItems": 40,
+                        "minItems": 1,
+                        "type": "array"
+                    },
+                    "logicalModelId": {
+                        "maxLength": 120,
+                        "type": "string"
+                    },
+                    "maxRetriesPerItem": {
+                        "description": "每条允许免二次审批的重试次数上限（默认 1，最多 2）",
+                        "maximum": 2,
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "mode": {
+                        "description": "批量生成模式，同一批只能是一种模式",
+                        "enum": [
+                            "image",
+                            "video",
+                            "audio"
+                        ],
+                        "type": "string"
+                    },
+                    "modelKey": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "quality": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "seconds": {
+                        "maximum": 60,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "size": {
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "voice": {
+                        "maxLength": 120,
+                        "type": "string"
+                    },
+                    "vquality": {
+                        "maxLength": 64,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "mode",
+                    "items"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "generate_video",
             "description": "创建视频节点和来源连线并提交视频生成提案：按会话三档权限逐笔记账授权（只读拒绝；请求审批等待用户确认；自动模式仅在服务端正预算、剩余积分与任务数/视频秒数上限内自动提交，零预算/超限回到审批）。sourceNodeIds 只放真实直接来源，独立生成必须传空数组；其中图片、视频、音频分别按各自顺序编号。已有待提交、已中断或失败的同一视频节点时，传入该节点的 nodeId 可复用原节点提交或重试。",
             "parameters": {
@@ -644,6 +808,86 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
     {
         "type": "function",
         "function": {
+            "name": "image_annotation_render",
+            "description": "在服务端为指定画布图片节点按归一化坐标（0..1）生成红白高对比度标注覆层 PNG 临时资源（不修改画布、不扣生成费），供后续图片编辑或视觉对照引用。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "annotations": {
+                        "description": "1 到 30 个归一化坐标标注点。",
+                        "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "label": {
+                                    "description": "标注说明文字。",
+                                    "maxLength": 120,
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "x": {
+                                    "description": "横向归一化坐标（0 到 1）。",
+                                    "maximum": 1,
+                                    "minimum": 0,
+                                    "type": "number"
+                                },
+                                "y": {
+                                    "description": "纵向归一化坐标（0 到 1）。",
+                                    "maximum": 1,
+                                    "minimum": 0,
+                                    "type": "number"
+                                }
+                            },
+                            "required": [
+                                "label",
+                                "x",
+                                "y"
+                            ],
+                            "type": "object"
+                        },
+                        "maxItems": 30,
+                        "minItems": 1,
+                        "type": "array"
+                    },
+                    "nodeId": {
+                        "description": "目标图片或全景图节点 ID。",
+                        "maxLength": 80,
+                        "minLength": 1,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "nodeId",
+                    "annotations"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "image_text_detect",
+            "description": "准备对指定画布图片节点进行图内文字识别的结构化输入（不修改画布、不扣生成费）。校验节点归属与图片资源就绪后返回规范化资源引用与输出字段契约；需结合视觉看图工具（canvas_inspect_image）读取真实画面，不得仅凭本工具返回猜测画面文字。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "nodeId": {
+                        "description": "目标图片或全景图节点 ID。",
+                        "maxLength": 80,
+                        "minLength": 1,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "nodeId"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_models",
             "description": "按 image/video/audio 模式列出可用模型、selection（logicalModelId 或 channelId+modelKey）、能力规格与价格摘要。生成前需要选择或更换媒体模型时调用。",
             "parameters": {
@@ -673,6 +917,64 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
                 },
                 "required": [
                     "mode"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "media_batch_control",
+            "description": "控制本轮已批准的批量媒体生成任务：continue 在试跑结束后放行其余条目；retry 在已批准重试额度内重跑指定条目（失败节点原位重置，成功节点旁建新节点不覆盖原成品）；cancel 取消尚未提交的条目；status 查询最新批次进度。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "action": {
+                        "enum": [
+                            "continue",
+                            "retry",
+                            "cancel",
+                            "status"
+                        ],
+                        "type": "string"
+                    },
+                    "batchId": {
+                        "description": "可选批次 ID；留空默认操作本轮最近已批准的批次",
+                        "maxLength": 64,
+                        "type": "string"
+                    },
+                    "items": {
+                        "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "index": {
+                                    "description": "条目 0-based 序号（与 nodeId 二选一）",
+                                    "maximum": 39,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                },
+                                "nodeId": {
+                                    "description": "条目对应的画布节点 ID（与 index 二选一）",
+                                    "maxLength": 80,
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "prompt": {
+                                    "description": "可选重跑提示词微调",
+                                    "maxLength": 16000,
+                                    "type": "string"
+                                }
+                            },
+                            "type": "object"
+                        },
+                        "maxItems": 40,
+                        "minItems": 1,
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "action"
                 ],
                 "type": "object"
             }
@@ -924,6 +1226,8 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
                             "config",
                             "video",
                             "audio",
+                            "colorgrade",
+                            "media-conversion",
                             "director",
                             "group"
                         ],
@@ -938,20 +1242,21 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
         "type": "function",
         "function": {
             "name": "read_skill_file",
-            "description": "按相对路径读取当前激活系统 Skill 的附属文件。仅当 SKILL.md 明确引用附属文件时使用。",
+            "description": "读取本轮可用技能的 SKILL.md 主正文或附属参考文件。path 省略或传 SKILL.md 时读取技能主文档；传相对路径时读取附属文件。仅当技能在当前任务中确实适用或被用户点名时读取。",
             "parameters": {
                 "additionalProperties": false,
                 "properties": {
                     "path": {
+                        "description": "相对路径，留空或 SKILL.md 读取技能主文档",
                         "type": "string"
                     },
                     "skillId": {
+                        "description": "目标技能 ID",
                         "type": "string"
                     }
                 },
                 "required": [
-                    "skillId",
-                    "path"
+                    "skillId"
                 ],
                 "type": "object"
             }
@@ -1059,6 +1364,29 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
                 "required": [
                     "phase"
                 ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "skill_search",
+            "description": "按关键词在当前可用的技能库（名称、描述与附属文件卡片）中检索适用技能，返回技能 ID、简介、推荐读取路径与附属文件索引。不直接返回正文，找到适用技能后请调用 read_skill_file 按需读取 SKILL.md 或指定文件。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "limit": {
+                        "description": "最多返回条目数，默认 8",
+                        "maximum": 20,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "query": {
+                        "description": "检索关键词或任务主题；留空时列出可用技能摘要",
+                        "type": "string"
+                    }
+                },
                 "type": "object"
             }
         }

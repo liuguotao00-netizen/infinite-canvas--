@@ -171,7 +171,7 @@ function resolveBackgroundRemovalConfig(
 }
 
 /**
- * 图层分解应用服务（对齐影策极简一键直达）：
+ * 图层分解应用服务：
  * - 阶段一：提交普通 canvas_text 识图规划任务，解析规划层与提取方式；
  * - 阶段二：自动分流执行：
  *   1) 原生拆层模型：提交单个普通 canvas_image 任务（走 image_usage 多退少补）；

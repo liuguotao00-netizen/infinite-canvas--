@@ -1,13 +1,15 @@
+type CanvasWorkWaitingKind = "form" | "approval" | "media" | "media_batch";
+
 export type CanvasWorkWaitingResume = {
     waitingCallId: string;
     callId: string;
     tool: string;
-    kind?: "form" | "approval" | string;
-        formId: string;
-        formVersion: number;
-        workVersion?: number;
-        answers?: Record<string, unknown>;
-        rejected: boolean;
+    kind?: CanvasWorkWaitingKind | string;
+    formId: string;
+    formVersion: number;
+    workVersion?: number;
+    answers?: Record<string, unknown>;
+    rejected: boolean;
     reason?: string;
     approval?: {
         approvalId: string;
@@ -25,12 +27,14 @@ export type CanvasWorkWaitingResume = {
 export type CanvasWorkWaiting = {
     id: string;
     runtime: "api" | "external" | string;
-    kind?: "form" | "approval" | string;
+    kind?: CanvasWorkWaitingKind | string;
     runId: string;
     callId: string;
     tool: string;
     formId: string;
     formVersion: number;
+    taskId?: string;
+    batchId?: string;
     status: string;
     canResume: boolean;
     resumeEpoch?: number;

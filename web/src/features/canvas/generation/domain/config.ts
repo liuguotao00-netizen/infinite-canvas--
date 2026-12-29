@@ -64,17 +64,27 @@ export function buildGenerationConfig(global: AiConfig, node: CanvasNodeData | u
             videoGenerateAudio: global.videoGenerateAudio || defaultConfig.videoGenerateAudio,
             videoWatermark: global.videoWatermark || defaultConfig.videoWatermark });
         const size = defaults.size ?? meta.size ?? global.videoSize ?? defaultConfig.videoSize;
+        // 样片模式唯一权威优先级：显式 videoDraft=true 强制 draft；videoDraft=false 绝不继承全局 draft；未声明时回落节点 mode/全局配置。
+        const videoMode =
+            meta.videoDraft === true
+                ? "draft"
+                : meta.videoDraft === false
+                  ? (meta.mode && meta.mode !== "draft"
+                      ? meta.mode
+                      : (global.videoMode === "draft" ? "" : (global.videoMode || defaultConfig.videoMode)))
+                  : (meta.mode || global.videoMode || defaultConfig.videoMode);
         return resolvedMediaConfig({
             ...config, size, videoSize: size,
             videoSeconds: defaults.videoSeconds ?? meta.seconds ?? defaultConfig.videoSeconds,
             vquality: defaults.vquality ?? meta.vquality ?? defaultConfig.vquality,
-            videoMode: meta.mode || global.videoMode || defaultConfig.videoMode,
+            videoMode,
             videoNegativePrompt: meta.negativePrompt || global.videoNegativePrompt || defaultConfig.videoNegativePrompt,
             videoMultiShot: meta.multiShot || global.videoMultiShot || defaultConfig.videoMultiShot,
             videoShotType: meta.shotType || global.videoShotType || defaultConfig.videoShotType,
             videoGenerateAudio: defaults.videoGenerateAudio ?? meta.generateAudio ?? global.videoGenerateAudio ?? defaultConfig.videoGenerateAudio,
             videoCharacterOrientation: meta.characterOrientation || global.videoCharacterOrientation || defaultConfig.videoCharacterOrientation,
             videoWatermark: defaults.videoWatermark ?? meta.watermark ?? global.videoWatermark ?? defaultConfig.videoWatermark,
+            fpsBand: meta.fpsBand || global.fpsBand,
         }, mode);
     }
     const panorama = node.type === CanvasNodeType.Panorama;

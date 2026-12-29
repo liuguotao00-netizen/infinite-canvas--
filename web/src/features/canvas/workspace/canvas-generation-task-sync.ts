@@ -1,27 +1,8 @@
 
 import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/shared/lib/asset-generation";
-
-
-
-
-
-
-
-
-
-
 import { consumeGenerationTaskNode } from "@/shared/runtime-bridge";
 import type { MaterializeOutput, MaterializeTask } from "../services/generation/generation-task-materializer";
-
-
-
-
-
-
 import type { Dispatch, SetStateAction } from "react";
-
-
-
 
 import { type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import {
@@ -35,14 +16,6 @@ import { setCanvasNodeTaskProgressWithMirror } from "./[id]/hooks/use-canvas-gen
 import type { GenerationRuntimeRegistry } from "@/shared/generation-runtime";
 import { generationTaskTerminalStatus } from "@/shared/lib/generation-task-status";
 
-
-
-
-
-
-
-
-
 import { canvasTaskHasMedia, canvasTaskMedia, type CanvasSummaryCarrier } from "./canvas-generation-task-types";
 import { stampNodeInputSnapshot } from "../generation/domain/node-dependencies";
 import { createDeliveryReceipt } from "@/shared/lib/delivery-receipt";
@@ -51,7 +24,12 @@ import { deliveryAlreadyDelivered, stampDeliveryReceipt } from "../generation/do
 export { buildGenerationConfig } from "../generation/domain/config";
 export { getGenerationCount, parseCanvasTaskTime, canvasUsesWorkflowProvider, canvasVideoTaskId, canvasVideoTaskFromMetadata, canvasTaskHasMedia, canvasTaskMediaURL, canvasStoredTaskCompleted, canvasNodeHasDurableGenerationResult } from "./canvas-generation-task-types";
 export type { CanvasTaskMediaSize, CanvasNodeTaskRun } from "./canvas-generation-task-types";
-export { applyCanvasVideoTaskUpdate, applyCanvasAudioTaskUpdate } from "./canvas-generation-task-media";
+export {
+    applyCanvasAudioTaskUpdate,
+    applyCanvasVideoTaskUpdate,
+    restoreVideoDraftAfterUpgradeFailure,
+    type VideoDraftPreviousMediaSnapshot,
+} from "./canvas-generation-task-media";
 export { applyCanvasImageTaskUpdate, applyCanvasImageTaskConnections } from "./canvas-generation-task-image";
 export { submitCanvasWorkflowTask, workflowImageTask, workflowVideoTask, workflowAudioTask } from "./canvas-generation-workflow";
 

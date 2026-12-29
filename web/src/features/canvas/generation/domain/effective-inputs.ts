@@ -105,7 +105,13 @@ export function effectiveInputCandidateFromNode(node: CanvasNodeData): Effective
         return candidate;
     }
     if (node.type === CanvasNodeType.Audio) return mediaCandidate(node, "audio");
-    if (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama) return mediaCandidate(node, "image");
+    if (
+        node.type === CanvasNodeType.Image ||
+        node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.MediaConversion
+    ) {
+        return mediaCandidate(node, "image");
+    }
     return undefined;
 }
 

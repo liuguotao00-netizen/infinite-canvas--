@@ -30,11 +30,23 @@ export function normalizeCodexEndpoint(endpoint: string) {
         return url.origin;
     } catch { throw new Error("本地 Agent 地址必须为 http://127.0.0.1:端口"); }
 }
+function formatCodexFetchError(error: unknown, fallback: string): Error {
+    const raw = error instanceof Error ? error.message : String(error || "");
+    if (/failed to fetch|networkerror|load failed/i.test(raw)) {
+        const origin = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "";
+        const originHint = origin
+            ? `若本地 Agent 已启动仍被浏览器拦截，请使用 --origin ${origin} 参数重启本地服务`
+            : "若本地 Agent 已启动仍被浏览器拦截，请检查启动参数中的 --origin 是否与当前页面域名一致";
+        return new Error(`${fallback}（${originHint}）`);
+    }
+    return error instanceof Error ? error : new Error(fallback);
+}
+
 export async function readCodexAgentConfig(endpoint: string): Promise<{ url: string; hasToken: boolean }> {
     const url = normalizeCodexEndpoint(endpoint);
     let response: Response;
     try { response = await requestResponse(url + "/config", { timeoutMs: 5_000 }); }
-    catch { throw new Error("未连接到本地 Agent，请先启动服务，再使用插件自动连接"); }
+    catch (error) { throw formatCodexFetchError(error, "未连接到本地 Agent，请先启动服务，再使用插件自动连接"); }
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "无法读取本地 Agent 状态");
     return result;
@@ -82,7 +94,7 @@ export function createCodexAgentClient(
         sseConnected = false;
         if (failed || lifetime.signal.aborted) return;
         failed = true;
-        handlers.error(error instanceof Error ? error : new Error("本地 Agent 连接已断开"));
+        handlers.error(formatCodexFetchError(error, "本地 Agent 连接已断开，请检查服务和连接配置"));
     };
     const handleSseMessage = (message: EventSourceMessage) => {
         if (!message.data) return;

@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { InteractionCoordinator } from "./coordinator";
 import { bindInteractions } from "./browser";
-import { guardZoom } from "../viewport/browser";
+import { guardZoom, observeCanvasEditorWheelZoom } from "../viewport/browser";
 
 test("互斥、不同项目隔离、错误指针和复用编号的旧回调不释放新手势", () => {
     const a = new InteractionCoordinator(), b = new InteractionCoordinator();
@@ -43,4 +43,25 @@ test.each(["textarea", "dialog"]) ("%s 中只拦截组合滚轮", (type) => {
     el.addEventListener("wheel", guardZoom);
     for (const key of ["metaKey", "ctrlKey"]) expect(el.dispatchEvent(new WheelEvent("wheel", { cancelable: true, [key]: true }))).toBe(false);
     expect(el.dispatchEvent(new WheelEvent("wheel", { cancelable: true }))).toBe(true);
+});
+
+test("guardZoom 不吞掉 data-canvas-wheel-intent 双指缩放；observeCanvasEditorWheelZoom 拦截放大弹窗误缩放", () => {
+    const textPreview = document.createElement("div");
+    textPreview.setAttribute("data-canvas-wheel-intent", "");
+    document.body.appendChild(textPreview);
+    const wheelOnText = new WheelEvent("wheel", { cancelable: true, ctrlKey: true, bubbles: true });
+    Object.defineProperty(wheelOnText, "target", { value: textPreview });
+    expect(guardZoom(wheelOnText)).toBe(false);
+    textPreview.remove();
+
+    const modal = document.createElement("div");
+    modal.className = "canvas-prompt-editor-modal";
+    const editor = document.createElement("div");
+    modal.appendChild(editor);
+    document.body.appendChild(modal);
+    const stop = observeCanvasEditorWheelZoom(editor);
+    expect(editor.dispatchEvent(new WheelEvent("wheel", { cancelable: true, metaKey: true, bubbles: true }))).toBe(false);
+    expect(editor.dispatchEvent(new WheelEvent("wheel", { cancelable: true, bubbles: true }))).toBe(true);
+    stop();
+    modal.remove();
 });

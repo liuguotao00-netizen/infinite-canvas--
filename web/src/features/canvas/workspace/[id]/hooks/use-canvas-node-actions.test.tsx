@@ -84,8 +84,8 @@ test("配置节点组装提示词连续输入按作者节点/字段合并为一�
         setCropNodeId: noop,
         setAudioTrimNodeId: noop,
         setAudioStemNodeId: noop,
-        setMaskEditNodeId: noop,
         setAngleNodeId: noop,
+        setLightingNodeId: noop,
         setLayerDecomposeNodeId: noop,
         setTextEditNodeId: noop,
         setPreviewNodeId: noop,
@@ -201,8 +201,8 @@ test("toggleGroupCollapsed 折叠分组时同步清理被隐藏子节点选区�
         setCropNodeId: noop,
         setAudioTrimNodeId: noop,
         setAudioStemNodeId: noop,
-        setMaskEditNodeId: noop,
         setAngleNodeId: noop,
+        setLightingNodeId: noop,
         setLayerDecomposeNodeId: noop,
         setTextEditNodeId: noop,
         setPreviewNodeId: noop,
@@ -243,4 +243,119 @@ test("toggleGroupCollapsed 折叠分组时同步清理被隐藏子节点选区�
         result.current.toggleGroupCollapsed("group-1");
     });
     expect(selectedConnectionId).toBe("conn-outside");
+});
+
+test("duplicateNode('variant') 保留 videoDraft 与上游连线及有效引用，且 deleteNodes 清空对应 annotationDialog", () => {
+    const videoNode = {
+        id: "vid-draft-1",
+        type: CanvasNodeType.Video,
+        title: "样片配置",
+        position: { x: 0, y: 0 },
+        width: 320,
+        height: 180,
+        metadata: {
+            model: "seedance-2.5",
+            mode: "draft",
+            videoDraft: true,
+            composerContent: "参考 @[node:img-src-1] 镜头推近",
+            status: "success" as const,
+            content: "https://cdn.example/draft.mp4",
+        },
+    };
+    const nodesRef = { current: [videoNode] };
+    const connectionsRef = {
+        current: [{ id: "conn-up-1", fromNodeId: "img-src-1", toNodeId: "vid-draft-1" }],
+    };
+    let annotationDialog: { nodeId: string; mode: "annotation" | "annotationEdit" } | null = {
+        nodeId: "vid-draft-1",
+        mode: "annotation",
+    };
+    const setAnnotationDialog = vi.fn(
+        (
+            update:
+                | typeof annotationDialog
+                | ((prev: typeof annotationDialog) => typeof annotationDialog),
+        ) => {
+            annotationDialog = typeof update === "function" ? update(annotationDialog) : update;
+        },
+    );
+    const setNodes = vi.fn((update: typeof nodesRef.current | ((prev: typeof nodesRef.current) => typeof nodesRef.current)) => {
+        nodesRef.current = typeof update === "function" ? update(nodesRef.current) : update;
+    });
+    const setConnections = vi.fn(
+        (update: typeof connectionsRef.current | ((prev: typeof connectionsRef.current) => typeof connectionsRef.current)) => {
+            connectionsRef.current = typeof update === "function" ? update(connectionsRef.current) : update;
+        },
+    );
+    const noop = vi.fn();
+    const editor = {
+        tools: {
+            runCommand: vi.fn(() => ({ ok: true, deletedNodeIds: new Set(["vid-draft-1"]) })),
+        },
+    } as unknown as CanvasEditor;
+    const page = {
+        message: { info: noop, warning: noop, error: noop },
+        readCurrentProject: () => undefined,
+        effectiveConfig: { imageModel: "m", model: "m", size: "1:1", count: "1", canvasImageCount: "1" },
+        nodesRef,
+        setNodes,
+        setConnections,
+        commitProjectPatch: noop,
+        setSelectedNodeIds: noop,
+        setSelectedConnectionId: noop,
+        setHoveredNodeId: noop,
+        setSelectionBox: noop,
+        setContextMenu: noop,
+        setRunningNodeId: noop,
+        setClearConfirmOpen: noop,
+        setToolbarNodeId: noop,
+        setDialogNodeId: noop,
+        setTextEditorNodeId: noop,
+        setInfoNodeId: noop,
+        setCropNodeId: noop,
+        setAudioTrimNodeId: noop,
+        setAudioStemNodeId: noop,
+        setAngleNodeId: noop,
+        setLightingNodeId: noop,
+        setLayerDecomposeNodeId: noop,
+        setTextEditNodeId: noop,
+        setPreviewNodeId: noop,
+        setOpenDirectorNodeId: noop,
+        setSplitNodeId: noop,
+        setUpscaleNodeId: noop,
+        setRegionEditNodeId: noop,
+        setAnnotationDialog,
+        setMediaVersionNodeId: noop,
+        setVideoFrameNodeId: noop,
+        setVideoSegmentNodeId: noop,
+        setVideoEnhanceNodeId: noop,
+        setVideoDepthNodeId: noop,
+        setCollapsingBatchIds: noop,
+        setOpeningBatchIds: noop,
+        setReferencePickerNodeId: noop,
+        connectionsRef,
+        selectedNodeIdsRef: { current: new Set<string>() },
+        projectId: "project",
+    } as unknown as CanvasPageState;
+
+    const { result } = renderHook(() =>
+        useCanvasNodeActions(page, { editor, cleanupCanvasFiles: noop, getCanvasCenter: () => ({ x: 0, y: 0 }) }),
+    );
+
+    act(() => {
+        result.current.duplicateNode("vid-draft-1", "variant");
+    });
+    expect(nodesRef.current).toHaveLength(2);
+    expect(nodesRef.current[1]?.metadata?.videoDraft).toBe(true);
+    expect(nodesRef.current[1]?.metadata?.mode).toBe("draft");
+    expect(nodesRef.current[1]?.metadata?.content).toBeUndefined();
+    expect(nodesRef.current[1]?.metadata?.composerContent).toBe("参考 @[node:img-src-1] 镜头推近");
+    expect(connectionsRef.current).toHaveLength(2);
+    expect(connectionsRef.current[1]?.fromNodeId).toBe("img-src-1");
+    expect(connectionsRef.current[1]?.toNodeId).toBe(nodesRef.current[1]?.id);
+
+    act(() => {
+        result.current.deleteNodes(new Set(["vid-draft-1"]));
+    });
+    expect(annotationDialog).toBeNull();
 });

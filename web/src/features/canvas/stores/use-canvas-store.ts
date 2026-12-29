@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import { whenAuthReady } from "@/shared/auth/auth-session";
 
 import { getActiveUserScope, isUserScopedPersistenceSuppressed } from "@/shared/lib/user-scope";
+import { projectCanvasProjectForStorage } from "@/features/canvas/lib/canvas-agent-session-storage";
 import { projectsForOrdinaryCanvasPersistence } from "@/features/canvas/lib/canvas-ordinary-generation-snapshot";
 import { rebaseCanvasProjects, type CanvasStorageDocument } from "@/features/canvas/lib/merge";
 import type { CanvasGenerationPersistenceAttempt, CanvasStatePort, CanvasStorageLockOptions } from "@/shared/types/state-ports";
@@ -349,7 +350,7 @@ async function commitPendingCanvasStorePersistenceLocked(scope: string): Promise
     const rebased = rebaseCanvasProjects({
         document: durable,
         baseProjects: state.lastPersistedProjects,
-        localProjects: snapshot.projects,
+        localProjects: snapshot.projects.map(projectCanvasProjectForStorage),
         baseRevision: state.lastStorageRevision,
     });
     const saved = { ...rebased.document, savedAt: new Date().toISOString() };
@@ -512,7 +513,7 @@ async function flushCanvasStoreScope(scope: string) {
     }
 }
 
-/** 切号前刷出防抖队列，避免旧账号数据落到新 scope。对齐影策：有 pending 就继续刷完。 */
+/** 切号前刷出防抖队列，避免旧账号数据落到新 scope。有 pending 就继续刷完。 */
 export async function flushCanvasStorePersistence() {
     await flushCanvasStoreScope(getActiveUserScope());
 }
@@ -740,7 +741,7 @@ export const useCanvasStore = create<CanvasStore>()(
             storage: canvasStorage,
             partialize: (state) =>
                 ({
-                    projects: state.projects,
+                    projects: state.projects.map(projectCanvasProjectForStorage),
                 }) as StorageValue<CanvasStore>["state"],
             onRehydrateStorage: () => () => {
                 useCanvasStore.setState({ hydrated: true });

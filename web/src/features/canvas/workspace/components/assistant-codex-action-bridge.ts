@@ -12,8 +12,8 @@ import {
     queryPlatformAction,
     updateAgentWorkState,
     type CanvasAgentWork,
-} from "../agent/canvas-agent-work";
-import type { CanvasAgentAction, CanvasAgentToolResult } from "../agent/canvas-agent-tools";
+} from "../agent/core/canvas-agent-work";
+import type { CanvasAgentAction, CanvasAgentToolResult } from "../agent/core/canvas-agent-tools";
 import {
     buildAgentMediaSelection,
     syncCanvasBeforeAgentAction,

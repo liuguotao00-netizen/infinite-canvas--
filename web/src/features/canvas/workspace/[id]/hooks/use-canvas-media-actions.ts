@@ -69,8 +69,10 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps, { editor, me
     const { message, uploadingMediaNodeIdsRef, uploadingImageNodeIdsRef, effectiveConfig, nodesRef, setNodes, commitProjectPatch, setChatSessions, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId, connectionsRef, projectId } = page;
 
     const downloadNodeImage = useCallback((node: CanvasNodeData) => {
-        void media.download(node).catch((error) => message.error(error instanceof Error ? error.message : "下载失败"));
-    }, [message]);
+        void media
+            .download(node, { projectTitle: readCurrentProject()?.title })
+            .catch((error) => message.error(error instanceof Error ? error.message : "下载失败"));
+    }, [media, message, readCurrentProject]);
 
     const uploadNodeMediaToCloud = useCallback(async (node: CanvasNodeData) => {
         if ((node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !(node.metadata?.content || node.metadata?.storageKey) || node.metadata.storageKey?.startsWith("resource:") || uploadingMediaNodeIdsRef.current.has(node.id)) return;

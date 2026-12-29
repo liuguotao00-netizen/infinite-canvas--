@@ -36,19 +36,13 @@ type CanvasAgentRunReference = {
     label?: string;
 };
 
-type CanvasAgentRunSkillSelection = {
-    id: string;
-    name?: string;
-    source?: "system" | "user" | string;
-};
-
 export type CreateCanvasAgentRunInput = {
     conversationId: string;
     projectId: string;
     prompt: string;
     references?: CanvasAgentRunReference[];
     selectedNodeIds?: string[];
-    selectedSkillIds?: CanvasAgentRunSkillSelection[];
+    pinnedSkillIds?: string[];
     modelSelection?: AgentModelSelection;
     textModel?: string;
     textChannelId?: string;

@@ -43,31 +43,42 @@ export function isolateCopiedNodeMetadata(
         { ...(node.metadata || {}) },
         clearMedia ? "idle" : node.metadata?.content || node.metadata?.storageKey ? "success" : "idle",
     );
-    if (clearMedia && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio)) {
-        for (const field of COPIED_MEDIA_RESULT_FIELDS) delete metadata[field];
+    const isMediaNode =
+        node.type === CanvasNodeType.Image ||
+        node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.Video ||
+        node.type === CanvasNodeType.Audio;
+    if (clearMedia) {
+        if (isMediaNode) {
+            for (const field of COPIED_MEDIA_RESULT_FIELDS) delete metadata[field];
+        }
+        // 清空媒体结果的副本（如剪贴板跨画布复制粘贴）同步剥离原图蒙版与持久化参考图，避免残留隐藏蒙版或悬空 edit 模式。
+        delete metadata.mask;
+        delete metadata.references;
+        if (metadata.generationType === "edit") delete metadata.generationType;
     }
     // 原节点的提交标记不能证明副本已保存，否则普通保存会把新副本误判为未确认结果并排除。
     delete metadata.generationEffectKeys;
     delete metadata.batchUsesReferenceImages;
-    delete metadata.layerExtraction;
-    delete metadata.imageLayerMaterials;
     delete metadata.mediaVersions;
     delete metadata.mediaVersionArchive;
     delete metadata.currentMediaVersionId;
-    delete metadata.versionOfNodeId;
-    delete metadata.versionLabel;
-    delete metadata.versionPrimary;
     delete metadata.batchRootId;
     delete metadata.batchChildIds;
     delete metadata.isBatchRoot;
     delete metadata.primaryImageId;
     delete metadata.imageBatchExpanded;
-    delete metadata.batchUsesReferenceImages;
     delete metadata.imageLayerGroup;
     delete metadata.imageLayer;
     delete metadata.layerDecomposition;
     delete metadata.imageLayerWorkflow;
     delete metadata.experimentalLayerPlan;
+    delete metadata.videoDraft;
+    delete metadata.videoDraftStage;
+    delete metadata.videoDraftSourceTaskId;
+    delete metadata.videoDraftResolution;
+    delete metadata.videoDraftError;
+    delete metadata.videoDraftReferenceOnly;
     if (clearMedia && node.type === CanvasNodeType.Video) {
         delete metadata.subtitleEntries;
         delete metadata.subtitleStyle;

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Modal, Select } from "antd";
+import { Loader2 } from "lucide-react";
 
-import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { ResourceVideo } from "@/shared/components/media/resource-media";
+import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
+import { modelDisplayName, type AiConfig } from "@/shared/lib/model-config-pure";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 import type { VideoSegmentRequest } from "../../media/application/video-segment";
 import {
@@ -26,8 +29,15 @@ export function CanvasVideoSegmentDialog({
     onClose: () => void;
     onConfirm: (request: VideoSegmentRequest) => void;
 }) {
-    const player = useRef<HTMLVideoElement>(null);
-    const videoUrl = node.metadata?.content || "";
+    const player = useRef<HTMLVideoElement | null>(null);
+    const rawContent = node.metadata?.content || "";
+    const storageKey = node.metadata?.storageKey;
+    const hasVideoSource = Boolean(rawContent || storageKey);
+    const videoUrl = useResourceAccessUrl(storageKey, rawContent, {
+        variant: "playback",
+        enabled: open,
+        fallbackWhileLoading: !storageKey,
+    });
     const models = useMemo(() => videoSegmentModels(config), [config]);
     const [durationMs, setDurationMs] = useState(0);
     const [startMs, setStartMs] = useState(0);
@@ -36,9 +46,11 @@ export function CanvasVideoSegmentDialog({
     const [operation, setOperation] = useState<VideoSegmentOperation>("reference_to_video");
     const [prompt, setPrompt] = useState("");
     const [previewError, setPreviewError] = useState("");
+    const submittedRef = useRef(false);
 
     useEffect(() => {
         if (!open) return;
+        submittedRef.current = false;
         const metadataDuration = node.metadata?.durationMs && node.metadata.durationMs > 0 ? node.metadata.durationMs : 0;
         const initialModel = models.includes(config.videoModel) ? config.videoModel : models.includes(config.model) ? config.model : models[0] || "";
         const operations = videoSegmentOperations(config, initialModel);
@@ -69,15 +81,16 @@ export function CanvasVideoSegmentDialog({
     const valid = Boolean(videoUrl && model && operations.includes(operation) && !error);
 
     const confirm = () => {
-        if (!valid) return;
+        if (!valid || submittedRef.current) return;
+        submittedRef.current = true;
         onConfirm({ range: { startMs, endMs }, model, operation, prompt: prompt.trim(), durationMs });
     };
 
     return (
-        <Modal title={`选择参考片段 · ${node.title || "视频"}`} open={open && Boolean(videoUrl)} onCancel={onClose} footer={null} width={640} centered destroyOnHidden>
+        <Modal title={`选择参考片段 · ${node.title || "视频"}`} open={open && hasVideoSource} onCancel={onClose} footer={null} width={640} centered destroyOnHidden>
             <div className="space-y-4">
                 {videoUrl && !previewError ? (
-                    <video
+                    <ResourceVideo
                         ref={player}
                         src={videoUrl}
                         controls
@@ -94,6 +107,11 @@ export function CanvasVideoSegmentDialog({
                         }}
                         onError={() => setPreviewError("视频预览失败，请检查素材")}
                     />
+                ) : !previewError ? (
+                    <div className="flex min-h-[180px] items-center justify-center gap-2 rounded-xl bg-black text-xs text-white/70">
+                        <Loader2 className="size-4 animate-spin" />
+                        <span>正在加载视频…</span>
+                    </div>
                 ) : null}
                 <div className="flex flex-wrap items-end gap-3">
                     <label className="flex flex-col gap-1 text-xs">
@@ -133,7 +151,7 @@ export function CanvasVideoSegmentDialog({
                             placeholder={models.length ? "选择模型" : "没有可用模型"}
                             disabled={!models.length}
                             onChange={setModel}
-                            options={models.map((value) => ({ value, label: value }))}
+                            options={models.map((value) => ({ value, label: modelDisplayName(config, value) }))}
                         />
                     </label>
                     <label className="flex flex-col gap-1 text-xs">

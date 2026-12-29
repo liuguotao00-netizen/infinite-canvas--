@@ -5,12 +5,16 @@ import { nanoid } from "nanoid";
 import { retryGeneration, type GenerationRunReceipt, type GenerationSubmitReceipt } from "../generation/application/retry";
 import { generationFailure, generationPrompt, generationRunAdmission, type GenerationRunIntent } from "../generation/domain/batch";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
-import { imageLayerDecomposition } from "@/shared/lib/catalog-capability";
+import {
+    catalogVideoCapability,
+    videoDraftCapabilityFor,
+    videoDraftSupportsReferenceOnly,
+    videoSupportsDraftFinalize,
+} from "@/shared/lib/catalog-capability";
 import { canGenerateMediaInPlace } from "@/features/canvas/lib/canvas-generation-layout";
 import { mediaVersionFieldsBeforeReplace, restoreMediaFromCurrentVersion, restoreReplacedMedia, snapshotReplacedMedia, type CanvasReplacedMediaSnapshot } from "@/features/canvas/lib/canvas-media-versions";
 import { missingNodeGenerationSpec } from "@/features/canvas/lib/generation-contract";
 import { videoProcessingRetryMetadata } from "../media/domain/video-processing";
-import { catalogImageProfile } from "@/shared/lib/model-image-capability";
 import { getGenerationTask, recoverGenerationTaskMedia } from "@/shared/api/generation-task/generation-task";
 import type { CanvasImageTask } from "@/shared/api/image";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
@@ -19,21 +23,35 @@ import { generationTaskCompletedStatus, generationTaskFailedStatus } from "@/sha
 import { useCanvasRunningTaskSync } from "./use-canvas-running-task-sync";
 
 import { buildNodeGenerationContext, hydrateNodeGenerationContext } from "./components/canvas-node-generation";
+import type { CanvasImageLightingOptions } from "@/features/canvas/lib/canvas-image-lighting";
+import type { PortraitEmotionPayload } from "../media/domain/portrait-emotion";
+import { buildPortraitTexturePrompt } from "../media/domain/portrait-texture";
 import type { CanvasImageAngleParams } from "./components/canvas-node-angle-dialog";
-import type { CanvasImageMaskEditPayload } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
 import type { CanvasGenerationMode as CanvasNodeGenerationMode } from "@/shared/types/canvas";
 import { getGenerationResourceNodes } from "./utils/canvas-resource-references";
 import {
     executeImageAngle as runImageAngle,
+    executeImageEmotion as runImageEmotion,
     executeImageGeneration,
-    executeImageMaskEdit as runImageMaskEdit,
+    executeImageLighting as runImageLighting,
     executeImageRetry,
     findRetrySourceNode,
     resolveMetadataReferences,
+    type CompositeEmotionPort,
 } from "./canvas-image-generation-executor";
-import { executeAudioGeneration, executeAudioRetry, executeVideoDraftUpgrade, executeVideoGeneration, executeVideoRetry } from "./canvas-media-generation-executors";
+import { executeAudioGeneration, executeAudioRetry, executeVideoDraftUpgradeInPlace, executeVideoGeneration, executeVideoRetry } from "./canvas-media-generation-executors";
 import { executeTextGeneration, executeTextRetry } from "./canvas-text-generation-executor";
-import { applyCanvasImageTaskConnections, applyCanvasImageTaskUpdate, buildGenerationConfig, canvasUsesWorkflowProvider, getGenerationCount, type CanvasNodeTaskRun } from "./canvas-generation-task-sync";
+import {
+    applyCanvasImageTaskConnections,
+    applyCanvasImageTaskUpdate,
+    buildGenerationConfig,
+    canvasUsesWorkflowProvider,
+    getGenerationCount,
+    restoreVideoDraftAfterUpgradeFailure,
+    type CanvasNodeTaskRun,
+    type VideoDraftPreviousMediaSnapshot,
+} from "./canvas-generation-task-sync";
+import { setCanvasNodeTaskProgress } from "./[id]/hooks/use-canvas-generation-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
 import { applyCameraPrompt } from "./utils/canvas-camera";
@@ -43,7 +61,9 @@ import { canvasNodePrompt } from "./utils/canvas-resource-references";
 const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_ERROR = "error" as const;
 
-type CanvasGenerationExecutorInput = Omit<CanvasGenerationHost, "effectiveConfig" | "message" | "openConfigDialog" | "isAiConfigReady">;
+type CanvasGenerationExecutorInput = Omit<CanvasGenerationHost, "effectiveConfig" | "message" | "openConfigDialog" | "isAiConfigReady"> & {
+    compositeEmotion?: CompositeEmotionPort;
+};
 
 export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput) {
     const { message } = App.useApp();
@@ -64,12 +84,14 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         setSelectedConnectionId,
         setDialogNodeId,
         setRunningNodeId,
-        setMaskEditNodeId,
         setAngleNodeId,
+        setLightingNodeId,
+        setEmotionNodeId,
         submitNodeTask,
         isNodeTaskActive,
         handleStopNode,
         rememberNodeTask,
+        compositeEmotion,
     } = input;
 
     const hostOf = useCallback((): CanvasGenerationHost => ({
@@ -90,15 +112,184 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         setSelectedConnectionId,
         setDialogNodeId,
         setRunningNodeId,
-        setMaskEditNodeId,
         setAngleNodeId,
+        setLightingNodeId,
+        setEmotionNodeId,
         submitNodeTask,
         isNodeTaskActive,
         handleStopNode,
         rememberNodeTask,
-    }), [connectionsRef, effectiveConfig, generationRuntime, handleStopNode, historyCommitTimerRef, isAiConfigReady, isNodeTaskActive, message, nodeTaskRunsRef, nodesRef, openConfigDialog, projectId, rememberNodeTask, runningRequestRef, setAngleNodeId, setConnections, setDialogNodeId, setMaskEditNodeId, setNodes, setRunningNodeId, setSelectedConnectionId, setSelectedNodeIds, submitNodeTask]);
+    }), [connectionsRef, effectiveConfig, generationRuntime, handleStopNode, historyCommitTimerRef, isAiConfigReady, isNodeTaskActive, message, nodeTaskRunsRef, nodesRef, openConfigDialog, projectId, rememberNodeTask, runningRequestRef, setAngleNodeId, setConnections, setDialogNodeId, setEmotionNodeId, setLightingNodeId, setNodes, setRunningNodeId, setSelectedConnectionId, setSelectedNodeIds, submitNodeTask]);
 
-    const executeGeneration = useCallback(async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, draftTaskId?: string, retry = false) => {
+    const upgradeVideoDraftInPlace = useCallback(async (node: CanvasNodeData, finalizeResolution: string): Promise<void> => {
+        const host = hostOf();
+        const sourceNode = nodesRef.current.find((item) => item.id === node.id) ?? node;
+        if (sourceNode.type !== CanvasNodeType.Video || sourceNode.metadata?.locked) return;
+        if (sourceNode.metadata?.videoDraftStage === "final_generating" && sourceNode.metadata?.status === NODE_STATUS_LOADING) return;
+        const sourceDraftTaskId = (
+            node.metadata?.videoDraftSourceTaskId ||
+            sourceNode.metadata?.videoDraftSourceTaskId ||
+            sourceNode.metadata?.taskId ||
+            ""
+        ).trim();
+        if (!sourceDraftTaskId) {
+            message.error("缺少原样片任务 ID，无法升级成片");
+            return;
+        }
+        const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, "video");
+        if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+            openConfigDialog(true);
+            return;
+        }
+        const draftCapability = videoDraftCapabilityFor(
+            generationConfig,
+            generationConfig.model,
+            generationConfig.videoChannelId || generationConfig.activeChannelId,
+        );
+        const requestedResolution = finalizeResolution.trim();
+        const targetResolution = requestedResolution || draftCapability.finalResolutions[0] || "";
+        if (
+            !draftCapability.supported ||
+            !targetResolution ||
+            (draftCapability.finalResolutions.length > 0 && !draftCapability.finalResolutions.includes(targetResolution))
+        ) {
+            message.error("当前渠道未开放所选样片成片分辨率");
+            return;
+        }
+        const upgradeConfig = {
+            ...generationConfig,
+            vquality: targetResolution,
+            videoMode: "",
+        };
+        const baseSnapshot = snapshotReplacedMedia(sourceNode);
+        const previousMedia: VideoDraftPreviousMediaSnapshot = {
+            ...(baseSnapshot || {}),
+            ...(sourceNode.metadata?.previewContent
+                ? { previewContent: sourceNode.metadata.previewContent, videoPreview: sourceNode.metadata.previewContent }
+                : {}),
+            taskId: sourceDraftTaskId,
+            videoDraftSourceTaskId: sourceDraftTaskId,
+        };
+        const runningRequest = generationRuntime.begin(`${projectId}:${sourceNode.id}`).version;
+        runningRequestRef.current = runningRequest;
+        setRunningNodeId(sourceNode.id);
+        const startedAt = Date.now();
+        const clientTaskId = `client_video_task_${nanoid()}`;
+        const existingRun = nodeTaskRunsRef.current.get(sourceNode.id);
+        const preparingRun: CanvasNodeTaskRun = {
+            id: existingRun?.id || "",
+            controller: existingRun?.controller ?? new AbortController(),
+            preparing: runningRequest,
+            previousMedia,
+        };
+        nodeTaskRunsRef.current.set(sourceNode.id, preparingRun);
+        try {
+            const currentStatus = nodesRef.current.find((item) => item.id === sourceNode.id)?.metadata?.status;
+            if (
+                preparingRun.id &&
+                !preparingRun.controller.signal.aborted &&
+                (preparingRun.submission || currentStatus === NODE_STATUS_LOADING || currentStatus === "stopping") &&
+                !generationTaskCompletedStatus(preparingRun.task?.status) &&
+                !generationTaskFailedStatus(preparingRun.task?.status)
+            ) {
+                await handleStopNode(sourceNode.id);
+                if (
+                    nodeTaskRunsRef.current.get(sourceNode.id) !== preparingRun ||
+                    preparingRun.preparing !== runningRequest ||
+                    (!preparingRun.controller.signal.aborted &&
+                        !generationTaskCompletedStatus(preparingRun.task?.status) &&
+                        !generationTaskFailedStatus(preparingRun.task?.status))
+                ) {
+                    return;
+                }
+            }
+            if (!nodesRef.current.some((item) => item.id === sourceNode.id)) return;
+            if (preparingRun.preparing === runningRequest) delete preparingRun.preparing;
+            setCanvasNodeTaskProgress(projectId, sourceNode.id, 0);
+            setNodes((prev) =>
+                prev.map((item) =>
+                    item.id === sourceNode.id
+                        ? {
+                              ...item,
+                              metadata: {
+                                  ...item.metadata,
+                                  ...mediaVersionFieldsBeforeReplace(sourceNode),
+                                  status: NODE_STATUS_LOADING,
+                                  startedAt,
+                                  clientTaskId,
+                                  taskId: clientTaskId,
+                                  taskBackend: undefined,
+                                  content: undefined,
+                                  storageKey: "",
+                                  assetId: undefined,
+                                  durationMs: undefined,
+                                  errorDetails: undefined,
+                                  generationFailure: undefined,
+                                  deliveryReceipt: undefined,
+                                  generationEffectKeys: undefined,
+                                  inputSnapshot: undefined,
+                                  vquality: targetResolution,
+                                  mode: undefined,
+                                  videoDraft: false,
+                                  videoDraftStage: "final_generating",
+                                  videoDraftSourceTaskId: sourceDraftTaskId,
+                                  videoDraftResolution: targetResolution,
+                                  videoDraftError: undefined,
+                              },
+                          }
+                        : item,
+                ),
+            );
+            await executeVideoDraftUpgradeInPlace(host, {
+                node: sourceNode,
+                clientTaskId,
+                startedAt,
+                upgradeConfig,
+                sourceDraftTaskId,
+                finalizeResolution: targetResolution,
+                runningRequest,
+                previousMedia,
+            });
+        } catch (error) {
+            const stopped =
+                !isNodeTaskActive(sourceNode.id, clientTaskId) ||
+                (error instanceof DOMException && error.name === "AbortError");
+            const errorDetails = stopped
+                ? "已停止生成成片"
+                : error instanceof Error && error.message
+                  ? error.message
+                  : "生成成片失败";
+            if (!stopped) message.error(errorDetails);
+            setCanvasNodeTaskProgress(projectId, sourceNode.id, null);
+            setNodes((prev) =>
+                prev.map((item) =>
+                    item.id === sourceNode.id && item.metadata?.videoDraftStage === "final_generating"
+                        ? {
+                              ...item,
+                              metadata: restoreVideoDraftAfterUpgradeFailure(item.metadata, errorDetails, previousMedia),
+                          }
+                        : item,
+                ),
+            );
+        } finally {
+            setNodes((prev) =>
+                prev.map((item) => {
+                    if (item.id !== sourceNode.id) return item;
+                    if (item.metadata?.status === "stopped" && item.metadata.videoDraftStage === "final_generating") {
+                        setCanvasNodeTaskProgress(projectId, sourceNode.id, null);
+                        return {
+                            ...item,
+                            metadata: restoreVideoDraftAfterUpgradeFailure(item.metadata, "已停止生成成片", previousMedia),
+                        };
+                    }
+                    return item;
+                }),
+            );
+            if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
+        }
+    }, [effectiveConfig, generationRuntime, handleStopNode, hostOf, isAiConfigReady, isNodeTaskActive, message, nodeTaskRunsRef, nodesRef, openConfigDialog, projectId, runningRequestRef, setNodes, setRunningNodeId]);
+
+    const executeGeneration = useCallback(async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
         const host = hostOf();
         const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
         const specError = missingNodeGenerationSpec(sourceNode);
@@ -118,10 +309,23 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         }
         const outputCount = mode === "image" ? getGenerationCount(generationConfig.count) : 1;
         const mediaType = mode === "image" ? CanvasNodeType.Image : mode === "video" ? CanvasNodeType.Video : mode === "audio" ? CanvasNodeType.Audio : undefined;
-        const reuseInPlace = Boolean(mediaType && canGenerateMediaInPlace(sourceNode, mediaType, outputCount));
-        const overwriteExisting = reuseInPlace || (retry && sourceNode?.type === mode && !sourceNode.metadata?.isBatchRoot
-            && Boolean(sourceNode.metadata?.content || sourceNode.metadata?.clientTaskId)
-            && (mode !== "image" || workflowRun || !imageLayerDecomposition(catalogImageProfile(generationConfig, generationConfig.model, generationConfig.imageChannelId))));
+        // 外层与执行器内层共享同一套 videoSupportsDraftFinalize 能力判定：仅在当前模型支持样片时才走样片兄弟节点路径。
+        const videoCapability =
+            mode === "video"
+                ? catalogVideoCapability(
+                      generationConfig,
+                      generationConfig.model,
+                      generationConfig.videoChannelId || generationConfig.activeChannelId,
+                  )
+                : null;
+        const isCreateDraftSibling =
+            mode === "video" &&
+            !workflowRun &&
+            videoSupportsDraftFinalize(videoCapability) &&
+            generationConfig.videoMode === "draft" &&
+            Boolean(sourceNode?.metadata?.content || sourceNode?.metadata?.storageKey);
+        const reuseInPlace = !isCreateDraftSibling && Boolean(mediaType && canGenerateMediaInPlace(sourceNode, mediaType, outputCount));
+        const overwriteExisting = reuseInPlace;
         // 清空旧媒体前保存运行时快照（不落库），失败/取消/停止后恢复旧结果。
         const replacedMedia = overwriteExisting ? snapshotReplacedMedia(sourceNode) : undefined;
         // 准备/运行请求版本统一由 shared/generation-runtime 登记（不再使用独立 Symbol 版本）。
@@ -136,12 +340,11 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         }
         const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
         const editingTextNode = mode === "text" && Boolean(sourceTextContent) && !overwriteExisting;
-        const generationContext = draftTaskId ? buildNodeGenerationContext(nodeId, [], [], prompt) : await hydrateNodeGenerationContext(
+        const generationContext = await hydrateNodeGenerationContext(
             buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
         );
         const effectivePrompt = generationContext.prompt.trim();
-        const requestPrompt = mode === "image" && !isPanoramaNodeType(sourceNode?.type) ? applyCameraPrompt(effectivePrompt, sourceNode?.metadata?.cameraControl) : effectivePrompt;
-        const markSourceStatus = !isCanvasImageNodeType(sourceNode?.type) && !editingTextNode;
+        const markSourceStatus = !isCanvasImageNodeType(sourceNode?.type) && !editingTextNode && !isCreateDraftSibling;
         const statusPrompt = sourceNode?.type === CanvasNodeType.Config ? effectivePrompt : prompt;
         if (!effectivePrompt && (mode === "text" || (mode === "audio" && !workflowRun))) {
             if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
@@ -149,7 +352,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         }
         const textTaskId = mode === "text" ? `client_text_task_${nanoid()}` : "";
         const run: CanvasGenerationRun = {
-            nodeId, mode, prompt, draftTaskId, retry, sourceNode, generationConfig, workflowRun, overwriteExisting, runningRequest, preparingRun, generationContext, effectivePrompt, requestPrompt, markSourceStatus, editingTextNode,
+            nodeId, mode, prompt, sourceNode, generationConfig, workflowRun, overwriteExisting, runningRequest, preparingRun, generationContext, effectivePrompt, requestPrompt: effectivePrompt, markSourceStatus, editingTextNode,
             generationStartedAt: Date.now(),
             textTaskId,
             pendingChildIds: [],
@@ -157,6 +360,13 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             ...(replacedMedia ? { replacedMedia } : {}),
         };
         try {
+            if (mode === "image" && !isPanoramaNodeType(sourceNode?.type)) {
+                const basePrompt =
+                    sourceNode?.metadata?.workflowKind === "portrait-texture"
+                        ? buildPortraitTexturePrompt(effectivePrompt, sourceNode.metadata.portraitTexture)
+                        : effectivePrompt;
+                run.requestPrompt = applyCameraPrompt(basePrompt, sourceNode?.metadata?.cameraControl);
+            }
             if (overwriteExisting && (nodeTaskRunsRef.current.get(nodeId) !== preparingRun || preparingRun?.preparing !== runningRequest)) return;
             const currentStatus = nodesRef.current.find((node) => node.id === nodeId)?.metadata?.status;
             if (preparingRun?.id && !preparingRun.controller.signal.aborted
@@ -181,10 +391,6 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             } : node));
             if (mode === "image") {
                 await executeImageGeneration(host, run);
-                return;
-            }
-            if (mode === "video" && draftTaskId) {
-                await executeVideoDraftUpgrade(host, run);
                 return;
             }
             if (mode === "video") {
@@ -228,10 +434,12 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
     const submitRetry = useCallback(async (node: CanvasNodeData, intent: GenerationRunIntent = "retry"): Promise<GenerationSubmitReceipt> => {
         if (node.type === CanvasNodeType.Video && !node.metadata?.videoDraft && node.metadata?.videoDraftSourceTaskId) {
             const previousTaskId = node.metadata?.taskId;
-            await executeGeneration(node.id, "video", node.metadata.composerContent || "", node.metadata.videoDraftSourceTaskId, true);
+            await upgradeVideoDraftInPlace(node, node.metadata.videoDraftResolution || node.metadata.vquality || "");
             const liveDraft = nodesRef.current.find((item) => item.id === node.id);
-            if (!liveDraft || liveDraft.metadata?.status === NODE_STATUS_ERROR) return { status: "failed", reason: liveDraft?.metadata?.errorDetails || "生成失败" };
-            if (liveDraft.metadata?.status === NODE_STATUS_LOADING || liveDraft.metadata?.taskId !== previousTaskId || liveDraft.metadata?.content) {
+            if (!liveDraft || liveDraft.metadata?.status === NODE_STATUS_ERROR || liveDraft.metadata?.videoDraftError) {
+                return { status: "failed", reason: liveDraft?.metadata?.videoDraftError || liveDraft?.metadata?.errorDetails || "生成失败" };
+            }
+            if (liveDraft.metadata?.status === NODE_STATUS_LOADING || liveDraft.metadata?.taskId !== previousTaskId || liveDraft.metadata?.videoDraftStage === "final_ready") {
                 return { status: "submitted", ...(liveDraft.metadata?.taskId ? { taskId: liveDraft.metadata.taskId } : {}) };
             }
             return { status: "skipped", reason: "未提交新任务" };
@@ -278,11 +486,50 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             : useSavedImageMetadata
                 ? savedImageMetadata?.prompt || ""
                 : context?.prompt || canvasNodePrompt(sourceNode) || canvasNodePrompt(node) || "").trim();
-        const requestPrompt = isPanorama || !isCanvasImageNodeType(node.type) ? prompt : applyCameraPrompt(prompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
-        if (!prompt && !retryWorkflow) {
+        const retryVideoCap =
+            node.type === CanvasNodeType.Video
+                ? catalogVideoCapability(
+                      generationConfig,
+                      generationConfig.model,
+                      generationConfig.videoChannelId || generationConfig.activeChannelId,
+                  )
+                : null;
+        const retryVideoDraftMode = Boolean(
+            node.type === CanvasNodeType.Video &&
+                !retryWorkflow &&
+                videoSupportsDraftFinalize(retryVideoCap) &&
+                node.metadata?.videoDraft !== false &&
+                (generationConfig.videoMode === "draft" || (specNode !== node && node.metadata?.videoDraft === true)),
+        );
+        const hasRetryVideoRefs = Boolean(
+            context &&
+                (context.referenceImages.length > 0 ||
+                    context.firstFrame ||
+                    context.lastFrame ||
+                    context.referenceVideos.length > 0 ||
+                    context.referenceAudios.length > 0),
+        );
+        const canRetryDraftReferenceOnly = Boolean(
+            retryVideoDraftMode &&
+                videoDraftSupportsReferenceOnly(retryVideoCap) &&
+                hasRetryVideoRefs &&
+                (node.metadata?.videoDraftReferenceOnly === true || !prompt),
+        );
+        if (!prompt && !retryWorkflow && !canRetryDraftReferenceOnly) {
             message.warning("找不到提示词，无法重试");
             return { status: "skipped", reason: "找不到提示词" };
         }
+        const effectiveRetryConfig =
+            node.type === CanvasNodeType.Video
+                ? {
+                      ...generationConfig,
+                      videoMode: retryVideoDraftMode
+                          ? "draft"
+                          : generationConfig.videoMode === "draft"
+                            ? ""
+                            : generationConfig.videoMode,
+                  }
+                : generationConfig;
         const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
         const retryReferenceImages = useSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages || []) : [];
         if ((useCurrentImageInputs && !context) || (useReferenceImages && !retryReferenceImages)) {
@@ -335,7 +582,19 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                 assetId: undefined,
                 startedAt: retryStartedAt,
                 taskId: isRetryTarget || (retryMirrorsRoot && !retryWorkflow) ? retryClientTaskId || undefined : undefined,
-                ...(item.type === CanvasNodeType.Video ? { mode: generationConfig.videoMode, videoDraft: generationConfig.videoMode === "draft", videoDraftSourceTaskId: undefined } : {}),
+                ...(item.type === CanvasNodeType.Video
+                    ? {
+                          mode: retryVideoDraftMode
+                              ? "draft"
+                              : effectiveRetryConfig.videoMode || undefined,
+                          videoDraft: retryVideoDraftMode,
+                          videoDraftStage: retryVideoDraftMode ? ("draft_generating" as const) : undefined,
+                          videoDraftSourceTaskId: undefined,
+                          videoDraftResolution: undefined,
+                          videoDraftError: undefined,
+                          videoDraftReferenceOnly: canRetryDraftReferenceOnly && !prompt ? true : undefined,
+                      }
+                    : {}),
             };
             return { ...item, metadata };
         }));
@@ -365,6 +624,11 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             return { status: "submitted", ...(taskId ? { taskId } : {}) };
         };
         try {
+            const retryBasePrompt =
+                !isPanorama && isCanvasImageNodeType(node.type) && node.metadata?.workflowKind === "portrait-texture"
+                    ? buildPortraitTexturePrompt(prompt, node.metadata.portraitTexture)
+                    : prompt;
+            const requestPrompt = isPanorama || !isCanvasImageNodeType(node.type) ? prompt : applyCameraPrompt(retryBasePrompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
             if (node.type === CanvasNodeType.Text) {
                 if (!context) return { status: "skipped", reason: "缺少文本输入" };
                 await executeTextRetry(host, { node, retryClientTaskId, generationConfig, context, prompt });
@@ -373,12 +637,18 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             if (node.type === CanvasNodeType.Video) {
                 const processingRetry = videoProcessingRetryMetadata(effectiveConfig, node);
                 await executeVideoRetry(host, {
-                    node,
+                    node: {
+                        ...node,
+                        metadata: {
+                            ...node.metadata,
+                            videoDraftReferenceOnly: canRetryDraftReferenceOnly && !prompt ? true : undefined,
+                        },
+                    },
                     retryVideoTaskId,
                     retryStartedAt,
-                    generationConfig,
+                    generationConfig: effectiveRetryConfig,
                     retryWorkflow,
-                    requestPrompt,
+                    requestPrompt: canRetryDraftReferenceOnly && !prompt ? "" : requestPrompt,
                     context,
                     retryImages,
                     videoEditOperation: processingRetry.videoEditOperation || node.metadata?.videoEditOperation,
@@ -410,7 +680,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             if (replacedMediaById.size) setNodes((prev) => restoreRetryNodes(prev));
             if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
         }
-    }, [connectionsRef, effectiveConfig, executeGeneration, generationRuntime, hostOf, isAiConfigReady, isNodeTaskActive, message, nodesRef, openConfigDialog, projectId, runningRequestRef, setConnections, setNodes, setRunningNodeId]);
+    }, [connectionsRef, effectiveConfig, generationRuntime, hostOf, isAiConfigReady, isNodeTaskActive, message, nodesRef, openConfigDialog, projectId, runningRequestRef, setConnections, setNodes, setRunningNodeId, upgradeVideoDraftInPlace]);
 
     const executeGenerationTarget = useCallback(async (node: CanvasNodeData, intent: GenerationRunIntent): Promise<GenerationRunReceipt[]> => {
         try {
@@ -432,8 +702,15 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
     const executeRetry = useCallback((node: CanvasNodeData) => executeGenerationTarget(node, "retry"), [executeGenerationTarget]);
     const recomputeNode = useCallback((node: CanvasNodeData) => executeGenerationTarget(node, "recompute"), [executeGenerationTarget]);
 
-    const executeImageMaskEdit = useCallback((node: CanvasNodeData, payload: CanvasImageMaskEditPayload) => runImageMaskEdit(hostOf(), node, payload), [hostOf]);
     const executeImageAngle = useCallback((node: CanvasNodeData, params: CanvasImageAngleParams) => runImageAngle(hostOf(), node, params), [hostOf]);
+    const executeImageLighting = useCallback(
+        (node: CanvasNodeData, options: CanvasImageLightingOptions, prompt: string) => runImageLighting(hostOf(), node, options, prompt),
+        [hostOf],
+    );
+    const executeImageEmotion = useCallback(
+        (node: CanvasNodeData, payload: PortraitEmotionPayload) => runImageEmotion(hostOf(), node, payload, compositeEmotion),
+        [compositeEmotion, hostOf],
+    );
 
     const syncRunningCanvasTasks = useCanvasRunningTaskSync({
         projectId,
@@ -448,7 +725,8 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         handleStopNode,
         isNodeTaskActive,
         rememberNodeTask,
+        compositeEmotion,
     });
 
-    return { executeGeneration, executeRetry, recomputeNode, executeImageMaskEdit, executeImageAngle, syncRunningCanvasTasks };
+    return { executeGeneration, upgradeVideoDraftInPlace, executeRetry, recomputeNode, executeImageAngle, executeImageLighting, executeImageEmotion, syncRunningCanvasTasks };
 }

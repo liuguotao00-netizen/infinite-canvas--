@@ -17,7 +17,6 @@ import { CanvasNodeType, type CanvasConnection, type CanvasGroupAccentColor, typ
 const EMPTY_NODES: CanvasNodeData[] = [];
 const EMPTY_CONNECTIONS: CanvasConnection[] = [];
 const EMPTY_MENTION_REFERENCES: CanvasResourceReference[] = [];
-const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const CONNECTION_HOVER_BLOCKER_SELECTOR =
     `${CANVAS_CONNECTION_HIT_BLOCKER_SELECTOR},[data-resize-handle],[data-connection-create-menu],.ant-modal,.ant-popover,.ant-dropdown,[role='menu'],[role='dialog']`;
 
@@ -48,6 +47,10 @@ type CanvasWorldLayersProps = {
     referencePickerNodeId: string | null;
     referenceConnectedNodeIds: ReadonlySet<string>;
     dialogNodeId: string | null;
+    /** 当前打开面板节点的受控宽度覆盖（例如视频样片升成片精简模式 300px）。 */
+    panelWidth?: number;
+    /** 全屏预览打开时强制卸载主画布视频槽位，严格维持单解码器红线。 */
+    fullscreenPreviewOpen?: boolean;
     selectionBoxActive: boolean;
     readOnly?: boolean;
     batchChildCountById: Map<string, number>;
@@ -59,7 +62,6 @@ type CanvasWorldLayersProps = {
     showImageInfo: boolean;
     mentionReferencesByNodeId: Map<string, CanvasResourceReference[]>;
     nodeDragging: boolean;
-    convertingDraftTaskIds?: ReadonlySet<string>;
     renderPanel: (node: CanvasNodeData) => ReactNode;
     renderNodeContent: (node: CanvasNodeData) => ReactNode;
     onSelectConnection: (connectionId: string) => void;
@@ -78,8 +80,6 @@ type CanvasWorldLayersProps = {
     onSetBatchPrimary: (node: CanvasNodeData) => void;
     onRetryNode: (node: CanvasNodeData) => void;
     onUploadNode: (node: CanvasNodeData) => void;
-    canConvertDraft: (node: CanvasNodeData) => boolean;
-    onConvertDraft: (node: CanvasNodeData) => Promise<void>;
     onViewImage: (node: CanvasNodeData) => void;
     onCapturePanoramaView?: (node: CanvasNodeData, blob: Blob) => void | Promise<void>;
     onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
@@ -124,6 +124,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
         referencePickerNodeId,
         referenceConnectedNodeIds,
         dialogNodeId,
+        fullscreenPreviewOpen = false,
         selectionBoxActive,
         readOnly = false,
         batchChildCountById,
@@ -135,8 +136,6 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
         showImageInfo,
         mentionReferencesByNodeId,
         nodeDragging,
-        convertingDraftTaskIds = EMPTY_STRING_SET,
-        canConvertDraft,
     } = props;
 
     // 回调 ref：保证传给 CanvasNode 的 handler 身份稳定，同时始终调用最新 props 实现，避免击穿 React.memo。
@@ -166,8 +165,10 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
     const handleSetBatchPrimary = useCallback((node: CanvasNodeData) => handlersRef.current.onSetBatchPrimary(node), []);
     const handleRetryNode = useCallback((node: CanvasNodeData) => handlersRef.current.onRetryNode(node), []);
     const handleUploadNode = useCallback((node: CanvasNodeData) => handlersRef.current.onUploadNode(node), []);
-    const handleConvertDraft = useCallback((node: CanvasNodeData) => handlersRef.current.onConvertDraft(node), []);
-    const handleViewImage = useCallback((node: CanvasNodeData) => handlersRef.current.onViewImage(node), []);
+    const handleViewImage = useCallback((node: CanvasNodeData) => {
+        setActiveVideoNodeId(null);
+        handlersRef.current.onViewImage(node);
+    }, []);
     const handleCapturePanoramaView = useCallback((node: CanvasNodeData, blob: Blob) => handlersRef.current.onCapturePanoramaView?.(node, blob), []);
     const handleExportPanoramaFourViews = useCallback((node: CanvasNodeData, views: PanoramaFourViewItem[]) => handlersRef.current.onExportPanoramaFourViews?.(node, views), []);
     const handleOpenMediaVersions = useCallback((node: CanvasNodeData) => handlersRef.current.onOpenMediaVersions(node), []);
@@ -265,7 +266,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
         };
     }, [activeHoveredConnectionId, containerRef]);
 
-    // 单实例主画布视频激活槽位（对齐影策）：全画布恒定最多 1 个视频节点挂载 <video> 解码器。
+    // 单实例主画布视频激活槽位：全画布恒定最多 1 个视频节点挂载 <video> 解码器。
     const [activeVideoNodeId, setActiveVideoNodeId] = useState<string | null>(null);
     const handleActivateVideo = useCallback((nodeId: string) => {
         setActiveVideoNodeId(nodeId);
@@ -275,11 +276,15 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
     }, []);
 
     useEffect(() => {
+        if (fullscreenPreviewOpen) {
+            setActiveVideoNodeId(null);
+            return;
+        }
         if (!activeVideoNodeId) return;
         if (!nodeById.has(activeVideoNodeId) || strictHiddenNodeIds.has(activeVideoNodeId)) {
             setActiveVideoNodeId(null);
         }
-    }, [activeVideoNodeId, nodeById, strictHiddenNodeIds]);
+    }, [activeVideoNodeId, fullscreenPreviewOpen, nodeById, strictHiddenNodeIds]);
 
     const renderedNodes = useMemo(() => {
         const merged = gestureNodes.length ? [...visibleNodes, ...gestureNodes.filter((node) => !visibleNodeIds.has(node.id))] : visibleNodes;
@@ -366,7 +371,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         data={node}
                         scale={viewportScale}
                         renderLOD={gestureIds?.has(node.id) ? "preview" : nodeRenderLODById.get(node.id) || "full"}
-                        mediaActive={activeVideoNodeId === node.id}
+                        mediaActive={!fullscreenPreviewOpen && activeVideoNodeId === node.id}
                         onMediaPlayRequest={handleActivateVideo}
                         onMediaDeactivate={handleDeactivateVideo}
                         isSelected={selectedNodeIds.has(node.id)}
@@ -378,6 +383,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node) ? "disabled" : "available"}
                         readOnly={readOnly}
                         showPanel={dialogNodeId === node.id && !selectionBoxActive && !nodeDragging}
+                        panelWidth={dialogNodeId === node.id ? props.panelWidth : undefined}
                         batchCount={batchChildCountById.get(node.id) || 0}
                         groupChildCount={groupChildCountById.get(node.id) || 0}
                         isGroupDropTarget={dropTargetGroupId === node.id}
@@ -403,8 +409,6 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         onSetBatchPrimary={handleSetBatchPrimary}
                         onRetry={handleRetryNode}
                         onUpload={handleUploadNode}
-                        onConvertDraft={canConvertDraft(node) ? handleConvertDraft : undefined}
-                        isConvertingDraft={Boolean(node.metadata?.videoDraft && node.metadata.videoDraftSourceTaskId && convertingDraftTaskIds.has(node.metadata.videoDraftSourceTaskId))}
                         onViewImage={handleViewImage}
                         onCapturePanoramaView={props.onCapturePanoramaView ? handleCapturePanoramaView : undefined}
                         onExportPanoramaFourViews={props.onExportPanoramaFourViews ? handleExportPanoramaFourViews : undefined}

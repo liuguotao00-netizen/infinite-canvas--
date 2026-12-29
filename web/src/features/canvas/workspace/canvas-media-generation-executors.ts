@@ -2,6 +2,12 @@ import { nanoid } from "nanoid";
 
 import { metadataFromConfig } from "@/features/canvas/lib/generation-contract";
 import { generationFromConfig } from "@/shared/lib/asset-generation";
+import {
+    catalogVideoCapability,
+    formatVideoResolutionLabel,
+    videoDraftSupportsReferenceOnly,
+    videoSupportsDraftFinalize,
+} from "@/shared/lib/catalog-capability";
 import { createCanvasAudioTask } from "@/shared/api/audio";
 import { createVideoGenerationTask, type VideoResponse } from "@/shared/api/video";
 import { refreshCurrentUser } from "@/shared/auth/auth-session";
@@ -10,7 +16,15 @@ import type { ReferenceImage } from "@/shared/types/image";
 
 
 import type { NodeGenerationContext } from "./components/canvas-node-generation";
-import { applyCanvasAudioTaskUpdate, applyCanvasVideoTaskUpdate, applyGenerationTaskResultToNodes, submitCanvasWorkflowTask, workflowAudioTask, workflowVideoTask } from "./canvas-generation-task-sync";
+import {
+    applyCanvasAudioTaskUpdate,
+    applyCanvasVideoTaskUpdate,
+    applyGenerationTaskResultToNodes,
+    submitCanvasWorkflowTask,
+    workflowAudioTask,
+    workflowVideoTask,
+    type VideoDraftPreviousMediaSnapshot,
+} from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
 import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
@@ -77,7 +91,7 @@ function warnCanvasVideoIssues(host: CanvasGenerationHost, issues: ReadonlyArray
 }
 
 async function runVideoGeneration(host: CanvasGenerationHost, run: CanvasGenerationRun) {
-    const { nodeId, sourceNode, generationConfig, workflowRun, generationContext, effectivePrompt, requestPrompt, generationStartedAt, overwriteExisting, runningRequest, draftTaskId } = run;
+    const { nodeId, sourceNode, generationConfig, workflowRun, generationContext, effectivePrompt, requestPrompt, generationStartedAt, overwriteExisting, runningRequest } = run;
     const planned = buildCanvasVideoSnapshot({
         config: generationConfig,
         node: sourceNode,
@@ -89,20 +103,42 @@ async function runVideoGeneration(host: CanvasGenerationHost, run: CanvasGenerat
     warnCanvasVideoIssues(host, planned.issues);
     if (!planned.snapshot) throw new Error(canvasVideoSnapshotError(planned.issues));
     const snapshot = planned.snapshot;
-    const videoGenerationConfig = snapshot.config;
+    const videoCap = catalogVideoCapability(
+        snapshot.config,
+        snapshot.config.model,
+        snapshot.config.videoChannelId || snapshot.config.activeChannelId,
+    );
+    const draftMode =
+        !workflowRun &&
+        videoSupportsDraftFinalize(videoCap) &&
+        snapshot.config.videoMode === "draft";
+    const videoGenerationConfig = draftMode ? { ...snapshot.config, videoMode: "draft" } : snapshot.config;
     const firstFrame = snapshot.firstFrame || null;
     const lastFrame = snapshot.lastFrame || null;
     const videoReferenceImages = snapshot.references;
+    const hasVideoRefs =
+        videoReferenceImages.length +
+            (firstFrame ? 1 : 0) +
+            (lastFrame ? 1 : 0) +
+            snapshot.videoReferences.length +
+            snapshot.audioReferences.length >
+        0;
+    const sourcePromptEmpty = !sourceNode?.metadata?.composerContent?.trim() && !sourceNode?.metadata?.prompt?.trim();
+    const videoDraftReferenceOnly =
+        draftMode &&
+        videoDraftSupportsReferenceOnly(videoCap) &&
+        hasVideoRefs &&
+        (sourceNode?.metadata?.videoDraftReferenceOnly === true ||
+            (sourcePromptEmpty && (!effectivePrompt || effectivePrompt === "生成样片")));
     const spec = nodeSizeFromRatio(videoGenerationConfig.size, NODE_DEFAULT_SIZE[CanvasNodeType.Video].width, NODE_DEFAULT_SIZE[CanvasNodeType.Video].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
     const sourceHasVideo = Boolean(sourceNode?.metadata?.content || sourceNode?.metadata?.storageKey);
-    const draftMode = videoGenerationConfig.videoMode === "draft" && !draftTaskId;
     const createDraftSibling = Boolean(draftMode && sourceHasVideo);
     const isEmptyVideoNode = !createDraftSibling && sourceNode?.type === CanvasNodeType.Video && (overwriteExisting || !sourceHasVideo);
     const videoId = isEmptyVideoNode ? nodeId : nanoid();
     const clientTaskId = sourceNode?.metadata?.clientTaskId?.startsWith("codex-") && sourceNode.metadata.status === "loading" ? sourceNode.metadata.clientTaskId : `client_video_task_${nanoid()}`;
     const parent = sourceNode?.position || { x: 0, y: 0 };
     const keptTitle = manualNodeTitle(sourceNode);
-    const videoOperationDisplayMode = draftTaskId ? snapshot.operation : videoGenerationConfig.videoMode;
+    const videoOperationDisplayMode = draftMode ? "draft" : videoGenerationConfig.videoMode;
     const videoNode: CanvasNodeData = {
         id: videoId,
         type: CanvasNodeType.Video,
@@ -110,10 +146,46 @@ async function runVideoGeneration(host: CanvasGenerationHost, run: CanvasGenerat
         position: isEmptyVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
         width: isEmptyVideoNode ? sourceNode.width : spec.width,
         height: isEmptyVideoNode ? sourceNode.height : spec.height,
-        metadata: { prompt: effectivePrompt, cameraControl: sourceNode?.metadata?.cameraControl, status: NODE_STATUS_LOADING, model: videoGenerationConfig.model, channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId, taskBackend: workflowRun ? "workflow" : undefined, size: videoGenerationConfig.size, seconds: videoGenerationConfig.videoSeconds, vquality: videoGenerationConfig.vquality, mode: videoOperationDisplayMode, negativePrompt: videoGenerationConfig.videoNegativePrompt, multiShot: videoGenerationConfig.videoMultiShot, shotType: videoGenerationConfig.videoShotType, generateAudio: videoGenerationConfig.videoGenerateAudio, characterOrientation: videoGenerationConfig.videoCharacterOrientation, watermark: videoGenerationConfig.videoWatermark, references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, referenceVideos: snapshot.videoReferences, referenceAudios: snapshot.audioReferences, firstFrame, lastFrame }), firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId, lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId, startedAt: generationStartedAt, clientTaskId, taskId: clientTaskId, videoDraft: draftMode, videoDraftSourceTaskId: draftTaskId, ...metadataFromConfig("video", effectivePrompt, videoGenerationConfig), ...(isEmptyVideoNode && (Boolean(keptTitle) || sourceNode.metadata?.manualTitle) ? { manualTitle: true } : {}) },
+        metadata: {
+            prompt: effectivePrompt,
+            status: NODE_STATUS_LOADING,
+            model: videoGenerationConfig.model,
+            channelId: videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId,
+            taskBackend: workflowRun ? "workflow" : undefined,
+            size: videoGenerationConfig.size,
+            seconds: videoGenerationConfig.videoSeconds,
+            vquality: videoGenerationConfig.vquality,
+            mode: videoOperationDisplayMode,
+            negativePrompt: videoGenerationConfig.videoNegativePrompt,
+            multiShot: videoGenerationConfig.videoMultiShot,
+            shotType: videoGenerationConfig.videoShotType,
+            generateAudio: videoGenerationConfig.videoGenerateAudio,
+            characterOrientation: videoGenerationConfig.videoCharacterOrientation,
+            watermark: videoGenerationConfig.videoWatermark,
+            references: generationReferenceUrls({ ...generationContext, referenceImages: videoReferenceImages, referenceVideos: snapshot.videoReferences, referenceAudios: snapshot.audioReferences, firstFrame, lastFrame }),
+            firstFrameNodeId: sourceNode?.metadata?.firstFrameNodeId,
+            lastFrameNodeId: sourceNode?.metadata?.lastFrameNodeId,
+            startedAt: generationStartedAt,
+            clientTaskId,
+            taskId: clientTaskId,
+            videoDraft: draftMode,
+            videoDraftStage: draftMode ? "draft_generating" : undefined,
+            videoDraftSourceTaskId: undefined,
+            videoDraftResolution: undefined,
+            videoDraftError: undefined,
+            videoDraftReferenceOnly: videoDraftReferenceOnly ? true : undefined,
+            ...metadataFromConfig("video", effectivePrompt, videoGenerationConfig),
+            ...(isEmptyVideoNode && (Boolean(keptTitle) || sourceNode.metadata?.manualTitle) ? { manualTitle: true } : {}),
+        },
     };
     run.pendingChildIds.push(videoId);
-    host.setNodes((prev) => (isEmptyVideoNode ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, title: overwriteExisting ? (keptTitle ?? node.title) : videoNode.title, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}) } } : {}) } : node)) : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode]));
+    host.setNodes((prev) =>
+        isEmptyVideoNode
+            ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, title: overwriteExisting ? (keptTitle ?? node.title) : videoNode.title, ...(overwriteExisting ? { position: node.position, width: node.width, height: node.height, metadata: { ...node.metadata, ...videoNode.metadata, taskBackend: undefined, ...(Boolean(keptTitle) || node.metadata?.manualTitle ? { manualTitle: true } : {}) } } : {}) } : node))
+            : createDraftSibling
+              ? [...prev, videoNode]
+              : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
+    );
     if (!isEmptyVideoNode) {
         const isExistingVideoNode = sourceNode?.type === CanvasNodeType.Video && sourceHasVideo;
         host.setConnections((prev) => [...prev, ...(isExistingVideoNode ? copyIncomingResourceConnections(nodeId, videoId, prev, nanoid) : [{ id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }])]);
@@ -121,7 +193,7 @@ async function runVideoGeneration(host: CanvasGenerationHost, run: CanvasGenerat
     run.submittedTask.current = { nodeId: videoId, id: clientTaskId };
     const videoTask = await host.submitNodeTask(videoId, clientTaskId, async (signal, onServerTask) => workflowRun
         ? await workflowVideoTask(await submitCanvasWorkflowTask(videoGenerationConfig, "video", snapshot.text, [firstFrame, ...videoReferenceImages, lastFrame].filter((image): image is ReferenceImage => Boolean(image)), snapshot.videoReferences, snapshot.audioReferences, videoId, host.projectId, clientTaskId, () => onServerTask("workflow"), signal))
-        : (await createVideoGenerationTask(videoGenerationConfig, snapshot.text, { references: videoReferenceImages, firstFrame, lastFrame, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences }, undefined, { signal, onServerTask, clientTaskId, source: "canvas", sourceId: host.projectId, nodeId: videoId, draftTaskId })).task, overwriteExisting ? runningRequest : undefined);
+        : (await createVideoGenerationTask(videoGenerationConfig, snapshot.text, { references: videoReferenceImages, firstFrame, lastFrame, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences }, undefined, { signal, onServerTask, clientTaskId, source: "canvas", sourceId: host.projectId, nodeId: videoId, ...(videoDraftReferenceOnly ? { videoDraftReferenceOnly: true } : {}) })).task, overwriteExisting ? runningRequest : undefined);
     await commitVideoResult(host, { nodeId: videoId, task: videoTask, config: videoGenerationConfig, startedAt: generationStartedAt, fallbackSize: spec, clientTaskId });
     await refreshCurrentUser().catch(() => undefined);
 }
@@ -130,8 +202,75 @@ export async function executeVideoGeneration(host: CanvasGenerationHost, run: Ca
     await runVideoGeneration(host, run);
 }
 
-export async function executeVideoDraftUpgrade(host: CanvasGenerationHost, run: CanvasGenerationRun) {
-    await runVideoGeneration(host, run);
+/** 原地将样片视频节点升级为指定分辨率的正式成片（复用同一节点 ID，原样片已记录在 mediaVersions）。 */
+export async function executeVideoDraftUpgradeInPlace(
+    host: CanvasGenerationHost,
+    input: {
+        node: CanvasNodeData;
+        clientTaskId: string;
+        startedAt: number;
+        upgradeConfig: AiConfig;
+        sourceDraftTaskId: string;
+        finalizeResolution: string;
+        runningRequest: number;
+        previousMedia: VideoDraftPreviousMediaSnapshot;
+    },
+) {
+    const { node, clientTaskId, startedAt, upgradeConfig, sourceDraftTaskId, finalizeResolution, runningRequest, previousMedia } = input;
+    const resolutionLabel = formatVideoResolutionLabel(finalizeResolution);
+    const promptText = node.metadata?.prompt?.trim() || (resolutionLabel ? `生成 ${resolutionLabel} 成片` : "生成成片");
+    const videoTask = await host.submitNodeTask(
+        node.id,
+        clientTaskId,
+        async (signal, onServerTask) =>
+            (
+                await createVideoGenerationTask(
+                    upgradeConfig,
+                    promptText,
+                    {},
+                    undefined,
+                    {
+                        signal,
+                        onServerTask,
+                        clientTaskId,
+                        source: "canvas",
+                        sourceId: host.projectId,
+                        nodeId: node.id,
+                        draftTaskId: sourceDraftTaskId,
+                        finalizeResolution,
+                    },
+                )
+            ).task,
+        runningRequest,
+    );
+    if (!host.isNodeTaskActive(node.id, clientTaskId)) return;
+    await applyGenerationTaskResultToNodes({
+        runtime: host.generationRuntime,
+        nodeId: node.id,
+        canvasId: host.projectId,
+        task: videoTask,
+        kind: "video",
+        generation: generationFromConfig(upgradeConfig, Date.now() - startedAt),
+        nodesRef: host.nodesRef,
+        setNodes: host.setNodes,
+        connectionsRef: host.connectionsRef,
+        setConnections: host.setConnections,
+        commitNodes: (nodes, ready) =>
+            host.isNodeTaskActive(node.id, clientTaskId)
+                ? applyCanvasVideoTaskUpdate(
+                      nodes,
+                      node.id,
+                      ready,
+                      upgradeConfig,
+                      startedAt,
+                      { width: node.width, height: node.height },
+                      clientTaskId,
+                      host.nodeTaskRunsRef.current.get(node.id)?.previousMedia ?? previousMedia,
+                      host.projectId,
+                  )
+                : nodes,
+    });
+    await refreshCurrentUser().catch(() => undefined);
 }
 
 export async function executeAudioGeneration(host: CanvasGenerationHost, run: CanvasGenerationRun) {
@@ -206,9 +345,28 @@ export async function executeVideoRetry(host: CanvasGenerationHost, input: {
     const videoGenerationConfig = snapshot.config;
     const firstFrame = snapshot.firstFrame || null;
     const lastFrame = snapshot.lastFrame || null;
+    const videoCap = catalogVideoCapability(
+        videoGenerationConfig,
+        videoGenerationConfig.model,
+        videoGenerationConfig.videoChannelId || videoGenerationConfig.activeChannelId,
+    );
+    const hasVideoRefs =
+        snapshot.references.length +
+            (firstFrame ? 1 : 0) +
+            (lastFrame ? 1 : 0) +
+            snapshot.videoReferences.length +
+            snapshot.audioReferences.length >
+        0;
+    const videoDraftReferenceOnly = Boolean(
+        !input.retryWorkflow &&
+            videoGenerationConfig.videoMode === "draft" &&
+            videoDraftSupportsReferenceOnly(videoCap) &&
+            hasVideoRefs &&
+            (input.node.metadata?.videoDraftReferenceOnly === true || !input.requestPrompt.trim()),
+    );
     const task = await host.submitNodeTask(input.node.id, input.retryVideoTaskId, async (signal, onServerTask) => input.retryWorkflow
         ? await workflowVideoTask(await submitCanvasWorkflowTask(videoGenerationConfig, "video", snapshot.text, [firstFrame, ...snapshot.references, lastFrame].filter((image): image is ReferenceImage => Boolean(image)), snapshot.videoReferences, snapshot.audioReferences, input.node.id, host.projectId, input.retryVideoTaskId, () => onServerTask("workflow"), signal))
-        : (await createVideoGenerationTask(videoGenerationConfig, snapshot.text, { references: snapshot.references, firstFrame, lastFrame, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences }, undefined, { signal, onServerTask, clientTaskId: input.retryVideoTaskId, source: "canvas", sourceId: host.projectId, nodeId: input.node.id, providerOptions: input.providerOptions })).task);
+        : (await createVideoGenerationTask(videoGenerationConfig, snapshot.text, { references: snapshot.references, firstFrame, lastFrame, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences }, undefined, { signal, onServerTask, clientTaskId: input.retryVideoTaskId, source: "canvas", sourceId: host.projectId, nodeId: input.node.id, providerOptions: input.providerOptions, ...(videoDraftReferenceOnly ? { videoDraftReferenceOnly: true } : {}) })).task);
     await commitVideoResult(host, { nodeId: input.node.id, task, config: videoGenerationConfig, startedAt: input.retryStartedAt, fallbackSize: { width: input.node.width, height: input.node.height }, clientTaskId: input.retryVideoTaskId });
     await refreshCurrentUser().catch(() => undefined);
 }

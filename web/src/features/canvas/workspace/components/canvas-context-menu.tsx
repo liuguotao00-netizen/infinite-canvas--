@@ -1,23 +1,86 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { BetweenHorizontalStart, Copy, Download, GalleryHorizontal, GalleryHorizontalEnd, Maximize2, Plus, Trash2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+    AtSign,
+    BetweenHorizontalStart,
+    BookmarkPlus,
+    ChevronRight,
+    Clipboard,
+    Copy,
+    Download,
+    FolderOpen,
+    GalleryHorizontal,
+    GalleryHorizontalEnd,
+    History,
+    Image as ImageIcon,
+    Layers3,
+    LayoutTemplate,
+    Link2,
+    Maximize2,
+    Plus,
+    Redo2,
+    Scan,
+    Trash2,
+    Undo2,
+    Upload,
+} from "lucide-react";
 
-import { canvasGlassChrome, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
+import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
+import { canvasGlassFrostedSurface, CANVAS_GLASS_FROSTED_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import type { ContextMenuState } from "@/shared/types/canvas";
+import { CanvasNodeType, type ContextMenuState } from "@/shared/types/canvas";
 import type { VideoFramePosition } from "../../media/domain/video-frame";
+import { getCanvasNodeIcon } from "./canvas-node-icons";
 import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 import { nodeToolCommand } from "./canvas-tool-commands";
 
+const CREATABLE_NODE_TYPES: readonly CanvasNodeType[] = [
+    CanvasNodeType.Text,
+    CanvasNodeType.Image,
+    CanvasNodeType.Video,
+    CanvasNodeType.Audio,
+    CanvasNodeType.Panorama,
+    CanvasNodeType.ColorGrade,
+    CanvasNodeType.MediaConversion,
+    CanvasNodeType.Config,
+    CanvasNodeType.Director,
+];
+
+const MENU_EDGE_MARGIN = 12;
+
 export function CanvasNodeContextMenu({
     menu,
+    selectedCount = 0,
+    downloadableSelectionCount = 0,
+    isNodeInMultiSelection = false,
+    canUndo = false,
+    canRedo = false,
+    canPaste = false,
     canCaptureVideoFrame,
     captureFrameDisabledReason,
     videoTools = [],
+    versionCount = 0,
     onClose,
+    onCreateNode,
+    onUploadHere,
+    onOpenAssetLibrary,
+    onUndo,
+    onRedo,
+    onPaste,
+    onCopyNode,
+    onCopySelection,
+    onSpreadSelection,
+    onSendToAgent,
+    onViewMedia,
+    onOpenVersions,
+    onSaveAsset,
+    onCopyMediaUrl,
+    onCopyTextContent,
+    onGenerateImageFromText,
     onCaptureVideoFrame,
     onDuplicate,
-    onCopyGenerationConfig,
+    onCreateVariant,
     onDelete,
     onDecomposeLayers,
     decomposeLayersDisabledReason,
@@ -27,13 +90,36 @@ export function CanvasNodeContextMenu({
     onBatchDownloadMedia,
 }: {
     menu: ContextMenuState;
+    selectedCount?: number;
+    downloadableSelectionCount?: number;
+    isNodeInMultiSelection?: boolean;
+    canUndo?: boolean;
+    canRedo?: boolean;
+    canPaste?: boolean;
     canCaptureVideoFrame: boolean;
     captureFrameDisabledReason?: string;
     videoTools?: Array<{ id: string; label: string; icon: ReactNode; onClick: () => void; disabledReason?: string }>;
+    versionCount?: number;
     onClose: () => void;
+    onCreateNode?: (type: CanvasNodeType, worldPosition: { x: number; y: number }) => void;
+    onUploadHere?: (worldPosition: { x: number; y: number }) => void;
+    onOpenAssetLibrary?: (worldPosition: { x: number; y: number }) => void;
+    onUndo?: () => void;
+    onRedo?: () => void;
+    onPaste?: () => void;
+    onCopyNode?: () => void;
+    onCopySelection?: () => void;
+    onSpreadSelection?: () => void;
+    onSendToAgent?: () => void;
+    onViewMedia?: () => void;
+    onOpenVersions?: () => void;
+    onSaveAsset?: () => void;
+    onCopyMediaUrl?: () => void;
+    onCopyTextContent?: () => void;
+    onGenerateImageFromText?: () => void;
     onCaptureVideoFrame: (position: VideoFramePosition) => void;
     onDuplicate: () => void;
-    onCopyGenerationConfig?: () => void;
+    onCreateVariant?: () => void;
     onDelete: () => void;
     onDecomposeLayers?: () => void;
     decomposeLayersDisabledReason?: string;
@@ -45,67 +131,299 @@ export function CanvasNodeContextMenu({
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const overlayLayer = useCanvasOverlayLayer("context-menu");
+    const menuRef = useRef<HTMLDivElement>(null);
+    const [createOpen, setCreateOpen] = useState(false);
+    const [pos, setPos] = useState({ left: menu.x, top: menu.y });
+
+    useEffect(() => {
+        setCreateOpen(false);
+        setPos({ left: menu.x, top: menu.y });
+    }, [menu]);
+
+    // 根据实际渲染尺寸向视口安全区钳位，防止在屏幕右/下边缘右键时被裁切。
+    useLayoutEffect(() => {
+        const element = menuRef.current;
+        if (!element) return;
+        const rect = element.getBoundingClientRect();
+        const maxLeft = Math.max(MENU_EDGE_MARGIN, window.innerWidth - rect.width - MENU_EDGE_MARGIN);
+        const maxTop = Math.max(MENU_EDGE_MARGIN, window.innerHeight - rect.height - MENU_EDGE_MARGIN);
+        const nextLeft = Math.min(Math.max(menu.x, MENU_EDGE_MARGIN), maxLeft);
+        const nextTop = Math.min(Math.max(menu.y, MENU_EDGE_MARGIN), maxTop);
+        setPos((current) => (current.left === nextLeft && current.top === nextTop ? current : { left: nextLeft, top: nextTop }));
+    }, [menu.x, menu.y, menu.type, createOpen]);
 
     useEffect(() => {
         const close = (event: PointerEvent) => {
             const target = event.target;
-            if (target instanceof Element && target.closest(".ant-popover")) return;
+            if (target instanceof Element && (menuRef.current?.contains(target) || target.closest(".ant-popover"))) return;
             onClose();
         };
-        window.addEventListener("pointerdown", close);
-        return () => window.removeEventListener("pointerdown", close);
-    }, [onClose]);
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (createOpen) {
+                setCreateOpen(false);
+                return;
+            }
+            onClose();
+        };
+        window.addEventListener("pointerdown", close, true);
+        window.addEventListener("keydown", closeOnEscape, true);
+        return () => {
+            window.removeEventListener("pointerdown", close, true);
+            window.removeEventListener("keydown", closeOnEscape, true);
+        };
+    }, [createOpen, onClose]);
 
-    return (
+    const runAction = (action?: () => void) => {
+        if (!action) return;
+        action();
+        onClose();
+    };
+
+    const showMultiSelectionMenu = menu.type === "node" && isNodeInMultiSelection && selectedCount >= 2;
+    const hasMultiSelection = selectedCount >= 2;
+    const skippedDownloadCount = Math.max(0, selectedCount - downloadableSelectionCount);
+    const multiDownloadButton = hasMultiSelection ? (
+        <MenuButton
+            commandId="batchDownloadMedia"
+            icon={<Download className="size-4" />}
+            label={downloadableSelectionCount > 0 ? `下载 ${downloadableSelectionCount} 个资源` : "下载资源"}
+            detail={
+                downloadableSelectionCount === 0
+                    ? "选区内没有图片、视频或音频"
+                    : skippedDownloadCount > 0
+                      ? `逐个下载，跳过 ${skippedDownloadCount} 个非媒体节点`
+                      : "逐个下载为独立文件"
+            }
+            disabled={!onBatchDownloadMedia || downloadableSelectionCount === 0}
+            onClick={() => runAction(onBatchDownloadMedia)}
+        />
+    ) : null;
+
+    return createPortal(
         <div
-            className={`fixed min-w-44 overflow-hidden rounded-xl border py-1 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
-            style={{ left: menu.x, top: menu.y, zIndex: overlayLayer.zIndex, ...canvasGlassChrome(colorTheme), color: theme.node.text }}
+            ref={menuRef}
+            data-canvas-no-zoom
+            data-canvas-context-menu
+            role="menu"
+            className={`fixed flex max-h-[calc(100dvh-24px)] w-[232px] flex-col overflow-hidden rounded-xl border py-1.5 shadow-2xl ${CANVAS_GLASS_FROSTED_CLASS}`}
+            style={{
+                left: pos.left,
+                top: pos.top,
+                zIndex: overlayLayer.zIndex,
+                ...canvasGlassFrostedSurface(colorTheme),
+            }}
+            onContextMenu={(event) => event.preventDefault()}
             onPointerDownCapture={overlayLayer.activate}
             onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
         >
-            {canCaptureVideoFrame ? (
-                <>
-                    <MenuButton commandId="captureFirstFrame" icon={<BetweenHorizontalStart className="size-4" />} label="截取首帧" onClick={() => onCaptureVideoFrame("first")} disabledReason={captureFrameDisabledReason} />
-                    <MenuButton commandId="captureLastFrame" icon={<GalleryHorizontalEnd className="size-4" />} label="截取尾帧" onClick={() => onCaptureVideoFrame("last")} disabledReason={captureFrameDisabledReason} />
-                    <MenuButton commandId="captureCurrentFrame" icon={<GalleryHorizontal className="size-4" />} label="截取当前帧" onClick={() => onCaptureVideoFrame("current")} disabledReason={captureFrameDisabledReason} />
-                    <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />
-                </>
-            ) : null}
-            {videoTools.map((tool) => (
-                <MenuButton key={tool.id} commandId={tool.id} icon={tool.icon} label={tool.label} onClick={tool.onClick} disabledReason={tool.disabledReason} />
-            ))}
-            {videoTools.length ? <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} /> : null}
-            {onDecomposeLayers ? <MenuButton commandId="decomposeLayers" icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} disabledReason={decomposeLayersDisabledReason} /> : null}
-            {onOpenTextEditor ? <MenuButton commandId="openTextEditor" icon={<Maximize2 className="size-4" />} label="放大编辑" onClick={onOpenTextEditor} /> : null}
-            {onRegionEdit ? <MenuButton commandId="regionEdit" icon={<Plus className="size-4" />} label="区域编辑" onClick={onRegionEdit} /> : null}
-            {onCopyImagePng ? <MenuButton commandId="copyImagePng" icon={<Copy className="size-4" />} label="复制图片（PNG）" onClick={onCopyImagePng} /> : null}
-            {onBatchDownloadMedia ? <MenuButton commandId="batchDownloadMedia" icon={<Download className="size-4" />} label="批量下载选区媒体" onClick={onBatchDownloadMedia} /> : null}
-            {menu.type === "node" ? <MenuButton commandId="duplicate" icon={<Plus className="size-4" />} label="复制" onClick={onDuplicate} /> : null}
-            {onCopyGenerationConfig ? <MenuButton commandId="copyConfig" icon={<Plus className="size-4" />} label="复制生成配置" onClick={onCopyGenerationConfig} /> : null}
-            <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />
-        </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {menu.type === "canvas" ? (
+                    <>
+                        {hasMultiSelection ? (
+                            <>
+                                {onSpreadSelection ? (
+                                    <MenuButton
+                                        icon={<LayoutTemplate className="size-4" />}
+                                        label="自适应整理画布"
+                                        detail="保持相对布局并加大边距"
+                                        onClick={() => runAction(onSpreadSelection)}
+                                    />
+                                ) : null}
+                                {multiDownloadButton}
+                                <MenuDivider color={theme.toolbar.border} />
+                            </>
+                        ) : null}
+                        {onCreateNode ? (
+                            <>
+                                <MenuButton
+                                    icon={<Plus className="size-4" />}
+                                    label="添加节点"
+                                    endIcon={<ChevronRight className={`size-3.5 opacity-55 transition-transform duration-150 ${createOpen ? "rotate-90" : ""}`} />}
+                                    onClick={() => setCreateOpen((current) => !current)}
+                                />
+                                {createOpen ? (
+                                    <div className="my-1 ml-2.5 mr-1.5 space-y-0.5 border-l pl-1.5" style={{ borderColor: theme.toolbar.border }}>
+                                        {CREATABLE_NODE_TYPES.map((type) => {
+                                            const NodeIcon = getCanvasNodeIcon(type);
+                                            return (
+                                                <MenuButton
+                                                    key={type}
+                                                    icon={<NodeIcon className="size-3.5" />}
+                                                    label={CANVAS_NODE_REGISTRY[type]?.label || type}
+                                                    onClick={() => runAction(() => onCreateNode(type, menu.worldPosition))}
+                                                />
+                                            );
+                                        })}
+                                    </div>
+                                ) : null}
+                            </>
+                        ) : null}
+                        {onUploadHere ? (
+                            <MenuButton icon={<Upload className="size-4" />} label="上传到这里" onClick={() => runAction(() => onUploadHere(menu.worldPosition))} />
+                        ) : null}
+                        {onOpenAssetLibrary ? (
+                            <MenuButton icon={<FolderOpen className="size-4" />} label="从素材库插入" onClick={() => runAction(() => onOpenAssetLibrary(menu.worldPosition))} />
+                        ) : null}
+                        <MenuDivider color={theme.toolbar.border} />
+                        <MenuButton icon={<Undo2 className="size-4" />} label="撤销" shortcut="⌘Z" disabled={!canUndo || !onUndo} onClick={() => runAction(onUndo)} />
+                        <MenuButton icon={<Redo2 className="size-4" />} label="重做" shortcut="⇧⌘Z" disabled={!canRedo || !onRedo} onClick={() => runAction(onRedo)} />
+                        <MenuButton icon={<Clipboard className="size-4" />} label="粘贴" shortcut="⌘V" disabled={!canPaste || !onPaste} onClick={() => runAction(onPaste)} />
+                    </>
+                ) : showMultiSelectionMenu ? (
+                    <>
+                        <div className="px-3 py-1 text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                            已选 {selectedCount} 个节点
+                        </div>
+                        {onSpreadSelection ? (
+                            <MenuButton
+                                icon={<LayoutTemplate className="size-4" />}
+                                label="自适应整理画布"
+                                detail="保持相对布局并加大边距"
+                                onClick={() => runAction(onSpreadSelection)}
+                            />
+                        ) : null}
+                        <MenuDivider color={theme.toolbar.border} />
+                        {onCopySelection ? (
+                            <MenuButton icon={<Copy className="size-4" />} label={`复制 ${selectedCount} 个节点`} shortcut="⌘C" onClick={() => runAction(onCopySelection)} />
+                        ) : null}
+                        {multiDownloadButton}
+                        {onSendToAgent ? (
+                            <MenuButton icon={<AtSign className="size-4" />} label="发送到 Agent" onClick={() => runAction(onSendToAgent)} />
+                        ) : null}
+                        <MenuDivider color={theme.toolbar.border} />
+                        <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label={`删除 ${selectedCount} 个节点`} onClick={() => runAction(onDelete)} danger />
+                    </>
+                ) : menu.type === "connection" ? (
+                    <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label="删除连线" onClick={() => runAction(onDelete)} danger />
+                ) : (
+                    <>
+                        {canCaptureVideoFrame ? (
+                            <>
+                                <MenuButton commandId="captureFirstFrame" icon={<BetweenHorizontalStart className="size-4" />} label="截取首帧" onClick={() => onCaptureVideoFrame("first")} disabledReason={captureFrameDisabledReason} />
+                                <MenuButton commandId="captureLastFrame" icon={<GalleryHorizontalEnd className="size-4" />} label="截取尾帧" onClick={() => onCaptureVideoFrame("last")} disabledReason={captureFrameDisabledReason} />
+                                <MenuButton commandId="captureCurrentFrame" icon={<GalleryHorizontal className="size-4" />} label="截取当前帧" onClick={() => onCaptureVideoFrame("current")} disabledReason={captureFrameDisabledReason} />
+                                <MenuDivider color={theme.toolbar.border} />
+                            </>
+                        ) : null}
+                        {videoTools.length ? (
+                            <>
+                                {videoTools.map((tool) => (
+                                    <MenuButton key={tool.id} commandId={tool.id} icon={tool.icon} label={tool.label} onClick={tool.onClick} disabledReason={tool.disabledReason} />
+                                ))}
+                                <MenuDivider color={theme.toolbar.border} />
+                            </>
+                        ) : null}
+                        {onViewMedia ? <MenuButton icon={<Maximize2 className="size-4" />} label="全屏预览" onClick={() => runAction(onViewMedia)} /> : null}
+                        {onOpenVersions ? (
+                            <MenuButton
+                                icon={<History className="size-4" />}
+                                label="版本历史"
+                                badge={versionCount > 1 ? String(versionCount) : undefined}
+                                onClick={() => runAction(onOpenVersions)}
+                            />
+                        ) : null}
+                        {onOpenTextEditor ? <MenuButton commandId="editText" icon={<Maximize2 className="size-4" />} label="放大编辑" onClick={onOpenTextEditor} /> : null}
+                        {onGenerateImageFromText ? (
+                            <MenuButton icon={<ImageIcon className="size-4" />} label="用文本生图" onClick={() => runAction(onGenerateImageFromText)} />
+                        ) : null}
+                        {onSendToAgent ? <MenuButton icon={<AtSign className="size-4" />} label="发送到 Agent" onClick={() => runAction(onSendToAgent)} /> : null}
+                        {onDecomposeLayers ? <MenuButton commandId="layerDecomposition" icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} disabledReason={decomposeLayersDisabledReason} /> : null}
+                        {onRegionEdit ? <MenuButton commandId="regionEdit" icon={<Scan className="size-4" />} label="区域标注" onClick={onRegionEdit} /> : null}
+                        {(onViewMedia || onOpenVersions || onOpenTextEditor || onGenerateImageFromText || onSendToAgent || onDecomposeLayers || onRegionEdit) ? (
+                            <MenuDivider color={theme.toolbar.border} />
+                        ) : null}
+                        {onCopyNode ? <MenuButton icon={<Copy className="size-4" />} label="复制节点" shortcut="⌘C" onClick={() => runAction(onCopyNode)} /> : null}
+                        {onCopyTextContent ? <MenuButton icon={<Clipboard className="size-4" />} label="复制文本" onClick={() => runAction(onCopyTextContent)} /> : null}
+                        {onCopyImagePng ? <MenuButton commandId="copyImagePng" icon={<Clipboard className="size-4" />} label="复制图片" onClick={onCopyImagePng} /> : null}
+                        {onCopyMediaUrl ? <MenuButton icon={<Link2 className="size-4" />} label="复制媒体链接" onClick={() => runAction(onCopyMediaUrl)} /> : null}
+                        {onSaveAsset ? <MenuButton icon={<BookmarkPlus className="size-4" />} label="保存到素材库" onClick={() => runAction(onSaveAsset)} /> : null}
+                        {onBatchDownloadMedia ? <MenuButton commandId="batchDownloadMedia" icon={<Download className="size-4" />} label="下载媒体" onClick={onBatchDownloadMedia} /> : null}
+                        <MenuButton commandId="duplicate" icon={<Copy className="size-4" />} label="创建生成副本" onClick={onDuplicate} />
+                        {onCreateVariant ? (
+                            <MenuButton commandId="copyConfig" icon={<Layers3 className="size-4" />} label="创建参数变体" shortcut="⌘D" onClick={onCreateVariant} />
+                        ) : null}
+                        <MenuDivider color={theme.toolbar.border} />
+                        <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />
+                    </>
+                )}
+            </div>
+        </div>,
+        document.body,
     );
 }
 
-function MenuButton({ commandId, icon, label, onClick, danger = false, disabledReason }: { commandId?: string; icon: ReactNode; label: string; onClick?: () => void; danger?: boolean; disabledReason?: string }) {
+function MenuDivider({ color }: { color: string }) {
+    return <div className="my-1 border-t" style={{ borderColor: color }} />;
+}
+
+function MenuButton({
+    commandId,
+    icon,
+    label,
+    detail,
+    shortcut,
+    badge,
+    endIcon,
+    onClick,
+    danger = false,
+    disabled = false,
+    disabledReason,
+}: {
+    commandId?: string;
+    icon: ReactNode;
+    label: string;
+    detail?: string;
+    shortcut?: string;
+    badge?: string;
+    endIcon?: ReactNode;
+    onClick?: () => void;
+    danger?: boolean;
+    disabled?: boolean;
+    disabledReason?: string;
+}) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const disabled = Boolean(disabledReason);
+    const isDisabled = disabled || Boolean(disabledReason);
     const command = commandId ? nodeToolCommand(commandId, label) : undefined;
 
     return (
         <button
             type="button"
+            role="menuitem"
             data-command-id={command?.definition.id}
             data-command-group={command?.layout.group}
-            data-command-available={disabled ? "false" : "true"}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:opacity-40"
+            data-command-available={isDisabled ? "false" : "true"}
+            className={`flex w-full cursor-pointer items-center gap-2 px-3 text-left text-xs transition-colors hover:bg-(--canvas-tool-hover) disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent ${detail ? "py-1.5" : "py-1.5"}`}
             style={{ color: danger ? "#f87171" : theme.node.text }}
-            title={disabled ? disabledReason : command?.presentation.tooltip || command?.definition.title}
-            disabled={disabled}
-            onClick={disabled ? undefined : onClick}
+            title={isDisabled ? disabledReason : command?.presentation.tooltip || command?.definition.title}
+            disabled={isDisabled}
+            onClick={isDisabled ? undefined : onClick}
         >
-            {icon}
-            <span>{label}</span>
+            <span className={`inline-flex size-4 shrink-0 items-center justify-center opacity-80 ${detail ? "mt-0.5 self-start" : ""}`}>{icon}</span>
+            <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                    <span className="truncate">{label}</span>
+                    {badge ? (
+                        <span
+                            className="rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
+                            style={{ background: theme.toolbar.itemHover, color: theme.node.muted }}
+                        >
+                            {badge}
+                        </span>
+                    ) : null}
+                </span>
+                {detail ? (
+                    <span className="mt-0.5 block truncate text-[10.5px] leading-4" style={{ color: theme.node.muted }}>
+                        {detail}
+                    </span>
+                ) : null}
+            </span>
+            {shortcut ? <span className="shrink-0 text-[11px] opacity-45">{shortcut}</span> : null}
+            {endIcon}
         </button>
     );
 }

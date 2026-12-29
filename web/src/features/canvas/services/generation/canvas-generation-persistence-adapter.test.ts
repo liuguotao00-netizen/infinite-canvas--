@@ -164,7 +164,7 @@ test("live adapter without chatSessionsRef preserves existing chatSessions and a
             id: "chat-1",
             title: "感应灯策划",
             provider: "api",
-            uiSchema: 2,
+            uiSchema: 3,
             createdAt: "2026-12-18T00:00:00Z",
             updatedAt: "2026-12-18T00:05:00Z",
             messages: [
@@ -246,7 +246,7 @@ test("live adapter with chatSessionsRef merges concurrent live chat updates duri
             id: "chat-1",
             title: "会话一",
             provider: "api",
-            uiSchema: 2,
+            uiSchema: 3,
             createdAt: "2026-12-18T00:00:00Z",
             updatedAt: "2026-12-18T00:01:00Z",
             messages: [{ id: "m-1", role: "user", text: "第一条" }],

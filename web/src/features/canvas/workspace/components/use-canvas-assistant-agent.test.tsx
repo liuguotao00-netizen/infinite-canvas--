@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
     runUpdateCallback: null as null | ((update: Record<string, unknown>) => void),
 }));
 
-vi.mock("@/features/canvas/workspace/agent/canvas-agent-run-controller", () => ({
+vi.mock("@/features/canvas/workspace/agent/core/canvas-agent-run-controller", () => ({
     CanvasAgentRunController: class {
         private disposed = false;
         constructor(options: { onUpdate: (update: Record<string, unknown>) => void }) {
@@ -48,7 +48,7 @@ vi.mock("@/features/canvas/workspace/agent/canvas-agent-run-controller", () => (
     },
 }));
 
-vi.mock("@/features/canvas/workspace/agent/canvas-agent-work", () => ({
+vi.mock("@/features/canvas/workspace/agent/core/canvas-agent-work", () => ({
     buildCanvasWorkContext: () => "",
     buildCodexResumeText: () => "",
     claimCodexWaiting: vi.fn(),
@@ -62,15 +62,15 @@ vi.mock("@/features/canvas/workspace/agent/canvas-agent-work", () => ({
     updateAgentWorkState: vi.fn(),
 }));
 
-vi.mock("@/features/canvas/workspace/agent/canvas-agent-session", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/features/canvas/workspace/agent/canvas-agent-session")>();
+vi.mock("@/features/canvas/workspace/agent/core/canvas-agent-session", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/features/canvas/workspace/agent/core/canvas-agent-session")>();
     return {
         ...actual,
         executePendingSessionCleanups: mocks.executePendingSessionCleanups,
     };
 });
 
-vi.mock("@/features/canvas/workspace/agent/use-codex-agent", () => ({
+vi.mock("@/features/canvas/workspace/agent/hooks/use-codex-agent", () => ({
     useCodexAgent: (options: {
         executeExternalTool: typeof mocks.codexExternalExecutor;
         onApproval: typeof mocks.codexOnApproval;
@@ -130,7 +130,7 @@ vi.mock("@/features/asset-state", () => ({
     useAssetStore: (selector: (state: { cleanupImages: () => void }) => unknown) => selector({ cleanupImages: vi.fn() }),
 }));
 
-vi.mock("@/features/canvas/workspace/agent/assistant-ui-thread", () => ({
+vi.mock("@/features/canvas/workspace/agent/ui/assistant-ui-thread", () => ({
     CanvasAssistantApiChat: ({ isRunning, composer }: { isRunning: boolean; composer: unknown }) => (
         <div data-testid="mock-chat" data-running={String(isRunning)}>{composer as React.ReactNode}</div>
     ),
@@ -150,8 +150,8 @@ import { CanvasAssistantPanel } from "./canvas-assistant-panel";
 import { useCanvasAssistantState } from "./use-canvas-assistant-state";
 import { useCanvasAssistantSessionActions } from "./use-canvas-assistant-session-actions";
 import { useCanvasAssistantAgent } from "./use-canvas-assistant-agent";
-import { createAssistantPanelStore } from "../agent/assistant-panel-store";
-import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/canvas-agent-session";
+import { createAssistantPanelStore } from "../agent/hooks/assistant-panel-store";
+import { createApiCanvasAgentSession, createCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
 
 function baseProps(overrides: Partial<CanvasAssistantPanelProps> = {}): CanvasAssistantPanelProps {
     return {
@@ -197,9 +197,6 @@ function useSessionActionsFromState(state: ReturnType<typeof useCanvasAssistantS
         activeSessionIdRef: state.activeSessionIdRef,
         selectedNodeKey: state.selectedNodeKey,
         onSessionsChange: state.onSessionsChange,
-        onWidthChange: state.onWidthChange,
-        onCollapseStart: state.onCollapseStart,
-        onCollapse: state.onCollapse,
     });
 }
 
@@ -226,7 +223,7 @@ describe("useCanvasAssistantAgent & CanvasAssistantPanel (W5-03 / R5-02)", () =>
         mocks.startRun.mockResolvedValue({ run: { id: "run-1" }, cursor: 0 });
     });
 
-    test("Codex 模式隐藏无内容的设置齿轮按钮，且 propose/query 清空三维度预算", async () => {
+    test("Codex 模式设置弹窗仅暴露通用镜头跟随与脱敏诊断（隐藏 API 专属限额），且 propose/query 清空三维度预算", async () => {
         const queryClient = new QueryClient();
         const codexSession = createCodexCanvasAgentSession("codex-1");
         render(
@@ -253,7 +250,10 @@ describe("useCanvasAssistantAgent & CanvasAssistantPanel (W5-03 / R5-02)", () =>
             </QueryClientProvider>,
         );
 
-        expect(screen.queryByRole("button", { name: "Agent 设置" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Agent 设置" }));
+        expect(screen.getByRole("switch", { name: "画布镜头跟随 Agent" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: /导出脱敏诊断/ })).toBeTruthy();
+        expect(screen.queryByText("本轮积分上限")).toBeNull();
         expect(mocks.codexExternalExecutor).toBeTypeOf("function");
 
         await act(async () => {

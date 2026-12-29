@@ -17,7 +17,6 @@ type UseCanvasShortcutsOptions = {
     setDialogNodeId: Dispatch<SetStateAction<string | null>>;
     setInfoNodeId: Dispatch<SetStateAction<string | null>>;
     setCropNodeId: Dispatch<SetStateAction<string | null>>;
-    setMaskEditNodeId: Dispatch<SetStateAction<string | null>>;
     copySelectedNodes: (event: ClipboardEvent) => void;
     pasteCopiedNodes: (token?: string) => boolean;
     pasteSystemClipboard: (data: DataTransfer) => Promise<void>;
@@ -46,7 +45,6 @@ export function useCanvasShortcuts({
     setDialogNodeId,
     setInfoNodeId,
     setCropNodeId,
-    setMaskEditNodeId,
     copySelectedNodes,
     pasteCopiedNodes,
     pasteSystemClipboard,
@@ -74,6 +72,18 @@ export function useCanvasShortcuts({
             if (!isClipboard) {
                 const key = event.key.toLowerCase();
                 const isModifierShortcut = event.metaKey || event.ctrlKey;
+                if (isModifierShortcut && !event.altKey && !event.shiftKey && key === "s") {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    editor.tools.run("saveCanvas");
+                    return;
+                }
+                if (isModifierShortcut && !event.altKey && !event.shiftKey && key === "j") {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    editor.tools.run("toggleAgent");
+                    return;
+                }
                 if (isModifierShortcut && !event.altKey && (key === "+" || key === "=" || event.code === "NumpadAdd")) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
@@ -86,7 +96,7 @@ export function useCanvasShortcuts({
                     if (!isTextEditingTarget) editor.tools.run("zoomOut");
                     return;
                 }
-                if (isModifierShortcut && !event.altKey && (key === "0" || event.code === "Numpad0")) {
+                if (isModifierShortcut && !event.altKey && (key === "0" || key === "1" || event.code === "Numpad0" || event.code === "Numpad1")) {
                     event.preventDefault();
                     event.stopImmediatePropagation();
                     if (!isTextEditingTarget) editor.tools.run("zoomActual");
@@ -143,6 +153,12 @@ export function useCanvasShortcuts({
                 editor.tools.run("searchNodes");
                 return;
             }
+            if (!isModifierShortcut && !event.altKey && (event.key === "?" || (event.shiftKey && event.code === "Slash"))) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                editor.tools.run("openShortcuts");
+                return;
+            }
             if (!isModifierShortcut && event.altKey && !event.shiftKey && (key === "l" || event.code === "KeyL")) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -194,7 +210,6 @@ export function useCanvasShortcuts({
                 setDialogNodeId(null);
                 setInfoNodeId(null);
                 setCropNodeId(null);
-                setMaskEditNodeId(null);
             }
         };
 
@@ -223,7 +238,6 @@ export function useCanvasShortcuts({
         setDialogNodeId,
         setHoveredNodeId,
         setInfoNodeId,
-        setMaskEditNodeId,
         setNodeCreatePosition,
         setSelectedConnectionId,
         setSelectionBox,

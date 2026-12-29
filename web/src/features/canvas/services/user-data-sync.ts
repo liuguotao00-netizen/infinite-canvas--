@@ -1,6 +1,6 @@
 import { currentAccountId } from "@/shared/auth/session-snapshot";
 /**
- * 账号数据同步（对齐影策 user-data-sync 合同）：
+ * 账号数据同步：
  * SyncSessionState → canvasOps → pipeline 严格单向装配（零延迟回填与循环导入）；
  * exclusive → initialize → saveNow(媒体→素材→画布分键 journal ops) → autoSync(返回 dispose) / lease proofs。
  */

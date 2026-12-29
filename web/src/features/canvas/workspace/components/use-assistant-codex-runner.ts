@@ -1,12 +1,12 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { nanoid } from "nanoid";
 
 import { canvasAgentUserErrorMessage } from "@/features/canvas/lib/canvas-agent-error";
 import { resolveCanvasAgentTextSelection } from "@/features/canvas/lib/canvas-agent-config";
+import { isAbortError } from "@/shared/lib/abort-error";
 import { imageToDataUrl } from "@/shared/media/image-storage";
 import type {
     CanvasAgentConfig,
-    CanvasAgentSkillSelection,
     CanvasAgentState,
     CanvasAgentToolEvent,
     CanvasAssistantMessage,
@@ -21,22 +21,19 @@ import type {
     AssistantPanelStore,
     AssistantPanelView,
     CodexApprovalQuestion,
-} from "../agent/assistant-panel-store";
-import { appendActivity, upsertToolEvent } from "../agent/canvas-activity";
-import { createCanvasAgentState } from "../agent/canvas-agent-action-runtime";
-import type { CanvasAgentContext } from "../agent/canvas-agent-context";
-import { isCodexCanvasAgentSession } from "../agent/canvas-agent-session";
+} from "../agent/hooks/assistant-panel-store";
+import { appendActivity, upsertToolEvent } from "../agent/core/canvas-activity";
+import { createCanvasAgentState } from "../agent/core/canvas-agent-action-runtime";
+import type { CanvasAgentContext } from "../agent/core/canvas-agent-context";
+import { isCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import {
     buildCanvasWorkContext,
     buildCodexResumeText,
-    claimCodexWaiting,
-    completeCodexWaiting,
     fetchAgentWork,
-    releaseCodexWaiting,
-    resumableCodexWaiting,
     type CanvasAgentWork,
-} from "../agent/canvas-agent-work";
-import { useCodexAgent } from "../agent/use-codex-agent";
+} from "../agent/core/canvas-agent-work";
+import { CodexWaitingResumer } from "../agent/core/codex-waiting-resumer";
+import { useCodexAgent } from "../agent/hooks/use-codex-agent";
 import { executeCodexPlatformAction, readCodexCanvasVideo } from "./assistant-codex-action-bridge";
 import type { EffectiveAgentConfig } from "./use-assistant-session-state";
 
@@ -49,12 +46,11 @@ type RunCodexMessageInput = {
     messageReferenceNodeIds: string[];
     activeSkillContents: Array<{
         id: string;
-        source: CanvasAgentSkillSelection["source"];
+        source: "system" | "user";
         name: string;
         content: string;
         hasFiles?: boolean;
     }>;
-    skillsSelected?: boolean;
 };
 
 type UseAssistantCodexRunnerOptions = {
@@ -71,6 +67,7 @@ type UseAssistantCodexRunnerOptions = {
     sessionAbortsRef: MutableRefObject<Map<string, AbortController>>;
     videoNodesRef: MutableRefObject<Map<string, CanvasNodeData>>;
     setSessionAbort: (sessionId: string, controller: AbortController | null) => void;
+    abortSession: (sessionId: string) => void;
     commitSessions: (sessions: CanvasAssistantSession[], nextActiveSessionId?: string | null) => void;
     updateSession: (sessionId: string, updater: (session: CanvasAssistantSession) => CanvasAssistantSession) => void;
     updateMessage: (
@@ -101,13 +98,13 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         view,
         activeSession,
         resolvedActiveSessionId,
-        isRunning,
         panelStore,
         sessionsRef,
         activeSessionIdRef,
         sessionAbortsRef,
         videoNodesRef,
         setSessionAbort,
+        abortSession,
         commitSessions,
         updateSession,
         updateMessage,
@@ -120,7 +117,9 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         appMessage,
     } = options;
 
-    const resumingCodexWaitingRef = useRef(false);
+    const resumerRef = useRef<CodexWaitingResumer | null>(null);
+    // 组件级持久化用户手动停止集合：即使 effect 重建也绝不清空，根治 2.5s 自动复活。
+    const userStoppedWaitingIdsRef = useRef<Set<string>>(new Set());
     const actionEnv = { canvasId, agentConfig, effectiveConfig, selectedNodeIds };
 
     const codex = useCodexAgent({
@@ -256,111 +255,137 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         }));
     };
 
-    // Codex 等待调用自动续接：刷新/双标签仅一个领取恢复权，携带真实答案/拒绝结果继续原线程。
+    // 实时同步最新会话/模型/选中节点到 ref，供 CodexWaitingResumer 轮询零 stale closure 读取。
+    const latestRef = useRef({
+        canvasId,
+        isDraftProject,
+        mode,
+        activeSession,
+        codexStatus: codex.status,
+        codexModel: codexModel?.model,
+        codexEffort,
+        actionEnv,
+        buildCodexRequestConfig,
+        buildCodexRunCallbacks,
+        applyCodexSuccessResult,
+        getAgentContext,
+        codexRun: codex.run,
+        setSessionAbort,
+        appendMessage,
+        updateMessage,
+    });
+    useLayoutEffect(() => {
+        latestRef.current = {
+            canvasId,
+            isDraftProject,
+            mode,
+            activeSession,
+            codexStatus: codex.status,
+            codexModel: codexModel?.model,
+            codexEffort,
+            actionEnv,
+            buildCodexRequestConfig,
+            buildCodexRunCallbacks,
+            applyCodexSuccessResult,
+            getAgentContext,
+            codexRun: codex.run,
+            setSessionAbort,
+            appendMessage,
+            updateMessage,
+        };
+    });
+
+    // Codex 等待调用自动续接：由 L2 CodexWaitingResumer 驱动（零 stale closure + AbortSignal + 持久化手动停止集合不复活）。
     useEffect(() => {
-        if (
-            isDraftProject
-            || mode !== "codex"
-            || !activeSession
-            || !isCodexCanvasAgentSession(activeSession)
-            || codex.status !== "ready"
-            || panelStore.getState().isSessionRunning(activeSession.id)
-        ) {
-            return;
-        }
-        const session = activeSession;
-        let cancelled = false;
-        const attempt = async () => {
-            const store = panelStore.getState();
-            if (cancelled || resumingCodexWaitingRef.current || store.isSessionRunning(session.id) || sessionAbortsRef.current.has(session.id)) return;
-            try {
-                const work = await fetchAgentWork({ projectId: canvasId, conversationId: session.id });
-                const waiting = resumableCodexWaiting(work);
+        const resumer = new CodexWaitingResumer({
+            pollIntervalMs: 2500,
+            stoppedWaitingIds: userStoppedWaitingIdsRef.current,
+            getContext: () => {
+                const cur = latestRef.current;
+                const session = cur.activeSession;
                 if (
-                    !waiting
-                    || cancelled
-                    || resumingCodexWaitingRef.current
-                    || panelStore.getState().isSessionRunning(session.id)
-                    || sessionAbortsRef.current.has(session.id)
-                    || activeSessionIdRef.current !== session.id
+                    cur.isDraftProject
+                    || cur.mode !== "codex"
+                    || !session
+                    || !isCodexCanvasAgentSession(session)
+                    || cur.codexStatus !== "ready"
                 ) {
-                    return;
+                    return null;
                 }
-                resumingCodexWaitingRef.current = true;
-                const controller = new AbortController();
-                setSessionAbort(session.id, controller);
-                panelStore.getState().markSessionRunning(session.id, true);
-                let claimedId = "";
-                let epoch = 0;
+                return {
+                    projectId: cur.canvasId,
+                    sessionId: session.id,
+                    enabled: true,
+                    isSessionRunning: (id) => panelStore.getState().isSessionRunning(id),
+                    isActiveSession: (id) => activeSessionIdRef.current === id,
+                    hasActiveAbort: (id) => sessionAbortsRef.current.has(id),
+                };
+            },
+            onSessionBusyChange: (sessionId, controller) => {
+                latestRef.current.setSessionAbort(sessionId, controller);
+                panelStore.getState().markSessionRunning(sessionId, Boolean(controller));
+            },
+            onResume: async ({ sessionId, claimed, signal }) => {
+                const cur = latestRef.current;
+                const session = sessionsRef.current.find((item) => item.id === sessionId);
+                if (!session || !isCodexCanvasAgentSession(session) || !claimed.waiting?.resume) return;
                 const latestAssistant = [...session.messages].reverse().find((message) => message.role === "assistant");
                 const assistantId = latestAssistant?.id || nanoid();
-                if (!latestAssistant) appendMessage(session.id, { id: assistantId, role: "assistant", text: "", status: "thinking" });
-                try {
-                    const claimed = await claimCodexWaiting({ projectId: canvasId, conversationId: session.id, waitingCallId: waiting.id }, controller.signal);
-                    const resume = claimed.waiting?.resume;
-                    if (!resume || !claimed.waiting) return;
-                    claimedId = claimed.waiting.id;
-                    epoch = claimed.waiting.resumeEpoch || 0;
-                    updateMessage(session.id, assistantId, { status: "thinking", suggestions: undefined, activity: "正在携带表单结果继续原调用" });
-                    let workForActions = claimed;
-                    const result = await codex.run({
-                        config: buildCodexRequestConfig(),
-                        initialState: session.agentState || createCanvasAgentState(),
-                        userText: buildCodexResumeText(resume),
-                        references: [],
-                        activeSkillContents: [],
-                        skillsSelected: false,
-                        getContext: getAgentContext,
-                        executeAction: (action, signal = controller.signal) => executeCodexPlatformAction(actionEnv, action, signal, {
-                            sessionId: session.id,
-                            assistantId,
-                            work: workForActions,
-                            referenceNodeIds: [],
-                            onWork: (next) => { workForActions = next; },
-                        }),
-                        signal: controller.signal,
-                        threadId: session.codexThreadId,
-                        serviceId: session.codexServiceId,
-                        model: codexModel?.model,
-                        effort: codexEffort,
-                        ...buildCodexRunCallbacks(session.id, assistantId),
-                    });
-                    applyCodexSuccessResult(session.id, assistantId, controller.signal, result);
-                    await completeCodexWaiting({ projectId: canvasId, conversationId: session.id, waitingCallId: claimedId, resumeEpoch: epoch }, controller.signal).catch(() => undefined);
-                } catch (error) {
-                    if (claimedId) {
-                        await releaseCodexWaiting({ projectId: canvasId, conversationId: session.id, waitingCallId: claimedId, resumeEpoch: epoch }).catch(() => undefined);
-                    }
-                    const stopped = error instanceof Error && error.name === "AbortError";
-                    updateMessage(session.id, assistantId, {
-                        ...(stopped ? {} : { text: canvasAgentUserErrorMessage(error, "原调用恢复失败，请刷新后重试"), status: "error" as const }),
-                        activity: undefined,
-                    });
-                } finally {
-                    if (sessionAbortsRef.current.get(session.id) === controller) setSessionAbort(session.id, null);
-                    panelStore.getState().markSessionRunning(session.id, false);
-                    resumingCodexWaitingRef.current = false;
-                }
-            } catch {
-                // 轮询瞬时网络错误静默重试，不改变已有会话状态。
-            }
-        };
-        void attempt();
-        const timer = window.setInterval(() => { void attempt(); }, 2500);
+                if (!latestAssistant) cur.appendMessage(sessionId, { id: assistantId, role: "assistant", text: "", status: "thinking" });
+                cur.updateMessage(sessionId, assistantId, { status: "thinking", suggestions: undefined, activity: "正在携带表单结果继续原调用" });
+                let workForActions = claimed;
+                const result = await cur.codexRun({
+                    config: cur.buildCodexRequestConfig(),
+                    initialState: session.agentState || createCanvasAgentState(),
+                    userText: buildCodexResumeText(claimed.waiting.resume),
+                    references: [],
+                    activeSkillContents: [],
+                    getContext: cur.getAgentContext,
+                    executeAction: (action, actionSignal = signal) => executeCodexPlatformAction(latestRef.current.actionEnv, action, actionSignal, {
+                        sessionId,
+                        assistantId,
+                        work: workForActions,
+                        referenceNodeIds: [],
+                        onWork: (next) => { workForActions = next; },
+                    }),
+                    signal,
+                    threadId: session.codexThreadId,
+                    serviceId: session.codexServiceId,
+                    model: cur.codexModel,
+                    effort: cur.codexEffort,
+                    ...cur.buildCodexRunCallbacks(sessionId, assistantId),
+                });
+                cur.applyCodexSuccessResult(sessionId, assistantId, signal, result);
+            },
+            onResumeError: ({ sessionId, error, stoppedByUser }) => {
+                const session = sessionsRef.current.find((item) => item.id === sessionId);
+                const latestAssistant = session ? [...session.messages].reverse().find((message) => message.role === "assistant") : undefined;
+                if (!latestAssistant) return;
+                latestRef.current.updateMessage(sessionId, latestAssistant.id, {
+                    ...(stoppedByUser
+                        ? { status: "success" as const }
+                        : { text: canvasAgentUserErrorMessage(error, "原调用恢复失败，请刷新后重试"), status: "error" as const }),
+                    activity: undefined,
+                });
+            },
+        });
+        resumerRef.current = resumer;
+        resumer.start();
         return () => {
-            cancelled = true;
-            clearInterval(timer);
+            resumer.dispose();
+            if (resumerRef.current === resumer) resumerRef.current = null;
         };
     }, [
         isDraftProject,
         mode,
         activeSession?.id,
-        activeSession && isCodexCanvasAgentSession(activeSession) ? activeSession.codexThreadId : undefined,
         resolvedActiveSessionId,
         codex.status,
-        isRunning,
         canvasId,
         panelStore,
+        activeSessionIdRef,
+        sessionAbortsRef,
+        sessionsRef,
     ]);
 
     /** Codex 本地模式消息执行：保留独立本地 RPC 与前端工具执行桥，预算三维度保持清零。 */
@@ -372,7 +397,6 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         references,
         messageReferenceNodeIds,
         activeSkillContents,
-        skillsSelected,
     }: RunCodexMessageInput) => {
         const controller = new AbortController();
         setSessionAbort(session.id, controller);
@@ -396,7 +420,6 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
                 userText: workContext ? `${text}\n\n${workContext}` : text,
                 references: modelReferences,
                 activeSkillContents,
-                skillsSelected,
                 getContext: getAgentContext,
                 executeAction: (action, signal = controller.signal) => executeCodexPlatformAction(actionEnv, action, signal, {
                     sessionId: session.id,
@@ -414,7 +437,7 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
             });
             applyCodexSuccessResult(session.id, assistantId, controller.signal, result);
         } catch (error) {
-            const stopped = error instanceof Error && error.name === "AbortError";
+            const stopped = isAbortError(error);
             updateMessage(session.id, assistantId, {
                 ...(stopped || controller.signal.aborted ? {} : { text: canvasAgentUserErrorMessage(error, "Agent 执行失败") }),
                 status: stopped ? "success" : "error",
@@ -425,12 +448,19 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         }
     };
 
+    const stop = async (session: CodexCanvasAssistantSession) => {
+        resumerRef.current?.markUserStopped(session.id);
+        abortSession(session.id);
+        await codex.stopActive().catch(() => undefined);
+    };
+
     return {
+        sendMessage: runCodexMessage,
+        stop,
         codex,
         codexModel,
         codexEffort,
         showCodexConnection,
-        runCodexMessage,
         archiveCodexThread: async (threadId: string, serviceId?: string) => { await codex.archive(threadId, serviceId); },
         stopCodexActive: async () => { await codex.stopActive(); },
     };

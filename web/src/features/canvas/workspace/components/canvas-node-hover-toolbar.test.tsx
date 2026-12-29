@@ -36,13 +36,16 @@ function renderToolbar(target: CanvasNodeData, nodes: CanvasNodeData[] = [target
             onSeparateAudio={onSeparateAudio}
             onDownload={noop}
             onSaveAsset={noop}
-            onMaskEdit={noop}
+            onRegionEdit={noop}
             onTextEdit={noop}
+            onAnnotation={noop}
+            onAnnotationEdit={noop}
             onLayerDecomposition={noop}
             onCrop={noop}
             onSplit={noop}
             onUpscale={noop}
             onAngle={noop}
+            onLighting={noop}
             onViewImage={onViewImage}
             onReversePrompt={noop}
             onRotateImage={noop}
@@ -85,13 +88,16 @@ test("锁定文本主工具条仍显示文本生成但禁用；纯 previewConten
             onSeparateAudio={vi.fn()}
             onDownload={vi.fn()}
             onSaveAsset={vi.fn()}
-            onMaskEdit={vi.fn()}
+            onRegionEdit={vi.fn()}
             onTextEdit={vi.fn()}
+            onAnnotation={vi.fn()}
+            onAnnotationEdit={vi.fn()}
             onLayerDecomposition={vi.fn()}
             onCrop={vi.fn()}
             onSplit={vi.fn()}
             onUpscale={vi.fn()}
             onAngle={vi.fn()}
+            onLighting={vi.fn()}
             onViewImage={vi.fn()}
             onReversePrompt={vi.fn()}
             onRotateImage={vi.fn()}
@@ -153,19 +159,31 @@ test("音频节点悬停提供人声/伴奏分离入口，点击回调目标节�
     expect(screen.getByRole("button", { name: "在本机分离人声和伴奏，保留原音频" })).toBeDisabled();
 });
 
-test("图片节点悬停提供文字编辑与图层分解入口，能力或状态原因禁用入口", () => {
+test("图片节点悬停提供文字编辑，并在「画面调整」分组提供人像/光影/主体（含分解图层）入口", () => {
     const image = node(CanvasNodeType.Image, { storageKey: "resource:img", content: "https://cdn.example/a.png" });
     const onTextEdit = vi.fn();
     const onLayerDecomposition = vi.fn();
-    renderToolbar(image, [image], { onTextEdit, onLayerDecomposition });
+    const onEmotion = vi.fn();
+    const onPortraitTexture = vi.fn();
+    renderToolbar(image, [image], { onTextEdit, onLayerDecomposition, onEmotion, onPortraitTexture });
     const textEdit = screen.getByRole("button", { name: "识别图片文字并修改" });
     expect(textEdit.textContent).toContain("文字编辑");
     fireEvent.click(textEdit);
     expect(onTextEdit).toHaveBeenCalledWith(image);
-    const layers = screen.getByRole("button", { name: "AI 拆分图片图层" });
-    expect(layers.textContent).toContain("分解图层");
-    fireEvent.click(layers);
+
+    // 画面调整分组：人像（表情精调 / 人像质感）、光影（AI 打光）、主体（分解图层）
+    fireEvent.click(screen.getByRole("button", { name: "画面调整" }));
+    expect(screen.getByText("人像")).toBeTruthy();
+    expect(screen.getByText("光影")).toBeTruthy();
+    expect(screen.getByText("主体")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("AI 拆分图片图层"));
     expect(onLayerDecomposition).toHaveBeenCalledWith(image);
+    fireEvent.click(screen.getByRole("button", { name: "画面调整" }));
+    fireEvent.click(screen.getByTitle("微调人物面部表情与眼神情绪"));
+    expect(onEmotion).toHaveBeenCalledWith(image);
+    fireEvent.click(screen.getByRole("button", { name: "画面调整" }));
+    fireEvent.click(screen.getByTitle("精细调节人景融合、光影、肤质、纹理与锐度"));
+    expect(onPortraitTexture).toHaveBeenCalledWith(image);
     cleanup();
 
     renderToolbar(image, [image], {
@@ -176,9 +194,9 @@ test("图片节点悬停提供文字编辑与图层分解入口，能力或状�
     const disabledText = screen.getByRole("button", { name: "识别图片文字并修改" });
     expect(disabledText).toBeDisabled();
     expect(disabledText).toHaveAttribute("title", "所选文字模型未配置识图能力");
-    const disabledLayers = screen.getByRole("button", { name: "AI 拆分图片图层" });
+    fireEvent.click(screen.getByRole("button", { name: "画面调整" }));
+    const disabledLayers = screen.getByTitle("未配置支持图层拆分的图片模型");
     expect(disabledLayers).toBeDisabled();
-    expect(disabledLayers).toHaveAttribute("title", "未配置支持图层拆分的图片模型");
     fireEvent.click(disabledText);
     expect(onTextEdit).toHaveBeenCalledTimes(1);
     cleanup();
@@ -186,7 +204,68 @@ test("图片节点悬停提供文字编辑与图层分解入口，能力或状�
     const locked = node(CanvasNodeType.Image, { storageKey: "resource:img", locked: true });
     renderToolbar(locked, [locked], { onTextEdit, onLayerDecomposition });
     expect(screen.getByRole("button", { name: "识别图片文字并修改" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "画面调整" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "镜头" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "工具" })).toBeTruthy();
+});
+
+test("图片主工具条平铺区域标注、标注编辑与文字编辑且不再出现局部编辑；工具菜单拆分与标记仅保留标注、切图与查看大图", () => {
+    const image = node(CanvasNodeType.Image, { storageKey: "resource:img-region", content: "https://cdn.example/r.png" });
+    const onRegionEdit = vi.fn();
+    const onAnnotationEdit = vi.fn();
+    const onTextEdit = vi.fn();
+    const onAnnotation = vi.fn();
+    const onSplit = vi.fn();
+    const onViewImage = vi.fn();
+    renderToolbar(image, [image], { onRegionEdit, onAnnotationEdit, onTextEdit, onAnnotation, onSplit, onViewImage });
+
+    // 主悬浮工具条顺序：区域标注 -> 标注编辑 -> 文字编辑，不再包含旧局部编辑
+    const primaryIds = Array.from(document.querySelectorAll<HTMLElement>("[data-hover-toolbar-item]")).map(
+        (el) => el.dataset.hoverToolbarItem,
+    );
+    const regionIdx = primaryIds.indexOf("regionEdit");
+    const annotationEditIdx = primaryIds.indexOf("annotationEdit");
+    const textEditIdx = primaryIds.indexOf("textEdit");
+    expect(regionIdx).toBeGreaterThanOrEqual(0);
+    expect(annotationEditIdx).toBe(regionIdx + 1);
+    expect(textEditIdx).toBe(annotationEditIdx + 1);
+    expect(screen.queryByRole("button", { name: "对图片进行局部修改" })).toBeNull();
+    expect(screen.queryByText("局部编辑")).toBeNull();
+
+    const regionButton = screen.getByRole("button", { name: "框选图片多个区域并用 @区域 精准修改" });
+    expect(regionButton.textContent).toContain("区域标注");
+    fireEvent.click(regionButton);
+    expect(onRegionEdit).toHaveBeenCalledWith(image);
+
+    const annotationEditButton = screen.getByRole("button", { name: "用多色涂鸦标记区域并让 AI 按标注改图" });
+    expect(annotationEditButton.textContent).toContain("标注编辑");
+    fireEvent.click(annotationEditButton);
+    expect(onAnnotationEdit).toHaveBeenCalledWith(image);
+
+    const textEditButton = screen.getByRole("button", { name: "识别图片文字并修改" });
+    expect(textEditButton.textContent).toContain("文字编辑");
+    fireEvent.click(textEditButton);
+    expect(onTextEdit).toHaveBeenCalledWith(image);
+
+    // 二级菜单「拆分与标记」仅保留纯本地的标注、切图与查看大图，不再包含标注编辑
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    const groupHeading = screen.getByText("拆分与标记");
+    const groupContainer = groupHeading.parentElement!;
+    const groupButtonLabels = Array.from(groupContainer.querySelectorAll("button")).map((btn) => btn.textContent?.trim());
+    expect(groupButtonLabels).toEqual(["标注", "切图", "查看大图"]);
+
+    const annotationButton = screen.getByTitle("用多色画笔涂鸦标注并保存为新图片节点");
+    fireEvent.click(annotationButton);
+    expect(onAnnotation).toHaveBeenCalledWith(image);
+
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    fireEvent.click(screen.getByTitle("按行列切分图片"));
+    expect(onSplit).toHaveBeenCalledWith(image);
+
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    fireEvent.click(screen.getByTitle("查看图片详情"));
+    expect(onViewImage).toHaveBeenCalledWith(image);
+    cleanup();
 });
 
 test("视频节点悬停提供截帧/片段/增强/深度/字幕入口，禁用时显示能力或锁定原因", () => {
@@ -226,7 +305,7 @@ test("视频节点悬停提供截帧/片段/增强/深度/字幕入口，禁用�
     });
     const toolbar = document.querySelector("[data-canvas-node-toolbar]");
     expect(toolbar).toHaveAttribute("data-toolbar-level", "0");
-    const frameButton = document.querySelector<HTMLButtonElement>('[data-hover-toolbar-item="extractFrames"]');
+    const frameButton = document.querySelector<HTMLButtonElement>('[data-hover-toolbar-item="frames"]');
     expect(frameButton).toHaveAttribute("data-command-id", "node.video.frames");
     expect(frameButton).toHaveAttribute("data-command-group", "video");
     expect(frameButton).toHaveAttribute("data-command-available", "false");
@@ -237,9 +316,14 @@ test("视频节点悬停提供截帧/片段/增强/深度/字幕入口，禁用�
     renderToolbar(image, [image]);
     const toolsBtn = document.querySelector('[data-hover-toolbar-item="tools"]');
     expect(toolsBtn).toHaveAttribute("title", expect.stringContaining("裁剪"));
+    expect(toolsBtn?.getAttribute("title")).not.toContain("比例");
     expect(toolsBtn?.getAttribute("title")).not.toContain("超分");
-    // 仅存在唯一三点菜单按钮，不并排出现两个三点按钮
+    // 仅存在唯一三点菜单按钮，不并排出现两个三点按钮；主工具条不再重复渲染 resize
     expect(screen.getAllByRole("button", { name: "节点更多操作" })).toHaveLength(1);
+    expect(document.querySelector('[data-hover-toolbar-item="resize"]')).toBeNull();
+    fireEvent.click(toolsBtn!);
+    expect(document.querySelector(".canvas-node-tools-menu")).toBeNull();
+    expect(document.querySelector(".canvas-node-hover-toolbar")).not.toBeNull();
     cleanup();
 
     const lockedImage = node(CanvasNodeType.Image, { storageKey: "resource:img-locked", content: "https://cdn.example/a.png", locked: true });
@@ -248,10 +332,34 @@ test("视频节点悬停提供截帧/片段/增强/深度/字幕入口，禁用�
     expect(screen.getByRole("button", { name: "移除节点" })).toBeDisabled();
 });
 
+test("锁定宽高比归口 ⋯ 菜单唯一入口，全景图在主工具条与 ⋯ 菜单均不露出", () => {
+    const onToggleFreeResize = vi.fn();
+    const image = node(CanvasNodeType.Image, { storageKey: "resource:img-aspect", content: "https://cdn.example/a.png" });
+    renderToolbar(image, [image], { onToggleFreeResize });
+    expect(document.querySelector('[data-hover-toolbar-item="resize"]')).toBeNull();
+    expect(screen.queryByText("锁定比例")).toBeNull();
+    expect(screen.queryByText("自由比例")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "节点更多操作" }));
+    const aspectBtn = screen.getByRole("button", { name: "锁定宽高比" });
+    fireEvent.click(aspectBtn);
+    expect(onToggleFreeResize).toHaveBeenCalledWith(image);
+    cleanup();
+
+    const panorama = node(CanvasNodeType.Panorama, { storageKey: "resource:pano-aspect", content: "https://cdn.example/p.jpg" });
+    renderToolbar(panorama, [panorama], { onToggleFreeResize });
+    expect(document.querySelector('[data-hover-toolbar-item="resize"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "节点更多操作" }));
+    expect(screen.queryByRole("button", { name: "锁定宽高比" })).toBeNull();
+    cleanup();
+});
+
 test("悬浮工具条按容器宽度渐进溢出：桌面宽屏全部展开，仅在窄容器时逐项收进 ⋯ 菜单", () => {
     expect(resolveToolbarToolPriority("config")).toBe("primary");
-    expect(resolveToolbarToolPriority("extractFrames")).toBe("primary");
-    expect(resolveToolbarToolPriority("maskEdit")).toBe("secondary");
+    expect(resolveToolbarToolPriority("frames")).toBe("primary");
+    expect(resolveToolbarToolPriority("enhance")).toBe("secondary");
+    expect(resolveToolbarToolPriority("depth")).toBe("secondary");
+    expect(resolveToolbarToolPriority("subtitles")).toBe("secondary");
+    expect(resolveToolbarToolPriority("annotationEdit")).toBe("secondary");
     expect(resolveToolbarToolPriority("customTool", "overflow")).toBe("overflow");
 
     // 预算仅受画布容器安全区约束，不再被节点屏幕宽度裁切
@@ -260,14 +368,14 @@ test("悬浮工具条按容器宽度渐进溢出：桌面宽屏全部展开，�
 
     const tools = [
         { id: "resize", priority: "primary" as const },
-        { id: "maskEdit", priority: "secondary" as const },
+        { id: "annotationEdit", priority: "secondary" as const },
         { id: "textEdit", priority: "secondary" as const },
         { id: "tools", priority: "primary" as const },
         { id: "download", priority: "secondary" as const },
         { id: "preview", priority: "secondary" as const },
         { id: "more", priority: "primary" as const },
     ];
-    const widths = { resize: 80, maskEdit: 80, textEdit: 80, tools: 64, download: 60, preview: 60, more: 32 };
+    const widths = { resize: 80, annotationEdit: 80, textEdit: 80, tools: 64, download: 60, preview: 60, more: 32 };
     // 全量展开总宽 = 16 + (80+3)*3 + (64+3) + (60+3)*2 + (32+3) = 493
 
     // 容器够宽（桌面端）：0 折叠，所有主条工具直接展示
@@ -292,7 +400,7 @@ test("悬浮工具条按容器宽度渐进溢出：桌面宽屏全部展开，�
 
     // 极窄容器（例如 140px）：secondary 全收完仍不够时，才把 primary（resize）也收进 ⋯，仅留 tools 与 ⋯
     expect(resolveHoverToolbarOverflow(tools, widths, 140)).toEqual({
-        collapsedIds: ["preview", "download", "textEdit", "maskEdit", "resize"],
+        collapsedIds: ["preview", "download", "textEdit", "annotationEdit", "resize"],
         layoutLevel: 2,
     });
 
@@ -324,4 +432,78 @@ test("悬浮工具条按容器宽度渐进溢出：桌面宽屏全部展开，�
     ]);
     expect(textKey).not.toBe(imageBatchRetryKey);
     expect(imageBatchRetryKey).not.toBe(imageSingleRetryKey);
+});
+
+test("图片主工具条提供「镜头」下拉菜单，以「视角」分组收敛多角度与全景图，锁定后禁用", () => {
+    const image = node(CanvasNodeType.Image, { storageKey: "resource:img-angle", content: "https://cdn.example/a.png" });
+    const onAngle = vi.fn();
+    const onPanorama = vi.fn();
+    renderToolbar(image, [image], { onAngle, onPanorama });
+
+    // 主条不再直接平铺独立「多角度」按钮，而是展示「镜头」Popover 入口
+    expect(document.querySelector('[data-hover-toolbar-item="angle"]')).toBeNull();
+    const angleMenuBtn = document.querySelector<HTMLButtonElement>('[data-hover-toolbar-item="angleMenu"]');
+    expect(angleMenuBtn).not.toBeNull();
+    expect(angleMenuBtn?.textContent).toContain("镜头");
+
+    // 打开「镜头」菜单：分组标题为「视角」，内含多角度与全景图，底部说明栏随悬停实时更新
+    fireEvent.click(angleMenuBtn!);
+    const heading = screen.getByText("视角");
+    const groupButtons = Array.from(heading.parentElement!.querySelectorAll("button")).map((btn) => btn.textContent?.trim());
+    expect(groupButtons).toEqual(["多角度", "全景图"]);
+    const detailBar = document.querySelector("[data-toolbar-menu-detail]");
+    expect(detailBar?.textContent).toContain("多角度与全景图视角参考");
+    fireEvent.mouseEnter(screen.getByTitle("以当前图片为参考创建全景图节点"));
+    expect(detailBar?.textContent).toContain("以当前图片为参考创建全景图节点");
+
+    fireEvent.click(screen.getByTitle("生成多角度视角"));
+    expect(onAngle).toHaveBeenCalledWith(image);
+
+    fireEvent.click(angleMenuBtn!);
+    fireEvent.click(screen.getByTitle("以当前图片为参考创建全景图节点"));
+    expect(onPanorama).toHaveBeenCalledWith(image);
+    cleanup();
+
+    // 锁定节点时「视角」内全部禁用
+    const locked = node(CanvasNodeType.Image, { storageKey: "resource:img-angle-locked", content: "https://cdn.example/a.png", locked: true });
+    renderToolbar(locked, [locked], { onAngle, onPanorama });
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-hover-toolbar-item="angleMenu"]')!);
+    const lockedHeading = screen.getByText("视角");
+    const lockedButtons = Array.from(lockedHeading.parentElement!.querySelectorAll("button"));
+    expect(lockedButtons).toHaveLength(2);
+    for (const btn of lockedButtons) {
+        expect(btn).toBeDisabled();
+    }
+    cleanup();
+});
+
+test("工具菜单传入 onQuickSplit 时，点击切图展开快捷宫格拆分浮层，支持 4/9/16/25 宫格、5×5 自定义格子与自由分割线弹窗", () => {
+    const image = node(CanvasNodeType.Image, { storageKey: "resource:img-qsplit", content: "https://cdn.example/a.png" });
+    const onSplit = vi.fn();
+    const onQuickSplit = vi.fn();
+    renderToolbar(image, [image], { onSplit, onQuickSplit });
+
+    // 打开「工具」菜单并点击「切图」，在侧边弹出快捷宫格浮层而不直接开大弹窗
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    fireEvent.click(screen.getByTitle("按行列切分图片"));
+    expect(onSplit).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "快捷宫格拆图" })).toBeTruthy();
+
+    // 一键点击 9 宫格 (3×3) 秒拆
+    fireEvent.click(screen.getByRole("button", { name: "9宫格 (3×3)" }));
+    expect(onQuickSplit).toHaveBeenCalledWith(image, { rows: 3, columns: 3 });
+
+    // 再次打开并展开 5×5 自定义选格面板，点击 3 × 2 格子秒拆
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    fireEvent.click(screen.getByTitle("按行列切分图片"));
+    fireEvent.click(screen.getByRole("button", { name: "自定义网格" }));
+    fireEvent.click(screen.getByRole("button", { name: "3 × 2" }));
+    expect(onQuickSplit).toHaveBeenCalledWith(image, { rows: 2, columns: 3 });
+
+    // 再次打开并点击「自由分割线…」仍可打开原自由拖线切图弹窗
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    fireEvent.click(screen.getByTitle("按行列切分图片"));
+    fireEvent.click(screen.getByRole("button", { name: "自由分割线…" }));
+    expect(onSplit).toHaveBeenCalledWith(image);
+    cleanup();
 });

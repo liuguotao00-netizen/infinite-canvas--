@@ -5,7 +5,8 @@ import { nodeCanvasGenerationMode, readNodeGenerationSpec } from "../lib/generat
 
 type Graph = Pick<CanvasProject, "nodes" | "connections">;
 type Candidate = { fromNodeId: string; toNodeId: string };
-const visual = (node: CanvasNodeData) => node.type === Type.Image || node.type === Type.Panorama;
+const visual = (node: CanvasNodeData) =>
+    node.type === Type.Image || node.type === Type.Panorama || node.type === Type.ColorGrade || node.type === Type.MediaConversion;
 
 /** 对候选边及已有入边统一计数，模型参数和方向以目标节点当前文档为准。 */
 function inputError({ nodes, connections }: Graph, source: CanvasNodeData, target: CanvasNodeData, config?: AiConfig) {

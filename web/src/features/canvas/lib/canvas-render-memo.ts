@@ -14,6 +14,7 @@ type CanvasMentionReferenceItem = {
     readonly kind: string;
     readonly label: string;
     readonly title: string;
+    readonly mentionToken?: string;
     readonly previewUrl?: string;
     readonly previewSource?: string;
     readonly storageKey?: string;
@@ -21,6 +22,8 @@ type CanvasMentionReferenceItem = {
     readonly text?: string;
     readonly active: boolean;
 };
+
+const EMPTY_CANVAS_REFERENCES: readonly never[] = Object.freeze([]);
 
 type NodeGenerationInputItem = {
     readonly nodeId: string;
@@ -181,6 +184,28 @@ export function sameBatchMotion(
     return left.x === right.x && left.y === right.y && left.index === right.index;
 }
 
+function sameCanvasResourceReference(
+    left: CanvasMentionReferenceItem | undefined,
+    right: CanvasMentionReferenceItem | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return (
+        left.id === right.id &&
+        left.nodeId === right.nodeId &&
+        left.kind === right.kind &&
+        left.label === right.label &&
+        left.title === right.title &&
+        left.mentionToken === right.mentionToken &&
+        left.previewUrl === right.previewUrl &&
+        left.previewSource === right.previewSource &&
+        left.storageKey === right.storageKey &&
+        left.mimeType === right.mimeType &&
+        left.text === right.text &&
+        left.active === right.active
+    );
+}
+
 /** 比较节点 `@` 提及参考列表（覆盖 `CanvasResourceReference` 全部字段，零 `JSON.stringify`）。 */
 export function sameMentionReferences(
     left: readonly CanvasMentionReferenceItem[],
@@ -189,26 +214,58 @@ export function sameMentionReferences(
     if (left === right) return true;
     if (left.length !== right.length) return false;
     for (let i = 0; i < left.length; i += 1) {
-        const a = left[i]!;
-        const b = right[i]!;
-        if (a === b) continue;
-        if (
-            a.id !== b.id ||
-            a.nodeId !== b.nodeId ||
-            a.kind !== b.kind ||
-            a.label !== b.label ||
-            a.title !== b.title ||
-            a.previewUrl !== b.previewUrl ||
-            a.previewSource !== b.previewSource ||
-            a.storageKey !== b.storageKey ||
-            a.mimeType !== b.mimeType ||
-            a.text !== b.text ||
-            a.active !== b.active
-        ) {
-            return false;
-        }
+        if (!sameCanvasResourceReference(left[i], right[i])) return false;
     }
     return true;
+}
+
+/**
+ * 画布引用数组结构共享：
+ * - 空列表统一复用冻结单例，避免无连线节点每帧制造新空数组；
+ * - 逐项按位置优先、同 `id` 索引回退匹配旧元素，字段全等时复用旧对象引用；
+ * - 若长度及每一项均与 `previous` 引用恒等，直接返回 `previous`，防止击穿下游 `useMemo`/`React.memo`；
+ * - 绝不原地修改 `previous`，保证 React StrictMode 多次求值完全幂等。
+ */
+export function reuseCanvasReferenceList<T extends CanvasMentionReferenceItem>(
+    previous: readonly T[] | undefined,
+    next: T[],
+): T[] {
+    if (next.length === 0) {
+        return (previous && previous.length === 0 ? previous : EMPTY_CANVAS_REFERENCES) as T[];
+    }
+    if (!previous || previous.length === 0) return next;
+
+    let previousById: Map<string, T> | null = null;
+    let allSameRef = previous.length === next.length;
+    let reusedAny = false;
+    const merged = new Array<T>(next.length);
+
+    for (let i = 0; i < next.length; i += 1) {
+        const nextItem = next[i]!;
+        let candidate = i < previous.length ? previous[i] : undefined;
+        if (candidate && candidate.id !== nextItem.id) {
+            if (!previousById) {
+                previousById = new Map<string, T>();
+                for (let j = 0; j < previous.length; j += 1) {
+                    const prevItem = previous[j]!;
+                    if (!previousById.has(prevItem.id)) previousById.set(prevItem.id, prevItem);
+                }
+            }
+            candidate = previousById.get(nextItem.id);
+        }
+
+        if (candidate && sameCanvasResourceReference(candidate, nextItem)) {
+            merged[i] = candidate;
+            reusedAny = true;
+            if (i >= previous.length || previous[i] !== candidate) allSameRef = false;
+        } else {
+            merged[i] = nextItem;
+            allSameRef = false;
+        }
+    }
+
+    if (allSameRef) return previous as T[];
+    return reusedAny ? merged : next;
 }
 
 /** 比较配置节点生成输入列表（覆盖 `NodeGenerationInput` 及其媒体引用对象全部字段）。 */

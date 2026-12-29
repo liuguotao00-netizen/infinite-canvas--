@@ -15,9 +15,12 @@ import type { CanvasVideoActionsModel } from "./hooks/use-canvas-video-actions";
 import type { CanvasImageEditModel } from "./hooks/use-canvas-image-edit-actions";
 import type { CanvasImageTextEditModel } from "./hooks/use-canvas-image-text-edit";
 import type { CanvasImageLayerDecompositionModel } from "./hooks/use-canvas-image-layer-decomposition";
+import type { CanvasImageRegionEditModel } from "./hooks/use-canvas-image-region-edit";
+import type { CanvasImageAnnotationModel } from "./hooks/use-canvas-image-annotation";
 import type { CanvasAgentActionModel } from "./hooks/use-canvas-agent-action";
 import type { CanvasInteractionsModel } from "./hooks/use-canvas-interactions";
 import type { CanvasExtraToolsModel } from "./hooks/use-canvas-extra-tools";
+import type { CanvasVideoMergeModel } from "./hooks/use-canvas-video-merge";
 
 /**
  * 画布主页面视图模型：按领域分组承载状态与动作，不再把 15 个 hook 的返回值平铺合并。
@@ -28,6 +31,8 @@ export type CanvasPageModel = {
     tasks: CanvasNodeTasksModel;
     editor: import("../../editor/canvas-editor").CanvasEditor;
     media: import("./hooks/use-canvas-editor").CanvasSession["media"];
+    collageRenderers: import("./hooks/use-canvas-editor").CanvasSession["collageRenderers"];
+    loadAnnotationSourceImage: import("./hooks/use-canvas-editor").CanvasSession["loadAnnotationSourceImage"];
     history: CanvasHistoryModel;
     projectRestore: CanvasProjectRestoreModel;
     renderData: CanvasRenderDataModel;
@@ -43,7 +48,10 @@ export type CanvasPageModel = {
     imageEdit: CanvasImageEditModel;
     imageTextEdit: CanvasImageTextEditModel;
     imageLayerDecomposition: CanvasImageLayerDecompositionModel;
+    imageRegionEdit: CanvasImageRegionEditModel;
+    imageAnnotation: CanvasImageAnnotationModel;
     agent: CanvasAgentActionModel;
     interactions: CanvasInteractionsModel;
     extraTools: CanvasExtraToolsModel;
+    videoMerge: CanvasVideoMergeModel;
 };

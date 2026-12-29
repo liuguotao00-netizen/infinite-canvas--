@@ -9,7 +9,7 @@ export type CanvasMutationBatchState = {
     repairCount?: number;
 };
 
-/** 每批发送前持久化；超过 500 条按影策规则切批，后批带上批 revision。 */
+/** 每批发送前持久化；超过 500 条规则切批，后批带上批 revision。 */
 export async function submitCanvasMutationBatches(
     state: CanvasMutationBatchState,
     deps: {

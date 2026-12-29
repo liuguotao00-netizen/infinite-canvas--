@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import {
+    reuseCanvasReferenceList,
     reuseStableMapValues,
     sameBatchMotion,
     sameMentionReferences,
@@ -9,7 +10,6 @@ import {
     sameVideoFrameOptions,
     sameVideoResourceOptions,
 } from "@/features/canvas/lib/canvas-render-memo";
-import { buildGenerationConfig } from "../../canvas-generation-task-sync";
 import { buildNodeGenerationContext, buildNodeGenerationInputs, type NodeGenerationInput } from "../../components/canvas-node-generation";
 import type { CanvasVideoFrameOption } from "../../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../../components/canvas-video-settings-popover";
@@ -26,7 +26,6 @@ import type { CanvasPageState } from "./use-canvas-page-state";
 
 type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "containerRef"
-    | "effectiveConfig"
     | "nodes"
     | "connections"
     | "viewport"
@@ -48,12 +47,12 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "audioTrimNodeId"
     | "audioTrimStart"
     | "audioTrimEnd"
-    | "maskEditNodeId"
-    | "maskEditModel"
-    | "maskEditChannelId"
     | "splitNodeId"
     | "upscaleNodeId"
     | "angleNodeId"
+    | "lightingNodeId"
+    | "panoramaConfigNodeId"
+    | "emotionNodeId"
     | "layerDecomposeNodeId"
     | "textEditNodeId"
     | "previewNodeId"
@@ -71,7 +70,6 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
 export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const {
         containerRef,
-        effectiveConfig,
         nodes,
         connections,
         viewport,
@@ -93,12 +91,12 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         audioTrimNodeId,
         audioTrimStart,
         audioTrimEnd,
-        maskEditNodeId,
-        maskEditModel,
-        maskEditChannelId,
         splitNodeId,
         upscaleNodeId,
         angleNodeId,
+        lightingNodeId,
+        panoramaConfigNodeId,
+        emotionNodeId,
         layerDecomposeNodeId,
         textEditNodeId,
         previewNodeId,
@@ -168,13 +166,12 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const audioTrimNode = audioTrimNodeId ? nodeById.get(audioTrimNodeId) || null : null;
     const audioTrimTooShort = Math.round((audioTrimEnd - audioTrimStart) * 100) < 50;
 
-    const maskEditNode = maskEditNodeId ? nodeById.get(maskEditNodeId) || null : null;
-    const maskEditConfig = maskEditNode ? buildGenerationConfig(effectiveConfig, maskEditNode, "image") : null;
-    const currentMaskEditModel = maskEditModel || maskEditConfig?.model || "";
-    const currentMaskEditChannelId = maskEditChannelId || maskEditConfig?.imageChannelId || "";
     const splitNode = splitNodeId ? nodeById.get(splitNodeId) || null : null;
     const upscaleNode = upscaleNodeId ? nodeById.get(upscaleNodeId) || null : null;
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
+    const lightingNode = lightingNodeId ? nodeById.get(lightingNodeId) || null : null;
+    const panoramaConfigNode = panoramaConfigNodeId ? nodeById.get(panoramaConfigNodeId) || null : null;
+    const emotionNode = emotionNodeId ? nodeById.get(emotionNodeId) || null : null;
     const layerDecomposeNode = layerDecomposeNodeId ? nodeById.get(layerDecomposeNodeId) || null : null;
     const textEditNode = textEditNodeId ? nodeById.get(textEditNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
@@ -292,11 +289,15 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const prevMentionReferencesRef = useRef<Map<string, ReturnType<typeof buildNodeMentionReferences>>>(new Map());
     const mentionReferencesByNodeId = useMemo(() => {
         const map = new Map<string, ReturnType<typeof buildNodeMentionReferences>>();
-        nodes.forEach((node) => map.set(node.id, buildNodeMentionReferences(node, nodes, connections)));
+        nodes.forEach((node) => {
+            const previous = prevMentionReferencesRef.current.get(node.id);
+            map.set(node.id, reuseCanvasReferenceList(previous, buildNodeMentionReferences(node, nodes, connections)));
+        });
         const stable = reuseStableMapValues(map, prevMentionReferencesRef.current, sameMentionReferences);
         prevMentionReferencesRef.current = stable;
         return stable;
     }, [connections, nodes]);
+    const prevMediaReferenceMentionsRef = useRef<ReturnType<typeof buildAllCanvasResourceReferences> | undefined>(undefined);
     const mediaReferencePanel = useMemo(() => {
         const node = dialogNodeId ? nodeById.get(dialogNodeId) : undefined;
         if (node?.type !== CanvasNodeType.Image && node?.type !== CanvasNodeType.Video && node?.type !== CanvasNodeType.Config) return;
@@ -321,9 +322,13 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         const inputs = node.type === CanvasNodeType.Video ? [...referenceImages, ...referenceVideos, ...referenceAudios] : referenceImages;
         const used = new Set(inputs.map((item) => item.id));
         const numbered = [...inputs.map((item) => connected[positions.get(item.id)!]), ...connected.filter((item) => !used.has(item.id))];
-        const mentions = buildAllCanvasResourceReferences(numbered)
-            .map((item) => ({ ...item, id: item.label }))
-            .sort((left, right) => positions.get(left.nodeId)! - positions.get(right.nodeId)!);
+        const mentions = reuseCanvasReferenceList(
+            prevMediaReferenceMentionsRef.current,
+            buildAllCanvasResourceReferences(numbered)
+                .map((item) => ({ ...item, id: item.label }))
+                .sort((left, right) => positions.get(left.nodeId)! - positions.get(right.nodeId)!),
+        );
+        prevMediaReferenceMentionsRef.current = mentions;
         return { connected, movableIds, mentions };
     }, [connections, dialogNodeId, nodeById, nodes]);
 
@@ -402,13 +407,12 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         cropNode,
         audioTrimNode,
         audioTrimTooShort,
-        maskEditNode,
-        maskEditConfig,
-        currentMaskEditModel,
-        currentMaskEditChannelId,
         splitNode,
         upscaleNode,
         angleNode,
+        lightingNode,
+        panoramaConfigNode,
+        emotionNode,
         layerDecomposeNode,
         textEditNode,
         contextMenuNode,

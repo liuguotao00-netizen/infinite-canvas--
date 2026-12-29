@@ -5,15 +5,13 @@ import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 
 const releaseDecoderSpy = vi.hoisted(() => vi.fn());
 
-vi.mock("@/features/canvas/lib/canvas-video-playback-memory", async () => {
-    const actual = await vi.importActual<typeof import("@/features/canvas/lib/canvas-video-playback-memory")>(
-        "@/features/canvas/lib/canvas-video-playback-memory",
-    );
+vi.mock("@/shared/lib/media-decoder", async () => {
+    const actual = await vi.importActual<typeof import("@/shared/lib/media-decoder")>("@/shared/lib/media-decoder");
     return {
         ...actual,
-        releaseVideoElementDecoder: (video: HTMLVideoElement | null) => {
-            releaseDecoderSpy(video);
-            actual.releaseVideoElementDecoder(video);
+        releaseMediaElementDecoder: (media: HTMLMediaElement | null) => {
+            releaseDecoderSpy(media);
+            actual.releaseMediaElementDecoder(media);
         },
     };
 });
@@ -180,7 +178,7 @@ describe("CanvasNodeReferenceBar", () => {
         expect(chip2.getAttribute("data-replace-target")).toBeNull();
     });
 
-    test("参考视频悬浮预览 ReferenceVideoPreview 卸载时调用 releaseVideoElementDecoder 硬释放解码器", () => {
+    test("参考视频悬浮预览 ReferenceVideoPreview 卸载时通过 ResourceVideo 调用 releaseMediaElementDecoder 硬释放解码器", () => {
         releaseDecoderSpy.mockClear();
         const videoRefNode: CanvasNodeData = {
             id: "ref-video-1",

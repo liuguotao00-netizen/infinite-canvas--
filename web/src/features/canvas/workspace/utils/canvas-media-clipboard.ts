@@ -3,6 +3,10 @@ import { saveAs } from "file-saver";
 import { resolveMediaUrl } from "@/shared/media/file-storage";
 import { getProxyUrl, resolveImageUrl } from "@/shared/media/image-storage";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import {
+    buildCanvasMediaDownloadBaseName,
+    isCanvasMediaCompositePending,
+} from "@/features/canvas/media/domain/media-download";
 
 const DEFAULT_DOWNLOAD_THROTTLE_MS = 180;
 
@@ -70,8 +74,14 @@ export async function copyImageUrlAsPngToClipboard(imageUrl: string): Promise<vo
 type BatchDownloadOptions = {
     /** 相邻两次下载的间隔毫秒数，防止浏览器拦截连续下载。默认 180ms。 */
     throttleMs?: number;
+    /** 当前画布标题，用于生成跨平台安全文件名 `画布名_节点名_YYYYMMDD.ext`。 */
+    projectTitle?: string;
+    /** 可选固定日期，便于单测确定性校验。 */
+    date?: Date;
     /** 可选的自定义媒体 URL 解析器（方便注入预签名地址或测试）。 */
     resolveUrl?: (node: CanvasNodeData) => Promise<string | undefined> | string | undefined;
+    /** 由组合根注入单源节点下载端口（自动复用 imageOutputFormat 转码与安全命名）。 */
+    downloadNode?: (node: CanvasNodeData) => Promise<void>;
     /** 每个媒体节点处理完成时的进度回调。 */
     onProgress?: (completed: number, total: number, node: CanvasNodeData) => void;
 };
@@ -83,11 +93,6 @@ function isDownloadableMediaNode(node: CanvasNodeData): boolean {
         node.type === CanvasNodeType.Video ||
         node.type === CanvasNodeType.Audio
     );
-}
-
-function sanitizeFileName(raw: string, fallback: string): string {
-    const cleaned = raw.trim().replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ");
-    return cleaned || fallback;
 }
 
 function inferExtension(node: CanvasNodeData, url: string): string {
@@ -150,9 +155,23 @@ export async function batchDownloadCanvasNodesMedia(
 
     for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i];
-        if (!isDownloadableMediaNode(node)) {
+        if (!isDownloadableMediaNode(node) || isCanvasMediaCompositePending(node)) {
             skipped += 1;
             options.onProgress?.(i + 1, total, node);
+            continue;
+        }
+
+        if (options.downloadNode) {
+            try {
+                await options.downloadNode(node);
+                downloaded += 1;
+            } catch {
+                skipped += 1;
+            }
+            options.onProgress?.(i + 1, total, node);
+            if (i < nodes.length - 1 && throttleMs > 0) {
+                await sleep(throttleMs);
+            }
             continue;
         }
 
@@ -164,7 +183,7 @@ export async function batchDownloadCanvasNodesMedia(
         }
 
         try {
-            const base = sanitizeFileName(node.metadata?.originalFileName || node.title || node.id, node.id).replace(/\.[^.]+$/, "");
+            const base = buildCanvasMediaDownloadBaseName(node, options.projectTitle, options.date);
             const ext = inferExtension(node, url);
             saveAs(url, `${base}.${ext}`);
             downloaded += 1;

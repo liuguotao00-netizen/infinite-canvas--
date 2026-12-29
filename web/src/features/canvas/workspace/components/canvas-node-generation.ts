@@ -1,9 +1,11 @@
-import { imageToDataUrl } from "@/shared/media/image-storage";
+import { getProxyUrl, imageToDataUrl, loadCorsSafeImageElement, uploadImage } from "@/shared/media/image-storage";
+import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import type { ChatCompletionMessage } from "@/shared/api/image";
 import { imageReferenceLabel } from "@/shared/lib/image-reference-prompt";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasColorGrade, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
+import { colorGradeCssFilter, isNeutralColorGrade, normalizeColorGrade } from "../../media/domain/color-grade";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 import { canvasNodePrompt, getGenerationResourceNodes, getMentionResourceNodes } from "../utils/canvas-resource-references";
 import { canvasVideoFrameIssue, canvasVideoReferenceMode, videoMediaMentionIssue } from "../utils/canvas-video-reference-mode";
@@ -76,11 +78,22 @@ function buildEffectiveCandidates(inputs: NodeGenerationInput[], nodes: CanvasNo
     const candidates: EffectiveInputCandidate[] = [];
     inputs.forEach((input, index) => {
         const node = nodes.find((candidate) => candidate.id === input.nodeId);
-        const base = node ? effectiveInputCandidateFromNode(node) : undefined;
+        let base = node ? effectiveInputCandidateFromNode(node) : undefined;
+        // 无损调色节点自身不持久化 content，当上游解析出有效视觉图时补齐候选投影。
+        if (!base && node?.type === CanvasNodeType.ColorGrade && input.image) {
+            base = {
+                nodeId: node.id,
+                kind: "image",
+                title: node.title,
+                storageKey: input.image.storageKey,
+                url: input.image.url || input.image.dataUrl,
+                dataUrl: input.image.dataUrl,
+            };
+        }
         if (!base) return;
         const roles = input.type === "image"
             ? [input.nodeId === firstFrameNodeId ? "first-frame" : null, input.nodeId === lastFrameNodeId ? "last-frame" : null].filter((role): role is "first-frame" | "last-frame" => Boolean(role))
-            : input.image?.role === "mask" ? ["mask" as const] : [];
+            : [];
         if (roles.length) {
             for (const role of roles) candidates.push({ ...base, role, order: index });
             return;
@@ -269,16 +282,20 @@ function hasMentionBoundary(value: string, index: number) {
 }
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
-    return buildGenerationInputs(getGenerationResourceNodes(nodeId, nodes, connections));
+    return buildGenerationInputs(getGenerationResourceNodes(nodeId, nodes, connections), nodes, connections);
 }
 
 function buildNodeMentionGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
-    return buildGenerationInputs(getMentionResourceNodes(nodeId, nodes, connections));
+    return buildGenerationInputs(getMentionResourceNodes(nodeId, nodes, connections), nodes, connections);
 }
 
-function buildGenerationInputs(resourceNodes: CanvasNodeData[]): NodeGenerationInput[] {
+function buildGenerationInputs(
+    resourceNodes: CanvasNodeData[],
+    allNodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+): NodeGenerationInput[] {
     return resourceNodes.flatMap((node): NodeGenerationInput[] => {
-        const image = readReferenceImage(node);
+        const image = readReferenceImage(node, allNodes, connections);
         if (image) return [{ nodeId: node.id, type: "image" as const, title: node.title, image }];
         const video = readReferenceVideo(node);
         if (video) return [{ nodeId: node.id, type: "video" as const, title: node.title, video }];
@@ -312,8 +329,47 @@ export function buildNodeChatMessages(context: NodeGenerationContext): ChatCompl
     ];
 }
 
+type ColorGradeBakeMeta = { sourceUrl: string; grade: CanvasColorGrade };
+const pendingColorGradeBakes = new WeakMap<ReferenceImage, ColorGradeBakeMeta>();
+const bakedColorGradeCache = new Map<string, { url: string; storageKey: string; type: string }>();
+
+async function bakeColorGradeReference(image: ReferenceImage, meta: ColorGradeBakeMeta): Promise<ReferenceImage> {
+    const key = `${meta.sourceUrl}|${meta.grade.brightness}|${meta.grade.contrast}|${meta.grade.saturate}|${meta.grade.hueRotate}`;
+    const cached = bakedColorGradeCache.get(key);
+    if (cached) {
+        return { ...image, dataUrl: "", url: cached.url, storageKey: cached.storageKey, type: cached.type };
+    }
+    const safeUrl =
+        meta.sourceUrl.startsWith("/") || meta.sourceUrl.startsWith("data:") || meta.sourceUrl.startsWith("blob:")
+            ? meta.sourceUrl
+            : getProxyUrl(meta.sourceUrl);
+    const controller = new AbortController();
+    const loaded = await loadCorsSafeImageElement(safeUrl, controller.signal);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, loaded.naturalWidth || loaded.width);
+    canvas.height = Math.max(1, loaded.naturalHeight || loaded.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx || !("filter" in ctx)) {
+        throw new Error("当前浏览器不支持导出调色参考图，请换用新版 Chrome / Edge");
+    }
+    ctx.filter = colorGradeCssFilter(meta.grade);
+    ctx.drawImage(loaded, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob) throw new Error("调色参考图烘焙失败");
+    const uploaded = await uploadImage(new File([blob], `colorgrade-${image.id}.png`, { type: "image/png" }));
+    const result = { url: uploaded.url, storageKey: uploaded.storageKey, type: uploaded.mimeType || "image/png" };
+    bakedColorGradeCache.set(key, result);
+    return { ...image, dataUrl: "", url: result.url, storageKey: result.storageKey, type: result.type };
+}
+
 export async function hydrateNodeGenerationContext(context: NodeGenerationContext) {
     const hydrateImage = async (image: ReferenceImage) => {
+        const bakeMeta = pendingColorGradeBakes.get(image);
+        if (bakeMeta) {
+            return bakeColorGradeReference(image, bakeMeta);
+        }
         const url = image.url || (/^https?:\/\//i.test(image.dataUrl) ? image.dataUrl : undefined);
         return url ? { ...image, url } : { ...image, dataUrl: await imageToDataUrl(image) };
     };
@@ -336,8 +392,59 @@ function generationLabel(type: NodeGenerationInput["type"], index: number) {
     return `文本${index + 1}`;
 }
 
-function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
-    if (!isCanvasImageNodeType(node.type) || !(node.metadata?.content || node.metadata?.storageKey)) return null;
+function resolveColorGradeUpstreamVisual(
+    node: CanvasNodeData,
+    allNodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+): CanvasNodeData | null {
+    const incomingIds = connections.filter((edge) => edge.toNodeId === node.id).map((edge) => edge.fromNodeId);
+    const byId = new Map(allNodes.map((item) => [item.id, item]));
+    for (const sourceId of incomingIds) {
+        const candidate = byId.get(sourceId);
+        if (!candidate) continue;
+        if (
+            (isCanvasImageNodeType(candidate.type) || candidate.type === CanvasNodeType.MediaConversion) &&
+            (candidate.metadata?.content || candidate.metadata?.storageKey)
+        ) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function readReferenceImage(
+    node: CanvasNodeData,
+    allNodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+): ReferenceImage | null {
+    if (node.type === CanvasNodeType.ColorGrade) {
+        const upstream = resolveColorGradeUpstreamVisual(node, allNodes, connections);
+        if (!upstream) return null;
+        const grade = normalizeColorGrade(node.metadata?.colorGrade);
+        const ref: ReferenceImage = {
+            id: node.id,
+            name: `colorgrade-${node.id}.png`,
+            type: upstream.metadata?.mimeType || "image/png",
+            dataUrl: upstream.metadata?.content || "",
+            storageKey: upstream.metadata?.storageKey,
+        };
+        if (!isNeutralColorGrade(grade)) {
+            const resId = resourceIdFromStorageKey(upstream.metadata?.storageKey);
+            const sourceUrl = resId
+                ? resourceFileUrl(resId, undefined, { proxy: true })
+                : upstream.metadata?.content || upstream.metadata?.previewContent || "";
+            if (sourceUrl) {
+                pendingColorGradeBakes.set(ref, { sourceUrl, grade });
+            }
+        }
+        return ref;
+    }
+    if (
+        !(isCanvasImageNodeType(node.type) || node.type === CanvasNodeType.MediaConversion) ||
+        !(node.metadata?.content || node.metadata?.storageKey)
+    ) {
+        return null;
+    }
     return {
         id: node.id,
         name: `image-${node.id}.png`,

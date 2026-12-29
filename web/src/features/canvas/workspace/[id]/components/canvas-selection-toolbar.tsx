@@ -12,6 +12,7 @@ import {
     AlignVerticalSpaceAround,
     AlignVerticalSpaceBetween,
     Columns2,
+    Film,
     Grid2x2,
     Grid3X3,
     Group,
@@ -32,6 +33,7 @@ import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/s
 import { useCanvasOverlayLayer } from "../../components/canvas-overlay-layer";
 import { useCanvasOverlayLayout } from "../../components/use-canvas-overlay-layout";
 import { resolveCanvasToolbarLevel } from "@/features/canvas/lib/canvas-overlay-layout";
+import { isMergeableVideoNode } from "@/features/canvas/media/domain/video-merge";
 
 type CanvasSelectionToolbarProps = {
     containerRef: RefObject<HTMLDivElement | null>;
@@ -47,15 +49,16 @@ type CanvasSelectionToolbarProps = {
     onDelete: () => void;
     onCompareImages?: () => void;
     onCreateCollage?: () => void;
+    onMergeVideos?: () => void;
 };
 
 const ICON_STROKE = 1.75;
 const SELECTION_TIER1_HIDDEN = new Set(["arrange-row", "arrange-column", "arrange-grid", "arrange-flow", "spread"]);
 const SELECTION_TIER2_HIDDEN = new Set([...SELECTION_TIER1_HIDDEN, "distribute-x", "distribute-y", "align-top", "align-bottom"]);
 
-type SelectionActionItem = { id: string; title: string; icon: ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean };
+type SelectionActionItem = { id: string; title: string; label?: string; group?: "media"; icon: ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean };
 
-export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, viewport, hidden, onAlign, onArrange, onSpread, onCreateGroup, onSetLocked, onDelete, onCompareImages, onCreateCollage }: CanvasSelectionToolbarProps) {
+export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, viewport, hidden, onAlign, onArrange, onSpread, onCreateGroup, onSetLocked, onDelete, onCompareImages, onCreateCollage, onMergeVideos }: CanvasSelectionToolbarProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const toolbarRef = useRef<HTMLDivElement>(null);
@@ -75,12 +78,16 @@ export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, v
                 node.type === CanvasNodeType.Image &&
                 Boolean(node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent),
         ).length;
+        const validVideoCount = selectedNodes.filter(isMergeableVideoNode).length;
         const items: SelectionActionItem[] = [
             ...(validImageCount >= 2 && onCompareImages
-                ? [{ id: "compare-images", title: "对比", icon: <Columns2 className="size-4" strokeWidth={ICON_STROKE} />, onClick: onCompareImages }]
+                ? [{ id: "compare-images", title: "多图对比", label: "对比", group: "media" as const, icon: <Columns2 className="size-3.5" strokeWidth={ICON_STROKE} />, onClick: onCompareImages }]
                 : []),
             ...(validImageCount >= 2 && onCreateCollage
-                ? [{ id: "create-collage", title: "拼图", icon: <Grid2x2 className="size-4" strokeWidth={ICON_STROKE} />, onClick: onCreateCollage }]
+                ? [{ id: "create-collage", title: "多图拼图", label: "拼图", group: "media" as const, icon: <Grid2x2 className="size-3.5" strokeWidth={ICON_STROKE} />, onClick: onCreateCollage }]
+                : []),
+            ...(validVideoCount >= 2 && onMergeVideos
+                ? [{ id: "merge-videos", title: "拼接选中视频", label: "拼接视频", group: "media" as const, icon: <Film className="size-3.5" strokeWidth={ICON_STROKE} />, onClick: onMergeVideos }]
                 : []),
             { id: "align-left", title: "左对齐", icon: <AlignHorizontalJustifyStart className="size-4" strokeWidth={ICON_STROKE} />, onClick: () => onAlign("left") },
             { id: "align-center-x", title: "水平居中", icon: <AlignHorizontalJustifyCenter className="size-4" strokeWidth={ICON_STROKE} />, onClick: () => onAlign("centerX") },
@@ -101,9 +108,11 @@ export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, v
             { id: "delete", title: "删除选中", icon: <Trash2 className="size-4" strokeWidth={ICON_STROKE} />, onClick: onDelete, disabled: selectedNodes.every((node) => node.metadata?.locked), danger: true },
         ];
         return items;
-    }, [onAlign, onArrange, onCompareImages, onCreateCollage, onCreateGroup, onDelete, onSetLocked, onSpread, selectedNodes, visible]);
+    }, [onAlign, onArrange, onCompareImages, onCreateCollage, onCreateGroup, onDelete, onMergeVideos, onSetLocked, onSpread, selectedNodes, visible]);
     const hiddenIds = layoutLevel >= 2 ? SELECTION_TIER2_HIDDEN : layoutLevel === 1 ? SELECTION_TIER1_HIDDEN : new Set<string>();
     const visibleActions = actionItems.filter((item) => !hiddenIds.has(item.id));
+    const mediaActions = visibleActions.filter((item) => item.group === "media");
+    const layoutActions = visibleActions.filter((item) => item.group !== "media");
     const overflowActions = actionItems.filter((item) => hiddenIds.has(item.id));
     const placementRef = useRef({ selectedNodes, overlayBounds, toolbarSize });
     placementRef.current = { selectedNodes, overlayBounds, toolbarSize };
@@ -122,10 +131,14 @@ export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, v
             const widthForLevel = (level: number) => {
                 const hiddenSet = level >= 2 ? SELECTION_TIER2_HIDDEN : level === 1 ? SELECTION_TIER1_HIDDEN : new Set<string>();
                 let width = 88;
+                let hasMediaGroup = false;
                 for (const item of actionItems) {
                     if (hiddenSet.has(item.id)) continue;
-                    width += (widthCacheRef.current[item.id] || 32) + 4;
+                    if (item.group === "media") hasMediaGroup = true;
+                    const fallbackWidth = item.label ? 36 + item.label.length * 12 : 32;
+                    width += (widthCacheRef.current[item.id] || fallbackWidth) + 4;
                 }
+                if (hasMediaGroup) width += 10;
                 if (actionItems.some((item) => hiddenSet.has(item.id))) width += 34;
                 return width + Math.max(0, Math.floor(visibleActions.length / 4)) * 8;
             };
@@ -175,7 +188,17 @@ export function CanvasSelectionToolbar({ containerRef, nodes, selectedNodeIds, v
         >
             <span className="px-2 text-[11px] font-semibold tabular-nums" style={{ color: theme.node.text }}>已选 {selectedNodes.length}</span>
             <Divider theme={theme} />
-            {visibleActions.map((item) => (
+            {mediaActions.length ? (
+                <>
+                    {mediaActions.map((item) => (
+                        <span key={item.id} data-selection-action={item.id} className="contents">
+                            <SelectionAction title={item.title} label={item.label} labelColor={theme.node.text} disabled={item.disabled} danger={item.danger} onClick={item.onClick}>{item.icon}</SelectionAction>
+                        </span>
+                    ))}
+                    <Divider theme={theme} />
+                </>
+            ) : null}
+            {layoutActions.map((item) => (
                 <span key={item.id} data-selection-action={item.id} className="contents">
                     <SelectionAction title={item.title} disabled={item.disabled} danger={item.danger} onClick={item.onClick}>{item.icon}</SelectionAction>
                 </span>
@@ -237,21 +260,25 @@ function computeSelectionToolbarPlacement(
     return { left, top };
 }
 
-function SelectionAction({ title, disabled = false, danger = false, onClick, children }: { title: string; disabled?: boolean; danger?: boolean; onClick: () => void; children: ReactNode }) {
+function SelectionAction({ title, label, labelColor, disabled = false, danger = false, onClick, children }: { title: string; label?: string; labelColor?: string; disabled?: boolean; danger?: boolean; onClick: () => void; children: ReactNode }) {
+    const baseClass = label
+        ? `inline-flex h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-medium whitespace-nowrap [&_svg]:stroke-[1.75] ${CANVAS_DOCK_HOVER_CLASS}`
+        : `${CANVAS_DOCK_BUTTON_CLASS} ${CANVAS_DOCK_HOVER_CLASS}`;
     return (
         <button
             type="button"
             title={title}
-            aria-label={title}
+            aria-label={label || title}
             disabled={disabled}
-            className={`${CANVAS_DOCK_BUTTON_CLASS} ${CANVAS_DOCK_HOVER_CLASS} disabled:opacity-30`}
-            style={{ color: danger ? "#f87171" : undefined }}
+            className={`${baseClass} disabled:opacity-30`}
+            style={{ color: danger ? "#f87171" : label ? labelColor : undefined }}
             onClick={(event) => {
                 event.stopPropagation();
                 onClick();
             }}
         >
             {children}
+            {label ? <span>{label}</span> : null}
         </button>
     );
 }

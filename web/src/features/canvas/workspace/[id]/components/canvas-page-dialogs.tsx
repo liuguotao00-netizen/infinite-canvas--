@@ -16,32 +16,31 @@ import { CanvasVideoDepthDialog } from "../../components/canvas-video-depth-dial
 import { CanvasNodeCropDialog } from "../../components/canvas-node-crop-dialog";
 import { CanvasNodeLayerDecompositionDialog } from "../../components/canvas-node-layer-decomposition-dialog";
 import { CanvasNodeRegionEditDialog } from "../../components/canvas-node-region-edit-dialog";
-import { CanvasNodeMaskEditDialog } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
+import { CanvasNodeAnnotationDialog } from "../../components/canvas-node-annotation-dialog";
 import { CanvasNodeSplitDialog } from "../../components/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog } from "../../components/canvas-node-upscale-dialog";
-import { CanvasNodeAngleDialog } from "../../components/canvas-node-angle-dialog";
+import { CanvasPanoramaConfigModal } from "../../components/canvas-panorama-config-modal";
 import { FullscreenPreview } from "../../components/canvas-fullscreen-preview";
 import { CanvasHistoryDrawer } from "../../components/canvas-history-drawer";
 import { CanvasNodeSearchModal } from "../../components/canvas-node-search-modal";
 import { CanvasImageCompareModal } from "../../components/canvas-image-compare-modal";
 import { CanvasCollageDialog } from "../../components/canvas-collage-dialog";
+import { CanvasVideoMergeDialog } from "../../components/canvas-video-merge-dialog";
+import { resolvePanoramaSourceNode } from "../../utils/canvas-panorama";
 import { AssetPickerModal } from "@/features/assets";
-import { applyNodeConfigPatch } from "../../utils/canvas-node-helpers";
 import { useMediaDialogNode } from "../hooks/use-media-dialog-node";
 import type { CanvasPageModel } from "../canvas-page-model";
 
 /** CanvasPageDialogs：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
-    const { state, tasks, renderData, nodeActions, nodeLayout, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, extraTools } = view;
-    const { message, assetInsertPositionRef, openConfigDialog, effectiveConfig, currentProject, nodes, nodesRef, setNodes, setSelectedNodeIds, clearConfirmOpen, setClearConfirmOpen, assetPickerOpen, setAssetPickerOpen, assetPickerTab, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, trimmingAudio, audioStemNodeId, setMaskEditNodeId, setMaskEditModel, setMaskEditChannelId, setSplitNodeId, setUpscaleNodeId, setAngleNodeId, regionEditNodeId, setRegionEditNodeId, setPreviewNodeId, setMediaVersionNodeId, setTextEditorNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId } = state;
-    const { executeImageMaskEdit, executeImageAngle } = tasks;
+    const { state, renderData, nodeActions, nodeLayout, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, imageRegionEdit, imageAnnotation, extraTools, videoMerge } = view;
+    const { message, assetInsertPositionRef, openConfigDialog, effectiveConfig, currentProject, nodes, nodesRef, setNodes, setSelectedNodeIds, clearConfirmOpen, setClearConfirmOpen, assetPickerOpen, setAssetPickerOpen, assetPickerTab, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, trimmingAudio, audioStemNodeId, setSplitNodeId, setUpscaleNodeId, setPanoramaConfigNodeId, regionEditNodeId, annotationDialog, setAnnotationDialog, setPreviewNodeId, setMediaVersionNodeId, setTextEditorNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId } = state;
     const { getBatchGroupNodes } = mediaActions;
-    const { infoNode, audioTrimNode, audioTrimTooShort, maskEditConfig, currentMaskEditModel, currentMaskEditChannelId, previewNode, mediaVersionNode, textEditorNode } = renderData;
+    const { infoNode, audioTrimNode, audioTrimTooShort, previewNode, mediaVersionNode, textEditorNode } = renderData;
     const cropNode = useMediaDialogNode(renderData.cropNode, message, view.media);
     const splitNode = useMediaDialogNode(renderData.splitNode, message, view.media);
     const upscaleNode = useMediaDialogNode(renderData.upscaleNode, message, view.media);
-    const maskEditNode = useMediaDialogNode(renderData.maskEditNode, message, view.media);
-    const angleNode = useMediaDialogNode(renderData.angleNode, message, view.media);
+    const panoramaConfigNode = useMediaDialogNode(renderData.panoramaConfigNode, message, view.media);
     const videoFrameNode = useMediaDialogNode(renderData.videoFrameNode, message, view.media);
     const videoSegmentNode = useMediaDialogNode(renderData.videoSegmentNode, message, view.media);
     const videoEnhanceNode = useMediaDialogNode(renderData.videoEnhanceNode, message, view.media);
@@ -49,11 +48,13 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
     const layerDecomposeNode = useMediaDialogNode(renderData.layerDecomposeNode, message, view.media);
     const textEditNode = useMediaDialogNode(renderData.textEditNode, message, view.media);
     const audioStemNode = useCanvasNode(state.projectId, audioStemNodeId) ?? null;
+    const regionEditNode = useCanvasNode(state.projectId, regionEditNodeId) ?? null;
+    const annotationNode = useCanvasNode(state.projectId, annotationDialog?.nodeId ?? null) ?? null;
     const { clearCanvas, updateTextNode, updateTextNodeFormat } = nodeActions;
     const { handleAssetInsert } = imports;
     const { extractAudio } = audioTrim;
     const { downloadNodeImage } = mediaActions;
-    const { cropImageNode, splitImageNode, upscaleImageNode } = imageEdit;
+    const { cropImageNode, splitImageNode, upscaleImageNode, createPanoramaFromImageNode } = imageEdit;
 
     return (
         <>
@@ -237,57 +238,92 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                 />
             ) : null}
             <CanvasNodeRegionEditDialog
-                open={Boolean(regionEditNodeId)}
-                onClose={() => setRegionEditNodeId(null)}
-                onConfirm={(bbox) => {
-                    if (regionEditNodeId) setNodes((prev) => prev.map((node) => (node.id === regionEditNodeId ? applyNodeConfigPatch(node, { regionBBox: bbox, generationType: "edit" }) : node)));
-                    setRegionEditNodeId(null);
-                    message.success("已写入区域蒙版坐标，下次生成将带 mask");
+                open={Boolean(regionEditNode)}
+                node={regionEditNode}
+                config={effectiveConfig}
+                renderers={imageRegionEdit.renderers}
+                onClose={imageRegionEdit.close}
+                onMissingConfig={() => openConfigDialog(true)}
+                onConfirm={(payload) => {
+                    if (regionEditNode) return imageRegionEdit.confirm(regionEditNode, payload);
                 }}
             />
 
-            {maskEditNode?.metadata?.content && maskEditConfig ? (
-                <CanvasNodeMaskEditDialog
-                    dataUrl={maskEditNode.metadata.content}
-                    open={Boolean(maskEditNode)}
-                    config={{ ...maskEditConfig, model: currentMaskEditModel, imageChannelId: currentMaskEditChannelId }}
-                    model={currentMaskEditModel}
-                    channelId={currentMaskEditChannelId}
-                    onModelChange={(model, channelId) => {
-                        setMaskEditModel(model);
-                        setMaskEditChannelId(channelId || "");
-                    }}
-                    onMissingConfig={() => openConfigDialog(true)}
-                    onClose={() => {
-                        setMaskEditNodeId(null);
-                        setMaskEditModel("");
-                        setMaskEditChannelId("");
-                    }}
-                    onConfirm={(payload) => void executeImageMaskEdit(maskEditNode!, payload)}
-                />
-            ) : null}
+            <CanvasNodeAnnotationDialog
+                open={Boolean(annotationNode && annotationDialog)}
+                mode={annotationDialog?.mode ?? "annotation"}
+                node={annotationNode}
+                config={effectiveConfig}
+                loadImageSource={view.loadAnnotationSourceImage}
+                onClose={() => setAnnotationDialog(null)}
+                onMissingConfig={() => openConfigDialog(true)}
+                onSaveAnnotated={async (blob, width, height) => {
+                    if (annotationNode) await imageAnnotation.saveAnnotatedNode(annotationNode, blob, width, height);
+                }}
+                onSubmitAnnotationEdit={(payload) => {
+                    if (annotationNode) return imageAnnotation.submitAnnotationEdit(annotationNode, payload);
+                }}
+            />
 
             {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => splitImageNode(splitNode!, params)} /> : null}
 
             {upscaleNode?.metadata?.content ? <CanvasNodeUpscaleDialog dataUrl={upscaleNode.metadata.content} open={Boolean(upscaleNode)} onClose={() => setUpscaleNodeId(null)} onConfirm={(params) => void upscaleImageNode(upscaleNode!, params)} /> : null}
 
-            {angleNode?.metadata?.content ? <CanvasNodeAngleDialog dataUrl={angleNode.metadata.content} open={Boolean(angleNode)} onClose={() => setAngleNodeId(null)} onConfirm={(params) => void executeImageAngle(angleNode!, params)} /> : null}
+            <CanvasPanoramaConfigModal
+                open={Boolean(panoramaConfigNode)}
+                sourceNodeId={panoramaConfigNode?.id}
+                previewImageUrl={panoramaConfigNode?.metadata?.content || panoramaConfigNode?.metadata?.previewContent}
+                nodes={nodes}
+                onCancel={() => setPanoramaConfigNodeId(null)}
+                onConfirm={(payload) => {
+                    if (panoramaConfigNode) createPanoramaFromImageNode(panoramaConfigNode, payload);
+                    setPanoramaConfigNodeId(null);
+                }}
+            />
 
-            {previewNode && (previewNode.metadata?.content || previewNode.metadata?.storageKey || previewNode.metadata?.previewContent) && previewNode.type !== CanvasNodeType.Audio ? (() => {
+            {previewNode && previewNode.type !== CanvasNodeType.Audio ? (() => {
                 const group = getBatchGroupNodes(previewNode);
                 const isRoot = previewNode.metadata?.isBatchRoot;
                 const activeItemNode = isRoot
                     ? (group.find((n) => n.id === previewNode.metadata?.primaryImageId) || group[0] || previewNode)
                     : previewNode;
+                const resolvedPanorama = activeItemNode.type === CanvasNodeType.Panorama
+                    ? resolvePanoramaSourceNode(activeItemNode, nodes, state.connections)
+                    : null;
+                const mediaSourceNode = resolvedPanorama?.sourceNode ?? activeItemNode;
+                if (!(mediaSourceNode.metadata?.content || mediaSourceNode.metadata?.storageKey || mediaSourceNode.metadata?.previewContent)) {
+                    return null;
+                }
                 const currentIndex = group.findIndex((n) => n.id === activeItemNode.id);
                 return (
                     <FullscreenPreview
-                        src={activeItemNode.metadata?.content || activeItemNode.metadata?.previewContent || ""}
-                        storageKey={activeItemNode.metadata?.storageKey}
-                        alt={activeItemNode.title || "图片"}
+                        src={mediaSourceNode.metadata?.content || mediaSourceNode.metadata?.previewContent || ""}
+                        storageKey={mediaSourceNode.metadata?.storageKey}
+                        alt={activeItemNode.title || mediaSourceNode.title || "图片"}
                         isVideo={activeItemNode.type === CanvasNodeType.Video}
                         isPanorama={activeItemNode.type === CanvasNodeType.Panorama}
-                        proxyGeneratedPanorama={activeItemNode.type === CanvasNodeType.Panorama && Boolean(activeItemNode.metadata?.taskId) && !activeItemNode.metadata?.storageKey}
+                        proxyGeneratedPanorama={activeItemNode.type === CanvasNodeType.Panorama && Boolean(mediaSourceNode.metadata?.taskId) && !mediaSourceNode.metadata?.storageKey}
+                        panoramaProjection={
+                            activeItemNode.type === CanvasNodeType.Panorama
+                                ? activeItemNode.metadata?.panoramaProjection === "cylinder"
+                                    ? "cylinder"
+                                    : "sphere"
+                                : undefined
+                        }
+                        onPanoramaProjectionChange={
+                            activeItemNode.type === CanvasNodeType.Panorama
+                                ? (nextProjection) => {
+                                      const persisted = nextProjection === "cylinder" ? "cylinder" : "equirectangular";
+                                      setNodes((prev) =>
+                                          prev.map((item) =>
+                                              item.id === activeItemNode.id
+                                                  ? { ...item, metadata: { ...item.metadata, panoramaProjection: persisted } }
+                                                  : item,
+                                          ),
+                                      );
+                                  }
+                                : undefined
+                        }
                         onCapturePanoramaView={
                             activeItemNode.type === CanvasNodeType.Panorama
                                 ? (blob) => extraTools.handlePanoramaCaptureCurrentView(activeItemNode, blob)
@@ -298,7 +334,7 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                                 ? (views) => extraTools.handlePanoramaExportFourViews(activeItemNode, views)
                                 : undefined
                         }
-                        onDownload={() => downloadNodeImage(activeItemNode)}
+                        onDownload={() => downloadNodeImage(mediaSourceNode)}
                         onClose={() => setPreviewNodeId(null)}
                         hasPrev={currentIndex > 0}
                         hasNext={currentIndex < group.length - 1}
@@ -355,9 +391,21 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
             <CanvasCollageDialog
                 open={extraTools.collageOpen}
                 items={extraTools.collageImageItems}
+                renderers={view.collageRenderers}
                 onClose={() => extraTools.setCollageOpen(false)}
                 onConfirmCollage={extraTools.handleConfirmCollage}
                 onSubmittingChange={extraTools.setCollageSubmitting}
+            />
+
+            <CanvasVideoMergeDialog
+                open={videoMerge.open}
+                items={videoMerge.mergeVideoItems}
+                merging={videoMerge.merging}
+                progress={videoMerge.progress}
+                error={videoMerge.error}
+                onClose={videoMerge.close}
+                onCancelMerge={videoMerge.cancelMerge}
+                onConfirm={videoMerge.startMerge}
             />
         </>
     );

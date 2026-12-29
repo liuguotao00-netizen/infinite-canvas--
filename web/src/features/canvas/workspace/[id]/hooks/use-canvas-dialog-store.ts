@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { CanvasImageAnnotationMode } from "../../components/canvas-node-annotation-dialog";
 
 /** 画布对话框域：节点编辑/预览/媒体版本对话框与音频裁剪状态。 */
 export function useCanvasDialogStore() {
@@ -14,15 +15,16 @@ export function useCanvasDialogStore() {
     const [audioTrimEnd, setAudioTrimEnd] = useState(0);
     const [trimmingAudio, setTrimmingAudio] = useState(false);
     const [audioStemNodeId, setAudioStemNodeId] = useState<string | null>(null);
-    const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
-    const [maskEditModel, setMaskEditModel] = useState("");
-    const [maskEditChannelId, setMaskEditChannelId] = useState("");
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
+    const [lightingNodeId, setLightingNodeId] = useState<string | null>(null);
+    const [panoramaConfigNodeId, setPanoramaConfigNodeId] = useState<string | null>(null);
+    const [emotionNodeId, setEmotionNodeId] = useState<string | null>(null);
     const [layerDecomposeNodeId, setLayerDecomposeNodeId] = useState<string | null>(null);
     const [textEditNodeId, setTextEditNodeId] = useState<string | null>(null);
     const [regionEditNodeId, setRegionEditNodeId] = useState<string | null>(null);
+    const [annotationDialog, setAnnotationDialog] = useState<{ nodeId: string; mode: CanvasImageAnnotationMode } | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
     const [mediaVersionNodeId, setMediaVersionNodeId] = useState<string | null>(null);
     const [videoFrameNodeId, setVideoFrameNodeId] = useState<string | null>(null);
@@ -55,24 +57,26 @@ export function useCanvasDialogStore() {
         setTrimmingAudio,
         audioStemNodeId,
         setAudioStemNodeId,
-        maskEditNodeId,
-        setMaskEditNodeId,
-        maskEditModel,
-        setMaskEditModel,
-        maskEditChannelId,
-        setMaskEditChannelId,
         splitNodeId,
         setSplitNodeId,
         upscaleNodeId,
         setUpscaleNodeId,
         angleNodeId,
         setAngleNodeId,
+        lightingNodeId,
+        setLightingNodeId,
+        panoramaConfigNodeId,
+        setPanoramaConfigNodeId,
+        emotionNodeId,
+        setEmotionNodeId,
         layerDecomposeNodeId,
         setLayerDecomposeNodeId,
         textEditNodeId,
         setTextEditNodeId,
         regionEditNodeId,
         setRegionEditNodeId,
+        annotationDialog,
+        setAnnotationDialog,
         previewNodeId,
         setPreviewNodeId,
         mediaVersionNodeId,

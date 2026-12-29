@@ -1,4 +1,5 @@
-import { clearCanvasVideoTimeCache, releaseVideoElementDecoder } from "@/features/canvas/lib/canvas-video-playback-memory";
+import { clearCanvasVideoTimeCache } from "@/features/canvas/lib/canvas-video-playback-memory";
+import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 
@@ -67,7 +68,7 @@ async function captureFirstFrame(source: string) {
         return URL.createObjectURL(blob);
     } finally {
         if (timer !== null) clearTimeout(timer);
-        releaseVideoElementDecoder(video);
+        releaseMediaElementDecoder(video);
     }
 }
 

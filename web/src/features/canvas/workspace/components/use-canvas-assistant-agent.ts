@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { nanoid } from "nanoid";
 
+import { extractSkillMentionIds } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type {
-    CanvasAgentSkillSelection,
     CanvasAssistantMessage,
     CanvasAssistantReference,
 } from "@/shared/types/canvas";
 
-import { isApiCanvasAgentSession, isCodexCanvasAgentSession } from "../agent/canvas-agent-session";
-import { composePromptWithSkillMentions } from "../utils/canvas-resource-references";
+import { isApiCanvasAgentSession, isCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import { createSession } from "./canvas-assistant-helpers";
 import type { CanvasAssistantState } from "./use-canvas-assistant-state";
 import type { CanvasAssistantSessionActions } from "./use-canvas-assistant-session-actions";
@@ -118,6 +117,7 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         sessionAbortsRef,
         videoNodesRef,
         setSessionAbort,
+        abortSession,
         commitSessions,
         updateSession,
         updateMessage,
@@ -160,8 +160,7 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
     const sendMessage = async (
         text: string,
         savedReferences?: CanvasAssistantReference[],
-        skillOverride?: CanvasAgentSkillSelection[] | null,
-        showSelectedSkills = skillOverride === undefined && panelStore.getState().selectedSkills.length > 0,
+        pinnedSkillIdsOverride?: string[] | null,
         keepDraft = false,
     ) => {
         const targetCanvasId = canvasId;
@@ -185,68 +184,71 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         markSessionRunning(session.id, true);
         let handedOffToRun = false;
         try {
-            const currentSelectedSkills = panelStore.getState().selectedSkills;
-            const activeSkills = skillOverride !== undefined
-                ? skillOverride || []
-                : currentSelectedSkills.length
-                    ? currentSelectedSkills
-                    : session.activeSkills || [];
+            const pinnedSkillIds = Array.from(
+                new Set(
+                    (pinnedSkillIdsOverride !== undefined ? pinnedSkillIdsOverride || [] : session.pinnedSkillIds || [])
+                        .map((id) => id.trim())
+                        .filter(Boolean),
+                ),
+            );
+            const mentionedSkillIds = extractSkillMentionIds(text);
+            const requiredSkillIds = Array.from(new Set([...pinnedSkillIds, ...mentionedSkillIds]));
             const activeSkillContents: Array<{
                 id: string;
-                source: CanvasAgentSkillSelection["source"];
+                source: "system" | "user";
                 name: string;
                 content: string;
                 hasFiles?: boolean;
             }> = [];
 
-            if (activeSkills.length) {
+            if (requiredSkillIds.length) {
                 const skillStore = useAgentSkillStore.getState();
                 if (!skillStore.systemSkills.length && !skillStore.userSkills.length) {
                     try {
                         await skillStore.loadSkills();
                     } catch (error) {
-                        appMessage.error(error instanceof Error ? error.message : "Skill 加载失败");
+                        appMessage.error(error instanceof Error ? error.message : "技能目录加载失败");
                         return;
                     }
                 }
                 if (!mountedRef.current || canvasIdRef.current !== targetCanvasId) return;
                 const availableSkills = [...useAgentSkillStore.getState().systemSkills, ...useAgentSkillStore.getState().userSkills];
-                const latestSkills = activeSkills.map((selected) => (
-                    availableSkills.find((skill) => skill.id === selected.id && skill.source === selected.source && skill.enabled)
-                ));
-                const unavailableSkill = activeSkills.find((_, index) => !latestSkills[index]);
-                if (unavailableSkill) {
-                    appMessage.error(`Skill「${unavailableSkill.name}」已不可用，请重新选择`);
+                const byId = new Map(availableSkills.filter((skill) => skill.enabled).map((skill) => [skill.id, skill]));
+                const unavailableId = requiredSkillIds.find((id) => !byId.has(id));
+                if (unavailableId) {
+                    appMessage.error("包含已禁用或已删除的技能，请取消固定或移除句中点名后重试");
                     return;
                 }
-                activeSkillContents.push(
-                    ...latestSkills.map((skill) => ({
-                        id: skill!.id,
-                        source: skill!.source,
-                        name: skill!.name,
-                        content: skill!.content,
-                        hasFiles: skill!.hasFiles,
-                    })),
-                );
+                for (const id of requiredSkillIds) {
+                    const matched = byId.get(id)!;
+                    activeSkillContents.push({
+                        id: matched.id,
+                        source: matched.source,
+                        name: matched.name,
+                        content: matched.content,
+                        hasFiles: matched.hasFiles,
+                    });
+                }
             }
 
-            if (!activeSession) commitSessions([session, ...sessionsRef.current], session.id);
-            updateSession(session.id, (current) => ({
-                ...current,
-                activeSkills,
-                updatedAt: new Date().toISOString(),
-            }));
+            const existsInList = sessionsRef.current.some((item) => item.id === session.id);
+            if (!existsInList) {
+                commitSessions([{ ...session, pinnedSkillIds }, ...sessionsRef.current], session.id);
+            } else if (pinnedSkillIdsOverride !== undefined) {
+                updateSession(session.id, (current) => ({
+                    ...current,
+                    pinnedSkillIds,
+                    updatedAt: new Date().toISOString(),
+                }));
+            }
 
             const references = savedReferences || composerReferences;
             const messageReferenceNodeIds = references.map((reference) => reference.id);
-            const wireText = composePromptWithSkillMentions(text, activeSkills);
             const userMessage: CanvasAssistantMessage = {
                 id: nanoid(),
                 role: "user",
-                text: wireText,
+                text,
                 references,
-                skills: activeSkills,
-                skillsSelected: showSelectedSkills,
                 status: "success",
             };
             const assistantId = nanoid();
@@ -257,26 +259,24 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
                 const store = panelStore.getState();
                 store.setPrompt("");
                 store.setComposerReferenceIds([]);
-                store.setSelectedSkills([]);
                 store.setRemovedReferenceIds(new Set(selectedNodeIds));
             }
 
             if (mode === "api") {
                 if (!isApiCanvasAgentSession(session)) return;
-                handedOffToRun = await apiRunner.sendApiMessage({
+                handedOffToRun = await apiRunner.sendMessage({
                     targetCanvasId,
                     session,
                     assistantId,
                     text,
                     references,
-                    activeSkills,
+                    pinnedSkillIds,
                     activeSkillContents,
-                    showSelectedSkills,
                 });
                 return;
             }
             if (!isCodexCanvasAgentSession(session)) return;
-            await codexRunner.runCodexMessage({
+            await codexRunner.sendMessage({
                 targetCanvasId,
                 session,
                 assistantId,
@@ -284,7 +284,6 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
                 references,
                 messageReferenceNodeIds,
                 activeSkillContents,
-                skillsSelected: userMessage.skillsSelected,
             });
         } finally {
             sendingSessionIdsRef.current.delete(lockKey);
@@ -297,37 +296,37 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         const session = activeSession;
         if (!session) return;
         if (isApiCanvasAgentSession(session)) {
-            await apiRunner.stopApiAgent(session);
+            await apiRunner.stop(session);
             return;
         }
-        abortSession(session.id);
+        await codexRunner.stop(session);
     };
 
     useEffect(() => {
         if (!initialRequest || consumedInitialRequestRef.current === initialRequest) return;
         consumedInitialRequestRef.current = initialRequest;
         onInitialRequestConsumed?.();
-        void sendMessage(initialRequest.prompt, initialRequest.references, initialRequest.skills, initialRequest.skills.length > 0);
+        void sendMessage(initialRequest.prompt, initialRequest.references, initialRequest.pinnedSkillIds);
     }, [initialRequest, onInitialRequestConsumed]);
 
-    // 推荐独立于编辑器：不附带草稿引用、Skill 或额外指令，复用正常发送与审批路径。
+    // 推荐独立于编辑器：不附带草稿引用或额外指令，沿用当前会话固定技能并复用正常发送与审批路径。
     const submitSuggestion = async (text: string) => {
         if (isRunning || !text.trim() || !activeSession || activeSessionIdRef.current !== activeSession.id) return;
         const current = sessionsRef.current.find((item) => item.id === activeSession.id);
         if (!current || current.messages.at(-1)?.id !== messages.at(-1)?.id) return;
-        await sendMessage(text, [], [], false, true);
+        await sendMessage(text, [], undefined, true);
     };
 
     const submit = async (nextPrompt = panelStore.getState().prompt, referenceIds = panelStore.getState().composerReferenceIds) => {
         const text = nextPrompt.trim();
-        if ((!text && !panelStore.getState().selectedSkills.length) || isRunning) return;
+        if (!text || isRunning) return;
         await sendMessage(text, resolveReferences(referenceIds));
     };
 
     const retryMessage = (message: CanvasAssistantMessage) => {
         const index = messages.findIndex((item) => item.id === message.id);
         const user = messages.slice(0, index).findLast((item) => item.role === "user");
-        if (user) void sendMessage(user.text, user.references, user.skills || [], user.skillsSelected);
+        if (user) void sendMessage(user.text, user.references);
     };
 
     return {

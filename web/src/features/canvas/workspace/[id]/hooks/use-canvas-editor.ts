@@ -7,7 +7,7 @@ import { browserMedia } from "../../../media/adapters/browser";
 import { createBrowserAudioPlaybackChannel } from "../../../media/adapters/playback-channel";
 import { createBrowserAudioWaveformPort } from "../../../media/adapters/waveform";
 import { browserAudioStemRuntimePorts } from "../../../media/adapters/audio-stem";
-import { captureAndUploadVideoFrames, submitVideoProcessingGeneration, trimAndUploadVideoSegment } from "../../../media/adapters/video";
+import { captureAndUploadVideoFrames, mergeCanvasVideoBlobs, submitVideoProcessingGeneration, trimAndUploadVideoSegment } from "../../../media/adapters/video";
 import { detectCanvasImageText, submitCanvasImageTextEditTask } from "../../../media/adapters/image-text-edit";
 import {
     inspectCanvasImageLayerSource,
@@ -16,6 +16,18 @@ import {
     planCanvasImageLayers,
     runCanvasImageLayerDecompositionTask,
 } from "../../../media/adapters/image-layer";
+import {
+    loadCollageImageElement,
+    renderCollageToBlob,
+    resolveCollageItemUrl,
+} from "../../../media/adapters/image-collage";
+import {
+    exportRegionMask,
+    loadCanvasAnnotationSourceImage,
+    loadRegionEditSourceImage,
+    renderRegionAnnotatedImage,
+    renderRegionThumbnail,
+} from "../../../media/adapters/image-region-edit";
 import { createAudioPlaybackService, type AudioPlaybackService } from "../../../media/application/audio-playback";
 import { createAudioWaveformService, type AudioWaveformService } from "../../../media/application/audio-waveform";
 import { createAudioStemService, type AudioStemService } from "../../../media/application/audio-stem";
@@ -30,6 +42,19 @@ import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
 import { audioMetadata } from "../../utils/canvas-node-helpers";
 import { historyPorts } from "./use-canvas-history";
 import type { CanvasPageState } from "./use-canvas-page-state";
+
+const REGION_EDIT_RENDERERS = {
+    loadSourceImage: loadRegionEditSourceImage,
+    renderAnnotatedImage: renderRegionAnnotatedImage,
+    exportMask: exportRegionMask,
+    renderThumbnail: renderRegionThumbnail,
+};
+
+const COLLAGE_RENDERERS = {
+    resolveItemUrl: resolveCollageItemUrl,
+    loadImage: loadCollageImageElement,
+    renderToBlob: renderCollageToBlob,
+};
 
 export type CanvasSession = {
     editor: CanvasEditor;
@@ -47,6 +72,10 @@ export type CanvasSession = {
     runImageLayerDecompositionTask: typeof runCanvasImageLayerDecompositionTask;
     materializeImageLayerOutputs: typeof materializeCanvasImageLayerOutputs;
     materializeImageLayerLocal: typeof materializeCanvasImageLayerLocal;
+    regionEditRenderers: typeof REGION_EDIT_RENDERERS;
+    collageRenderers: typeof COLLAGE_RENDERERS;
+    mergeVideosToMp4: typeof mergeCanvasVideoBlobs;
+    loadAnnotationSourceImage: typeof loadCanvasAnnotationSourceImage;
     signal: AbortSignal;
 };
 
@@ -182,6 +211,10 @@ export function useCanvasEditor(page: CanvasPageState) {
             runImageLayerDecompositionTask: runCanvasImageLayerDecompositionTask,
             materializeImageLayerOutputs: materializeCanvasImageLayerOutputs,
             materializeImageLayerLocal: materializeCanvasImageLayerLocal,
+            regionEditRenderers: REGION_EDIT_RENDERERS,
+            collageRenderers: COLLAGE_RENDERERS,
+            mergeVideosToMp4: mergeCanvasVideoBlobs,
+            loadAnnotationSourceImage: loadCanvasAnnotationSourceImage,
             signal: lifetime.signal,
         });
         return () => {

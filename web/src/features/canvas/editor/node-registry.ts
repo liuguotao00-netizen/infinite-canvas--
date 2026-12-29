@@ -232,6 +232,58 @@ export const CANVAS_NODE_REGISTRY = {
             title: "音频参考",
         },
     },
+    [CanvasNodeType.ColorGrade]: {
+        type: CanvasNodeType.ColorGrade,
+        width: 320,
+        height: 340,
+        title: "调色",
+        label: "调色",
+        shortLabel: "调色",
+        category: "media",
+        metadata: { status: "idle", colorGrade: { brightness: 100, contrast: 100, saturate: 100, hueRotate: 0 } },
+        capabilities: {
+            generationEntry: "none",
+            aspectLock: false,
+            uploadReplace: false,
+            reversePrompt: false,
+            saveToAsset: "never",
+            preview: false,
+            download: false,
+        },
+        createMenu: {
+            inConnectionMenu: true,
+            slot: "top-level",
+            order: 6,
+            title: "实时调色",
+            description: "无损亮度/对比度/饱和度/色相",
+        },
+    },
+    [CanvasNodeType.MediaConversion]: {
+        type: CanvasNodeType.MediaConversion,
+        width: 340,
+        height: 320,
+        title: "图像预处理",
+        label: "图像预处理",
+        shortLabel: "预处理",
+        category: "media",
+        metadata: { status: "idle", mediaConversion: { operation: "edge-canny", status: "idle" } },
+        capabilities: {
+            generationEntry: "none",
+            aspectLock: false,
+            uploadReplace: false,
+            reversePrompt: false,
+            saveToAsset: "when-has-source",
+            preview: true,
+            download: true,
+        },
+        createMenu: {
+            inConnectionMenu: true,
+            slot: "top-level",
+            order: 7,
+            title: "图像预处理",
+            description: "本地灰度 / Canny 边缘 / 线稿",
+        },
+    },
     [CanvasNodeType.Director]: {
         type: CanvasNodeType.Director,
         width: 360,
@@ -253,7 +305,7 @@ export const CANVAS_NODE_REGISTRY = {
         createMenu: {
             inConnectionMenu: true,
             slot: "top-level",
-            order: 6,
+            order: 8,
             title: "3D 导演台",
             description: "3D场景、角色、机位",
         },
@@ -279,7 +331,7 @@ export const CANVAS_NODE_REGISTRY = {
         createMenu: {
             inConnectionMenu: false,
             slot: "hidden",
-            order: 8,
+            order: 9,
             title: "组",
         },
     },
@@ -317,6 +369,16 @@ export const NODE_DEFAULT_SIZE = {
         height: CANVAS_NODE_REGISTRY[CanvasNodeType.Audio].height,
         title: CANVAS_NODE_REGISTRY[CanvasNodeType.Audio].title,
     },
+    [CanvasNodeType.ColorGrade]: {
+        width: CANVAS_NODE_REGISTRY[CanvasNodeType.ColorGrade].width,
+        height: CANVAS_NODE_REGISTRY[CanvasNodeType.ColorGrade].height,
+        title: CANVAS_NODE_REGISTRY[CanvasNodeType.ColorGrade].title,
+    },
+    [CanvasNodeType.MediaConversion]: {
+        width: CANVAS_NODE_REGISTRY[CanvasNodeType.MediaConversion].width,
+        height: CANVAS_NODE_REGISTRY[CanvasNodeType.MediaConversion].height,
+        title: CANVAS_NODE_REGISTRY[CanvasNodeType.MediaConversion].title,
+    },
     [CanvasNodeType.Director]: {
         width: CANVAS_NODE_REGISTRY[CanvasNodeType.Director].width,
         height: CANVAS_NODE_REGISTRY[CanvasNodeType.Director].height,
@@ -334,7 +396,7 @@ export function getNodeSpec(type: CanvasNodeType) {
     return CANVAS_NODE_REGISTRY[type];
 }
 
-/** 全部 8 个节点类型的权威展示顺序（用于侧栏筛选下拉及穷尽性校验）。 */
+/** 全部 10 个节点类型的权威展示顺序（用于侧栏筛选下拉及穷尽性校验）。 */
 export const CANVAS_NODE_TYPE_ORDER: readonly CanvasNodeType[] = [
     CanvasNodeType.Image,
     CanvasNodeType.Panorama,
@@ -342,6 +404,8 @@ export const CANVAS_NODE_TYPE_ORDER: readonly CanvasNodeType[] = [
     CanvasNodeType.Config,
     CanvasNodeType.Video,
     CanvasNodeType.Audio,
+    CanvasNodeType.ColorGrade,
+    CanvasNodeType.MediaConversion,
     CanvasNodeType.Director,
     CanvasNodeType.Group,
 ] as const;

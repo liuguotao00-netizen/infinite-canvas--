@@ -21,7 +21,7 @@ import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod"
 import { CanvasTextLeaseIndicator } from "./use-canvas-text-lease";
 import { resolveMediaUploadStatus } from "@/features/canvas/lib/canvas-file-upload";
 import { CanvasFileUploadContent } from "./canvas-file-upload-content";
-import { CanvasVideoPosterThumb } from "./canvas-video-poster-thumb";
+import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 
 
 import { NodeTypeIcon } from "./canvas-node-parts";
@@ -31,7 +31,10 @@ import { CANVAS_NODE_DRAG_MIME } from "./canvas-node-reference-bar";
 
 
 import type { NodeContentRendererProps } from "./canvas-node-types";
-import { AudioNodeContent, EmptyImageContent, ErrorContent, ImageContent, ImageNodeContent, LoadingContent, PanoramaNodeContent, UnknownNodeContent, VideoNodeContent } from "./canvas-node-media-content";
+import { AudioNodeContent, EmptyImageContent, ErrorContent, ImageContent, ImageNodeContent, LoadingContent, UnknownNodeContent, VideoNodeContent } from "./canvas-node-media-content";
+import { ColorGradeNodeContent } from "./canvas-color-grade-node-content";
+import { MediaConversionNodeContent } from "./canvas-media-conversion-node-content";
+import { PanoramaNodeContent } from "./canvas-panorama-node-content";
 
 export function NodeContent(props: NodeContentRendererProps): React.JSX.Element | null {
     if (props.node.type === CanvasNodeType.Group) return null;
@@ -68,6 +71,8 @@ const nodeContentRenderers = {
     [CanvasNodeType.Text]: TextContent,
     [CanvasNodeType.Image]: ImageNodeContent,
     [CanvasNodeType.Panorama]: PanoramaNodeContent,
+    [CanvasNodeType.ColorGrade]: ColorGradeNodeContent,
+    [CanvasNodeType.MediaConversion]: MediaConversionNodeContent,
     [CanvasNodeType.Config]: EmptyImageContent,
     [CanvasNodeType.Video]: VideoNodeContent,
     [CanvasNodeType.Audio]: AudioNodeContent,
@@ -93,7 +98,6 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     style={textStyle}
                     value={textContent}
                     references={mentionReferences}
-                    highlightLabels={false}
                     onChange={(value) => onContentChange(node.id, value)}
                     onBlur={onStopEditing}
                     onKeyDown={(event) => {
@@ -106,12 +110,12 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
             ) : markdown ? (
                 <MarkdownTextPreview content={textContent} theme={theme} fontSize={fontSize} placeholder="双击编辑 Markdown 文本" />
             ) : richTextHTML ? (
-                <div className={CANVAS_RICH_TEXT_CLASS} style={textStyle} onWheelCapture={(event) => event.stopPropagation()} dangerouslySetInnerHTML={{ __html: richTextHTML }} />
+                <div className={CANVAS_RICH_TEXT_CLASS} style={textStyle} data-canvas-wheel-intent dangerouslySetInnerHTML={{ __html: richTextHTML }} />
             ) : (
                 <div
                     className="block h-full w-full select-text overflow-y-auto whitespace-pre-wrap break-words bg-transparent p-4 font-mono"
                     style={textStyle}
-                    onWheelCapture={(event) => event.stopPropagation()}
+                    data-canvas-wheel-intent
                 >
                     {textContent || <span style={{ color: theme.node.placeholder }}>双击编辑文字</span>}
                 </div>
@@ -147,13 +151,17 @@ export function MediaBottomInfoOverlay({
     dimensionLabel,
     uploadStatusLabel,
     visible,
+    hideUploadStatus = false,
 }: {
     node: CanvasNodeData;
     dimensionLabel: string | null;
     uploadStatusLabel?: string | null;
     visible: boolean;
+    /** 只读公开分享页隐藏「已上传/仅本机/未上传」状态，避免因安全剥离 storageKey 误报「未上传」。 */
+    hideUploadStatus?: boolean;
 }) {
-    const status = resolveMediaUploadStatus(node, uploadStatusLabel);
+    if (hideUploadStatus && !dimensionLabel) return null;
+    const status = hideUploadStatus ? null : resolveMediaUploadStatus(node, uploadStatusLabel);
     const hasBottomControls = !node.metadata?.fileUpload && (node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Panorama);
     const paddingClass =
         !hasBottomControls
@@ -177,18 +185,20 @@ export function MediaBottomInfoOverlay({
             }}
         >
             <span className="min-w-0 truncate">{dimensionLabel ? `尺寸：${dimensionLabel}` : ""}</span>
-            <span
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
-                style={{ color: status.onDarkTextColor }}
-                title={status.title}
-            >
+            {status ? (
                 <span
-                    className={`size-1.5 shrink-0 rounded-full ${status.pulse ? "animate-pulse" : ""}`}
-                    style={{ background: status.dotColor }}
-                    aria-hidden="true"
-                />
-                <span>{status.text}</span>
-            </span>
+                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                    style={{ color: status.onDarkTextColor }}
+                    title={status.title}
+                >
+                    <span
+                        className={`size-1.5 shrink-0 rounded-full ${status.pulse ? "animate-pulse" : ""}`}
+                        style={{ background: status.dotColor }}
+                        aria-hidden="true"
+                    />
+                    <span>{status.text}</span>
+                </span>
+            ) : null}
         </div>
     );
 }
@@ -196,7 +206,6 @@ export function MediaBottomInfoOverlay({
 export function NodeExternalHeader({
     node,
     scale,
-    dimensionLabel,
     active,
     editing,
     draft,
@@ -209,7 +218,6 @@ export function NodeExternalHeader({
 }: {
     node: CanvasNodeData;
     scale: number;
-    dimensionLabel: string | null;
     active: boolean;
     editing: boolean;
     draft: string;
@@ -223,17 +231,13 @@ export function NodeExternalHeader({
     if (scale < NODE_EXTERNAL_HEADER_MIN_SCALE && !editing) return null;
     const inverseScale = 1 / Math.max(scale, 0.05);
     const title = node.title || "未命名节点";
-    const showMetaColumn = Boolean(dimensionLabel);
-    const spanNodeWidth = showMetaColumn || editing;
     const headerWidth = editing
         ? "max(calc(var(--canvas-node-width) * var(--canvas-live-scale, 1)), 280px)"
-        : showMetaColumn
-          ? "calc(var(--canvas-node-width) * var(--canvas-live-scale, 1))"
-          : undefined;
-    const headerMaxWidth = spanNodeWidth ? undefined : "max(180px, calc(var(--canvas-node-width) * var(--canvas-live-scale, 1)))";
+        : undefined;
+    const headerMaxWidth = editing ? undefined : "max(180px, calc(var(--canvas-node-width) * var(--canvas-live-scale, 1)))";
     return (
         <div
-            className="absolute bottom-full left-0 z-[65] grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 overflow-hidden"
+            className="absolute bottom-full left-0 z-[65] flex min-h-6 items-center overflow-hidden"
             style={
                 {
                     width: headerWidth,
@@ -295,11 +299,6 @@ export function NodeExternalHeader({
                 )}
                 <CanvasTextLeaseIndicator nodeId={node.id} />
             </div>
-            {showMetaColumn ? (
-                <div className="inline-flex max-w-full flex-nowrap items-center justify-end gap-2 whitespace-nowrap text-[10px] font-medium tabular-nums leading-none" style={{ color: theme.node.muted }}>
-                    <span className="shrink-0">{dimensionLabel}</span>
-                </div>
-            ) : null}
         </div>
     );
 }

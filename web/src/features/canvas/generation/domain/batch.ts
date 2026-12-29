@@ -16,7 +16,7 @@ function rawErrorMessage(error: unknown): string {
     return "";
 }
 
-/** 与影策同一提示词指纹：只用于识别“原样重试”，不是安全或鉴权用途。 */
+/** 提示词指纹：只用于识别“原样重试”，不是安全或鉴权用途。 */
 export function generationPromptFingerprint(value: string) {
     const normalized = value.trim().replace(/\s+/g, " ");
     let hash = 2166136261;

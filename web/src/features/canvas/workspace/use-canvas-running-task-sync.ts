@@ -19,14 +19,17 @@ import {
     applyCanvasVideoTaskUpdate,
     applyGenerationTaskResultPort,
     buildGenerationConfig,
+    canvasTaskHasMedia,
     canvasVideoTaskFromMetadata,
     canvasVideoTaskId,
+    restoreVideoDraftAfterUpgradeFailure,
     shouldReportGenerationTaskPersistError,
     workflowAudioTask,
     workflowImageTask,
     workflowVideoTask,
     type CanvasNodeTaskRun,
 } from "./canvas-generation-task-sync";
+import { compositeEmotionTaskResult, type CompositeEmotionPort } from "./canvas-image-emotion";
 import { isCanvasImageNodeType } from "./utils/canvas-panorama";
 
 const NODE_STATUS_LOADING = "loading" as const;
@@ -58,6 +61,7 @@ type CanvasRunningTaskSyncInput = {
     handleStopNode: (nodeId: string) => Promise<void>;
     isNodeTaskActive: (nodeId: string, id?: string) => boolean;
     rememberNodeTask: <T extends (CanvasImageTask | CanvasAudioTask | VideoResponse) & { text?: string }>(nodeId: string, id: string | undefined, task: T) => T;
+    compositeEmotion?: CompositeEmotionPort;
 };
 
 type CanvasTaskLike = (CanvasImageTask | CanvasAudioTask | VideoResponse) & { status?: string; id: string; error?: unknown };
@@ -82,6 +86,7 @@ export function useCanvasRunningTaskSync(input: CanvasRunningTaskSyncInput) {
         handleStopNode,
         isNodeTaskActive,
         rememberNodeTask,
+        compositeEmotion,
     } = input;
 
     const shouldDeferCanvasTaskPoll = useCallback((nodeId: string) => {
@@ -166,7 +171,22 @@ export function useCanvasRunningTaskSync(input: CanvasRunningTaskSyncInput) {
                     onError: (error) => {
                         if (!shouldReportGenerationTaskPersistError(error)) return;
                         const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
-                        setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
+                        setNodes((prev) =>
+                            prev.map((item) => {
+                                if (item.id !== node.id) return item;
+                                if (item.metadata?.videoDraftStage === "final_generating") {
+                                    return {
+                                        ...item,
+                                        metadata: restoreVideoDraftAfterUpgradeFailure(
+                                            item.metadata,
+                                            errorDetails,
+                                            nodeTaskRunsRef.current.get(node.id)?.previousMedia,
+                                        ),
+                                    };
+                                }
+                                return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } };
+                            }),
+                        );
                     },
                     commitNodes: (nodes, ready) => applyCanvasVideoTaskUpdate(nodes, node.id, ready, generationConfig, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia, projectId),
                 }),
@@ -198,25 +218,39 @@ export function useCanvasRunningTaskSync(input: CanvasRunningTaskSyncInput) {
                         }),
                     status: (task) => task.status,
                 },
-                apply: (task, signal) => applyPolledTaskResult({
-                    nodeId: node.id,
-                    canvasId: projectId,
-                    task,
-                    kind: "image",
-                    generation,
-                    signal,
-                    nodesRef,
-                    setNodes,
-                    connectionsRef,
-                    setConnections,
-                    onError: (error) => {
-                        if (!shouldReportGenerationTaskPersistError(error)) return;
-                        const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
-                        setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
-                    },
-                    commitNodes: (nodes, ready) => applyCanvasImageTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia, projectId),
-                    commitConnections: (connections, ready) => node.metadata?.isBatchRoot || isNodeTaskActive(node.id, node.metadata?.clientTaskId) ? applyCanvasImageTaskConnections(connections, node.id, ready, node.metadata?.batchRootId) : connections,
-                }),
+                apply: async (task, signal) => {
+                    let readyTask = task;
+                    const emotionEdit = node.metadata?.portraitEmotionEdit;
+                    if (emotionEdit && compositeEmotion && canvasTaskHasMedia(task, "image")) {
+                        const sourceNode = nodesRef.current.find((item) => item.id === emotionEdit.sourceNodeId);
+                        readyTask = await compositeEmotionTaskResult({
+                            sourceNode,
+                            emotionEdit,
+                            task,
+                            compositeEmotion,
+                            signal,
+                        });
+                    }
+                    return applyPolledTaskResult({
+                        nodeId: node.id,
+                        canvasId: projectId,
+                        task: readyTask,
+                        kind: "image",
+                        generation,
+                        signal,
+                        nodesRef,
+                        setNodes,
+                        connectionsRef,
+                        setConnections,
+                        onError: (error) => {
+                            if (!shouldReportGenerationTaskPersistError(error)) return;
+                            const errorDetails = error instanceof Error ? error.message : "生成结果保存失败";
+                            setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
+                        },
+                        commitNodes: (nodes, ready) => applyCanvasImageTaskUpdate(nodes, node.id, ready, node.metadata?.startedAt || Date.now(), { width: node.width, height: node.height }, node.metadata?.clientTaskId, nodeTaskRunsRef.current.get(node.id)?.previousMedia, projectId),
+                        commitConnections: (connections, ready) => node.metadata?.isBatchRoot || isNodeTaskActive(node.id, node.metadata?.clientTaskId) ? applyCanvasImageTaskConnections(connections, node.id, ready, node.metadata?.batchRootId) : connections,
+                    });
+                },
                 onPollError: (message) => {
                     if (!message.includes("生成") && !message.includes("素材") && !message.includes("存储")) return;
                     setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: message } } : item));

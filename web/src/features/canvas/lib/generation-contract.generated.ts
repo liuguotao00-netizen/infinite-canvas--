@@ -217,12 +217,6 @@ export const NODE_REFERENCE_FIELDS = [
         "blocksDelete": true
     },
     {
-        "path": "metadata.regionMaskNodeId",
-        "shape": "value",
-        "dependsOn": true,
-        "blocksDelete": true
-    },
-    {
         "path": "metadata.referenceAudioNodeId",
         "shape": "value",
         "dependsOn": true,
@@ -354,12 +348,6 @@ export const NODE_REFERENCE_FIELDS = [
         "shape": "mentions",
         "dependsOn": true,
         "blocksDelete": true
-    },
-    {
-        "path": "metadata.versionOfNodeId",
-        "shape": "value",
-        "dependsOn": false,
-        "blocksDelete": false
     },
     {
         "path": "metadata.copiedFromNodeId",

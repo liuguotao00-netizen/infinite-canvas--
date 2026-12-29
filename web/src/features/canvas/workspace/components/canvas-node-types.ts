@@ -22,6 +22,8 @@ export type CanvasNodeProps = {
     isConnecting: boolean;
     referenceSelectionState?: "target" | "disabled" | "available";
     showPanel: boolean;
+    /** 浮动面板受控宽度覆盖（例如视频样片切至「生成成片」收敛至 300px）。 */
+    panelWidth?: number;
     showImageInfo: boolean;
     readOnly?: boolean;
     mentionReferences?: CanvasResourceReference[];
@@ -49,8 +51,6 @@ export type CanvasNodeProps = {
     onSetBatchPrimary?: (node: CanvasNodeData) => void;
     onRetry?: (node: CanvasNodeData) => void;
     onUpload?: (node: CanvasNodeData) => void;
-    onConvertDraft?: (node: CanvasNodeData) => Promise<void>;
-    isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
     onCapturePanoramaView?: (node: CanvasNodeData, blob: Blob) => void | Promise<void>;
     onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
@@ -64,6 +64,8 @@ export type NodeContentRendererProps = {
     node: CanvasNodeData;
     scale: number;
     renderLOD?: CanvasNodeRenderLOD;
+    /** 是否允许视频节点在未激活态触发 350ms 悬停静音速览（仅原始 renderLOD === "full" 且非参考选择态允许）。 */
+    hoverPreviewAllowed?: boolean;
     mediaActive?: boolean;
     onMediaPlayRequest?: (nodeId: string) => void;
     onMediaDeactivate?: (nodeId: string) => void;
@@ -84,8 +86,6 @@ export type NodeContentRendererProps = {
     mentionReferences: CanvasResourceReference[];
     onRetry?: (node: CanvasNodeData) => void;
     onUpload?: (node: CanvasNodeData) => void;
-    onConvertDraft?: (node: CanvasNodeData) => Promise<void>;
-    isConvertingDraft?: boolean;
     onViewImage?: (node: CanvasNodeData) => void;
     onCapturePanoramaView?: (node: CanvasNodeData, blob: Blob) => void | Promise<void>;
     onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;

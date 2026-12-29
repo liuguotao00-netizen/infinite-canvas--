@@ -84,6 +84,17 @@ test("不同查询与写入工具都能得到可读真实回执，同时过滤 I
     expect(profile?.facts.join("\n")).toContain("已读取长期偏好（1 项）");
     expect(profile?.facts.join("\n")).not.toMatch(/secret-profile/);
 
+    const skillSearch = projectCanvasAgentToolReceipt("skill_search", {
+        ok: true,
+        total: 2,
+        skills: [
+            { skillId: "skill-1", name: "电影分镜", recommendedPath: "SKILL.md" },
+            { skillId: "skill-2", name: "电商主图", recommendedPath: "cards/hero.md" },
+        ],
+    });
+    expect(skillSearch?.facts.join("\n")).toBe("命中 2 项技能：电影分镜、电商主图");
+    expect(skillSearch?.facts.join("\n")).not.toContain("skill-1");
+
     const skill = projectCanvasAgentToolReceipt("read_skill_file", { ok: true, path: "secret-dir/references/guide.md", content: "secret-instruction-content" });
     expect(skill?.facts.join("\n")).toBe("已读取文件：guide.md");
     expect(skill?.facts.join("\n")).not.toMatch(/secret-dir|secret-instruction/);

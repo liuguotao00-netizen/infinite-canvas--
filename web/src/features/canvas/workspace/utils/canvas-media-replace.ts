@@ -20,7 +20,11 @@ const REPLACED_MEDIA_RESULT_FIELDS = [
     "mediaRecipe",
     "originalFileName",
     "videoDraft",
+    "videoDraftStage",
     "videoDraftSourceTaskId",
+    "videoDraftResolution",
+    "videoDraftError",
+    "videoDraftReferenceOnly",
     "videoEditOperation",
     "videoEnhance",
     "videoDepth",
@@ -29,9 +33,6 @@ const REPLACED_MEDIA_RESULT_FIELDS = [
     "experimentalLayerPlan",
     "imageLayer",
     "imageLayerGroup",
-    "imageLayerMaterials",
-    "layerExtraction",
-    "emotionEdit",
     "subtitleEntries",
     "subtitleStyle",
     "videoFrameSourceNodeId",
@@ -62,6 +63,7 @@ const REPLACED_IMAGE_CONFIG_FIELDS = [
     "imageOutputFormat",
     "generationType",
     "references",
+    "mask",
 ] as const satisfies readonly (keyof CanvasNodeMetadata)[];
 
 /** 替换上传/素材时构造干净元数据：清掉旧任务与派生结果字段，再写入新媒体字段。 */

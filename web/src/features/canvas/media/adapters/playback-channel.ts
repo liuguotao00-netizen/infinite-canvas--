@@ -1,3 +1,4 @@
+import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";
 import type { AudioPlaybackChannelEvent, AudioPlaybackChannelPort } from "../application/audio-playback";
 
 /**
@@ -63,9 +64,7 @@ export function createBrowserAudioPlaybackChannel(): AudioPlaybackChannelPort {
         },
         stop() {
             if (!audio) return;
-            audio.pause();
-            audio.removeAttribute("src");
-            audio.load();
+            releaseMediaElementDecoder(audio);
         },
         seek(timeMs) {
             if (!audio) return;

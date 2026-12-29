@@ -259,3 +259,114 @@ test("主动重算与失败重试准入分离并共用执行器；只按真实�
     }, { intent: "recompute" });
     expect(failedSubmit).toEqual([{ nodeId: "ok", intent: "recompute", status: "failed", reason: "模型额度不足" }]);
 });
+
+test("buildGenerationConfig 统一裁决视频样片模式：节点显式 videoDraft=false 绝不继承全局 draft", () => {
+    const globalDraftConfig: AiConfig = {
+        ...defaultConfig,
+        model: "seedance-2.5",
+        videoModel: "seedance-2.5",
+        videoChannelId: "ch-v",
+        activeChannelId: "ch-v",
+        videoMode: "draft",
+        publicChannels: [
+            {
+                id: "ch-v",
+                models: ["seedance-2.5"],
+                modelCosts: [
+                    {
+                        model: "seedance-2.5",
+                        capability: "video",
+                        capabilityConfig: {
+                            video: {
+                                operations: ["text_to_video", "image_to_video"],
+                                resolutions: ["480p", "720p", "1080p"],
+                                ratios: ["16:9"],
+                                duration: { values: [5] },
+                                draft: { resolution: "480p", finalResolutions: ["720p", "1080p"], referenceOnly: true },
+                            },
+                        },
+                    },
+                ],
+            },
+        ],
+    };
+    const videoNode = (metadata: CanvasNodeMetadata): CanvasNodeData => ({
+        id: "vid-cfg",
+        title: "视频",
+        type: CanvasNodeType.Video,
+        position: { x: 0, y: 0 },
+        width: 320,
+        height: 180,
+        metadata,
+    });
+
+    // 全局为 draft 时，节点显式关样片（无 mode 或残留 mode: "draft"）都不得继承全局 draft
+    expect(buildGenerationConfig(globalDraftConfig, videoNode({ videoDraft: false }), "video").videoMode).toBe("");
+    expect(buildGenerationConfig(globalDraftConfig, videoNode({ videoDraft: false, mode: "draft" }), "video").videoMode).toBe("");
+    // 节点显式关样片且指定合法非 draft 模式时保留该模式
+    expect(buildGenerationConfig(globalDraftConfig, videoNode({ videoDraft: false, mode: "image_to_video" }), "video").videoMode).toBe("image_to_video");
+    // 全局非 draft 且节点显式关样片时可继承全局非 draft 模式
+    expect(buildGenerationConfig({ ...globalDraftConfig, videoMode: "image_to_video" }, videoNode({ videoDraft: false }), "video").videoMode).toBe("image_to_video");
+    // 节点显式开样片时优先为 draft
+    expect(buildGenerationConfig({ ...globalDraftConfig, videoMode: "" }, videoNode({ videoDraft: true }), "video").videoMode).toBe("draft");
+    // 未显式声明 videoDraft 时沿用原回落顺序
+    expect(buildGenerationConfig(globalDraftConfig, videoNode({}), "video").videoMode).toBe("draft");
+});
+
+test("buildGenerationConfig 完整读回画布视频节点与配置节点的 meta.fpsBand 并按需回落全局 fpsBand", () => {
+    const enhanceGlobalConfig: AiConfig = {
+        ...defaultConfig,
+        model: "video-enhance-pro",
+        videoModel: "video-enhance-pro",
+        videoChannelId: "ch-enh",
+        activeChannelId: "ch-enh",
+        fpsBand: "30",
+        publicChannels: [
+            {
+                id: "ch-enh",
+                models: ["video-enhance-pro"],
+                modelCosts: [
+                    {
+                        model: "video-enhance-pro",
+                        capability: "video",
+                        protocol: "volcengine-mediakit-enhance-video",
+                        capabilityConfig: {
+                            version: 1,
+                            video: {
+                                operations: ["enhance"],
+                                defaultOperation: "enhance",
+                                resolutions: ["1080p", "4k"],
+                                defaultResolution: "1080p",
+                                processing: { fpsPolicy: "user_select", fpsOptions: [24, 30, 60], maxSourceSeconds: 180 },
+                            },
+                        },
+                    },
+                ],
+            },
+        ],
+    };
+    const videoNode: CanvasNodeData = {
+        id: "vid-fps",
+        title: "增强视频",
+        type: CanvasNodeType.Video,
+        position: { x: 0, y: 0 },
+        width: 320,
+        height: 180,
+        metadata: { model: "video-enhance-pro", channelId: "ch-enh", mode: "enhance", fpsBand: "24" },
+    };
+    const configNode = createCanvasNode(CanvasNodeType.Config, { x: 0, y: 0 }, {
+        generationMode: "video",
+        model: "video-enhance-pro",
+        channelId: "ch-enh",
+        fpsBand: "60",
+    });
+
+    // 节点显式 fpsBand 优先于全局 fpsBand，经 resolvedMediaConfig 后不丢失
+    expect(buildGenerationConfig(enhanceGlobalConfig, videoNode, "video").fpsBand).toBe("24");
+    expect(buildGenerationConfig(enhanceGlobalConfig, configNode, "video").fpsBand).toBe("60");
+
+    // 节点未设置 fpsBand 时回落全局 fpsBand
+    expect(buildGenerationConfig(enhanceGlobalConfig, { ...videoNode, metadata: { model: "video-enhance-pro", channelId: "ch-enh" } }, "video").fpsBand).toBe("30");
+    // 节点与全局均未设置时不伪造默认帧率
+    expect(buildGenerationConfig({ ...enhanceGlobalConfig, fpsBand: undefined }, { ...videoNode, metadata: { model: "video-enhance-pro", channelId: "ch-enh" } }, "video").fpsBand).toBeUndefined();
+});

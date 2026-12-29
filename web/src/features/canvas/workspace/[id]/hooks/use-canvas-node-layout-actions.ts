@@ -11,6 +11,7 @@ import { canvasTaskMediaURL } from "../../canvas-generation-task-sync";
 import { fitCanvasMediaNode } from "../../utils/canvas-node-helpers";
 import { getCanvasHiddenNodeIds, isNodeInsideAnyGroup, toggleGroupCollapsedNodes } from "../../utils/canvas-group";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
+import { pulseCanvasAgentFocusNodes } from "../../shared/canvas-agent-hover-highlight";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { ViewportController } from "@/features/canvas/viewport/controller";
 import { guardZoom } from "@/features/canvas/viewport/browser";
@@ -236,8 +237,72 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
             setSelectedConnectionId(null);
             setContextMenu(null);
             transitionViewportTo(target);
+            pulseCanvasAgentFocusNodes([node.id]);
         },
         [overlayBounds.bottom, overlayBounds.left, overlayBounds.right, overlayBounds.top, toggleBatchExpanded, transitionViewportTo],
+    );
+
+    const focusNodes = useCallback(
+        (nodeIds: string[]) => {
+            const uniqueIds = Array.from(new Set(nodeIds.filter(Boolean)));
+            if (!uniqueIds.length) return;
+            if (uniqueIds.length === 1) {
+                focusNode(uniqueIds[0]!);
+                return;
+            }
+            const currentNodes = nodesRef.current;
+            const targets = uniqueIds
+                .map((id) => currentNodes.find((item) => item.id === id))
+                .filter((item): item is CanvasNodeData => Boolean(item));
+            if (!targets.length) return;
+            const groupIdsToExpand = new Set<string>();
+            for (const node of targets) {
+                if (node.type !== CanvasNodeType.Group && node.metadata?.groupId) groupIdsToExpand.add(node.metadata.groupId);
+                const rootId = node.metadata?.batchRootId;
+                const batchRoot = rootId ? currentNodes.find((item) => item.id === rootId) : undefined;
+                if (batchRoot && batchRoot.type !== CanvasNodeType.Group && batchRoot.metadata?.groupId) {
+                    groupIdsToExpand.add(batchRoot.metadata.groupId);
+                }
+                if (rootId && !batchRoot?.metadata?.imageBatchExpanded) {
+                    toggleBatchExpanded(rootId);
+                }
+            }
+            const collapsedGroupIds = [...groupIdsToExpand].filter((groupId) => {
+                const group = currentNodes.find((item) => item.id === groupId && item.type === CanvasNodeType.Group);
+                return Boolean(group?.metadata?.collapsed && !group.metadata?.locked);
+            });
+            if (collapsedGroupIds.length > 0) {
+                runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+                    setNodes((prev) => collapsedGroupIds.reduce((acc, groupId) => toggleGroupCollapsedNodes(acc, groupId), prev));
+                });
+            }
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const node of targets) {
+                minX = Math.min(minX, node.position.x);
+                minY = Math.min(minY, node.position.y);
+                maxX = Math.max(maxX, node.position.x + node.width);
+                maxY = Math.max(maxY, node.position.y + node.height);
+            }
+            const boundsWidth = Math.max(120, maxX - minX);
+            const boundsHeight = Math.max(120, maxY - minY);
+            const areaWidth = Math.max(160, overlayBounds.right - overlayBounds.left);
+            const areaHeight = Math.max(160, overlayBounds.bottom - overlayBounds.top);
+            const centerX = overlayBounds.left + areaWidth / 2;
+            const centerY = overlayBounds.top + areaHeight / 2;
+            const worldX = minX + boundsWidth / 2;
+            const worldY = minY + boundsHeight / 2;
+            const k = Math.min(Math.max(Math.min((areaWidth * 0.72) / boundsWidth, (areaHeight * 0.72) / boundsHeight), 0.05), 1);
+            const target = { x: centerX - worldX * k, y: centerY - worldY * k, k };
+            setSelectedNodeIds(new Set(targets.map((node) => node.id)));
+            setSelectedConnectionId(null);
+            setContextMenu(null);
+            transitionViewportTo(target);
+            pulseCanvasAgentFocusNodes(targets.map((node) => node.id));
+        },
+        [focusNode, overlayBounds.bottom, overlayBounds.left, overlayBounds.right, overlayBounds.top, toggleBatchExpanded, transitionViewportTo],
     );
 
     return {
@@ -248,6 +313,7 @@ export function useCanvasNodeLayoutActions(page: CanvasNodeLayoutDeps, extras: C
         arrangeSelectedNodes,
         toggleNodeFreeResize,
         focusNode,
+        focusNodes,
     };
 }
 

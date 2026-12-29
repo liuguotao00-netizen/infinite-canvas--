@@ -24,10 +24,11 @@ export function browserViewport(container: { current: HTMLDivElement | null }, v
     };
 }
 
-const protectedWheel = "input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-no-zoom],[data-canvas-wheel-intent],[data-canvas-wheel-scroll],[data-canvas-resource-mention-menu],[role='textbox'],[role='dialog'],[role='menu'],[role='listbox'],.ant-modal-root,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,.canvas-image-settings-popover";
+const protectedWheel = "input,textarea,select,[contenteditable]:not([contenteditable='false']),[data-canvas-no-zoom],[data-canvas-wheel-scroll],[data-canvas-resource-mention-menu],[role='textbox'],[role='dialog'],[role='menu'],[role='listbox'],.ant-modal-root,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,.canvas-image-settings-popover";
 
 const CANVAS_WHEEL_INTENT_SELECTOR = "[data-canvas-wheel-intent]";
 const CANVAS_WHEEL_POPUP_SELECTOR = ".ant-modal,.ant-popover,.ant-dropdown,.ant-select-dropdown,.ant-picker-dropdown,[role='dialog'],[role='menu'],[role='listbox'],[data-canvas-resource-mention-menu]";
+const CANVAS_EDITOR_ZOOM_SCOPE_SELECTOR = "[data-canvas-viewport],[data-canvas-node-panel],.canvas-prompt-editor-modal";
 
 export function canvasWheelIntentTarget(target: Element | null) {
     if (target?.closest(CANVAS_WHEEL_POPUP_SELECTOR) || target?.closest("input,select")) return null;
@@ -52,4 +53,15 @@ export function guardZoom(event: WheelEvent) {
     if (!(event.ctrlKey || event.metaKey) || !(event.target instanceof Element) || !event.target.closest(protectedWheel)) return false;
     event.preventDefault();
     return true;
+}
+
+/** Portal 挂载的提示词编辑器与放大弹窗同样需要非 passive 守卫，防止 Cmd/Ctrl+滚轮缩放整个网页。 */
+export function observeCanvasEditorWheelZoom(container: HTMLElement) {
+    const guard = (event: WheelEvent) => {
+        if ((event.ctrlKey || event.metaKey) && container.closest(CANVAS_EDITOR_ZOOM_SCOPE_SELECTOR)) {
+            event.preventDefault();
+        }
+    };
+    container.addEventListener("wheel", guard, { passive: false, capture: true });
+    return () => container.removeEventListener("wheel", guard, true);
 }

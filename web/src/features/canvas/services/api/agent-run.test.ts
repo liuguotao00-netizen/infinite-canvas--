@@ -269,16 +269,23 @@ describe("agent-run SSE 游标与终态语义", () => {
         expect(issues[0]?.code).toBe("invalid_event");
     });
 
-    test("收到含 projection 的快照后按 watermark 续发不触发虚假缺口重连，且连续回放不丢正文", async () => {
+    test("严守 cursor === lastEventSeq 连续契约：含 projection 快照时绝不按 watermark 跳号，缺口触发重连补齐", async () => {
         const projectionSnapshot = {
             ...snapshot("running"),
-            latestEventSeq: 5,
-            projection: { version: 2, eventWatermark: 5, tools: [], waitingCall: null, contextUsage: [] },
+            latestEventSeq: 2,
+            projection: { version: 2, eventWatermark: 2, tools: [], waitingCall: null, contextUsage: [] },
         };
-        client.requestStream.mockResolvedValueOnce(streamResponse([
-            "event: run_snapshot\ndata: " + JSON.stringify(projectionSnapshot) + "\n\n",
-            "id: 6\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 6, kind: "run_completed", payload: { text: "续发完成" } }) + "\n\n",
-        ]));
+        // 首次连接跳发 seq=3 必须触发序列缺口并重连从 cursor=0 回读补齐 1..3，绝不静默跳过。
+        client.requestStream
+            .mockResolvedValueOnce(streamResponse([
+                "event: run_snapshot\ndata: " + JSON.stringify(projectionSnapshot) + "\n\n",
+                "id: 3\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 3, kind: "run_completed", payload: { text: "续发完成" } }) + "\n\n",
+            ]))
+            .mockResolvedValueOnce(streamResponse([
+                "id: 1\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 1, kind: "message_start", payload: { messageId: "m1", role: "assistant" } }) + "\n\n",
+                "id: 2\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 2, kind: "message_end", payload: { messageId: "m1", text: "续发完成" } }) + "\n\n",
+                "id: 3\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 3, kind: "run_completed", payload: { text: "续发完成" } }) + "\n\n",
+            ]));
         const events: AgentRunEvent[] = [];
         const gaps: Array<{ expected: number; received: number }> = [];
         await subscribeCanvasAgentRunEvents({
@@ -286,26 +293,9 @@ describe("agent-run SSE 游标与终态语义", () => {
             onEvent: (event) => events.push(event),
             onSequenceGap: (gap) => gaps.push(gap),
         });
-        expect(gaps).toEqual([]);
-        expect(events.map((item) => item.sequence)).toEqual([6]);
-        expect(client.requestStream).toHaveBeenCalledTimes(1);
-
-        // 若服务端按传统游标连续回放 seq=1..2，则完整保留正文不跳号。
-        client.requestStream.mockResolvedValueOnce(streamResponse([
-            "event: run_snapshot\ndata: " + JSON.stringify({
-                ...snapshot("completed"),
-                latestEventSeq: 2,
-                projection: { version: 2, eventWatermark: 2, tools: [], waitingCall: null, contextUsage: [] },
-            }) + "\n\n",
-            "id: 1\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 1, kind: "message_delta", payload: { messageId: "m1", delta: "保留正文" } }) + "\n\n",
-            "id: 2\nevent: agent_event\ndata: " + JSON.stringify({ runId: "run-1", sequence: 2, kind: "run_completed", payload: { text: "保留正文" } }) + "\n\n",
-        ]));
-        const replayEvents: AgentRunEvent[] = [];
-        await subscribeCanvasAgentRunEvents({
-            runId: "run-1", after: 0,
-            onEvent: (event) => replayEvents.push(event),
-        });
-        expect(replayEvents.map((item) => item.sequence)).toEqual([1, 2]);
+        expect(gaps).toEqual([{ expected: 1, received: 3 }]);
+        expect(events.map((item) => item.sequence)).toEqual([3, 1, 2, 3]);
+        expect(client.requestStream).toHaveBeenCalledTimes(2);
     });
 
     test("event: agent_delta 经 Zod 校验后触发 onDelta 且绝不推进持久化游标", async () => {

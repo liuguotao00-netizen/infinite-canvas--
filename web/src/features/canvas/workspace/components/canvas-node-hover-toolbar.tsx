@@ -3,16 +3,28 @@ import { Dropdown, Modal, Segmented } from "antd";
 import { canRetryGeneration, summarizeBatch } from "../../generation/domain/batch";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
-import { ChevronDown, Download, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, RefreshCw, Scissors, Settings2, Sparkles, Upload, Video, Wrench, AudioLines } from "lucide-react";
+import { Camera, ChevronDown, ChevronRight, Download, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, RefreshCw, Scissors, Settings2, SlidersHorizontal, Sparkles, Upload, Video, Wrench, AudioLines } from "lucide-react";
 
 import { type CanvasColorTheme, canvasGlassFrostedSurface, CANVAS_GLASS_FROSTED_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/shared/lib/image-utils";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/shared/types/canvas";
+import type { GridSplitSize } from "../../media/domain/grid-split";
 import type { VideoToolId } from "../../media/domain/video-tools";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
-import { groupImageToolbarSubmenuTools, IMAGE_TOOLS_SUBMENU_IDS, buildImageToolbarTools, type ImageNodeActionToolId, type ImageToolbarSubmenuTool } from "./canvas-image-toolbar-tools";
+import { CanvasGridSplitPicker } from "./canvas-grid-split-picker";
+import {
+    buildImageToolbarTools,
+    groupImageToolbarAdjustTools,
+    groupImageToolbarAngleTools,
+    groupImageToolbarSubmenuTools,
+    IMAGE_ADJUST_SUBMENU_IDS,
+    IMAGE_ANGLE_SUBMENU_IDS,
+    IMAGE_TOOLS_SUBMENU_IDS,
+    type ImageNodeActionToolId,
+    type ImageToolbarSubmenuTool,
+} from "./canvas-image-toolbar-tools";
 import { placeCanvasNodeToolbar, observeCanvasOverlayBounds, canvasNodePanelBounds, subscribeCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
 import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/viewport/live";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
@@ -43,13 +55,20 @@ type CanvasNodeHoverToolbarProps = {
     onSeparateAudio: (node: CanvasNodeData) => void;
     onDownload: (node: CanvasNodeData) => void;
     onSaveAsset: (node: CanvasNodeData) => void;
-    onMaskEdit: (node: CanvasNodeData) => void;
+    onRegionEdit: (node: CanvasNodeData) => void;
     onTextEdit: (node: CanvasNodeData) => void;
+    onAnnotation: (node: CanvasNodeData) => void;
+    onAnnotationEdit: (node: CanvasNodeData) => void;
     onLayerDecomposition: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
+    onQuickSplit?: (node: CanvasNodeData, params: GridSplitSize) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onAngle: (node: CanvasNodeData) => void;
+    onPanorama?: (node: CanvasNodeData) => void;
+    onLighting: (node: CanvasNodeData) => void;
+    onEmotion?: (node: CanvasNodeData) => void;
+    onPortraitTexture?: (node: CanvasNodeData) => void;
     onViewImage: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
     onRotateImage: (node: CanvasNodeData, direction: -1 | 0 | 1) => void;
@@ -91,9 +110,9 @@ type HoverToolbarView = ToolbarTool & {
 };
 
 const SECONDARY_PRIORITY_TOOL_IDS = new Set([
-    "reversePrompt", "maskEdit", "textEdit", "layerDecomposition", "upscale", "angle",
+    "reversePrompt", "regionEdit", "annotationEdit", "textEdit", "layerDecomposition", "upscale", "angle", "lighting",
     "extractAudio", "separateAudio", "trimAudio", "editText", "generateImage",
-    "enhanceVideo", "depthVideo", "downloadSubtitles", "saveAsset", "download", "preview",
+    "enhance", "depth", "subtitles", "saveAsset", "download", "preview",
     "uploadImage", "uploadVideo", "uploadAudio",
 ]);
 
@@ -126,7 +145,7 @@ export function buildHoverToolbarCacheKey(nodeType: CanvasNodeType, tools: reado
 }
 
 function estimateHoverToolbarItemWidth(id: string, widthCache: Readonly<Record<string, number>>): number {
-    return widthCache[id] || (id === "tools" ? 64 : id === "more" ? 34 : 74);
+    return widthCache[id] || (id === "tools" || id === "angleMenu" ? 64 : id === "more" ? 34 : 74);
 }
 
 /**
@@ -145,7 +164,7 @@ export function resolveHoverToolbarOverflow(
     const secondaryIds: string[] = [];
     const primaryIds: string[] = [];
     for (const item of activeTools) {
-        if (item.id === "more" || item.id === "tools") continue;
+        if (item.id === "more" || item.id === "tools" || item.id === "angleMenu") continue;
         if (item.priority === "overflow") {
             fixedOverflowIds.push(item.id);
         } else if (item.priority === "secondary") {
@@ -189,7 +208,7 @@ export function resolveHoverToolbarOverflow(
 const CANVAS_FLOATING_NODE_TOOLBAR_ENABLED = true;
 
 const NODE_MORE_MENU_PRIMARY_IDS = new Set([
-    "reversePrompt", "replace", "config", "info", "lock", "delete", "saveAsset", "downloadSubtitles",
+    "reversePrompt", "replace", "resize", "config", "info", "lock", "delete", "saveAsset", "subtitles",
 ]);
 const NODE_LOCKED_TOOLBAR_ALLOW = new Set(["download", "preview", "view", "failures"]);
 const NODE_LOCKED_REASON = "节点已锁定，请先解锁";
@@ -216,13 +235,20 @@ export function CanvasNodeHoverToolbar({
     onSeparateAudio,
     onDownload,
     onSaveAsset,
-    onMaskEdit,
+    onRegionEdit,
     onTextEdit,
+    onAnnotation,
+    onAnnotationEdit,
     onLayerDecomposition,
     onCrop,
     onSplit,
+    onQuickSplit,
     onUpscale,
     onAngle,
+    onPanorama,
+    onLighting,
+    onEmotion,
+    onPortraitTexture,
     onViewImage,
     onReversePrompt,
     onRotateImage,
@@ -272,16 +298,26 @@ export function CanvasNodeHoverToolbar({
         const showGenerationToolbarEntry = shouldShowGenerationToolbarButton(node);
         const batch = node.metadata?.isBatchRoot ? summarizeBatch(node, nodes) : undefined;
         const canRetry = batch ? batch.retryable.length > 0 : node.metadata?.status === "error" && canRetryGeneration(node);
+        const imageAdjustSubmenuIdSet = new Set<string>(IMAGE_ADJUST_SUBMENU_IDS);
         const imageToolsSubmenuIdSet = new Set<string>(IMAGE_TOOLS_SUBMENU_IDS);
-        const imageTools = buildImageToolbarTools(node, { onUpload, onToggleFreeResize, onMaskEdit, onTextEdit, onLayerDecomposition, onCrop, onSplit, onUpscale, onAngle, onViewImage, onReversePrompt, onRotateImage, imageToolReasons }).filter((tool) => !isPanorama || (tool.id !== "replace" && tool.id !== "rotateClockwise" && tool.id !== "rotateCounterclockwise" && tool.id !== "restoreImageOrientation"));
+        const imageAngleSubmenuIdSet = new Set<string>(IMAGE_ANGLE_SUBMENU_IDS);
+        const imageTools = buildImageToolbarTools(node, { onUpload, onRegionEdit, onTextEdit, onAnnotation, onAnnotationEdit, onLayerDecomposition, onCrop, onSplit, onUpscale, onAngle, onPanorama, onLighting, onEmotion, onPortraitTexture, onViewImage, onReversePrompt, onRotateImage, imageToolReasons }).filter((tool) => !isPanorama || (tool.id !== "replace" && tool.id !== "rotateClockwise" && tool.id !== "rotateCounterclockwise" && tool.id !== "restoreImageOrientation"));
+        const imageAdjustSubmenu = imageTools.filter((tool) => imageAdjustSubmenuIdSet.has(tool.id));
         const imageToolsSubmenu = imageTools.filter((tool) => imageToolsSubmenuIdSet.has(tool.id));
-        const imageToolsPrimary = imageTools.filter((tool) => !imageToolsSubmenuIdSet.has(tool.id) && !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id));
+        const imageAngleSubmenu = imageTools.filter((tool) => imageAngleSubmenuIdSet.has(tool.id));
+        const imageToolsPrimary = imageTools.filter(
+            (tool) =>
+                !imageAdjustSubmenuIdSet.has(tool.id) &&
+                !imageToolsSubmenuIdSet.has(tool.id) &&
+                !imageAngleSubmenuIdSet.has(tool.id) &&
+                !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id),
+        );
 
         const videoTools: ToolbarTool[] = isVideo ? [
-            ...(onExtractVideoFrames ? [{ id: "extractFrames", title: videoToolReasons.frames || "提取一个或多个视频画面", label: "提取画面", icon: <Images className="size-4" />, onClick: () => onExtractVideoFrames(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
-            ...(onTrimVideoSegment ? [{ id: "trimVideo", title: videoToolReasons.segment || "选择用于生成的参考片段", label: "参考片段", icon: <Scissors className="size-4" />, onClick: () => onTrimVideoSegment(node), disabled: Boolean(videoToolReasons.segment), disabledReason: videoToolReasons.segment }] : []),
-            ...(onEnhanceVideo ? [{ id: "enhanceVideo", title: videoToolReasons.enhance || "画质增强：提升视频分辨率与细节，生成新视频节点", label: "画质增强", icon: <Sparkles className="size-4" />, onClick: () => onEnhanceVideo(node), disabled: Boolean(videoToolReasons.enhance), disabledReason: videoToolReasons.enhance }] : []),
-            ...(onDepthVideo ? [{ id: "depthVideo", title: videoToolReasons.depth || "生成逐帧相对深度视频，用于动作与运镜参考", label: "相对深度", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node), disabled: Boolean(videoToolReasons.depth), disabledReason: videoToolReasons.depth }] : []),
+            ...(onExtractVideoFrames ? [{ id: "frames", title: videoToolReasons.frames || "提取一个或多个视频画面", label: "提取画面", icon: <Images className="size-4" />, onClick: () => onExtractVideoFrames(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
+            ...(onTrimVideoSegment ? [{ id: "segment", title: videoToolReasons.segment || "选择用于生成的参考片段", label: "参考片段", icon: <Scissors className="size-4" />, onClick: () => onTrimVideoSegment(node), disabled: Boolean(videoToolReasons.segment), disabledReason: videoToolReasons.segment }] : []),
+            ...(onEnhanceVideo ? [{ id: "enhance", title: videoToolReasons.enhance || "画质增强：提升视频分辨率与细节，生成新视频节点", label: "画质增强", icon: <Sparkles className="size-4" />, onClick: () => onEnhanceVideo(node), disabled: Boolean(videoToolReasons.enhance), disabledReason: videoToolReasons.enhance }] : []),
+            ...(onDepthVideo ? [{ id: "depth", title: videoToolReasons.depth || "生成逐帧相对深度视频，用于动作与运镜参考", label: "相对深度", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node), disabled: Boolean(videoToolReasons.depth), disabledReason: videoToolReasons.depth }] : []),
         ] : [];
         const nodeToolbarTools: ToolbarTool[] = [
             ...(batch?.failed ? [{ id: "failures", title: `共 ${batch.total} 项，失败 ${batch.failed} 项，可重试 ${batch.retryable.length} 项`, label: `失败 ${batch.failed}/${batch.total}`, icon: <Info />, onClick: () => onInfo(node) }] : []),
@@ -321,15 +357,29 @@ export function CanvasNodeHoverToolbar({
         const videoToolViews = videoTools.map(lockToolbarTool);
         const nodeToolViews = nodeToolbarTools.map(lockToolbarTool);
         const baseToolViews = baseToolbarTools.map(withCommand);
+        const imageAdjustSubmenuLocked = imageAdjustSubmenu.map((item) =>
+            mutatingBlocked
+                ? { ...item, disabled: true, disabledReason: item.disabledReason || NODE_LOCKED_REASON }
+                : item,
+        );
         const imageToolsSubmenuLocked = imageToolsSubmenu.map((item) =>
             mutatingBlocked && item.id !== "view"
                 ? { ...item, disabled: true, disabledReason: item.disabledReason || NODE_LOCKED_REASON }
                 : item,
         );
+        const imageAngleSubmenuLocked = imageAngleSubmenu.map((item) =>
+            mutatingBlocked
+                ? { ...item, disabled: true, disabledReason: item.disabledReason || NODE_LOCKED_REASON }
+                : item,
+        );
         const orderedToolViews = [...videoToolViews, ...nodeToolViews, ...baseToolViews];
+        const hasImageAdjustMenu = hasImage && imageAdjustSubmenu.length > 0;
+        const hasImageAngleMenu = hasImage && imageAngleSubmenu.length > 0;
         const hasImageToolsMenu = hasImage && imageToolsSubmenu.length > 0;
         const measureTools: HoverToolbarMeasureMeta[] = [
             ...orderedToolViews.map((tool) => ({ id: tool.id, label: tool.label, priority: tool.priority })),
+            ...(hasImageAdjustMenu ? [{ id: "adjustMenu", label: "画面调整", priority: "primary" as const }] : []),
+            ...(hasImageAngleMenu ? [{ id: "angleMenu", label: "镜头", priority: "primary" as const }] : []),
             ...(hasImageToolsMenu ? [{ id: "tools", label: "工具", priority: "primary" as const }] : []),
             { id: "more", label: "更多", priority: "primary" as const },
         ];
@@ -337,8 +387,12 @@ export function CanvasNodeHoverToolbar({
             videoToolViews,
             nodeToolViews,
             baseToolViews,
+            imageAdjustSubmenuLocked,
+            imageAngleSubmenuLocked,
             imageToolsSubmenuLocked,
             orderedToolViews,
+            hasImageAdjustMenu,
+            hasImageAngleMenu,
             hasImageToolsMenu,
             measureState: {
                 cacheKey: buildHoverToolbarCacheKey(node.type, measureTools),
@@ -444,7 +498,7 @@ export function CanvasNodeHoverToolbar({
 
     if (!node || !toolbarData) return null;
 
-    const { videoToolViews, nodeToolViews, baseToolViews, imageToolsSubmenuLocked, orderedToolViews, hasImageToolsMenu } = toolbarData;
+    const { videoToolViews, nodeToolViews, baseToolViews, imageAdjustSubmenuLocked, imageAngleSubmenuLocked, imageToolsSubmenuLocked, orderedToolViews, hasImageAdjustMenu, hasImageAngleMenu, hasImageToolsMenu } = toolbarData;
     const nodeMoreMenuHandlers: CanvasNodeMoreMenuHandlers = {
         onInfo,
         onToggleLock,
@@ -498,8 +552,45 @@ export function CanvasNodeHoverToolbar({
             >
                 {visibleVideoTools.map((tool) => <ToolbarAction key={tool.id} {...tool} />)}
                 {visibleNodeTools.map((tool) => <ToolbarAction key={tool.id} {...tool} />)}
+                {hasImageAdjustMenu ? (
+                    <ToolbarGroupedMenu
+                        itemId="adjustMenu"
+                        label="画面调整"
+                        title="人像表情、人像质感、AI 打光与分解图层"
+                        icon={<SlidersHorizontal aria-hidden="true" />}
+                        groups={groupImageToolbarAdjustTools(imageAdjustSubmenuLocked)}
+                        widthClass="w-[340px]"
+                        columns={2}
+                        colorTheme={colorTheme}
+                        onOpen={() => onKeep(node.id)}
+                    />
+                ) : null}
+                {hasImageAngleMenu ? (
+                    <ToolbarGroupedMenu
+                        itemId="angleMenu"
+                        label="镜头"
+                        title="多角度与全景图视角参考"
+                        icon={<Camera aria-hidden="true" />}
+                        groups={groupImageToolbarAngleTools(imageAngleSubmenuLocked)}
+                        widthClass="w-[228px]"
+                        columns={1}
+                        colorTheme={colorTheme}
+                        onOpen={() => onKeep(node.id)}
+                    />
+                ) : null}
                 {hasImageToolsMenu ? (
-                    <ToolbarToolsMenu items={imageToolsSubmenuLocked} colorTheme={colorTheme} onOpen={() => onKeep(node.id)} />
+                    <ToolbarGroupedMenu
+                        itemId="tools"
+                        label="工具"
+                        title="裁剪、旋转、放大、标注、切图与查看大图"
+                        icon={<Wrench aria-hidden="true" />}
+                        groups={groupImageToolbarSubmenuTools(imageToolsSubmenuLocked)}
+                        widthClass="w-[392px]"
+                        columns={2}
+                        colorTheme={colorTheme}
+                        split={onQuickSplit ? { onQuickSplit: (params) => onQuickSplit(node, params), onOpenDialog: () => onSplit(node) } : undefined}
+                        onOpen={() => onKeep(node.id)}
+                    />
                 ) : null}
                 {visibleBaseTools.map((tool) => <ToolbarAction key={tool.id} {...tool} />)}
                 <CanvasNodeToolbarMoreMenu node={node} handlers={nodeMoreMenuHandlers} overflowItems={overflowMoreItems} colorTheme={colorTheme} onOpen={() => onKeep(node.id)} />
@@ -581,14 +672,35 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
 
 const toolbarButtonClass = "inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] transition-colors duration-150 hover:bg-(--canvas-tool-hover) aria-expanded:bg-(--canvas-tool-hover) aria-pressed:bg-(--canvas-tool-hover) focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 motion-reduce:transition-none [.no-motion_&]:transition-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:stroke-[1.75]";
 
-function ToolbarToolsMenu({ items, colorTheme, onOpen }: {
-    items: ImageToolbarSubmenuTool[];
+function ToolbarGroupedMenu({
+    itemId,
+    label,
+    title,
+    icon,
+    groups,
+    widthClass,
+    columns,
+    colorTheme,
+    split,
+    onOpen,
+}: {
+    itemId: string;
+    label: string;
+    title: string;
+    icon: ReactNode;
+    groups: { label: string; items: ImageToolbarSubmenuTool[] }[];
+    widthClass: string;
+    columns: 1 | 2;
     colorTheme: CanvasColorTheme;
+    split?: { onQuickSplit: (params: GridSplitSize) => void; onOpenDialog: () => void };
     onOpen: () => void;
 }) {
     const [open, setOpen] = useState(false);
+    const [splitPanelOpen, setSplitPanelOpen] = useState(false);
+    const [hoveredDescription, setHoveredDescription] = useState<string | null>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
     const panelTheme = canvasThemes[colorTheme];
-    const groupedItems = groupImageToolbarSubmenuTools(items);
+    const activeDescription = hoveredDescription || title;
 
     return (
         <Dropdown
@@ -597,53 +709,129 @@ function ToolbarToolsMenu({ items, colorTheme, onOpen }: {
             open={open}
             onOpenChange={(nextOpen) => {
                 setOpen(nextOpen);
+                if (!nextOpen) {
+                    setHoveredDescription(null);
+                    setSplitPanelOpen(false);
+                }
                 if (nextOpen) onOpen();
             }}
             popupRender={() => (
                 <div
-                    className={`canvas-node-tools-menu grid w-[340px] max-w-[calc(100vw-24px)] grid-cols-2 gap-x-3 gap-y-3 rounded-xl border p-2.5 ${CANVAS_GLASS_FROSTED_CLASS}`}
-                    style={canvasGlassFrostedSurface(colorTheme)}
+                    ref={menuRef}
+                    className={`canvas-grid-split-host`}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
+                    onKeyDownCapture={(event) => {
+                        if (event.key !== "Escape") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (splitPanelOpen) {
+                            setSplitPanelOpen(false);
+                            menuRef.current?.querySelector<HTMLElement>('[aria-haspopup="dialog"]')?.focus({ preventScroll: true });
+                            return;
+                        }
+                        setOpen(false);
+                    }}
                 >
-                    {groupedItems.map((group) => (
-                        <div key={group.label} className="flex min-w-0 flex-col gap-0.5">
-                            <div className="px-2 text-xs leading-5" style={{ color: panelTheme.node.muted }}>
-                                {group.label}
-                            </div>
-                            {group.items.map((item) => (
-                                <button
-                                    key={item.id}
-                                    type="button"
-                                    className={`${toolbarButtonClass} w-full min-w-0 text-left disabled:cursor-not-allowed disabled:opacity-40`}
-                                    aria-pressed={item.active}
-                                    title={item.disabled ? item.disabledReason || item.title : item.title}
-                                    disabled={item.disabled}
-                                    onClick={() => {
-                                        if (item.disabled) return;
-                                        setOpen(false);
-                                        item.onClick();
-                                    }}
-                                >
-                                    {item.icon}
-                                    <span className="truncate">{item.label}</span>
-                                </button>
+                    <div
+                        className={`flex ${widthClass} max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border ${CANVAS_GLASS_FROSTED_CLASS}`}
+                        style={canvasGlassFrostedSurface(colorTheme)}
+                        onMouseLeave={() => setHoveredDescription(null)}
+                    >
+                        <div className={`grid ${columns === 2 ? "grid-cols-2 gap-x-3 gap-y-2.5" : "grid-cols-1 gap-y-2"} p-2.5`}>
+                            {groups.map((group) => (
+                                <div key={group.label} className="flex min-w-0 flex-col gap-1">
+                                    <div className="px-1.5 text-[11px] font-medium leading-5" style={{ color: panelTheme.node.muted }}>
+                                        {group.label}
+                                    </div>
+                                    {group.items.map((item) => {
+                                        const isSplitTrigger = Boolean(split && item.id === "split");
+                                        const description = item.disabled ? item.disabledReason || item.title : item.title;
+                                        return (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                className="group inline-flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13px] font-medium transition-colors duration-150 hover:bg-(--canvas-tool-hover) focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 disabled:cursor-not-allowed disabled:opacity-40"
+                                                style={isSplitTrigger && splitPanelOpen ? { background: panelTheme.toolbar.itemHover } : undefined}
+                                                aria-pressed={item.active}
+                                                aria-haspopup={isSplitTrigger ? "dialog" : undefined}
+                                                aria-expanded={isSplitTrigger ? splitPanelOpen : undefined}
+                                                title={description}
+                                                disabled={item.disabled}
+                                                onMouseEnter={() => setHoveredDescription(description)}
+                                                onFocus={() => setHoveredDescription(description)}
+                                                onClick={(event) => {
+                                                    if (item.disabled) return;
+                                                    if (isSplitTrigger) {
+                                                        event.preventDefault();
+                                                        event.stopPropagation();
+                                                        setSplitPanelOpen((current) => !current);
+                                                        return;
+                                                    }
+                                                    setOpen(false);
+                                                    setSplitPanelOpen(false);
+                                                    setHoveredDescription(null);
+                                                    item.onClick();
+                                                }}
+                                            >
+                                                <span
+                                                    aria-hidden="true"
+                                                    className="grid size-8 shrink-0 place-items-center rounded-lg transition-colors [&_svg]:size-[17px] [&_svg]:stroke-[1.75]"
+                                                    style={{
+                                                        background: item.active ? panelTheme.node.activeStroke : panelTheme.toolbar.itemHover,
+                                                        color: item.active ? panelTheme.node.panel : panelTheme.node.muted,
+                                                    }}
+                                                >
+                                                    {item.icon}
+                                                </span>
+                                                <span className="min-w-0 flex-1 truncate leading-snug">{item.label}</span>
+                                                {isSplitTrigger ? (
+                                                    <ChevronRight className="size-3.5 shrink-0 opacity-50" aria-hidden="true" />
+                                                ) : null}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
                             ))}
                         </div>
-                    ))}
+                        <div
+                            className="flex min-h-[38px] items-center border-t px-3 py-1.5 text-[11px] leading-snug"
+                            style={{ borderColor: panelTheme.toolbar.border, color: panelTheme.node.muted }}
+                            data-toolbar-menu-detail
+                        >
+                            <span className="truncate">{activeDescription}</span>
+                        </div>
+                    </div>
+                    {splitPanelOpen && split ? (
+                        <CanvasGridSplitPicker
+                            colorTheme={colorTheme}
+                            onPick={(params) => {
+                                setSplitPanelOpen(false);
+                                setOpen(false);
+                                setHoveredDescription(null);
+                                split.onQuickSplit(params);
+                            }}
+                            onOpenCustomDialog={() => {
+                                setSplitPanelOpen(false);
+                                setOpen(false);
+                                setHoveredDescription(null);
+                                split.onOpenDialog();
+                            }}
+                        />
+                    ) : null}
                 </div>
             )}
         >
             <button
                 type="button"
-                data-hover-toolbar-item="tools"
+                data-hover-toolbar-item={itemId}
                 className={`${toolbarButtonClass} shrink-0 whitespace-nowrap`}
                 aria-expanded={open}
-                title="比例、裁剪、切图、放大、旋转与查看大图"
+                title={title}
                 onClick={(event) => event.stopPropagation()}
             >
-                <Wrench aria-hidden="true" />
-                工具
+                {icon}
+                {label}
                 <ChevronDown className={`opacity-60 transition-transform duration-150 motion-reduce:transition-none [.no-motion_&]:transition-none ${open ? "rotate-180" : ""}`} aria-hidden="true" />
             </button>
         </Dropdown>

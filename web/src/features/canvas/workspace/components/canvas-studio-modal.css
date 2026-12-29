@@ -1,0 +1,295 @@
+/*
+ * 画布影像工作室（Atelier）统一克制弹窗样式：
+ * 供「节点版本历史」「区域标注」「拆分图片图层」三大核心创作弹窗共享，
+ * 通过细腻明度阶梯、无框输入槽、光学悬浮 HUD 与精密取景器选框建立统一高质感。
+ */
+
+.atelier-modal .ant-modal-content,
+.atelier-modal .ant-modal-container {
+    padding: 0 !important;
+    overflow: hidden;
+    border-radius: 16px;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+.atelier-modal .ant-modal-body {
+    padding: 0 !important;
+}
+
+.atelier-shell {
+    --a-shell: #ffffff;
+    --a-stage: #f4f4f6;
+    --a-stage-glow: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.78) 0%, transparent 68%);
+    --a-panel: #ffffff;
+    --a-well: #f4f4f6;
+    --a-well-hover: #ececf0;
+    --a-hairline: rgba(24, 24, 27, 0.065);
+    --a-hairline-strong: rgba(24, 24, 27, 0.14);
+    --a-hud: rgba(255, 255, 255, 0.84);
+    --a-hud-border: rgba(24, 24, 27, 0.09);
+    --a-text: #141417;
+    --a-secondary: #3f3f46;
+    --a-muted: #71717a;
+    --a-faint: #a1a1aa;
+    --a-primary-bg: #141417;
+    --a-primary-fg: #fafafa;
+    --a-primary-hover: #27272a;
+    --a-danger: #dc2626;
+    --a-reticle: #4f46e5;
+    --a-reticle-fill: rgba(79, 70, 229, 0.08);
+    --a-reticle-fill-active: rgba(79, 70, 229, 0.15);
+    --a-art-shadow: 0 20px 50px -18px rgba(15, 15, 24, 0.26), 0 0 0 1px rgba(24, 24, 27, 0.07);
+    position: relative;
+    background: var(--a-shell);
+    color: var(--a-text);
+    box-shadow:
+        0 28px 72px rgba(15, 15, 24, 0.16),
+        0 0 0 1px rgba(24, 24, 27, 0.07),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.atelier-shell[data-atelier-theme="dark"] {
+    --a-shell: #121215;
+    --a-stage: #0b0b0d;
+    --a-stage-glow: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.045) 0%, transparent 66%);
+    --a-panel: #141418;
+    --a-well: #1b1b21;
+    --a-well-hover: #212128;
+    --a-hairline: rgba(255, 255, 255, 0.065);
+    --a-hairline-strong: rgba(255, 255, 255, 0.14);
+    --a-hud: rgba(20, 20, 24, 0.80);
+    --a-hud-border: rgba(255, 255, 255, 0.11);
+    --a-text: #f4f4f6;
+    --a-secondary: #c8c8d0;
+    --a-muted: #848490;
+    --a-faint: #585864;
+    --a-primary-bg: #f4f4f6;
+    --a-primary-fg: #0c0c0e;
+    --a-primary-hover: #ffffff;
+    --a-danger: #f87171;
+    --a-reticle: #818cf8;
+    --a-reticle-fill: rgba(129, 140, 248, 0.10);
+    --a-reticle-fill-active: rgba(129, 140, 248, 0.18);
+    --a-art-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    box-shadow:
+        0 32px 84px rgba(0, 0, 0, 0.72),
+        0 0 0 1px rgba(255, 255, 255, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.atelier-stage {
+    position: relative;
+    background-color: var(--a-stage);
+    background-image: var(--a-stage-glow);
+}
+
+.atelier-panel {
+    background: var(--a-panel);
+    box-shadow: inset 1px 0 0 var(--a-hairline);
+}
+
+.atelier-well {
+    background: var(--a-well);
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.atelier-well:hover {
+    background: var(--a-well-hover);
+}
+
+.atelier-well-focus:focus-within {
+    background: var(--a-well);
+    box-shadow: inset 0 0 0 1px var(--a-hairline-strong);
+}
+
+.atelier-hud {
+    background: var(--a-hud);
+    border: 1px solid var(--a-hud-border);
+    -webkit-backdrop-filter: blur(16px) saturate(1.2);
+    backdrop-filter: blur(16px) saturate(1.2);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.atelier-ghost {
+    color: var(--a-muted);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    transition: background-color 130ms ease, color 130ms ease, opacity 130ms ease;
+}
+
+.atelier-ghost:hover:not(:disabled) {
+    background: var(--a-well);
+    color: var(--a-text);
+}
+
+.atelier-ghost:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+.atelier-cta {
+    background: var(--a-primary-bg);
+    color: var(--a-primary-fg);
+    border: 0;
+    cursor: pointer;
+    transition: background-color 140ms ease, opacity 140ms ease, transform 120ms ease;
+}
+
+.atelier-cta:hover:not(:disabled) {
+    background: var(--a-primary-hover);
+}
+
+.atelier-cta:active:not(:disabled) {
+    transform: scale(0.99);
+}
+
+.atelier-cta:disabled {
+    opacity: 0.28;
+    cursor: not-allowed;
+}
+
+/* 徕卡取景器式精密选框：1px 高对比双层发丝框 + 四角 L 形取景角标 + 深炭微标 */
+.atelier-reticle {
+    position: absolute;
+    border: 1px solid rgba(255, 255, 255, 0.72);
+    border-radius: 3px;
+    background: var(--a-reticle-fill);
+    box-shadow:
+        inset 0 0 0 1px var(--a-reticle),
+        0 0 0 1px rgba(0, 0, 0, 0.26);
+    transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.atelier-reticle:hover {
+    background: var(--a-reticle-fill-active);
+}
+
+.atelier-reticle.is-active {
+    background: var(--a-reticle-fill-active);
+    box-shadow:
+        inset 0 0 0 1px var(--a-reticle),
+        0 0 0 1px rgba(0, 0, 0, 0.34),
+        0 0 0 4px color-mix(in srgb, var(--a-reticle) 20%, transparent);
+}
+
+.atelier-reticle.is-draft {
+    border-style: dashed;
+    pointer-events: none;
+}
+
+.atelier-reticle-corner {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    border-color: #ffffff;
+    filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
+}
+
+.atelier-reticle-corner[data-corner="nw"] {
+    top: -2px;
+    left: -2px;
+    border-top: 2px solid;
+    border-left: 2px solid;
+    border-top-left-radius: 2px;
+    cursor: nwse-resize;
+}
+
+.atelier-reticle-corner[data-corner="ne"] {
+    top: -2px;
+    right: -2px;
+    border-top: 2px solid;
+    border-right: 2px solid;
+    border-top-right-radius: 2px;
+    cursor: nesw-resize;
+}
+
+.atelier-reticle-corner[data-corner="sw"] {
+    bottom: -2px;
+    left: -2px;
+    border-bottom: 2px solid;
+    border-left: 2px solid;
+    border-bottom-left-radius: 2px;
+    cursor: nesw-resize;
+}
+
+.atelier-reticle-corner[data-corner="se"] {
+    right: -2px;
+    bottom: -2px;
+    border-right: 2px solid;
+    border-bottom: 2px solid;
+    border-bottom-right-radius: 2px;
+    cursor: nwse-resize;
+}
+
+.atelier-reticle-tag {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(12, 12, 16, 0.82);
+    color: #ffffff;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    line-height: 1;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+}
+
+.atelier-film-thumb {
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+
+.atelier-film-thumb:hover {
+    opacity: 1 !important;
+    transform: translateY(-2px);
+}
+
+.atelier-film-thumb[aria-selected="true"] {
+    opacity: 1 !important;
+    transform: translateY(-2px);
+}
+
+/* 将嵌入 Atelier 面板内的 AntD ModelPicker 与参数按钮统一压成哑光无硬边微凹质感 */
+.atelier-picker-host .ant-btn,
+.atelier-picker-host button {
+    border-color: transparent !important;
+    background: var(--a-well) !important;
+    color: var(--a-text) !important;
+    box-shadow: none !important;
+}
+
+.atelier-picker-host .ant-btn:hover,
+.atelier-picker-host button:hover {
+    background: var(--a-well-hover) !important;
+}
+
+@media (max-width: 900px) {
+    .atelier-panel {
+        box-shadow: inset 0 1px 0 var(--a-hairline);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .atelier-well,
+    .atelier-ghost,
+    .atelier-cta,
+    .atelier-reticle,
+    .atelier-film-thumb {
+        transition: none;
+    }
+    .atelier-film-thumb:hover,
+    .atelier-film-thumb[aria-selected="true"] {
+        transform: none;
+    }
+}

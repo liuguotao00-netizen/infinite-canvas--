@@ -1,0 +1,83 @@
+/*
+ * 区域标注弹窗局部布局与编辑器微调（与 canvas-studio-modal.css 共享 Atelier 表面与精密取景框）。
+ */
+
+.rgn-frame > img {
+    display: block;
+    max-width: 100%;
+    max-height: calc(min(620px, 100dvh - 48px) - 116px);
+    border-radius: 12px;
+    box-shadow: var(--a-art-shadow);
+    user-select: none;
+}
+
+.rgn-surface {
+    position: absolute;
+    inset: 0;
+    border-radius: 12px;
+    cursor: crosshair;
+    outline: none;
+    touch-action: none;
+}
+
+.rgn-surface:focus-visible {
+    box-shadow: 0 0 0 2px var(--ring);
+}
+
+.rgn-box-delete {
+    position: absolute;
+    top: -10px;
+    right: -10px;
+    z-index: 2;
+    display: grid;
+    width: 20px;
+    height: 20px;
+    place-items: center;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 9999px;
+    background: rgba(12, 12, 16, 0.88);
+    color: #ffffff;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+    transition: background-color 120ms ease;
+}
+
+.rgn-box-delete:hover {
+    background: #dc2626;
+}
+
+.rgn-tile-remove {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    display: grid;
+    width: 18px;
+    height: 18px;
+    place-items: center;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 9999px;
+    background: rgba(16, 16, 20, 0.9);
+    color: #ffffff;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 130ms ease, background-color 120ms ease;
+}
+
+.rgn-tile:hover .rgn-tile-remove,
+.rgn-tile:focus-within .rgn-tile-remove,
+.rgn-tile-remove:focus-visible {
+    opacity: 1;
+}
+
+.rgn-tile-remove:hover {
+    background: #dc2626;
+}
+
+.rgn-editor-surface {
+    min-height: 148px;
+    line-height: 1.85;
+}
+
+.rgn-editor-surface [data-canvas-ref-chip="true"] {
+    vertical-align: -2px;
+}

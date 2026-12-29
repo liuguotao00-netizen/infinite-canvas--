@@ -2,6 +2,7 @@ import { useSyncExternalStore, type CSSProperties } from "react";
 import { useParams } from "react-router";
 import { AlertCircle, FileText, Film, ImageUp, Music2 } from "lucide-react";
 
+import { ResourceVideo } from "@/shared/components/media/resource-media";
 import { uploadPreviewClarity, uploadVeilOpacity } from "@/features/canvas/lib/canvas-file-upload";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { setUploadPreviewThumb, subscribeUploadPreviews, UPLOAD_THUMB_FAILED, uploadPreviewThumb, uploadPreviewUrl } from "@/features/canvas/services/canvas-upload-preview";
@@ -38,10 +39,10 @@ export function CanvasFileUploadContent({
             <div className="canvas-file-upload" data-preview="true" data-state={saving ? "saving" : "uploading"} style={style}>
                 {thumbReady ? <img className="canvas-file-upload-thumb" src={thumb} alt="" aria-hidden="true" draggable={false} /> : null}
                 {node.type === CanvasNodeType.Video ? (
-                    <video
+                    <ResourceVideo
+                        src={previewUrl}
                         className="canvas-file-upload-preview"
                         style={{ opacity: clarity }}
-                        src={previewUrl}
                         muted
                         playsInline
                         preload="metadata"

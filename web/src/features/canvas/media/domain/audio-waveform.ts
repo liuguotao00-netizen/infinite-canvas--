@@ -1,4 +1,4 @@
-/** 波形固定柱数：与影策元数据契约保持一致，节点只消费完整这一组柱高。 */
+/** 波形固定柱数：元数据契约保持一致，节点只消费完整这一组柱高。 */
 export const AUDIO_WAVEFORM_BARS = 64;
 export const AUDIO_WAVEFORM_VERSION = 2;
 

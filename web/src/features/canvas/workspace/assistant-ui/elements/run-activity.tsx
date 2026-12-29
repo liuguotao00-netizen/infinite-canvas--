@@ -101,9 +101,9 @@ export function RunActivity({
             {summary}
           </CollapsibleTrigger>
           <CollapsibleContent className={cn(collapsePanel, "peer")}>
-            <ol className="border-foreground/12 ms-1.5 flex min-w-0 flex-col gap-1.5 border-s ps-3 pt-1.5 text-[13px] wrap-anywhere">
+            <ol className="border-foreground/12 ms-1.5 flex min-w-0 flex-col gap-2.5 border-s ps-3 pt-2 pb-0.5 text-[13px] wrap-anywhere">
               {entries.map((entry) => (
-                <li key={entry.id} data-activity-kind={entry.kind}>
+                <li key={entry.id} data-activity-kind={entry.kind} className="min-w-0">
                   {entry.content}
                 </li>
               ))}

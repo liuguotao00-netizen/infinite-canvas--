@@ -1,10 +1,11 @@
 import { saveAs } from "file-saver";
 import PQueue from "p-queue";
 
-import { getResourceBlob, resourceIdFromStorageKey } from "@/shared/api/resources";
+import { getResourceBlob, isResourceUrl, resourceIdFromStorageKey, resourceIdFromUrl } from "@/shared/api/resources";
 import { createZip } from "@/shared/lib/zip";
 import { getMediaBlob } from "@/shared/media/file-storage";
 import { getImageBlob } from "@/shared/media/image-storage";
+import { isLocalMediaStorageKey } from "@/shared/media/media-store";
 import { parseCanvasExportFile, STORAGE_KEY_PATTERN } from "@/features/canvas/services/canvas-zip-import";
 import type { CanvasExportAsset, CanvasExportFile } from "../export-types";
 import type { CanvasProject } from "@/features/canvas";
@@ -88,11 +89,33 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     saveAs(zip, `${safeFileName(fileName)}.zip`);
 }
 
+function collectBareStorageKey(raw: unknown, keys: Set<string>) {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    // 裸字符串仅收集合法云端 resource:<id> 与本地媒体存储键，避免误抓带端口的 http(s) 或 blob URL。
+    if (STORAGE_KEY_PATTERN.test(trimmed) && (trimmed.startsWith("resource:") || isLocalMediaStorageKey(trimmed))) {
+        keys.add(trimmed);
+        return;
+    }
+    if (isResourceUrl(trimmed)) {
+        const resourceId = resourceIdFromUrl(trimmed);
+        const resourceKey = resourceId ? `resource:${resourceId}` : "";
+        if (resourceKey && STORAGE_KEY_PATTERN.test(resourceKey)) keys.add(resourceKey);
+    }
+}
+
 function collectStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return [...keys];
     if ("storageKey" in value && typeof value.storageKey === "string") {
         const trimmed = value.storageKey.trim();
         if (STORAGE_KEY_PATTERN.test(trimmed)) keys.add(trimmed);
+    }
+    if ("mask" in value && typeof value.mask === "string") {
+        collectBareStorageKey(value.mask, keys);
+    }
+    if ("references" in value && Array.isArray(value.references)) {
+        value.references.forEach((entry) => collectBareStorageKey(entry, keys));
     }
     Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectStorageKeys(child, keys)) : collectStorageKeys(item, keys)));
     return [...keys];

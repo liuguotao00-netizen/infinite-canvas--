@@ -230,6 +230,15 @@ export const LENS_PROFILES: LensProfile[] = [
 export const FOCAL_LENGTHS = [14, 18, 24, 35, 40, 50, 65, 85, 100, 135, 200] as const;
 export const APERTURES = [1.2, 1.4, 1.8, 2, 2.8, 4, 5.6, 8, 11, 16] as const;
 
+/** 摄像机控制权威默认值：统一供初值与“重置参数”复用，避免多处硬编码漂移。 */
+export const DEFAULT_CAMERA_CONTROL: CameraControlOptions = {
+  enabled: false,
+  camera: CAMERA_PROFILES[0].id,
+  lens: LENS_PROFILES[0].id,
+  focalLength: 50,
+  aperture: 4,
+};
+
 type FocalLengthValue = (typeof FOCAL_LENGTHS)[number];
 type ApertureValue = (typeof APERTURES)[number];
 
@@ -250,16 +259,16 @@ export const FOCAL_LENGTH_META: Record<number, { zhName: string; description: st
 
 /** Short Chinese labels and tooltip snippets for apertures. */
 export const APERTURE_META: Record<number, { zhName: string; description: string; useCase: string }> = {
-  1.2: { zhName: '大光圈', description: 'f/1.2 虚化极致，景深刀削般薄', useCase: '梦幻人像、高光溢出效果' },
+  1.2: { zhName: '极大光圈', description: 'f/1.2 虚化极致，景深刀削般薄', useCase: '梦幻人像、高光溢出效果' },
   1.4: { zhName: '大光圈', description: 'f/1.4 强烈虚化，电影感十足', useCase: '夜景人像、暗光' },
   1.8: { zhName: '大光圈', description: 'f/1.8 明显背景虚化', useCase: '半身人像、街头弱光' },
   2: { zhName: '大光圈', description: 'f/2 柔和虚化与充足锐度', useCase: '人像、文艺日常' },
-  2.8: { zhName: '大光圈', description: 'f/2.8 景深适中、虚化柔和', useCase: '群像、叙事' },
+  2.8: { zhName: '标准大光圈', description: 'f/2.8 景深适中、虚化柔和', useCase: '群像、叙事' },
   4: { zhName: '中光圈', description: 'f/4 主体清晰，背景有轻微虚化', useCase: '群像、婚礼、电视剧' },
   5.6: { zhName: '中光圈', description: 'f/5.6 背景可辨，环境感强', useCase: '纪实、日常、小品' },
   8: { zhName: '小光圈', description: 'f/8 画质最佳区，前后皆清晰', useCase: '风光、建筑、全景' },
   11: { zhName: '小光圈', description: 'f/11 超大景深，几乎全清晰', useCase: '大场景、产品摆拍' },
-  16: { zhName: '小光圈', description: 'f/16 星芒出现，需高光源', useCase: '日光风光、星芒特效' },
+  16: { zhName: '极小光圈', description: 'f/16 星芒出现，需高光源', useCase: '日光风光、星芒特效' },
 };
 
 /** Describe the perspective implication of a given focal length (mm). */
@@ -284,26 +293,52 @@ function describeAperture(f: number): string {
   return `shot at f/${f}, very wide depth of field, extensive sharpness from foreground to background, wide-open environmental feel`;
 }
 
-export function applyCameraPrompt(prompt: string, control?: CameraControlOptions): string {
-  if (!control?.enabled) return prompt;
-  const camera = CAMERA_PROFILES.find((item) => item.id === control.camera);
-  const lens = LENS_PROFILES.find((item) => item.id === control.lens);
-  if (!camera) throw new Error(`不支持的相机配置：${control.camera}`);
-  if (!lens) throw new Error(`不支持的镜头配置：${control.lens}`);
-  if (!FOCAL_LENGTHS.includes(control.focalLength as FocalLengthValue)) {
-    throw new Error(`不支持的焦距：${control.focalLength}mm`);
-  }
-  if (!APERTURES.includes(control.aperture as ApertureValue)) {
-    throw new Error(`不支持的光圈：f/${control.aperture}`);
-  }
-  const cameraPrompt = [
+/** 将缺省或非法枚举的摄像机配置安全归一化为合法集合，作为面板与生图链路的唯一权威归一化入口。 */
+export function normalizeCameraControl(value?: Partial<CameraControlOptions> | null): CameraControlOptions {
+  const camera = CAMERA_PROFILES.some((item) => item.id === value?.camera)
+    ? value!.camera!
+    : DEFAULT_CAMERA_CONTROL.camera;
+  const lens = LENS_PROFILES.some((item) => item.id === value?.lens)
+    ? value!.lens!
+    : DEFAULT_CAMERA_CONTROL.lens;
+  const focalLength = FOCAL_LENGTHS.includes(value?.focalLength as FocalLengthValue)
+    ? value!.focalLength!
+    : DEFAULT_CAMERA_CONTROL.focalLength;
+  const aperture = APERTURES.includes(value?.aperture as ApertureValue)
+    ? value!.aperture!
+    : DEFAULT_CAMERA_CONTROL.aperture;
+  return {
+    enabled: Boolean(value?.enabled),
+    camera,
+    lens,
+    focalLength,
+    aperture,
+  };
+}
+
+/**
+ * 单一权威摄影提示词编译纯函数：
+ * 先经 `normalizeCameraControl` 归一化再按当前机身/镜头/焦距/光圈编译，
+ * 供弹窗预览/复制与实际生图（`applyCameraPrompt`）100% 同源复用。
+ */
+export function buildCameraPrompt(control: Omit<CameraControlOptions, "enabled"> | Partial<CameraControlOptions>): string {
+  const normalized = normalizeCameraControl(control);
+  const camera = CAMERA_PROFILES.find((item) => item.id === normalized.camera)!;
+  const lens = LENS_PROFILES.find((item) => item.id === normalized.lens)!;
+  return [
     'the following parameters describe the virtual camera, lens, and exposure used to render this image — they are camera direction, NOT objects to add inside the frame, do not add any physical camera, lens, tripod, viewfinder, or photography equipment into the image',
     camera.profilePrompt,
     lens.profilePrompt,
-    describeFocalLength(control.focalLength),
-    describeAperture(control.aperture),
+    describeFocalLength(normalized.focalLength),
+    describeAperture(normalized.aperture),
     'keep the subjects, scene, and action unchanged — apply these as optical and sensor characteristics only',
-    '[camera body: ' + camera.shortTag + ' · lens: ' + lens.shortTag + ' · focal: ' + control.focalLength + 'mm · aperture: f/' + control.aperture + ']',
+    '[camera body: ' + camera.shortTag + ' · lens: ' + lens.shortTag + ' · focal: ' + normalized.focalLength + 'mm · aperture: f/' + normalized.aperture + ']',
   ].join(', ');
+}
+
+export function applyCameraPrompt(prompt: string, control?: CameraControlOptions): string {
+  const normalized = normalizeCameraControl(control);
+  if (!normalized.enabled) return prompt;
+  const cameraPrompt = buildCameraPrompt(normalized);
   return prompt ? prompt + ', ' + cameraPrompt : cameraPrompt;
 }

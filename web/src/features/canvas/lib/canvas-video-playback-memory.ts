@@ -49,27 +49,3 @@ export function readCanvasVideoTime(nodeId: string, sourceKey: string): number {
 export function clearCanvasVideoTimeCache(): void {
     videoTimeByKey.clear();
 }
-
-/**
- * 标准硬件解码器硬释放原语：pause + removeAttribute("src") + load()。
- * 显式触发 load() 可促使 Chromium 立即回收底层的硬件视频解码器槽位，
- * 并对 jsdom 等未完整实现 HTMLMediaElement 方法的测试环境做安全容错。
- */
-export function releaseVideoElementDecoder(video: HTMLVideoElement | null): void {
-    if (!video) return;
-    try {
-        if (typeof video.pause === "function") video.pause();
-    } catch {
-        // jsdom 等环境可能抛出 Not implemented，忽略以保证清理链路完整。
-    }
-    try {
-        if (typeof video.removeAttribute === "function") video.removeAttribute("src");
-    } catch {
-        // 忽略移除属性异常。
-    }
-    try {
-        if (typeof video.load === "function") video.load();
-    } catch {
-        // jsdom 等环境可能抛出 Not implemented，忽略以保证清理链路完整。
-    }
-}

@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { ArrowUp, FolderOpen, Menu, Square, Upload } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, FolderOpen, Plus, Square, Upload } from "lucide-react";
 import { Button, Dropdown, Popover, Progress, Tooltip } from "antd";
 import { ComposerPrimitive } from "@assistant-ui/react";
 
@@ -8,12 +8,12 @@ import { ContextBreakdown } from "@/features/canvas/workspace/assistant-ui/eleme
 import { resolveCanvasAgentTextSelection, resolveCanvasAgentThinkingLevel, writeCanvasAgentThinkingPreference } from "@/features/canvas/lib/canvas-agent-config";
 import { useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { CanvasNodeType, type ApiCanvasAgentContextUsageState, type CanvasAgentConfig, type CanvasAgentContextUsage, type CanvasAgentSkillSelection, type CanvasAssistantReference } from "@/shared/types/canvas";
-import { buildApiContextUsageDisplay, buildCodexContextUsageDisplay, contextUsagePercent } from "../agent/context-usage-display";
+import type { ApiCanvasAgentContextUsageState, CanvasAgentConfig, CanvasAgentContextUsage, CanvasAssistantReference } from "@/shared/types/canvas";
+import { buildApiContextUsageDisplay, buildCodexContextUsageDisplay, contextUsagePercent } from "../agent/core/context-usage-display";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { CanvasAgentSkillPopover } from "./canvas-agent-skill-popover";
 import { CanvasModelThinkingMenu } from "./canvas-model-thinking-menu";
-import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
+import { CanvasPromptChipInput, assistantToPromptReference, type CanvasPromptChipInputActions } from "../shared/canvas-prompt-chip-input";
 
 type CanvasAssistantComposerProps = {
     prompt: string;
@@ -27,13 +27,14 @@ type CanvasAssistantComposerProps = {
     references: CanvasAssistantReference[];
     availableReferences?: CanvasResourceReference[];
     pendingReferences?: CanvasResourceReference[];
-    selectedSkills?: CanvasAgentSkillSelection[];
+    pinnedSkillIds?: string[];
     agentConfig: CanvasAgentConfig;
     onAgentConfigChange: (patch: Partial<CanvasAgentConfig>) => void;
     onPromptChange: (prompt: string) => void;
     onReferenceIdsChange: (ids: string[]) => void;
-    onSkillSelect?: (skill: CanvasAgentSkillSelection) => void;
-    onSkillRemove?: (id: string, source: CanvasAgentSkillSelection["source"]) => void;
+    onPendingReferenceRemove?: (nodeId: string) => void;
+    onTogglePinnedSkill?: (skillId: string) => void;
+    onRemovePinnedSkill?: (skillId: string) => void;
     onSubmit: (prompt?: string, referenceIds?: string[]) => void | Promise<void>;
     onStop?: () => void;
     onOpenUpload: () => void;
@@ -54,13 +55,14 @@ export function CanvasAssistantComposer({
     references,
     availableReferences,
     pendingReferences,
-    selectedSkills,
+    pinnedSkillIds,
     agentConfig,
     onAgentConfigChange,
     onPromptChange,
     onReferenceIdsChange,
-    onSkillSelect,
-    onSkillRemove,
+    onPendingReferenceRemove,
+    onTogglePinnedSkill,
+    onRemovePinnedSkill,
     onSubmit,
     onStop,
     onOpenUpload,
@@ -72,6 +74,7 @@ export function CanvasAssistantComposer({
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const effectiveConfig = useEffectiveConfig();
+    const promptActionsRef = useRef<CanvasPromptChipInputActions | null>(null);
     const [contextOpen, setContextOpen] = useState(false);
     const codexMode = agentConfig.mode === "codex";
     const textSelection = resolveCanvasAgentTextSelection(agentConfig, effectiveConfig);
@@ -98,25 +101,37 @@ export function CanvasAssistantComposer({
             return true;
         });
     }, [availableReferences, references]);
+    const showContextRing = contextDisplay.mode !== "none";
     const submit = (nextPrompt = prompt, referenceIds = references.map((reference) => reference.id)) => onSubmit(nextPrompt, referenceIds);
+    const surfaceStyle = canvasGlassPanelSurface(colorTheme);
+    const canSend = isRunning || Boolean(prompt.trim());
 
     const content = (
-        <div className="px-2 pb-2" onWheelCapture={(event) => event.stopPropagation()}>
-            <div className={`rounded-2xl border px-3 pb-3 pt-3 ${CANVAS_GLASS_BACKDROP_CLASS}`} style={canvasGlassPanelSurface(colorTheme)}>
+        <div className="px-2.5 pb-2.5 pt-1" onWheelCapture={(event) => event.stopPropagation()}>
+            <div
+                className={`rounded-xl border px-3 pb-2.5 pt-2.5 transition-colors ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                style={{
+                    ...surfaceStyle,
+                    background: colorTheme === "dark" ? "#141418" : surfaceStyle.background,
+                    borderColor: colorTheme === "dark" ? "rgba(255, 255, 255, 0.085)" : theme.node.stroke,
+                }}
+            >
                 <CanvasPromptChipInput
                     value={prompt}
                     references={promptReferences}
                     pendingReferences={pendingReferences}
-                    skills={selectedSkills}
-                    onSkillRemove={onSkillRemove}
+                    enableSkillSlash={Boolean(onTogglePinnedSkill)}
+                    actionsRef={promptActionsRef}
+                    removableChips
+                    onPendingReferenceRemove={onPendingReferenceRemove}
                     onChange={onPromptChange}
                     onReferenceIdsChange={onReferenceIdsChange}
                     onPasteImage={onPasteImage}
                     onSubmit={submit}
-                    className="min-h-20 max-h-[220px] w-full px-1 py-0 text-sm leading-5"
+                    className="min-h-[68px] max-h-[200px] w-full px-0.5 py-0 text-sm leading-6"
                     style={{ color: theme.node.text }}
-                    placeholder="描述创作目标，或让我继续操作画布"
-                    placeholderClassName="!left-1 !top-0"
+                    placeholder={onTogglePinnedSkill ? "描述创作目标，@ 引用画布节点，/ 点名技能" : "描述创作目标，输入 @ 在句中引用画布节点"}
+                    placeholderClassName="!left-0.5 !top-0"
                 />
                 <div className="@container mt-2 flex items-center justify-between gap-2">
                     <div className={`flex min-w-0 flex-1 items-center gap-1${codexMode ? " @max-[340px]:gap-px @max-[340px]:[&_.ant-btn]:!size-[30px] @max-[340px]:[&_.ant-btn]:!min-w-[30px] @max-[340px]:[&_.ant-btn]:!px-0 @max-[340px]:[&_.ant-btn]:!justify-center" : ""}`}>
@@ -131,9 +146,18 @@ export function CanvasAssistantComposer({
                                 onClick: ({ key }) => (key === "upload" ? onOpenUpload() : onOpenAssets()),
                             }}
                         >
-                            <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" style={{ color: theme.node.text }} icon={<Menu className="size-4" />} aria-label="添加素材" />
+                            <Tooltip title="添加素材或上传文件">
+                                <Button type="text" className="!h-7 !w-7 !min-w-7 !rounded-lg !p-0" style={{ color: theme.node.muted }} icon={<Plus className="size-4" />} aria-label="添加素材" />
+                            </Tooltip>
                         </Dropdown>
-                        {onSkillSelect && onSkillRemove ? <CanvasAgentSkillPopover selectedSkills={selectedSkills} onSelect={onSkillSelect} onDeleteSelected={onSkillRemove} /> : null}
+                        {onTogglePinnedSkill ? (
+                            <CanvasAgentSkillPopover
+                                pinnedSkillIds={pinnedSkillIds}
+                                onTogglePin={onTogglePinnedSkill}
+                                onRemovePinned={onRemovePinnedSkill}
+                                onInsertMention={(skillId) => promptActionsRef.current?.insertSkill(skillId)}
+                            />
+                        ) : null}
                         {codexControls}
                         {!codexMode ? (
                             <CanvasModelThinkingMenu
@@ -158,57 +182,59 @@ export function CanvasAssistantComposer({
                             />
                         ) : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                        <Popover
-                            trigger="click"
-                            placement="topRight"
-                            arrow={false}
-                            open={contextOpen}
-                            onOpenChange={setContextOpen}
-                            styles={{ container: { padding: 0, background: "transparent", border: "none", boxShadow: "none" } }}
-                            content={
-                                <div data-canvas-no-zoom tabIndex={-1} className="outline-none">
-                                    <ContextBreakdown
-                                        segments={contextDisplay.segments}
-                                        tokens={contextDisplay.tokens}
-                                        limit={contextDisplay.limit}
-                                        note={contextDisplay.note}
-                                        statusText={contextDisplay.statusText}
-                                        className="w-[330px] max-w-[calc(100vw-32px)]"
-                                    />
-                                </div>
-                            }
-                        >
-                            <Tooltip
-                                placement="top"
-                                open={contextOpen ? false : undefined}
-                                title={contextTooltip}
-                                color={theme.canvas.background}
-                                styles={{ container: { color: theme.node.text, border: "1px solid " + theme.node.stroke, borderRadius: 6, fontSize: 12, padding: "4px 8px" } }}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                        {showContextRing ? (
+                            <Popover
+                                trigger="click"
+                                placement="topRight"
+                                arrow={false}
+                                open={contextOpen}
+                                onOpenChange={setContextOpen}
+                                styles={{ container: { padding: 0, background: "transparent", border: "none", boxShadow: "none" } }}
+                                content={
+                                    <div data-canvas-no-zoom tabIndex={-1} className="outline-none">
+                                        <ContextBreakdown
+                                            segments={contextDisplay.segments}
+                                            tokens={contextDisplay.tokens}
+                                            limit={contextDisplay.limit}
+                                            note={contextDisplay.note}
+                                            statusText={contextDisplay.statusText}
+                                            className="w-[330px] max-w-[calc(100vw-32px)]"
+                                        />
+                                    </div>
+                                }
                             >
-                                <Button data-canvas-no-zoom type="text" className="!h-8 !w-8 !min-w-8 !justify-center !rounded-full !p-0" style={{ color: theme.node.muted, background: theme.toolbar.itemHover }} aria-label="上下文用量" aria-expanded={contextOpen}>
-                                    <Progress type="circle" percent={contextPercent ?? 0} size={18} strokeWidth={14} showInfo={false} strokeColor={theme.node.text} railColor={theme.node.stroke} />
-                                </Button>
-                            </Tooltip>
-                        </Popover>
-                        <Button
-                            type="primary"
-                            shape="circle"
-                            className="!size-10 !min-w-10"
-                            disabled={!isRunning && !prompt.trim() && !selectedSkills?.length}
+                                <Tooltip
+                                    placement="top"
+                                    open={contextOpen ? false : undefined}
+                                    title={contextTooltip}
+                                    color={theme.canvas.background}
+                                    styles={{ container: { color: theme.node.text, border: "1px solid " + theme.node.stroke, borderRadius: 6, fontSize: 12, padding: "4px 8px" } }}
+                                >
+                                    <Button data-canvas-no-zoom type="text" className="!h-7 !w-7 !min-w-7 !justify-center !rounded-lg !p-0" style={{ color: theme.node.muted, background: theme.toolbar.itemHover }} aria-label="上下文用量" aria-expanded={contextOpen}>
+                                        <Progress type="circle" percent={contextPercent ?? 0} size={16} strokeWidth={14} showInfo={false} strokeColor={theme.node.text} railColor={theme.node.stroke} />
+                                    </Button>
+                                </Tooltip>
+                            </Popover>
+                        ) : null}
+                        <button
+                            type="button"
+                            disabled={!canSend}
                             onClick={() => (isRunning ? onStop?.() : void submit())}
                             aria-label={isRunning ? "停止" : "发送"}
-                            icon={isRunning ? <Square className="size-4 fill-current" /> : <ArrowUp className="size-4" />}
-                        />
+                            title={isRunning ? "停止生成" : "发送（Enter）"}
+                            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border-0 transition-opacity disabled:cursor-not-allowed disabled:opacity-35"
+                            style={{
+                                background: colorTheme === "dark" ? "#f4f4f6" : "#18181b",
+                                color: colorTheme === "dark" ? "#09090b" : "#ffffff",
+                            }}
+                        >
+                            {isRunning ? <Square className="size-3.5 fill-current" /> : <ArrowUp className="size-4" />}
+                        </button>
                     </div>
                 </div>
             </div>
         </div>
     );
     return assistantUi ? <ComposerPrimitive.Root className="contents">{content}</ComposerPrimitive.Root> : content;
-}
-
-export function assistantToPromptReference(reference: CanvasAssistantReference): CanvasResourceReference {
-    const kind = reference.type === CanvasNodeType.Video ? "video" : reference.type === CanvasNodeType.Audio ? "audio" : reference.type === CanvasNodeType.Text ? "text" : "image";
-    return { id: reference.id, nodeId: reference.id, kind, label: reference.label || reference.title, title: reference.title, previewUrl: reference.dataUrl || reference.url, storageKey: reference.storageKey, mimeType: reference.mimeType, text: reference.text, active: true };
 }

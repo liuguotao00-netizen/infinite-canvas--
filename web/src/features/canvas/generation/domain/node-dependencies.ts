@@ -1,3 +1,5 @@
+import { canonicalize } from "json-canonicalize";
+
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasGenerationInputSnapshot } from "@/shared/types/canvas";
 import { readNodeGenerationSpec } from "../../lib/generation-contract";
 import { nodeReferencedIds } from "../../lib/canvas-node-references";
@@ -13,7 +15,7 @@ function nodePrompt(node: CanvasNodeData) {
 function nodeGenerationContext(node: CanvasNodeData): GenerationInputSnapshotContext {
     const metadata = node.metadata;
     const model = metadata?.logicalModelId ? `logical:${metadata.logicalModelId}` : `${metadata?.model || ""}@${metadata?.channelId || ""}`;
-    const parameters = JSON.stringify([
+    const parameters = canonicalize([
         metadata?.size || "",
         metadata?.quality || "",
         metadata?.imageResolution || "",

@@ -1,5 +1,6 @@
 import type { CanvasOperation, CanvasOperationsRequest } from "@/shared/api/user-data";
 import type { CanvasProject } from "@/shared/types/canvas";
+import { projectChatSessionsForStorage } from "./canvas-agent-session-storage";
 
 const CANVAS_OPERATION_FIELDS = [
     "title",
@@ -74,7 +75,7 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
             id: next.id,
             patch: {
                 title: next.title,
-                chatSessions: next.chatSessions,
+                chatSessions: projectChatSessionsForStorage(next.chatSessions),
                 activeChatId: next.activeChatId,
                 agentConfig: next.agentConfig,
                 backgroundMode: next.backgroundMode,
@@ -132,8 +133,8 @@ export function buildCanvasOperations(base: CanvasProject | undefined, next: Can
     for (const field of CANVAS_OPERATION_FIELDS) {
         if ((field === "activeChatId" || field === "pendingAgentRequest") && !base[field] && !next[field]) continue;
         if (field === "chatSessions" && (!base[field] || base[field]?.length === 0) && (!next[field] || next[field]?.length === 0)) continue;
-        const previousValue = canvasOperationValue(base[field]);
-        const nextValue = canvasOperationValue(next[field]);
+        const previousValue = canvasOperationValue(field === "chatSessions" ? projectChatSessionsForStorage(base.chatSessions) : base[field]);
+        const nextValue = canvasOperationValue(field === "chatSessions" ? projectChatSessionsForStorage(next.chatSessions) : next[field]);
         if (!canvasOperationValueEqual(previousValue, nextValue)) {
             operations.push({ type: "set_field", field, value: nextValue, beforeValue: previousValue });
         }

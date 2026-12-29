@@ -62,7 +62,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     isConnecting,
     referenceSelectionState,
     showPanel,
-    showImageInfo: _showImageInfo,
+    panelWidth,
+    showImageInfo,
     readOnly = false,
     mentionReferences = EMPTY_MENTION_REFERENCES,
     now,
@@ -89,8 +90,6 @@ export const CanvasNode = React.memo(function CanvasNode({
     onSetBatchPrimary,
     onRetry,
     onUpload,
-    onConvertDraft,
-    isConvertingDraft,
     onViewImage,
     onCapturePanoramaView,
     onExportPanoramaFourViews,
@@ -120,7 +119,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const hasMediaContent = hasImageContent || hasVideoContent || hasAudioContent;
     const isBatchRoot = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.isBatchRoot) && batchCount > 1;
     const showChrome = effectiveRenderLOD === "full";
-    // 节点高亮态与影策对齐：判定集中在纯函数中，外壳与 LOD 壳共用同一结果。
+    // 节点高亮态：判定集中在纯函数中，外壳与 LOD 壳共用同一结果。
     const { nodeState, dataState, highlightShadow } = resolveCanvasNodeHighlight({
         isSelected,
         isRelated,
@@ -144,13 +143,14 @@ export const CanvasNode = React.memo(function CanvasNode({
         headerIncludesNaturalDimensions(data, hasImageContent || hasVideoContent),
     );
     // 分组标题与节点计数统一收敛到内部 GroupHeaderBar，外置顶栏仅用于非分组节点。
+    const isUploadingMedia = !readOnly && Boolean(data.metadata?.fileUpload);
     const showMediaBottomInfo =
         isVisualMediaNode &&
         !referenceSelectionState &&
-        (hasImageContent || hasVideoContent || Boolean(data.metadata?.fileUpload)) &&
+        (isUploadingMedia || (showImageInfo && (hasImageContent || hasVideoContent) && (!readOnly || Boolean(mediaDimensionLabel)))) &&
         data.metadata?.status !== "loading" &&
         data.metadata?.status !== "stopping";
-    const mediaBottomInfoVisible = Boolean(data.metadata?.fileUpload) || hovered;
+    const mediaBottomInfoVisible = isUploadingMedia || hovered;
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const nodeRef = useRef<HTMLDivElement>(null);
@@ -184,7 +184,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         // 定位与发布使用同一份屏幕坐标；缩放、平移帧不读取节点或面板布局。
         const update = () => {
             const node = resizeMotion?.resolveNode(data) ?? data;
-            const width = Math.min(resolveCanvasNodePanelWidth(node, viewport), bounds.right - bounds.left);
+            const width = Math.min(panelWidth ?? resolveCanvasNodePanelWidth(node, viewport), bounds.right - bounds.left);
             const maxHeight = bounds.bottom - bounds.top;
             const { left, top } = placeCanvasNodePanel(node, viewport, bounds, { width, height });
             panel.style.width = `${width}px`;
@@ -218,7 +218,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             stopResize?.();
             updateCanvasNodePanelBounds(panelContainer, panel, null);
         };
-    }, [panelVisible, panelContainer, data, resizeMotion]);
+    }, [panelVisible, panelContainer, data, panelWidth, resizeMotion]);
 
     useEffect(() => {
         setTitleDraft(data.title || "");
@@ -439,7 +439,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                 <NodeExternalHeader
                     node={data}
                     scale={scale}
-                    dimensionLabel={null}
                     active={isSelected || isFocusRelated}
                     editing={isEditingTitle}
                     draft={titleDraft}
@@ -503,6 +502,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             node={data}
                             scale={scale}
                             renderLOD={effectiveRenderLOD}
+                            hoverPreviewAllowed={renderLOD === "full" && !referenceSelectionState}
                             mediaActive={mediaActive}
                             onMediaPlayRequest={onMediaPlayRequest}
                             onMediaDeactivate={onMediaDeactivate}
@@ -523,8 +523,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onStopEditing={handleStopEditing}
                             onRetry={onRetry}
                             onUpload={onUpload}
-                            onConvertDraft={referenceSelectionState ? undefined : onConvertDraft}
-                            isConvertingDraft={isConvertingDraft}
                             onViewImage={onViewImage}
                             onCapturePanoramaView={onCapturePanoramaView}
                             onExportPanoramaFourViews={onExportPanoramaFourViews}
@@ -542,6 +540,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         dimensionLabel={mediaDimensionLabel}
                         uploadStatusLabel={uploadStatusLabel}
                         visible={mediaBottomInfoVisible}
+                        hideUploadStatus={readOnly}
                     />
                 ) : null}
 
@@ -590,7 +589,7 @@ function canvasNodeUsesCustomContent(type: CanvasNodeType) {
 }
 
 /**
- * 显式 React.memo 比较函数（对齐影策防陪跑策略）：
+ * 显式 React.memo 比较函数：
  * - 对 batchMotion / connectionApproach 按值比较，避免临时对象引用击穿 memo；
  * - 图片/视频/文本等节点不调用 renderNodeContent，无面板节点不调用 renderPanel，跳过对应函数引用变动避免整屏重渲染。
  */
@@ -611,6 +610,7 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.isConnecting === next.isConnecting &&
         previous.referenceSelectionState === next.referenceSelectionState &&
         previous.showPanel === next.showPanel &&
+        (previous.panelWidth === next.panelWidth || (!previous.showPanel && !next.showPanel)) &&
         previous.showImageInfo === next.showImageInfo &&
         previous.readOnly === next.readOnly &&
         previous.mentionReferences === next.mentionReferences &&
@@ -640,8 +640,6 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.onSetBatchPrimary === next.onSetBatchPrimary &&
         previous.onRetry === next.onRetry &&
         previous.onUpload === next.onUpload &&
-        previous.onConvertDraft === next.onConvertDraft &&
-        previous.isConvertingDraft === next.isConvertingDraft &&
         previous.onViewImage === next.onViewImage &&
         previous.onCapturePanoramaView === next.onCapturePanoramaView &&
         previous.onExportPanoramaFourViews === next.onExportPanoramaFourViews &&

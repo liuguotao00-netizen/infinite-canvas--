@@ -31,7 +31,7 @@ test("undefined chat fields match omitted remote keys", async () => {
             {
                 id: "chat-1",
                 provider: "api",
-                uiSchema: 2,
+                uiSchema: 3,
                 title: "对话",
                 createdAt: "2026-12-18T00:00:00Z",
                 updatedAt: "2026-12-18T00:00:00Z",
@@ -44,7 +44,7 @@ test("undefined chat fields match omitted remote keys", async () => {
             {
                 id: "chat-1",
                 provider: "api",
-                uiSchema: 2,
+                uiSchema: 3,
                 title: "对话",
                 createdAt: "2026-12-18T00:00:00Z",
                 updatedAt: "2026-12-18T00:00:00Z",

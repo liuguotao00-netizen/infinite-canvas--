@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
 import { Bot, History, Home, Menu, Plus, Redo2, Share2, Trash2, Undo2, Upload } from "lucide-react";
-import { Button, Dropdown, Modal } from "antd";
+import { Button, Dropdown } from "antd";
 
 import { CanvasSyncStatus } from "@/features/canvas/workspace/components/canvas-sync-status";
+import { CanvasShortcutsModal } from "@/features/canvas/workspace/components/canvas-shortcuts-modal";
 import { UserStatusActions } from "@/shared/components/user-status-actions";
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -172,28 +173,7 @@ export function CanvasTopBar({
                     ) : null}
                 </div>
             </div>
-            <Modal title="快捷键" open={shortcutsOpen} onCancel={() => onShortcutsOpenChange(false)} footer={null} centered>
-                <div className="space-y-2 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
-                    <Shortcut keys={["Space", "拖动"]} value="临时反转选择/移动工具" />
-                    <Shortcut keys={["中键拖动"]} value="移动画布" />
-                    <Shortcut keys={["滚轮"]} value="缩放画布" />
-                    <Shortcut keys={["Ctrl / Cmd", "+"]} value="放大" />
-                    <Shortcut keys={["Ctrl / Cmd", "−"]} value="缩小" />
-                    <Shortcut keys={["Ctrl / Cmd", "0"]} value="缩放到 100%" />
-                    <Shortcut keys={["Ctrl / Cmd", "2"]} value="适应画布" />
-                    <Shortcut keys={["Ctrl / Cmd", "3"]} value="适应选区" />
-                    <Shortcut keys={["拖动"]} value="使用当前工具操作画布" />
-                    <Shortcut keys={["双击空白处"]} value="添加节点" />
-                    <Shortcut keys={["Shift / Ctrl / Cmd", "点击"]} value="追加选择节点" />
-                    <Shortcut keys={["Ctrl / Cmd", "G"]} value="创建组" />
-                    <Shortcut keys={["Ctrl / Cmd", "C / V"]} value="复制 / 粘贴节点，或粘贴剪切板文本/图片" />
-                    <Shortcut keys={["Ctrl / Cmd", "Z"]} value="撤销" />
-                    <Shortcut keys={["Ctrl / Cmd", "Shift", "Z"]} value="重做" />
-                    <Shortcut keys={["Delete / Backspace"]} value="删除选中" />
-                    <Shortcut keys={["Esc"]} value="取消选择并关闭浮层" />
-                    <Shortcut keys={["拖入图片/视频/音频"]} value="上传到画布" />
-                </div>
-            </Modal>
+            <CanvasShortcutsModal open={shortcutsOpen} onClose={() => onShortcutsOpenChange(false)} />
         </>
     );
 }
@@ -204,28 +184,6 @@ function MenuLabel({ text, shortcut }: { text: string; shortcut: string }) {
             <span>{text}</span>
             <span className="text-xs opacity-45">{shortcut}</span>
         </span>
-    );
-}
-
-function Shortcut({ keys, value }: { keys: string[]; value: string }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    return (
-        <div className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-6 rounded-lg px-1 py-1.5">
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {keys.map((key, index) => (
-                    <span key={`${key}-${index}`} className="flex items-center gap-1.5">
-                        {index ? <span className="text-xs opacity-35">+</span> : null}
-                        <kbd
-                            className="min-w-9 rounded-md border px-2.5 py-1.5 text-center text-xs font-medium leading-none shadow-[inset_0_-1px_0_rgba(0,0,0,.08),0_1px_2px_rgba(0,0,0,.06)]"
-                            style={{ borderColor: theme.toolbar.border, background: theme.toolbar.panel, color: theme.node.text }}
-                        >
-                            {key}
-                        </kbd>
-                    </span>
-                ))}
-            </span>
-            <span className="text-right text-sm opacity-55">{value}</span>
-        </div>
     );
 }
 

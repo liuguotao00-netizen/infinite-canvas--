@@ -54,13 +54,13 @@ const PERMISSION_MODES: {
 const MAX_POSITIVE_LIMIT = 9999;
 const MIN_CREDITS_LIMIT = 1;
 
-function normalizeCredits(value: number) {
-    if (!Number.isFinite(value) || value <= 0) return DEFAULT_CANVAS_AGENT_MAX_CREDITS;
+function normalizeCredits(value: number | null | undefined) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return DEFAULT_CANVAS_AGENT_MAX_CREDITS;
     return Math.min(MAX_CANVAS_AGENT_CREDITS, Math.max(MIN_CREDITS_LIMIT, value));
 }
 
-function normalizeLimit(value: number) {
-    if (!Number.isFinite(value)) return 0;
+function normalizeLimit(value: number | null | undefined) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return 0;
     return Math.min(MAX_POSITIVE_LIMIT, Math.max(0, Math.floor(value)));
 }
 
@@ -86,9 +86,9 @@ export function CanvasPermissionControl({
 }) {
     const account = useUserStore((state) => state.user?.id);
     const [budgetOpen, setBudgetOpen] = useState(false);
-    const [budgetInput, setBudgetInput] = useState<number>(DEFAULT_CANVAS_AGENT_MAX_CREDITS);
-    const [taskInput, setTaskInput] = useState<number>(0);
-    const [videoSecondsInput, setVideoSecondsInput] = useState<number>(0);
+    const [budgetInput, setBudgetInput] = useState<number | null>(DEFAULT_CANVAS_AGENT_MAX_CREDITS);
+    const [taskInput, setTaskInput] = useState<number | null>(0);
+    const [videoSecondsInput, setVideoSecondsInput] = useState<number | null>(0);
     const client = useQueryClient();
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
@@ -123,7 +123,7 @@ export function CanvasPermissionControl({
                 <span className="inline-flex">
                     <button
                         type="button"
-                        className={`inline-flex !h-8 shrink-0 cursor-not-allowed items-center gap-1 rounded-full !border-0 !px-2 text-xs font-medium opacity-60 ${current.pillClass}`}
+                        className={`inline-flex !h-7 shrink-0 cursor-not-allowed items-center gap-1 rounded-lg !border-0 !px-2 text-xs font-medium opacity-60 ${current.pillClass}`}
                         style={{ color: theme.node.text }}
                         disabled
                         aria-label={`执行权限：${current.label}，${DRAFT_PERMISSION_HINT}`}
@@ -180,13 +180,18 @@ export function CanvasPermissionControl({
     };
     const saveBudget = () => {
         if (!permission.data) return;
-        const credits = normalizeCredits(typeof budgetInput === "number" ? budgetInput : DEFAULT_CANVAS_AGENT_MAX_CREDITS);
+        const credits = normalizeCredits(budgetInput);
+        const tasks = normalizeLimit(taskInput);
+        const videoSeconds = normalizeLimit(videoSecondsInput);
+        setBudgetInput(credits);
+        setTaskInput(tasks);
+        setVideoSecondsInput(videoSeconds);
         changePermission.mutate(
             {
                 mode: current.value,
                 maxCreditsMicrocredits: Math.round(credits * 1_000_000),
-                maxGenerationTasks: normalizeLimit(taskInput),
-                maxVideoSeconds: normalizeLimit(videoSecondsInput),
+                maxGenerationTasks: tasks,
+                maxVideoSeconds: videoSeconds,
             },
             { onSuccess: () => setBudgetOpen(false) },
         );
@@ -222,7 +227,7 @@ export function CanvasPermissionControl({
             >
                 <button
                     type="button"
-                    className={`inline-flex !h-8 shrink-0 items-center gap-1 rounded-full !border-0 !px-2 text-xs font-medium disabled:opacity-60 ${error ? "bg-red-500/12 text-red-600 dark:bg-red-500/15 dark:text-red-400" : current.pillClass}`}
+                    className={`inline-flex !h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg !border-0 !px-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 ${error ? "bg-red-500/12 text-red-600 dark:bg-red-500/15 dark:text-red-400" : current.pillClass}`}
                     style={error ? undefined : { color: theme.node.text }}
                     disabled={!permission.data || changePermission.isPending}
                     aria-label={`执行权限：${current.label}，点击切换`}
@@ -237,52 +242,66 @@ export function CanvasPermissionControl({
                 open={budgetOpen}
                 title="设置会话预算"
                 centered
-                width={420}
+                width={440}
                 okText="保存预算"
                 cancelText="取消"
                 confirmLoading={changePermission.isPending}
                 onCancel={() => setBudgetOpen(false)}
                 onOk={saveBudget}
             >
-                <div className="space-y-2 py-1">
-                    <div className="text-xs leading-5 opacity-65">
-                        配置本会话每轮预算上限（对外部 Agent Codex/MCP 与自动模式生效）：本轮积分上限必填且大于 0（默认 200，上限 1,000,000）；生成任务数与视频秒数设为 0 表示不限制。需要每次人工确认请将权限切换为「审批」。
-                    </div>
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-sm">本轮积分上限（积分）</span>
-                        <InputNumber
-                            className="!w-36"
-                            min={MIN_CREDITS_LIMIT}
-                            max={MAX_CANVAS_AGENT_CREDITS}
-                            step={1}
-                            value={budgetInput}
-                            onChange={(value) => setBudgetInput(typeof value === "number" && value >= MIN_CREDITS_LIMIT ? value : DEFAULT_CANVAS_AGENT_MAX_CREDITS)}
-                        />
-                    </div>
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-sm">最大生成任务数（0 不限）</span>
-                        <InputNumber
-                            className="!w-36"
-                            min={0}
-                            max={MAX_POSITIVE_LIMIT}
-                            precision={0}
-                            value={taskInput}
-                            onChange={(value) => setTaskInput(typeof value === "number" ? value : 0)}
-                        />
-                    </div>
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-sm">最大视频秒数（0 不限）</span>
-                        <InputNumber
-                            className="!w-36"
-                            min={0}
-                            max={MAX_POSITIVE_LIMIT}
-                            precision={0}
-                            value={videoSecondsInput}
-                            onChange={(value) => setVideoSecondsInput(typeof value === "number" ? value : 0)}
-                        />
+                <div className="pt-1">
+                    <p className="mb-2 text-xs leading-5 opacity-60">
+                        自动模式与外部会话生效：本轮积分上限必填且大于 0；生成任务数与视频秒数设为 0 表示不限制。
+                    </p>
+                    <div className="divide-y" style={{ borderColor: theme.node.stroke }}>
+                        <div className="flex items-center justify-between gap-4 py-2.5">
+                            <div>
+                                <div className="text-sm font-medium">本轮积分上限</div>
+                                <div className="mt-0.5 text-xs opacity-55">单轮最多消耗积分（默认 200）</div>
+                            </div>
+                            <InputNumber
+                                className="!w-28"
+                                min={MIN_CREDITS_LIMIT}
+                                max={MAX_CANVAS_AGENT_CREDITS}
+                                step={1}
+                                value={budgetInput}
+                                onChange={(value) => setBudgetInput(typeof value === "number" ? value : null)}
+                                onBlur={() => setBudgetInput((currentValue) => normalizeCredits(currentValue))}
+                            />
+                        </div>
+                        <div className="flex items-center justify-between gap-4 py-2.5" style={{ borderColor: theme.node.stroke }}>
+                            <div>
+                                <div className="text-sm font-medium">最大生成任务数</div>
+                                <div className="mt-0.5 text-xs opacity-55">0 表示不限制</div>
+                            </div>
+                            <InputNumber
+                                className="!w-28"
+                                min={0}
+                                max={MAX_POSITIVE_LIMIT}
+                                precision={0}
+                                value={taskInput}
+                                onChange={(value) => setTaskInput(typeof value === "number" ? value : null)}
+                                onBlur={() => setTaskInput((currentValue) => normalizeLimit(currentValue))}
+                            />
+                        </div>
+                        <div className="flex items-center justify-between gap-4 py-2.5" style={{ borderColor: theme.node.stroke }}>
+                            <div>
+                                <div className="text-sm font-medium">最大视频秒数</div>
+                                <div className="mt-0.5 text-xs opacity-55">0 表示不限制</div>
+                            </div>
+                            <InputNumber
+                                className="!w-28"
+                                min={0}
+                                max={MAX_POSITIVE_LIMIT}
+                                precision={0}
+                                value={videoSecondsInput}
+                                onChange={(value) => setVideoSecondsInput(typeof value === "number" ? value : null)}
+                                onBlur={() => setVideoSecondsInput((currentValue) => normalizeLimit(currentValue))}
+                            />
+                        </div>
                     </div>
                     {changePermission.error ? (
-                        <div role="alert" className="text-xs text-red-500">预算保存失败，请刷新权限后重试</div>
+                        <div role="alert" className="mt-2 text-xs text-red-500">预算保存失败，请刷新权限后重试</div>
                     ) : null}
                 </div>
             </Modal>

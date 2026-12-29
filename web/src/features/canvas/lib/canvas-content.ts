@@ -1,10 +1,14 @@
 import { canonicalize } from "json-canonicalize";
 import type { CanvasProject } from "@/shared/types/canvas";
+import { projectChatSessionsForStorage } from "./canvas-agent-session-storage";
 
-/** 本地视口/同步元数据不算文档编辑。 */
+/** 本地视口/同步元数据不算文档编辑；会话列表按落盘口径剥离非持久化流式正文，避免 agent_delta 触发无效脏同步。 */
 function canvasContentSnapshot(project: CanvasProject) {
     const { viewport: _viewport, updatedAt: _updatedAt, revision: _revision, remoteContentHash: _remoteContentHash, ...content } = project;
-    return content;
+    return {
+        ...content,
+        chatSessions: projectChatSessionsForStorage(project.chatSessions),
+    };
 }
 
 export function sameCanvasContent(left: CanvasProject | undefined, right: CanvasProject | undefined) {

@@ -1,6 +1,6 @@
 import { clamp } from "./range.shared";
 
-export { clamp, take } from "./range.shared";
+export { take } from "./range.shared";
 
 /** `value` as a share of `total`, as a percentage in `0…100`. */
 export function pct(value: number, total: number) {

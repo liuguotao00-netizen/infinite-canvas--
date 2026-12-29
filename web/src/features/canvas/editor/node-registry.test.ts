@@ -42,10 +42,10 @@ function makeNode(type: CanvasNodeType, metadata: CanvasNodeData["metadata"] = {
 }
 
 describe("canvas node-registry", () => {
-    test("100% 覆盖全部 8 个 CanvasNodeType 且与权威顺序表一致", () => {
+    test("100% 覆盖全部 10 个 CanvasNodeType 且与权威顺序表一致", () => {
         const allTypes = Object.values(CanvasNodeType);
-        expect(allTypes).toHaveLength(8);
-        expect(CANVAS_NODE_TYPE_ORDER).toHaveLength(8);
+        expect(allTypes).toHaveLength(10);
+        expect(CANVAS_NODE_TYPE_ORDER).toHaveLength(10);
         expect(new Set(CANVAS_NODE_TYPE_ORDER)).toEqual(new Set(allTypes));
         expect(Object.keys(CANVAS_NODE_REGISTRY).sort()).toEqual([...allTypes].sort());
         expect(Object.keys(NODE_DEFAULT_SIZE).sort()).toEqual([...allTypes].sort());
@@ -78,6 +78,8 @@ describe("canvas node-registry", () => {
             [CanvasNodeType.Config]: { width: 440, height: 240, title: "生成配置" },
             [CanvasNodeType.Video]: { width: 420, height: 236, title: "视频" },
             [CanvasNodeType.Audio]: { width: 340, height: 160, title: "音频" },
+            [CanvasNodeType.ColorGrade]: { width: 320, height: 340, title: "调色" },
+            [CanvasNodeType.MediaConversion]: { width: 340, height: 320, title: "图像预处理" },
             [CanvasNodeType.Director]: { width: 360, height: 320, title: "导演台" },
             [CanvasNodeType.Group]: { width: 760, height: 480, title: "组" },
         });
@@ -113,6 +115,8 @@ describe("canvas node-registry", () => {
             { label: "配置", value: CanvasNodeType.Config },
             { label: "视频", value: CanvasNodeType.Video },
             { label: "音频", value: CanvasNodeType.Audio },
+            { label: "调色", value: CanvasNodeType.ColorGrade },
+            { label: "图像预处理", value: CanvasNodeType.MediaConversion },
             { label: "导演台", value: CanvasNodeType.Director },
             { label: "组", value: CanvasNodeType.Group },
         ]);
@@ -127,8 +131,10 @@ describe("canvas node-registry", () => {
         expect(CANVAS_TOP_LEVEL_CREATE_SPECS.map((spec) => spec.type)).toEqual([
             CanvasNodeType.Audio,
             CanvasNodeType.Panorama,
-            CanvasNodeType.Director,
+            CanvasNodeType.ColorGrade,
             CanvasNodeType.Config,
+            CanvasNodeType.MediaConversion,
+            CanvasNodeType.Director,
         ]);
         expect(CANVAS_CONNECTION_CREATE_SPECS.map((spec) => spec.type)).toEqual([
             CanvasNodeType.Text,
@@ -136,8 +142,10 @@ describe("canvas node-registry", () => {
             CanvasNodeType.Video,
             CanvasNodeType.Audio,
             CanvasNodeType.Panorama,
-            CanvasNodeType.Director,
+            CanvasNodeType.ColorGrade,
             CanvasNodeType.Config,
+            CanvasNodeType.MediaConversion,
+            CanvasNodeType.Director,
         ]);
 
         // Group 不出现在任何创建菜单中
@@ -157,8 +165,10 @@ describe("canvas node-registry", () => {
             { type: CanvasNodeType.Video, title: "视频生成", description: undefined },
             { type: CanvasNodeType.Audio, title: "音频参考", description: undefined },
             { type: CanvasNodeType.Panorama, title: "全景图", description: "文生全景、图生全景" },
-            { type: CanvasNodeType.Director, title: "3D 导演台", description: "3D场景、角色、机位" },
+            { type: CanvasNodeType.ColorGrade, title: "实时调色", description: "无损亮度/对比度/饱和度/色相" },
             { type: CanvasNodeType.Config, title: "配置节点", description: "模型、尺寸、数量和输入顺序" },
+            { type: CanvasNodeType.MediaConversion, title: "图像预处理", description: "本地灰度 / Canny 边缘 / 线稿" },
+            { type: CanvasNodeType.Director, title: "3D 导演台", description: "3D场景、角色、机位" },
         ]);
     });
 

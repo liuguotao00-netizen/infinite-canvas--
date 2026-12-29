@@ -242,6 +242,7 @@ export function normalizeCanvasNodeMetadata(metadata: CanvasNodeMetadata | undef
     setField("waveformVersion", waveformVersion !== undefined && waveformVersion >= 0 ? Math.trunc(waveformVersion) : undefined);
     setField("waveform", normalizeWaveform(metadata.waveform));
     setField("imageSizeSource", metadata.imageSizeSource === "user" || metadata.imageSizeSource === "default" || metadata.imageSizeSource === "reference" ? metadata.imageSizeSource : undefined);
+    setField("panoramaProjection", metadata.panoramaProjection === "equirectangular" || metadata.panoramaProjection === "cylinder" ? metadata.panoramaProjection : undefined);
     setField("generationFailure", normalizeGenerationFailure(metadata.generationFailure));
     setField("inputSnapshot", normalizeInputSnapshot(metadata.inputSnapshot));
     setField("deliveryReceipt", normalizeDeliveryReceipt(metadata.deliveryReceipt));

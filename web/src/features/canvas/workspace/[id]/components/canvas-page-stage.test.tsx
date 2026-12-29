@@ -17,6 +17,7 @@ const captured = {
         onContextMenu?: (event: ReactMouseEvent) => void;
     },
     worldProps: null as null | {
+        fullscreenPreviewOpen?: boolean;
         onNodeContextMenu?: (event: ReactMouseEvent, id: string) => void;
         onNodeMouseDown?: (event: ReactPointerEvent, id: string) => void;
         onConnectionContextMenu?: (event: ReactMouseEvent<SVGPathElement>, conn: { id: string; fromNodeId: string; toNodeId: string }) => void;
@@ -111,6 +112,7 @@ function makeStageView(batchConnectActive: boolean) {
             dialogNodeId: null,
             setDialogNodeId: noop,
             setOpenDirectorNodeId: noop,
+            previewNodeId: null as string | null,
             setPreviewNodeId: noop,
             setMediaVersionNodeId: noop,
             agentPanel: { open: false, width: 390 },
@@ -130,7 +132,7 @@ function makeStageView(batchConnectActive: boolean) {
             projectId: "p1",
             registerPendingConnectionMenuLeaveHandler: () => noop,
         },
-        tasks: { handleStopNode: noop, executeGeneration: noop, executeRetry: noop },
+        tasks: { handleStopNode: noop, executeGeneration: noop, upgradeVideoDraftInPlace: noop, executeRetry: noop },
         history: { undoCanvas: noop, redoCanvas: noop },
         renderData: {
             hiddenGroupChildIds: new Set(),
@@ -290,5 +292,13 @@ describe("CanvasPageStage batchConnecting 交互收口", () => {
         captured.canvasProps?.onCanvasMouseDown?.(pointerEvent);
         expect(ctx.handleCanvasMouseDown).toHaveBeenCalledWith(pointerEvent);
         expect(ctx.cancelBatchConnect).not.toHaveBeenCalled();
+        expect(captured.worldProps?.fullscreenPreviewOpen).toBe(false);
+    });
+
+    test("previewNodeId 非空时透传 fullscreenPreviewOpen=true 给 CanvasWorldLayers 以卸载主画布视频槽位", () => {
+        const ctx = makeStageView(false);
+        (ctx.view.state as { previewNodeId: string | null }).previewNodeId = "video-node-1";
+        render(<CanvasPageStage view={ctx.view} />);
+        expect(captured.worldProps?.fullscreenPreviewOpen).toBe(true);
     });
 });

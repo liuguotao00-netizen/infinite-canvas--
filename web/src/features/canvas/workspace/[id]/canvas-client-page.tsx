@@ -20,10 +20,13 @@ import { useCanvasVideoActions } from "./hooks/use-canvas-video-actions";
 import { useCanvasImageEditActions } from "./hooks/use-canvas-image-edit-actions";
 import { useCanvasImageTextEdit } from "./hooks/use-canvas-image-text-edit";
 import { useCanvasImageLayerDecomposition } from "./hooks/use-canvas-image-layer-decomposition";
+import { useCanvasImageRegionEdit } from "./hooks/use-canvas-image-region-edit";
+import { useCanvasImageAnnotation } from "./hooks/use-canvas-image-annotation";
 import { useCanvasAgentAction } from "./hooks/use-canvas-agent-action";
 import { useCanvasAgentFocus } from "./hooks/use-canvas-agent-focus";
 import { useCanvasInteractions } from "./hooks/use-canvas-interactions";
 import { useCanvasExtraTools } from "./hooks/use-canvas-extra-tools";
+import { useCanvasVideoMerge } from "./hooks/use-canvas-video-merge";
 import { CanvasNodeResizeMotionProvider } from "../components/canvas-node-resize-motion";
 import { CanvasPageStage } from "./components/canvas-page-stage";
 import { CanvasPageOverlays } from "./components/canvas-page-overlays";
@@ -65,7 +68,7 @@ function InfiniteCanvasPage({ projectId }: { projectId: string }) {
 /** 未加载期间只恢复项目，不挂载任何编辑命令、快捷键或预览订阅。 */
 function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState; projectRestore: CanvasProjectRestoreModel; session: CanvasSession }) {
     const { editor, media } = session;
-    const nodeTasks = useCanvasNodeTasks(page);
+    const nodeTasks = useCanvasNodeTasks(page, { compositeEmotion: media.compositeEmotion });
     const history = useCanvasHistory(page, editor);
     const renderData = useCanvasRenderData(page);
     const viewport = useCanvasViewport(page, editor.viewport);
@@ -91,10 +94,18 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
     const imageEditActions = useCanvasImageEditActions(page, session);
     const imageTextEdit = useCanvasImageTextEdit(page, session, nodeTasks);
     const imageLayerDecomposition = useCanvasImageLayerDecomposition(page, session);
+    const imageRegionEdit = useCanvasImageRegionEdit(page, session, nodeTasks);
+    const imageAnnotation = useCanvasImageAnnotation(page, session, nodeTasks);
     const agentAction = useCanvasAgentAction(page);
     const extraTools = useCanvasExtraTools(page, {
         getCanvasCenter: viewport.getCanvasCenter,
         createImageFileNode: imports.createImageFileNode,
+        downloadNodeMedia: (node) => media.download(node, { projectTitle: page.currentProject?.title }),
+    });
+    const videoMerge = useCanvasVideoMerge(page, {
+        getCanvasCenter: viewport.getCanvasCenter,
+        createVideoFileNode: imports.createVideoFileNode,
+        mergeVideosToMp4: session.mergeVideosToMp4,
     });
     const interactions = useCanvasInteractions(page, {
         viewport,
@@ -120,6 +131,8 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
     const view: CanvasPageModel = {
         media,
         editor,
+        collageRenderers: session.collageRenderers,
+        loadAnnotationSourceImage: session.loadAnnotationSourceImage,
         state: page,
         tasks: nodeTasks,
         history,
@@ -137,9 +150,12 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         imageEdit: imageEditActions,
         imageTextEdit,
         imageLayerDecomposition,
+        imageRegionEdit,
+        imageAnnotation,
         agent: agentAction,
         interactions,
         extraTools,
+        videoMerge,
     };
 
     return (

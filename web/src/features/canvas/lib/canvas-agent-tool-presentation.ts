@@ -1,4 +1,4 @@
-import { canvasAgentToolPresentation } from "@/shared/lib/agent-tool-meta";
+import { canvasAgentToolPresentation, hasCanvasAgentToolPresentation } from "@/shared/lib/agent-tool-meta";
 import { CANVAS_AGENT_TOOL_DEFERRED_CODES, type CanvasAgentToolResult } from "@/shared/types/canvas-agent";
 import type { CanvasAgentToolEvent } from "@/shared/types/canvas";
 
@@ -90,8 +90,9 @@ export function classifyCanvasAgentToolResult(_actionName: string, result: Canva
     const pendingCode = result.pendingCode
         || (code === "waiting_approval" ? "waiting_approval"
             : code === "waiting_input" ? "waiting_input"
-                : code === "needs_review" || code === "generation_uncertain" || code === "task_unconfirmed" || code === "result_unknown" ? "needs_review"
-                    : code === "interrupted" || code === "tool_interrupted" ? "interrupted" : undefined);
+                : code === "waiting_media" ? "waiting_media"
+                    : code === "needs_review" || code === "generation_uncertain" || code === "task_unconfirmed" || code === "result_unknown" ? "needs_review"
+                        : code === "interrupted" || code === "tool_interrupted" ? "interrupted" : undefined);
     if (result.pending || pendingCode) {
         return withErrorLabel({
             ...result,
@@ -181,9 +182,25 @@ function deliveryLabels(tool: CanvasAgentToolEvent): { override?: string; suffix
     return { override, suffix, details };
 }
 
+const LOCAL_TOOL_PRESENTATIONS: Record<string, { title: string; runningLabel: string; failureLabel: string }> = {
+    generate_media_batch: { title: "批量生成媒体", runningLabel: "正在批量创建媒体任务", failureLabel: "批量生成媒体失败" },
+    media_batch_control: { title: "批量媒体控制", runningLabel: "正在控制批量媒体任务", failureLabel: "批量媒体控制失败" },
+};
+
+function resolveToolPresentation(name: string) {
+    const local = LOCAL_TOOL_PRESENTATIONS[name];
+    if (local) return local;
+    return canvasAgentToolPresentation(name);
+}
+
+/** 校验指定工具是否具备完整的展示元信息（含本地批量媒体工具补充）。 */
+export function hasCanvasAgentToolMeta(name: string): boolean {
+    return Boolean(LOCAL_TOOL_PRESENTATIONS[name]) || hasCanvasAgentToolPresentation(name);
+}
+
 /** 按终态事件/真实回执生成工具卡视图；只有真实 tool_failed 使用错误红色。 */
 export function canvasAgentToolCardView(tool: CanvasAgentToolEvent): CanvasAgentToolCardView {
-    const presentation = canvasAgentToolPresentation(tool.name);
+    const presentation = resolveToolPresentation(tool.name);
     const details: string[] = [];
     const addDetail = (value: string | undefined) => {
         if (value && value.trim() && !details.includes(value)) details.push(value);
@@ -257,6 +274,18 @@ export function canvasAgentToolCardView(tool: CanvasAgentToolEvent): CanvasAgent
                 summary: tool.summary || "等待用户提交表单或选项，提交后自动继续原调用",
                 details,
                 hint: "等待输入不是失败；答案只会进入原调用恢复，不构成新的付费授权",
+                terminal: false,
+            };
+        }
+        if (tool.pendingCode === "waiting_media") {
+            return {
+                title: presentation.title,
+                statusLabel: "等待媒体生成",
+                tone: "waiting",
+                color: TONE_COLORS.waiting,
+                summary: tool.summary || "媒体任务已在后台执行，完成后自动续跑当前步骤",
+                details,
+                hint: "等待媒体完成不是失败；任务完成后服务端自动推进后续流程",
                 terminal: false,
             };
         }

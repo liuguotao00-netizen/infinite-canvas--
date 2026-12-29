@@ -5,6 +5,7 @@ import {
     CANVAS_AGENT_CONTEXT_USAGE_CATEGORY_KEYS,
 } from "@/shared/constant/canvas";
 import {
+    AGENT_RUN_STATUSES,
     CANVAS_AGENT_SNAPSHOT_PROJECTION_VERSION,
     CANVAS_AGENT_TOOL_DEFERRED_CODES,
     CANVAS_AGENT_TOOL_OUTCOMES,
@@ -13,16 +14,6 @@ import {
     type CanvasAgentProtocolIssue,
     type CanvasAgentProtocolIssueCode,
 } from "@/shared/types/canvas-agent";
-
-const AGENT_RUN_STATUSES = [
-    "queued",
-    "running",
-    "waiting_input",
-    "waiting_approval",
-    "completed",
-    "failed",
-    "cancelled",
-] as const;
 
 export const AGENT_RUN_EVENT_KINDS = [
     "run_status",
@@ -44,6 +35,7 @@ export const AGENT_RUN_EVENT_KINDS = [
     "canvas_undone",
     "compaction",
     "waiting_call",
+    "media_batch_progress",
     "memory_updated",
     "run_completed",
     "run_failed",
@@ -82,7 +74,7 @@ const optBool = z.boolean().optional();
 const optNum = z.number().optional();
 const optNonNegInt = nonNegativeInt.optional();
 const optRecord = jsonRecord.optional();
-const waitKindEnum = z.enum(["approval", "form"]);
+const waitKindEnum = z.enum(["approval", "form", "media", "media_batch"]);
 
 /** 单步画布 CAS 撤销回执严格校验 Schema（expectedSnapshotHash 必须为 64 位十六进制 SHA-256）。 */
 const canvasUndoReceiptSchema = z.strictObject({
@@ -173,6 +165,8 @@ export const toolPendingPayloadSchema = z.strictObject({
     intentId: optStr,
     formId: optStr,
     formVersion: optNonNegInt,
+    taskId: optStr,
+    batchId: optStr,
     kind: waitKindEnum.optional(),
     diagnosticId: optStr,
 }).superRefine((value, ctx) => {
@@ -287,7 +281,33 @@ export const waitingCallPayloadSchema = z.strictObject({
     tool: optStr,
     formId: nonEmptyString,
     formVersion: nonNegativeInt,
+    taskId: optStr,
+    batchId: optStr,
     status: z.enum(CANVAS_AGENT_WAITING_CALL_STATUSES),
+});
+
+const mediaBatchModeEnum = z.enum(["image", "video", "audio"]);
+const mediaBatchPhaseEnum = z.enum(["approval", "canary", "canary_done", "running", "done"]);
+const mediaBatchItemStatusEnum = z.enum(["pending", "submitted", "succeeded", "failed", "cancelled"]);
+
+const mediaBatchItemSchema = z.strictObject({
+    index: nonNegativeInt,
+    nodeId: z.string(),
+    title: optStr,
+    status: mediaBatchItemStatusEnum,
+    error: optStr,
+    attempts: optNonNegInt,
+});
+
+/** 批量媒体生成进度载荷 Schema（严格对齐后端 dto.MediaBatchProgressPayload，支持全量与按 index 增量 delta 更新）。 */
+const mediaBatchProgressPayloadSchema = z.strictObject({
+    batchId: nonEmptyString,
+    mode: mediaBatchModeEnum,
+    phase: mediaBatchPhaseEnum,
+    concurrency: nonNegativeInt,
+    total: nonNegativeInt,
+    delta: optBool,
+    items: z.array(mediaBatchItemSchema),
 });
 
 const contextBreakdownEntrySchema = z.strictObject({
@@ -455,6 +475,7 @@ const agentRunEventSchema = z.discriminatedUnion("kind", [
     makeEventEnvelopeSchema("canvas_undone", canvasUndonePayloadSchema),
     makeEventEnvelopeSchema("compaction", compactionPayloadSchema),
     makeEventEnvelopeSchema("waiting_call", waitingCallPayloadSchema),
+    makeEventEnvelopeSchema("media_batch_progress", mediaBatchProgressPayloadSchema),
     makeEventEnvelopeSchema("memory_updated", memoryUpdatedPayloadSchema),
     makeEventEnvelopeSchema("run_completed", runCompletedPayloadSchema),
     makeEventEnvelopeSchema("run_failed", runErrorPayloadSchema),
@@ -487,6 +508,7 @@ const agentRunSnapshotProjectionSchema = z.strictObject({
     eventWatermark: nonNegativeInt,
     tools: z.array(projectionToolEntrySchema),
     waitingCall: waitingCallPayloadSchema.nullable().optional().transform((value) => value ?? null),
+    mediaBatch: mediaBatchProgressPayloadSchema.nullable().optional(),
     contextUsage: z.array(projectionContextUsageEntrySchema),
 }).superRefine((value, ctx) => {
     const seenScopes = new Set<string>();

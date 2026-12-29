@@ -199,3 +199,42 @@ test("空地址报错不加载通道；dispose 释放通道与监听", async () 
     channel.emit({ type: "time", currentTimeMs: 2000 });
     expect(listener).not.toHaveBeenCalled();
 });
+
+test("hasActiveAudio 权威反映音频通道播放/加载与暂停/结束/抢占/释放状态", async () => {
+    const channel = new FakeChannel();
+    const playback = createAudioPlaybackService(channel);
+
+    expect(playback.hasActiveAudio()).toBe(false);
+
+    let release!: () => void;
+    channel.playDelay = new Promise<void>((resolve) => { release = resolve; });
+    const pending = playback.toggle(source("a"));
+    // loading 阶段即视为音频活跃，抑制视频悬停速览
+    expect(playback.hasActiveAudio()).toBe(true);
+
+    release();
+    await pending;
+    expect(playback.getSnapshot("a").phase).toBe("playing");
+    expect(playback.hasActiveAudio()).toBe(true);
+
+    playback.pause("a");
+    expect(playback.hasActiveAudio()).toBe(false);
+
+    channel.playDelay = null;
+    channel.emit({ type: "loaded", durationMs: 3000 });
+    await playback.toggle(source("a"));
+    expect(playback.hasActiveAudio()).toBe(true);
+
+    channel.emit({ type: "ended", durationMs: 3000 });
+    expect(playback.hasActiveAudio()).toBe(false);
+
+    await playback.toggle(source("b"));
+    expect(playback.hasActiveAudio()).toBe(true);
+    playback.claimExternal("video:v1");
+    expect(playback.hasActiveAudio()).toBe(false);
+
+    await playback.toggle(source("c"));
+    expect(playback.hasActiveAudio()).toBe(true);
+    playback.dispose();
+    expect(playback.hasActiveAudio()).toBe(false);
+});

@@ -297,6 +297,13 @@ export function createAudioPlaybackService(channel: AudioPlaybackChannelPort) {
         activeOwner = ownerId;
     }
 
+    /** 判定画布音频通道是否正处于播放或加载起播状态（供视频悬停速览单源互斥）。 */
+    function hasActiveAudio(): boolean {
+        if (!activeSource) return false;
+        const phase = getSnapshot(activeSource.nodeId).phase;
+        return phase === "playing" || phase === "loading";
+    }
+
     function dispose() {
         releaseActiveAudio();
         pauseExternal();
@@ -313,6 +320,7 @@ export function createAudioPlaybackService(channel: AudioPlaybackChannelPort) {
         stop,
         seek,
         getCurrentTimeMs,
+        hasActiveAudio,
         registerExternal,
         claimExternal,
         dispose,

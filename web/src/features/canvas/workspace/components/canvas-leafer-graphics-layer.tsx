@@ -87,7 +87,7 @@ type OverlayScene = LeaferScene & {
 };
 
 /**
- * 拖动预览图形层（直接对齐影策）：
+ * 拖动预览图形层：
  * - 节点 DOM 由 viewport/live 用 CSS translate 更新；
  * - 连线只更新拖动节点关联的受影响 Path，不再逐帧重写全部 SVG；
  * - 对齐参考线由 Leafer 绘制，不进入 React 状态。

@@ -1,5 +1,5 @@
 /**
- * 节点浮动工具条 / ⋯ 菜单（仅本仓库已有能力，对齐影策重叠部分）。
+ * 节点浮动工具条 / ⋯ 菜单。
  *
  * | 节点        | 主工具条（有源/典型）                    | ⋯ 菜单要点 |
  * |-------------|----------------------------------------|------------|
@@ -27,7 +27,7 @@ export function generationEntryOnPrimaryToolbar(node: CanvasNodeData) {
     return node.type === CanvasNodeType.Text ? isEditableCanvasText(node) : true;
 }
 
-/** 图 / 全景 / 视频：生成设置在 ⋯「生成信息」（影策不放音频）。 */
+/** 图 / 全景 / 视频：生成设置在 ⋯「生成信息」（不包含音频）。 */
 export function generationEntryInMoreMenu(node: CanvasNodeData) {
     return CANVAS_NODE_REGISTRY[node.type].capabilities.generationEntry === "more-menu";
 }
@@ -46,7 +46,7 @@ export function moreMenuReplaceImage(node: CanvasNodeData) {
     return node.type === CanvasNodeType.Image && CANVAS_NODE_REGISTRY[node.type].capabilities.uploadReplace && hasSource;
 }
 
-/** 影策：无媒体源时「上传」在主工具条；有源时「替换」在 ⋯ */
+/** 无媒体源时「上传」在主工具条；有源时「替换」在 ⋯ */
 export function mediaUploadOnPrimaryToolbar(node: CanvasNodeData) {
     const { hasSource } = nodeMediaTools(node);
     return CANVAS_NODE_REGISTRY[node.type].capabilities.uploadReplace && !hasSource;
@@ -62,7 +62,7 @@ export function moreMenuReversePrompt(node: CanvasNodeData) {
     return CANVAS_NODE_REGISTRY[node.type].capabilities.reversePrompt && hasSource;
 }
 
-/** 与影策 saveAsset 一致：图 / 视频 / 可编辑文本；不含音频节点 */
+/** ：图 / 视频 / 可编辑文本；不含音频节点 */
 export function moreMenuSaveToAsset(node: CanvasNodeData) {
     const policy = CANVAS_NODE_REGISTRY[node.type].capabilities.saveToAsset;
     if (policy === "editable-text") return isEditableCanvasText(node);

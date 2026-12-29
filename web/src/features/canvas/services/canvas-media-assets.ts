@@ -39,7 +39,6 @@ function mediaFingerprint(node: CanvasNodeData) {
     const identity = canvasNodeMediaIdentity(node);
     const metadata = node.metadata;
     const extra = (metadata || {}) as Record<string, unknown>;
-    const layerExtraction = metadata?.layerExtraction as { sourceResultStorageKey?: string } | undefined;
     return [
         node.type,
         identity.resourceKey || (identity.ephemeral ? "ephemeral" : ""),
@@ -47,8 +46,6 @@ function mediaFingerprint(node: CanvasNodeData) {
         metadata?.taskId || "",
         canvasNodeOutputIndex(node),
         metadata?.imageLayerGroup ? "layer" : "",
-        metadata?.emotionEdit?.editRegion ? "emotion" : "",
-        layerExtraction?.sourceResultStorageKey || "",
         typeof extra.url === "string" && extra.url ? "url" : "",
     ].join("\u0000");
 }

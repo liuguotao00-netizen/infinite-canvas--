@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 
-import { buildCanvasAgentContext } from "../../agent/canvas-agent-context";
+import { buildCanvasAgentContext } from "../../agent/core/canvas-agent-context";
 import type { CanvasAgentState } from "@/shared/types/canvas";
 import type { CanvasPageState } from "./use-canvas-page-state";
 

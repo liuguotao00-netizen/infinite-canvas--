@@ -5,7 +5,6 @@ import { metadataFromConfig } from "@/features/canvas/lib/generation-contract";
 import { generationFromConfig } from "@/shared/lib/asset-generation";
 import { imageLayerDecomposition } from "@/shared/lib/catalog-capability";
 import { catalogImageProfile } from "@/shared/lib/model-image-capability";
-import { regionMaskDataUrl } from "@/features/canvas/lib/canvas-image-layer-region";
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
 
 import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
@@ -43,13 +42,10 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
     const createBatchRoot = count > 1 && !batchRoot;
     const keptTitle = manualNodeTitle(sourceNode);
     const generatedTitle = buildGenerationNodeTitle(effectivePrompt, "Generated Image");
-    const regionMask = sourceNode?.metadata?.regionBBox
-        ? [{ id: `${sourceNode.id}-mask`, name: "mask.png", type: "image/png", dataUrl: regionMaskDataUrl(sourceNode.metadata.regionBBox, sourceNode.metadata.naturalWidth || 1024, sourceNode.metadata.naturalHeight || 1024), role: "mask" as const }]
-        : [];
     const contextMask = generationContext.mask || null;
-    const referenceImages = [...generationContext.referenceImages, ...regionMask];
+    const referenceImages = [...generationContext.referenceImages];
     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
-    const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages), retryWithCurrentImageInputs: true,
+    const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages, contextMask || undefined), retryWithCurrentImageInputs: true,
         imageSizeSource: sourceNode?.metadata?.imageSizeSource === "user" ? "user" : referenceImages.length ? "reference" : "default",
         generationFailure: undefined,
     } as const;
@@ -159,7 +155,7 @@ export async function executeImageBatch(host: CanvasGenerationHost, run: CanvasG
             const generation = generationFromConfig(generationConfig, Date.now() - generationStartedAt);
             const task = await host.submitNodeTask(targetId, targetTaskIds[targetId], async (signal, onServerTask) => workflowRun
                 ? await workflowImageTask(await submitCanvasWorkflowTask(generationConfig, "image", requestPrompt, referenceImages, [], [], targetId, host.projectId, targetTaskIds[targetId], () => onServerTask("workflow"), signal), generation)
-                : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], mask: contextMask || regionMask[0], generation }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
+                : await createCanvasImageTask({ ...generationConfig, count: "1" }, requestPrompt, referenceImages, { signal, onServerTask, nodeId: targetId, sourceId: host.projectId, clientTaskId: targetTaskIds[targetId], mask: contextMask || undefined, generation }), overwriteExisting && targetId === nodeId ? runningRequest : undefined);
             if (!host.isNodeTaskActive(targetId, targetTaskIds[targetId])) return true;
             if (canvasTaskHasMedia(task, "image")) {
                 await commitImageResult(host, {

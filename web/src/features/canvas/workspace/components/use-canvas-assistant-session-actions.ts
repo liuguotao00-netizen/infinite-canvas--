@@ -1,19 +1,16 @@
-import { useEffect, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, type MutableRefObject } from "react";
 
 import { displayPromptSummary } from "@/features/canvas/lib/canvas-mention-display";
 import { flushCanvasStorePersistence } from "@/features/canvas";
 import { MAX_CANVAS_AGENT_SKILLS } from "@/shared/constant/canvas";
 import {
-    type CanvasAgentSkillSelection,
     type CanvasAssistantMessage,
     type CanvasAssistantSession,
 } from "@/shared/types/canvas";
 
-import type { AssistantPanelMode, AssistantPanelStore } from "../agent/assistant-panel-store";
-import { persistSessionRename, projectSessionForStorage } from "../agent/canvas-agent-session";
+import type { AssistantPanelMode, AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
+import { persistSessionRename } from "../agent/core/canvas-agent-session";
 import { createSession } from "./canvas-assistant-helpers";
-
-const PANEL_MOTION_MS = 500;
 
 type CanvasAssistantSessionActionsInput = {
     panelStore: AssistantPanelStore;
@@ -24,12 +21,9 @@ type CanvasAssistantSessionActionsInput = {
     activeSessionIdRef: MutableRefObject<string | null>;
     selectedNodeKey: string;
     onSessionsChange: (sessions: CanvasAssistantSession[], activeSessionId: string | null) => void;
-    onWidthChange: (width: number) => void;
-    onCollapseStart: () => void;
-    onCollapse: () => void;
 };
 
-/** 会话列表、消息更新与面板尺寸/折叠等基础操作（窄端口，直接协作局部 panelStore）。 */
+/** 会话列表与消息更新基础操作（窄端口，直接协作局部 panelStore）。 */
 export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionActionsInput) {
     const {
         panelStore,
@@ -40,22 +34,19 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         activeSessionIdRef,
         selectedNodeKey,
         onSessionsChange,
-        onWidthChange,
-        onCollapseStart,
-        onCollapse,
     } = input;
 
     useEffect(() => {
         panelStore.getState().setRemovedReferenceIds(new Set());
     }, [panelStore, selectedNodeKey]);
 
+    /** 仅更新 React/Store 内存态，完整保留 agent_delta 实时打字机文本与思考流；落盘与云同步由存储出口统一投影。 */
     const commitSessions = (nextSessions: CanvasAssistantSession[], nextActiveSessionId = activeSessionIdRef.current) => {
-        const projected = nextSessions.map(projectSessionForStorage);
-        sessionsRef.current = projected;
+        sessionsRef.current = nextSessions;
         activeSessionIdRef.current = nextActiveSessionId;
-        const selected = projected.find((session) => session.id === nextActiveSessionId);
+        const selected = nextSessions.find((session) => session.id === nextActiveSessionId);
         if (selected) panelStore.getState().rememberSessionId(selected.provider, selected.id);
-        onSessionsChange(projected, nextActiveSessionId);
+        onSessionsChange(nextSessions, nextActiveSessionId);
     };
 
     const updateSession = (sessionId: string, updater: (session: CanvasAssistantSession) => CanvasAssistantSession) => {
@@ -105,7 +96,6 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
     };
 
     const startChatSession = () => {
-        panelStore.getState().setSelectedSkills([]);
         if (activeSession && activeSession.messages.length === 0) {
             commitSessions(sessionsRef.current, activeSession.id);
             return;
@@ -114,60 +104,39 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         commitSessions([session, ...sessionsRef.current], session.id);
     };
 
-    const selectComposerSkill = (skill: CanvasAgentSkillSelection) => {
-        const selectedSkills = panelStore.getState().selectedSkills;
-        const existingIndex = selectedSkills.findIndex((selected) => selected.id === skill.id && selected.source === skill.source);
-        if (existingIndex >= 0) {
-            panelStore.getState().setSelectedSkills(selectedSkills.map((selected, index) => (index === existingIndex ? skill : selected)));
+    const setSessionPinnedSkillIds = (updater: (current: string[]) => string[]) => {
+        const target = activeSession || createSession(mode);
+        const currentIds = target.pinnedSkillIds || [];
+        const nextIds = Array.from(new Set(updater(currentIds).map((id) => id.trim()).filter(Boolean)));
+        if (nextIds.length > MAX_CANVAS_AGENT_SKILLS) {
+            appMessage.warning(`每个对话最多固定 ${MAX_CANVAS_AGENT_SKILLS} 个技能`);
             return;
         }
-        if (selectedSkills.length >= MAX_CANVAS_AGENT_SKILLS) {
-            appMessage.warning(`最多选择 ${MAX_CANVAS_AGENT_SKILLS} 个 Skill`);
+        const existsInList = sessionsRef.current.some((item) => item.id === target.id);
+        const now = new Date().toISOString();
+        if (!existsInList) {
+            commitSessions([{ ...target, pinnedSkillIds: nextIds, updatedAt: now }, ...sessionsRef.current], target.id);
             return;
         }
-        panelStore.getState().setSelectedSkills([...selectedSkills, skill]);
+        updateSession(target.id, (current) => ({
+            ...current,
+            pinnedSkillIds: nextIds,
+            updatedAt: now,
+        }));
     };
 
-    const removeComposerSkill = (id: string, source: CanvasAgentSkillSelection["source"]) => {
-        panelStore.getState().setSelectedSkills((current) => current.filter((skill) => skill.id !== id || skill.source !== source));
+    const togglePinnedSkill = (skillId: string) => {
+        const clean = skillId.trim();
+        if (!clean) return;
+        setSessionPinnedSkillIds((current) => (
+            current.includes(clean) ? current.filter((id) => id !== clean) : [...current, clean]
+        ));
     };
 
-    const startResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const target = event.currentTarget;
-        const pointerId = event.pointerId;
-        target.setPointerCapture(pointerId);
-        const move = (moveEvent: PointerEvent) => {
-            if (moveEvent.pointerId !== pointerId) return;
-            onWidthChange(Math.min(760, Math.max(320, window.innerWidth - moveEvent.clientX)));
-        };
-        const stop = (upEvent: PointerEvent) => {
-            if (upEvent.pointerId !== pointerId) return;
-            panelStore.getState().setResizing(false);
-            document.body.style.cursor = "";
-            document.body.style.userSelect = "";
-            target.removeEventListener("pointermove", move);
-            target.removeEventListener("pointerup", stop);
-            target.removeEventListener("pointercancel", stop);
-            try {
-                target.releasePointerCapture(pointerId);
-            } catch {
-                /* already released */
-            }
-        };
-        panelStore.getState().setResizing(true);
-        document.body.style.cursor = "col-resize";
-        document.body.style.userSelect = "none";
-        target.addEventListener("pointermove", move);
-        target.addEventListener("pointerup", stop);
-        target.addEventListener("pointercancel", stop);
-    };
-
-    const collapse = () => {
-        panelStore.getState().setClosing(true);
-        onCollapseStart();
-        window.setTimeout(onCollapse, PANEL_MOTION_MS);
+    const removePinnedSkill = (skillId: string) => {
+        const clean = skillId.trim();
+        if (!clean) return;
+        setSessionPinnedSkillIds((current) => current.filter((id) => id !== clean));
     };
 
     return {
@@ -177,10 +146,8 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         appendMessage,
         updateMessage,
         startChatSession,
-        selectComposerSkill,
-        removeComposerSkill,
-        startResize,
-        collapse,
+        togglePinnedSkill,
+        removePinnedSkill,
     };
 }
 

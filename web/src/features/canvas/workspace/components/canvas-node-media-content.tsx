@@ -1,10 +1,11 @@
-import React, { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useParams } from "react-router";
-import { Tooltip } from "antd";
 import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video, VideoOff } from "lucide-react";
 import { canRetryGeneration } from "../../generation/domain/batch";
-import { useResourceAccessState, useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
+import { resolveResourceDisplayUrl } from "@/shared/api/resource-access";
+import { ResourceVideo } from "@/shared/components/media/resource-media";
+import { useResourceAccessState } from "@/shared/hooks/use-resource-access-url";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { pickImageSource } from "@/shared/lib/image-thumbnail";
@@ -20,9 +21,12 @@ import { prepareCanvasImage } from "@/features/canvas/services/canvas-image-load
 import { hydrateCanvasVideoPreview, peekCanvasVideoPreview } from "@/features/canvas/services/canvas-video-preview";
 import {
     readCanvasVideoTime,
-    releaseVideoElementDecoder,
     rememberCanvasVideoTime,
 } from "@/features/canvas/lib/canvas-video-playback-memory";
+import {
+    bindCanvasVideoHoverPreview,
+    stopCanvasVideoHoverPreview,
+} from "@/features/canvas/lib/canvas-video-hover-preview";
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
 
 
@@ -34,8 +38,6 @@ import { useCanvasMediaRuntime } from "./canvas-media-runtime";
 import { CanvasVideoSubtitleOverlay } from "./canvas-video-subtitle-overlay";
 import { DEFAULT_SUBTITLE_STYLE } from "../../media/domain/video-subtitle";
 import { useCanvasNodeTaskProgress, useSharedCanvasNow } from "../[id]/hooks/use-canvas-generation-store";
-
-const CanvasPanoramaViewer = lazy(() => import("./canvas-panorama-viewer"));
 
 import type { CanvasNodeProps, NodeContentRendererProps } from "./canvas-node-types";
 
@@ -205,43 +207,6 @@ export function ImageNodeContent(props: NodeContentRendererProps) {
     );
 }
 
-export function PanoramaNodeContent(props: NodeContentRendererProps) {
-    const content = props.node.metadata?.content || props.node.metadata?.previewContent;
-    const hasStorageKey = Boolean(props.node.metadata?.storageKey);
-    const resolvedSrc = useResourceAccessUrl(props.node.metadata?.storageKey, content, { fallbackWhileLoading: !hasStorageKey });
-    if (!resolvedSrc) return <ImageNodeContent {...props} />;
-    const proxyGeneratedPanorama = Boolean(props.node.metadata?.taskId) && !props.node.metadata?.storageKey;
-
-    return (
-        <ImageContent
-            node={props.node}
-            scale={props.scale}
-            renderLOD={props.renderLOD}
-            isBatchRoot={props.isBatchRoot}
-            batchCount={props.batchCount}
-            batchExpanded={props.batchExpanded}
-            batchOpening={props.batchOpening}
-            batchRecovering={props.batchRecovering}
-            onToggleBatch={props.onToggleBatch}
-            onSetBatchPrimary={props.onSetBatchPrimary}
-            media={
-                <Suspense fallback={null}>
-                    <CanvasPanoramaViewer
-                        src={resolvedSrc}
-                        alt={props.node.title}
-                        proxyGeneratedPanorama={proxyGeneratedPanorama}
-                        expandOnDoubleClick={!props.isBatchRoot}
-                        onMoveStart={props.onMoveStart}
-                        onOpen={props.onViewImage ? () => props.onViewImage?.(props.node) : undefined}
-                        onCaptureCurrentView={props.onCapturePanoramaView ? (blob) => props.onCapturePanoramaView?.(props.node, blob) : undefined}
-                        onExportFourViews={props.onExportPanoramaFourViews ? (views) => props.onExportPanoramaFourViews?.(props.node, views) : undefined}
-                    />
-                </Suspense>
-            }
-        />
-    );
-}
-
 export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchExpanded, batchOpening, batchRecovering, onToggleBatch }: NodeContentRendererProps) {
     const content = (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
@@ -263,20 +228,20 @@ export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchE
 /**
  * 画布视频节点内容（单实例按需激活）：
  * - 受控模式下默认未激活且不挂载 <video>，仅渲染静态封面与控制条；
- * - 点击播放、拖动进度条或选中态按 Space 立即激活并自动起播，封面 150ms 淡出防黑屏；
- * - 失活/卸载时保存 currentTime 并调用 releaseVideoElementDecoder 硬释放硬件解码器。
+ * - 未激活且 hoverPreviewAllowed 为真时，挂载 350ms 延迟 / 3s 静音悬停速览（按需签发 playback URL）；
+ * - 点击播放、拖动进度条、放大预览或选中态按 Space 时立即同步归还悬停解码器并激活主播放槽位；
+ * - 失活/卸载时由唯一权威 ResourceVideo 在硬释放硬件解码器前同步保存 currentTime。
  */
 export function VideoNodeContent({
     node,
     theme,
     isSelected,
+    hoverPreviewAllowed = false,
     mediaActive,
     onMediaPlayRequest,
     onMediaDeactivate,
     onViewImage,
     onResize,
-    onConvertDraft,
-    isConvertingDraft = false,
 }: NodeContentRendererProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -293,8 +258,6 @@ export function VideoNodeContent({
     const [isPlaying, setIsPlaying] = useState(false);
     const [mediaDurationMs, setMediaDurationMs] = useState(0);
     const [readyVideoSrc, setReadyVideoSrc] = useState("");
-    const [submittingDraft, setSubmittingDraft] = useState(false);
-    const convertingDraft = submittingDraft || isConvertingDraft;
     const hasVideoStorageKey = Boolean(node.metadata?.storageKey);
     const previewContent = node.metadata?.previewContent?.trim() || "";
     const rawContent = node.metadata?.content?.trim() || "";
@@ -306,6 +269,7 @@ export function VideoNodeContent({
         enabled: needPlaybackAccess,
         fallbackWhileLoading: !hasVideoStorageKey,
     });
+    const hasMediaSource = Boolean(rawContent || hasVideoStorageKey || videoSrc);
     const sourceIdentity = node.metadata?.storageKey?.trim() || rawContent || videoSrc;
     const rememberedTime = readCanvasVideoTime(node.id, sourceIdentity);
     const [videoTime, setVideoTime] = useState(() => rememberedTime);
@@ -326,8 +290,43 @@ export function VideoNodeContent({
     const videoDuration = effectiveDurationMs / 1000;
     const displayTime = effectiveMediaActive ? videoTime : rememberedTime;
     const videoReady = effectiveMediaActive && Boolean(videoSrc) && readyVideoSrc === videoSrc;
+    const draftStage = node.metadata?.videoDraftStage;
+    const draftBadgeLabel =
+        draftStage === "final_generating"
+            ? "升成片中"
+            : draftStage === "draft_ready" ||
+                (node.metadata?.videoDraft === true &&
+                    draftStage !== "final_ready" &&
+                    draftStage !== "draft_generating" &&
+                    Boolean(rawContent || hasVideoStorageKey))
+              ? "样片"
+              : "";
 
-    useEffect(() => playback.registerExternal(playbackOwner, () => videoRef.current?.pause()), [playback, playbackOwner]);
+    useEffect(
+        () =>
+            playback.registerExternal(playbackOwner, () => {
+                stopCanvasVideoHoverPreview();
+                videoRef.current?.pause();
+            }),
+        [playback, playbackOwner],
+    );
+
+    // 未激活视频节点在 hoverPreviewAllowed 且非断链态挂载 350ms 延迟 / 3s 静音悬停速览，失活或卸载时自动硬释放。
+    useEffect(() => {
+        if (effectiveMediaActive) {
+            stopCanvasVideoHoverPreview();
+            return;
+        }
+        const container = containerRef.current;
+        if (!container || !hoverPreviewAllowed || videoBroken || !hasMediaSource) return;
+        return bindCanvasVideoHoverPreview(container, {
+            resolveSource: () => {
+                if (videoSrc) return videoSrc;
+                return resolveResourceDisplayUrl(node.metadata?.storageKey, rawContent, "playback").then((url) => url || null);
+            },
+            canStart: () => !playback.hasActiveAudio(),
+        });
+    }, [effectiveMediaActive, hasMediaSource, hoverPreviewAllowed, node.metadata?.storageKey, playback, rawContent, videoBroken, videoSrc]);
 
     const togglePlayback = () => {
         const video = videoRef.current;
@@ -337,6 +336,7 @@ export function VideoNodeContent({
     };
 
     const requestPlay = () => {
+        stopCanvasVideoHoverPreview();
         if (effectiveMediaActive) {
             togglePlayback();
             return;
@@ -370,25 +370,6 @@ export function VideoNodeContent({
         };
     }, [cachedPoster, node, posterRetry.attempt, posterRetry.source, previewContent, videoBroken, videoSrc]);
 
-    // 激活态卸载/切源/失活 cleanup：仅在视频已就绪或实际播放/拖动过之后写回进度，避免加载完成前 currentTime===0 抹零历史进度。
-    useEffect(() => {
-        if (!effectiveMediaActive || !videoSrc) return;
-        seekRestoredRef.current = false;
-        setVideoTime(readCanvasVideoTime(node.id, sourceIdentity));
-        const video = videoRef.current;
-        return () => {
-            setReadyVideoSrc("");
-            setIsPlaying(false);
-            if (video) {
-                if (seekRestoredRef.current || video.readyState >= 1 || video.currentTime > 0) {
-                    rememberCanvasVideoTime(node.id, sourceIdentity, video.currentTime);
-                }
-                releaseVideoElementDecoder(video);
-            }
-            seekRestoredRef.current = false;
-        };
-    }, [effectiveMediaActive, node.id, sourceIdentity, videoSrc]);
-
     useEffect(() => {
         const wasSelected = prevSelectedRef.current;
         prevSelectedRef.current = isSelected;
@@ -415,7 +396,7 @@ export function VideoNodeContent({
                 onMediaDeactivate?.(node.id);
             }
         }
-    }, [effectiveMediaActive, isSelected, node.id, node.metadata?.content, onMediaDeactivate]);
+    }, [effectiveMediaActive, isSelected, node.id, onMediaDeactivate]);
 
     if (videoBroken) {
         return <CleanedMediaPlaceholder kind="video" theme={theme} />;
@@ -453,9 +434,22 @@ export function VideoNodeContent({
         >
             {effectiveMediaActive && videoSrc ? (
                 <>
-                    <video
+                    <ResourceVideo
                         ref={videoRef}
                         src={videoSrc}
+                        resetToken={`${node.id}:${sourceIdentity}`}
+                        onAttach={() => {
+                            seekRestoredRef.current = false;
+                            setVideoTime(readCanvasVideoTime(node.id, sourceIdentity));
+                        }}
+                        onBeforeRelease={(video) => {
+                            setReadyVideoSrc("");
+                            setIsPlaying(false);
+                            if (seekRestoredRef.current || video.readyState >= 1 || video.currentTime > 0) {
+                                rememberCanvasVideoTime(node.id, sourceIdentity, video.currentTime);
+                            }
+                            seekRestoredRef.current = false;
+                        }}
                         poster={resolvedPosterUrl || undefined}
                         autoPlay={autoPlayPendingRef.current}
                         tabIndex={-1}
@@ -541,22 +535,28 @@ export function VideoNodeContent({
                 </div>
             )}
             <CanvasVideoSubtitleOverlay entries={node.metadata?.subtitleEntries} style={node.metadata?.subtitleStyle || DEFAULT_SUBTITLE_STYLE} timeMs={displayTime * 1000} />
-            {effectiveDurationMs > 0 ? <span className={`pointer-events-none absolute left-2 top-2 z-20 flex h-7 items-center justify-center rounded-full border px-2 text-[11px] font-medium ${CANVAS_GLASS_BACKDROP_CLASS}`} style={controlStyle}>{new Date(effectiveDurationMs).toISOString().slice(effectiveDurationMs >= 3_600_000 ? 11 : 14, 19)}</span> : null}
-            {onConvertDraft ? (
-                <Tooltip title="生成正片 1080P，样片具有时效性，逾期需重新生成" placement="bottom" mouseEnterDelay={0.2} color={theme.node.panel} styles={{ container: { color: theme.node.text } }}>
-                    <button type="button" aria-label="生成正片（1080p）" disabled={convertingDraft} className="absolute right-2 top-2 z-20 flex h-7 cursor-pointer items-center justify-center rounded-md bg-foreground/70 px-2 text-[11px] font-medium transition-colors enabled:hover:bg-foreground disabled:cursor-wait" style={{ color: controlStyle.background }} onMouseDown={keepVideoFocus} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onClick={async (event) => {
-                        event.stopPropagation();
-                        setSubmittingDraft(true);
-                        try { await onConvertDraft(node); } finally { setSubmittingDraft(false); }
-                    }}>
-                        <span className="scale-95">{submittingDraft ? "提交中" : convertingDraft ? "生成中" : "生成正片"}</span>
-                    </button>
-                </Tooltip>
+            {effectiveDurationMs > 0 || draftBadgeLabel ? (
+                <div className="pointer-events-none absolute left-2 top-2 z-20 flex items-center gap-1.5">
+                    {effectiveDurationMs > 0 ? (
+                        <span className={`flex h-7 items-center justify-center rounded-full border px-2 text-[11px] font-medium ${CANVAS_GLASS_BACKDROP_CLASS}`} style={controlStyle}>
+                            {new Date(effectiveDurationMs).toISOString().slice(effectiveDurationMs >= 3_600_000 ? 11 : 14, 19)}
+                        </span>
+                    ) : null}
+                    {draftBadgeLabel ? (
+                        <span
+                            data-video-draft-badge={draftStage === "final_generating" ? "final_generating" : "draft"}
+                            className={`flex h-7 items-center justify-center rounded-full border px-2 text-[11px] font-medium ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                            style={controlStyle}
+                        >
+                            {draftBadgeLabel}
+                        </span>
+                    ) : null}
+                </div>
             ) : null}
             <button type="button" title={effectiveMediaActive && isPlaying ? "暂停" : "播放"} aria-label={effectiveMediaActive && isPlaying ? "暂停" : "播放"} className={`${controlClassName} left-2`} style={controlStyle} onClick={(event) => { event.stopPropagation(); requestPlay(); }} onMouseDown={keepVideoFocus} onDoubleClick={(event) => event.stopPropagation()}>
                 {effectiveMediaActive && isPlaying ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
             </button>
-            <button type="button" title="放大预览" aria-label="放大预览" className={`${controlClassName} right-2`} style={controlStyle} onClick={(event) => { event.stopPropagation(); videoRef.current?.pause?.(); onViewImage?.(node); }} onMouseDown={keepVideoFocus} onDoubleClick={(event) => event.stopPropagation()}>
+            <button type="button" title="放大预览" aria-label="放大预览" className={`${controlClassName} right-2`} style={controlStyle} onClick={(event) => { event.stopPropagation(); stopCanvasVideoHoverPreview(); videoRef.current?.pause?.(); onViewImage?.(node); }} onMouseDown={keepVideoFocus} onDoubleClick={(event) => event.stopPropagation()}>
                 <Maximize2 className="size-3.5" />
             </button>
             <div className="absolute bottom-2 left-11 right-11 z-20 flex h-7 items-center" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>

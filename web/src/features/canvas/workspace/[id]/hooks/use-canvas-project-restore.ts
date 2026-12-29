@@ -23,7 +23,7 @@ import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import type { CanvasNodeTaskRun } from "../../canvas-generation-task-types";
 import { syncAssistantReferences } from "../../utils/canvas-node-helpers";
 import { canvasProjectRestoreContextKey, hasActiveAssistantRun, pickRestoredChatSessions } from "../../utils/canvas-project-restore-helpers";
-import { normalizeAssistantSessions } from "../../agent/canvas-agent-session";
+import { normalizeAssistantSessions } from "../../agent/core/canvas-agent-session";
 import { resetInterruptedGeneration } from "../../utils/canvas-agent-summaries";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";

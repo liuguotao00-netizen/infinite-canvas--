@@ -6,7 +6,6 @@ import type { VideoFrameCaptureRequest, VideoFrameCaptureResult, VideoFrameImage
 import type { VideoSegmentProgress } from "../application/video-segment";
 import type { VideoClipRange, VideoSegmentClip } from "../domain/video-clip";
 import type { VideoProcessingPlan } from "../domain/video-processing";
-import { trimVideoSegment } from "./ffmpeg";
 import { captureVideoFrameBlobs } from "./video-frame";
 
 function uploadedFrameImage(image: UploadedImage): VideoFrameImage {
@@ -56,6 +55,7 @@ export async function trimAndUploadVideoSegment(
     const blob = await downloadRemoteMedia(url, { signal: options.signal });
     options.signal.throwIfAborted();
     options.onProgress?.({ phase: "reading", percent: 35 });
+    const { trimVideoSegment } = await import("./ffmpeg");
     const trimmed = await trimVideoSegment(blob, range, options.signal, (percent) => options.onProgress?.({ phase: "encoding", percent }));
     options.signal.throwIfAborted();
     options.onProgress?.({ phase: "uploading", percent: 80 });
@@ -102,4 +102,15 @@ export async function submitVideoProcessingGeneration(input: VideoProcessingGene
         },
     );
     return task;
+}
+
+/** 多视频拼接适配器：按需动态载入 FFmpeg WASM 执行标准化与无缝合并。 */
+export async function mergeCanvasVideoBlobs(
+    blobs: readonly Blob[],
+    options: { width: number; height: number; totalDurationMs?: number },
+    signal: AbortSignal,
+    onProgress?: (percent: number) => void,
+): Promise<Blob> {
+    const { mergeVideosToMp4 } = await import("./ffmpeg");
+    return mergeVideosToMp4(blobs, options, signal, onProgress);
 }
