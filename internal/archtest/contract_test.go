@@ -13,6 +13,7 @@ import (
 
 	adminhandler "mfncanvas/internal/modules/admin/handler"
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	agenttoolcatalog "mfncanvas/internal/modules/agent/toolcatalog"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationsvc "mfncanvas/internal/modules/generation/service"
@@ -755,7 +756,7 @@ func TestAgentConversationDeleteContract(t *testing.T) {
 	if strings.Contains(frontendAPI, "sessionVersion") {
 		t.Error("前端会话删除 API 不得残留已废弃的 sessionVersion 参数")
 	}
-	historySource := readRepoFile(t, "web/src/features/canvas/workspace/agent/assistant-ui-history.tsx")
+	historySource := readRepoFile(t, "web/src/features/canvas/workspace/agent/ui/assistant-ui-history.tsx")
 	for _, want := range []string{"onRenameSession", "取消执行", "删除历史", "重试失败项", "已选"} {
 		if !strings.Contains(historySource, want) {
 			t.Errorf("前端会话历史缺少重命名/批量删除行为片段 %q", want)
@@ -988,6 +989,95 @@ func TestCrossEndStrictContracts(t *testing.T) {
 	}
 	if !authUserTS["displayName"] {
 		t.Error("前端 AuthUser 缺少 displayName 字段")
+	}
+
+	// 10) Agent 跨端双向契约对账：waiting_media、4 态 WaitingCallKind、media_batch_progress、批次阶段/条目状态、载荷字段与批量工具名。
+	canvasAgentTypesSrc := readRepoFile(t, "web/src/shared/types/canvas-agent.ts")
+	agentSchemasSrc := readRepoFile(t, "web/src/features/canvas/services/api/agent-run/schemas.ts")
+	agentToolMetaSrc := readRepoFile(t, "web/src/shared/lib/agent-tool-meta.ts")
+
+	if agentdto.RunStatusWaitingMedia != "waiting_media" {
+		t.Errorf("后端 RunStatusWaitingMedia 常量异常: %q", agentdto.RunStatusWaitingMedia)
+	}
+	if !strings.Contains(canvasAgentTypesSrc, `"waiting_media"`) {
+		t.Error("前端 canvas-agent.ts AGENT_RUN_STATUSES 缺少 waiting_media 状态")
+	}
+
+	for _, kind := range []string{
+		agentdto.WaitingCallKindForm,
+		agentdto.WaitingCallKindApproval,
+		agentdto.WaitingCallKindMedia,
+		agentdto.WaitingCallKindMediaBatch,
+	} {
+		quoted := `"` + kind + `"`
+		if !strings.Contains(agentSchemasSrc, quoted) {
+			t.Errorf("前端 schemas.ts waitKindEnum 缺少 WaitingCallKind=%s", quoted)
+		}
+	}
+
+	if agentdto.EventMediaBatchProgress != "media_batch_progress" {
+		t.Errorf("后端 EventMediaBatchProgress 常量异常: %q", agentdto.EventMediaBatchProgress)
+	}
+	if !strings.Contains(agentSchemasSrc, `"media_batch_progress"`) {
+		t.Error("前端 schemas.ts AGENT_RUN_EVENT_KINDS 缺少 media_batch_progress 事件")
+	}
+
+	for _, phase := range []string{
+		agentdto.MediaBatchPhaseApproval,
+		agentdto.MediaBatchPhaseCanary,
+		agentdto.MediaBatchPhaseCanaryDone,
+		agentdto.MediaBatchPhaseRunning,
+		agentdto.MediaBatchPhaseDone,
+	} {
+		quoted := `"` + phase + `"`
+		if !strings.Contains(canvasAgentTypesSrc, quoted) {
+			t.Errorf("前端 canvas-agent.ts 缺少批量媒体阶段枚举 %s", quoted)
+		}
+		if !strings.Contains(agentSchemasSrc, quoted) {
+			t.Errorf("前端 schemas.ts 缺少批量媒体阶段枚举 %s", quoted)
+		}
+	}
+
+	for _, itemStatus := range []string{
+		agentdto.MediaBatchItemPending,
+		agentdto.MediaBatchItemSubmitted,
+		agentdto.MediaBatchItemSucceeded,
+		agentdto.MediaBatchItemFailed,
+		agentdto.MediaBatchItemCancelled,
+	} {
+		quoted := `"` + itemStatus + `"`
+		if !strings.Contains(canvasAgentTypesSrc, quoted) {
+			t.Errorf("前端 canvas-agent.ts 缺少批量媒体条目状态枚举 %s", quoted)
+		}
+		if !strings.Contains(agentSchemasSrc, quoted) {
+			t.Errorf("前端 schemas.ts 缺少批量媒体条目状态枚举 %s", quoted)
+		}
+	}
+
+	batchPayloadGo := structJSONKeys(reflect.TypeOf(agentdto.MediaBatchProgressPayload{}))
+	batchProgressTS := tsBlockKeys(tsTypeBlock(canvasAgentTypesSrc, "CanvasAgentMediaBatchProgress"))
+	for _, key := range []string{"batchId", "mode", "phase", "concurrency", "total", "items"} {
+		if !batchPayloadGo[key] {
+			t.Errorf("后端 MediaBatchProgressPayload 缺少字段 %q", key)
+		}
+		if !batchProgressTS[key] {
+			t.Errorf("前端 CanvasAgentMediaBatchProgress 缺少字段 %q", key)
+		}
+		if !strings.Contains(agentSchemasSrc, key+":") {
+			t.Errorf("前端 schemas.ts mediaBatchProgressSchema 缺少字段 %q", key)
+		}
+	}
+
+	for _, toolName := range []string{"generate_media_batch", "media_batch_control"} {
+		if _, ok := agenttoolcatalog.Lookup(toolName); !ok {
+			t.Errorf("后端 toolcatalog 缺少工具规范 %q", toolName)
+		}
+		if !strings.Contains(canvasAgentTypesSrc, `"`+toolName+`"`) {
+			t.Errorf("前端 canvas-agent.ts CANVAS_AGENT_ACTION_NAMES 缺少工具 %q", toolName)
+		}
+		if !strings.Contains(agentToolMetaSrc, toolName+":") {
+			t.Errorf("前端 agent-tool-meta.ts 缺少工具展示元信息 %q", toolName)
+		}
 	}
 }
 

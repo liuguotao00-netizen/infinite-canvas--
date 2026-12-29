@@ -146,11 +146,13 @@ func newChannelsApplication(
 					ID: item.ID, Name: item.Name, Version: item.Version, Enabled: item.Enabled,
 					UnavailableReason: item.UnavailableReason, Categories: caps,
 					ImageParameters: item.ImageParameters, VideoModes: item.VideoModes, VideoOutputs: item.VideoOutputs,
+					VideoDrafts: item.VideoDrafts,
 				}
 				for _, release := range item.Releases {
 					entry.Releases = append(entry.Releases, channelsapp.PluginProtocolRelease{
 						PluginID: release.PluginID, Version: release.Version, Current: release.Current,
 						ImageParameters: release.ImageParameters, VideoModes: release.VideoModes, VideoOutputs: release.VideoOutputs,
+						VideoDrafts: release.VideoDrafts,
 					})
 				}
 				out = append(out, entry)
@@ -220,7 +222,6 @@ func newChannelsApplication(
 			return billingsvc.GroupPricing{RateMicrocredits: rateMicrocredits}.ConvertPrice(raw)
 		},
 		CreditAmount:               billingrules.CreditAmount,
-		NormalizeResolution:        billingsvc.NormalizeBillingResolution,
 		QuoteModelPrice:            modelPriceQuoteAdapter(pricing),
 		ApplyProtocolAuth:          generationapp.ApplyProtocolAuth,
 		RequestProtocolRecords:     pluginsApp.RequestProtocolRecords,

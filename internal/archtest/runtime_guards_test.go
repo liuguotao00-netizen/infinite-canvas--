@@ -223,6 +223,8 @@ var allowedManagedGoroutines = map[string]string{
 	"internal/modules/agent/application/conversation_delete.go:StopAgentRunSessions":                            "并发停止已提交取消的 Run 进程（sync.WaitGroup 结构化并发）",
 	"internal/modules/agent/application/coordinator.go:Service.Close":                                           "优雅关停超时等待 WaitGroup 完成",
 	"internal/modules/agent/application/coordinator.go:Service.spawnManaged":                                    "互斥锁 + WaitGroup 托管的 Agent Run 协程入口",
+	"internal/modules/agent/application/mediabatch/runner.go:Runner.Start":                                      "由 rootCtx + sync.WaitGroup + Close() 严格托管的批量并发媒体调度协程",
+	"internal/modules/agent/application/waiting/media_waiter.go:MediaWaiterPool.Watch":                          "由 rootCtx + sync.WaitGroup + Close() 严格托管的异步媒体任务零轮询观察协程",
 	"internal/modules/agent/application/coordinator_runner.go:Service.executeRun":                               "单次 Run 租约心跳续约协程（随 Run 退出停止并 Wait）",
 	"internal/modules/agent/application/events.go:EventBroker.RunRemoteListener":                                "由 Lifecycle.GoWorker 托管的 Redis PubSub 监听与有界转发协程",
 	"internal/modules/agent/handler/bridge/server.go:Server.startLocked":                                        "受控共享 Bridge HTTP Server 监听循环（Close 等待 serveDone）",

@@ -125,11 +125,10 @@ func TestVideoAnalysisBatchModelStepsStableIdentityReplayForBilling(t *testing.T
 			IdempotencyKey:         idem,
 			AgentTurnID:            turnID,
 			MaxCreditsMicrocredits: maxCreditsMicro,
-			Input: map[string]any{
-				"mode": "text", "operation": "video_analysis", "prompt": "video batch", "config": map[string]any{},
-				"messages": []any{map[string]any{"role": "user", "content": "video batch"}},
-				"metadata": map[string]any{"source": "video_analysis", "videoAnalysis": true, "videoAnalysisBatch": batch},
-			},
+			Prompt:                 "video batch",
+			Config:                 map[string]any{},
+			Messages:               []generationdto.DirectTextMessage{{Role: "user", Content: "video batch"}},
+			Metadata:               map[string]any{"source": "video_analysis", "videoAnalysis": true, "videoAnalysisBatch": batch},
 		}, nil)
 	}
 	first, err := runBatch("batch-0", "turn-video-analysis", 20_000_000)
@@ -203,10 +202,9 @@ func TestCloudAgentTextStepCountsTowardTurnCreditLimit(t *testing.T) {
 			IdempotencyKey:         idem,
 			AgentTurnID:            turnID,
 			MaxCreditsMicrocredits: maxCreditsMicro,
-			Input: map[string]any{
-				"mode": "text", "operation": "agent_text", "prompt": "step", "config": map[string]any{},
-				"messages": []any{map[string]any{"role": "user", "content": "step"}},
-			},
+			Prompt:                 "step",
+			Config:                 map[string]any{},
+			Messages:               []generationdto.DirectTextMessage{{Role: "user", Content: "step"}},
 		}, nil)
 	}
 	first, err := runStep("text-step-1", "turn-text-budget", 20_000_000)

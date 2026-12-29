@@ -115,7 +115,7 @@ func TestCoreBusinessWithOfflineAgentRunner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建共享 Bridge 失败: %v", err)
 	}
-	agentService := wireAgentWithHealth(config.Cfg, store, projects.CanvasDocumentService, env.generation, env.channels, nil, env.settings, nil, offlineAgentRunner{}, bridgeServer, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	agentService := wireAgentWithHealth(config.Cfg, store, projects.CanvasDocumentService, env.generation, env.channels, nil, nil, env.settings, nil, offlineAgentRunner{}, bridgeServer, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	t.Cleanup(func() { agentService.Close(500 * time.Millisecond) })
 
 	created, err := agentService.CreateRun(context.Background(), user.ID, agentdto.CreateRunRequest{

@@ -32,7 +32,7 @@ func agentCancelChannel() string {
 	return platformredis.Key("agent", "cancel", "v1")
 }
 
-// RemoteRunner 将单次 Agent Run 委托给独立的 agent-runner HTTP 服务（对齐影策 yingce-agent）。
+// RemoteRunner 将单次 Agent Run 委托给独立的 agent-runner HTTP 服务。
 // 远端调用失败绝不回退到本地内嵌 Node 进程，避免同一步被重复执行或重复计费。
 type RemoteRunner struct {
 	endpoint    string
@@ -41,9 +41,10 @@ type RemoteRunner struct {
 	logger      *slog.Logger
 	cancelGrace time.Duration
 
-	mu     sync.Mutex
-	redis  *redis.Client
-	active map[string]*remoteSession
+	mu       sync.Mutex
+	redis    *redis.Client
+	starting map[string]context.CancelFunc
+	active   map[string]*remoteSession
 }
 
 // SetRedisClient 注入多实例共享 Redis 客户端，启用跨实例 Agent Run 取消广播。
@@ -73,6 +74,7 @@ func NewRemoteRunner(endpoint, token string, logger *slog.Logger) *RemoteRunner 
 		client:      outbound.NewInternalServiceClient(),
 		logger:      logger,
 		cancelGrace: defaultRemoteCancelGrace,
+		starting:    map[string]context.CancelFunc{},
 		active:      map[string]*remoteSession{},
 	}
 }
@@ -85,8 +87,19 @@ type remoteSession struct {
 	done         chan struct{}
 	err          error
 	once         sync.Once
+	closeOnce    sync.Once
 	cancelling   atomic.Bool
 	cancelStream context.CancelFunc
+}
+
+func (s *remoteSession) closeChannels() {
+	if s == nil {
+		return
+	}
+	s.closeOnce.Do(func() {
+		close(s.events)
+		close(s.done)
+	})
 }
 
 func (s *remoteSession) Events() <-chan runtime.NDJSONLine { return s.events }
@@ -138,7 +151,8 @@ func (s *remoteSession) gracefulCancel() {
 }
 
 func (r *RemoteRunner) requestRemoteCancel(runID string, grace time.Duration) bool {
-	if r == nil || r.endpoint == "" || strings.TrimSpace(runID) == "" {
+	runID = strings.TrimSpace(runID)
+	if r == nil || r.endpoint == "" || runID == "" {
 		return false
 	}
 	rpcTimeout := 2 * time.Second
@@ -175,6 +189,10 @@ func (r *RemoteRunner) requestRemoteCancel(runID string, grace time.Duration) bo
 
 // ActiveSession 返回本实例当前跟踪的远端执行会话。
 func (r *RemoteRunner) ActiveSession(runID string) (runtime.Session, bool) {
+	runID = strings.TrimSpace(runID)
+	if r == nil || runID == "" {
+		return nil, false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sess, ok := r.active[runID]
@@ -185,7 +203,7 @@ func (r *RemoteRunner) ActiveSession(runID string) (runtime.Session, bool) {
 }
 
 // CancelRunRemote 支持多实例场景下立即取消指定 Agent Run：
-//  1. 先查本机 active[runID]，命中则立即触发本机 sess.Cancel()；
+//  1. 先查本机 active[runID] 或 starting[runID]，命中则立即触发本机取消；
 //  2. 若本机未命中（Run 在其他实例运行）：
 //     - 若配置了 Redis，向 platformredis.Key("agent", "cancel", "v1") 发布 runID 广播唤醒持有流连接的实例立即取消；
 //     - 同时保底直接向 r.endpoint + "/v1/runs/" + runID + "/cancel" 发送优雅取消请求。
@@ -199,11 +217,16 @@ func (r *RemoteRunner) CancelRunRemote(runID string) bool {
 	}
 	r.mu.Lock()
 	sess, ok := r.active[runID]
+	cancelStarting := r.starting[runID]
 	redisClient := r.redis
 	grace := r.cancelGrace
 	r.mu.Unlock()
 	if ok && sess != nil {
 		sess.Cancel()
+		return true
+	}
+	if cancelStarting != nil {
+		cancelStarting()
 		return true
 	}
 	triggered := false
@@ -304,8 +327,11 @@ func waitRemoteCancelReconnect(ctx context.Context, delay time.Duration) bool {
 }
 
 // StartSession 向 agent-runner 发起 POST /v1/runs 并持续读取流式 NDJSON。
+// 建连阶段仅挂载 starting 占位取消句柄，收到 HTTP 200 并启动读流协程后才挂载 active，
+// 避免启动失败暴露半初始化会话或泄漏取消观察协程。
 func (r *RemoteRunner) StartSession(ctx context.Context, req runtime.Request) (runtime.Session, error) {
-	if strings.TrimSpace(req.RunID) == "" {
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
 		return nil, errors.New("runId 不能为空")
 	}
 	if r.endpoint == "" {
@@ -314,54 +340,51 @@ func (r *RemoteRunner) StartSession(ctx context.Context, req runtime.Request) (r
 	if len(r.token) < 32 {
 		return nil, errors.New("AGENT_RUNNER_TOKEN 长度必须不少于 32 个字符")
 	}
+	req.RunID = runID
 
+	// streamCtx 控制底层 HTTP 响应流：建连阶段取消直接中止请求；建连后取消优先经 POST /v1/runs/:id/cancel 保末行快照，超时或失败再断流。
+	streamCtx, cancelStream := context.WithCancel(context.Background())
 	r.mu.Lock()
-	if _, exists := r.active[req.RunID]; exists {
+	if r.starting == nil {
+		r.starting = map[string]context.CancelFunc{}
+	}
+	if r.active == nil {
+		r.active = map[string]*remoteSession{}
+	}
+	if _, exists := r.active[runID]; exists {
 		r.mu.Unlock()
+		cancelStream()
 		return nil, errors.New("同一 Run 已存在活跃远端执行会话")
 	}
-	// streamCtx 控制底层 HTTP 响应流：建连后取消优先经 POST /v1/runs/:id/cancel 保末行快照，超时或失败再断流。
-	streamCtx, cancelStream := context.WithCancel(context.Background())
+	if _, exists := r.starting[runID]; exists {
+		r.mu.Unlock()
+		cancelStream()
+		return nil, errors.New("同一 Run 正在建立远端执行会话")
+	}
 	grace := r.cancelGrace
 	if grace <= 0 {
 		grace = defaultRemoteCancelGrace
 	}
-	sess := &remoteSession{
-		runID:        req.RunID,
-		runner:       r,
-		cancelGrace:  grace,
-		events:       make(chan runtime.NDJSONLine, 256),
-		done:         make(chan struct{}),
-		cancelStream: cancelStream,
-	}
-	r.active[req.RunID] = sess
+	r.starting[runID] = cancelStream
 	r.mu.Unlock()
 
-	var connected atomic.Bool
-	stopParentWatch := context.AfterFunc(ctx, func() {
-		if !connected.Load() {
-			cancelStream()
-			return
-		}
-		sess.Cancel()
-	})
-
-	cleanupActive := func() {
-		stopParentWatch()
+	stopStartingWatch := context.AfterFunc(ctx, cancelStream)
+	cleanupStarting := func() {
+		stopStartingWatch()
 		r.mu.Lock()
-		delete(r.active, req.RunID)
+		delete(r.starting, runID)
 		r.mu.Unlock()
 		cancelStream()
 	}
 
 	payload, err := json.Marshal(req)
 	if err != nil {
-		cleanupActive()
+		cleanupStarting()
 		return nil, fmt.Errorf("编码远端 Agent 请求失败: %w", err)
 	}
 	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, r.endpoint+"/v1/runs", bytes.NewReader(payload))
 	if err != nil {
-		cleanupActive()
+		cleanupStarting()
 		return nil, fmt.Errorf("构造远端 Agent 请求失败: %w", err)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+r.token)
@@ -369,26 +392,48 @@ func (r *RemoteRunner) StartSession(ctx context.Context, req runtime.Request) (r
 
 	resp, err := r.client.Do(httpReq)
 	if err != nil {
-		cleanupActive()
+		cleanupStarting()
 		return nil, fmt.Errorf("调用 agent-runner 失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		cleanupActive()
+		cleanupStarting()
 		return nil, fmt.Errorf("agent-runner 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
 	}
-	connected.Store(true)
-	if ctx.Err() != nil {
+
+	stopStartingWatch()
+	sess := &remoteSession{
+		runID:        runID,
+		runner:       r,
+		cancelGrace:  grace,
+		events:       make(chan runtime.NDJSONLine, 256),
+		done:         make(chan struct{}),
+		cancelStream: cancelStream,
+	}
+	r.mu.Lock()
+	delete(r.starting, runID)
+	r.active[runID] = sess
+	r.mu.Unlock()
+
+	stopActiveWatch := context.AfterFunc(ctx, func() {
+		sess.Cancel()
+	})
+	if ctx.Err() != nil || streamCtx.Err() != nil {
 		sess.Cancel()
 	}
 
 	go func() {
 		defer func() {
+			stopActiveWatch()
 			_ = resp.Body.Close()
-			close(sess.events)
-			cleanupActive()
-			close(sess.done)
+			r.mu.Lock()
+			if r.active[runID] == sess {
+				delete(r.active, runID)
+			}
+			r.mu.Unlock()
+			cancelStream()
+			sess.closeChannels()
 		}()
 		readErr := runtime.ReadNDJSON(resp.Body, func(line runtime.NDJSONLine) {
 			// 优先送入有界通道，避免丢弃远端 SIGTERM 收尾刷出的末行快照/错误。
@@ -404,7 +449,7 @@ func (r *RemoteRunner) StartSession(ctx context.Context, req runtime.Request) (r
 		})
 		if readErr != nil && streamCtx.Err() == nil && !sess.cancelling.Load() {
 			sess.err = fmt.Errorf("读取 agent-runner 输出失败: %w", readErr)
-			r.logger.Warn("remote agent runner stream read failed", "run_id", req.RunID, "err", readErr)
+			r.logger.Warn("remote agent runner stream read failed", "run_id", runID, "err", readErr)
 		}
 	}()
 
@@ -440,14 +485,23 @@ func (r *RemoteRunner) CheckHealth(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown 取消当前全部活跃远端流，远端 agent-runner 检测到连接关闭后立即终止对应子进程。
+// Shutdown 取消当前全部建连中与活跃远端流，远端 agent-runner 检测到连接关闭后立即终止对应子进程。
 func (r *RemoteRunner) Shutdown() {
 	r.mu.Lock()
+	startingCancels := make([]context.CancelFunc, 0, len(r.starting))
+	for _, cancelFn := range r.starting {
+		if cancelFn != nil {
+			startingCancels = append(startingCancels, cancelFn)
+		}
+	}
 	sessions := make([]*remoteSession, 0, len(r.active))
 	for _, sess := range r.active {
 		sessions = append(sessions, sess)
 	}
 	r.mu.Unlock()
+	for _, cancelFn := range startingCancels {
+		cancelFn()
+	}
 	for _, sess := range sessions {
 		sess.Cancel()
 	}

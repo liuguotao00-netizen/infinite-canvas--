@@ -113,7 +113,7 @@ func newBillingChainFixtureOnStore(t *testing.T, store *gorm.DB, amount int64) *
 		store: store, env: env, projects: projects,
 		userID: user.ID, canvasID: "canvas-agent-billing", channelID: channelID, modelKey: modelKey, priceTierID: priceTierID, amount: amount,
 	}
-	f.agent = wireAgentWithHealth(config.Cfg, store, f.projects.CanvasDocumentService, env.generation, env.channels, nil, env.settings, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	f.agent = wireAgentWithHealth(config.Cfg, store, f.projects.CanvasDocumentService, env.generation, env.channels, nil, nil, env.settings, nil, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	return f
 }
 

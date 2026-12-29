@@ -15,8 +15,8 @@ type CatalogAdapter struct {
 }
 
 // ResolveTextModel 解析逻辑模型或系统渠道文本模型，返回能力合同与思考/视觉配置。
-func (a CatalogAdapter) ResolveTextModel(_ context.Context, userID string, selection agentdto.ModelSelection, excludeRouteIDs []string) (agentdto.ResolvedModelInfo, error) {
-	info, err := a.Channels.ResolveAgentTextModel(userID, selection.LogicalModelID, selection.ChannelID, selection.ModelKey, excludeRouteIDs)
+func (a CatalogAdapter) ResolveTextModel(ctx context.Context, userID string, selection agentdto.ModelSelection, excludeRouteIDs []string) (agentdto.ResolvedModelInfo, error) {
+	info, err := a.Channels.WithContext(ctx).ResolveAgentTextModel(userID, selection.LogicalModelID, selection.ChannelID, selection.ModelKey, excludeRouteIDs)
 	if err != nil {
 		return agentdto.ResolvedModelInfo{}, err
 	}
@@ -24,8 +24,8 @@ func (a CatalogAdapter) ResolveTextModel(_ context.Context, userID string, selec
 }
 
 // ListTextModels 返回当前账号可用的文本模型解析结果（含视觉/图片上限能力），供视频分析等用例选择视觉模型。
-func (a CatalogAdapter) ListTextModels(_ context.Context, userID string) ([]agentdto.ResolvedModelInfo, error) {
-	items, err := a.Channels.ListAgentTextModels(userID)
+func (a CatalogAdapter) ListTextModels(ctx context.Context, userID string) ([]agentdto.ResolvedModelInfo, error) {
+	items, err := a.Channels.WithContext(ctx).ListAgentTextModels(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -37,8 +37,8 @@ func (a CatalogAdapter) ListTextModels(_ context.Context, userID string) ([]agen
 }
 
 // ListMediaModels 查询当前账号可见的媒体模型目录；任何数据库或目录读取错误显式向上透传。
-func (a CatalogAdapter) ListMediaModels(_ context.Context, userID, mode, query, videoOperation string, referenceNodeIDs []string) ([]map[string]any, error) {
-	candidates, err := a.Channels.ListAgentMediaCandidates(userID, mode, query, videoOperation, referenceNodeIDs)
+func (a CatalogAdapter) ListMediaModels(ctx context.Context, userID, mode, query, videoOperation string, referenceNodeIDs []string) ([]map[string]any, error) {
+	candidates, err := a.Channels.WithContext(ctx).ListAgentMediaCandidates(userID, mode, query, videoOperation, referenceNodeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -50,19 +50,20 @@ func (a CatalogAdapter) ListMediaModels(_ context.Context, userID, mode, query, 
 }
 
 // PreflightMedia 基于真实模型目录与强类型 CapabilitySpec 校验媒体生成参数；目录读取异常显式返回错误。
-func (a CatalogAdapter) PreflightMedia(_ context.Context, userID string, input map[string]any) (map[string]any, error) {
-	result, _, err := a.Channels.PreflightAgentMedia(userID, input)
+func (a CatalogAdapter) PreflightMedia(ctx context.Context, userID string, input map[string]any) (map[string]any, error) {
+	result, _, err := a.Channels.WithContext(ctx).PreflightAgentMedia(userID, input)
 	return result, err
 }
 
 // GenerationConfig 与提交共用 PreflightAgentMedia，禁止用目录首项冒充已选择的模型。
-func (a CatalogAdapter) GenerationConfig(_ context.Context, userID string, selection agentdto.ModelSelection) (map[string]any, error) {
+func (a CatalogAdapter) GenerationConfig(ctx context.Context, userID string, selection agentdto.ModelSelection) (map[string]any, error) {
+	channels := a.Channels.WithContext(ctx)
 	models := map[string]any{"text": firstString(selection.ModelKey, selection.TextModel, selection.LogicalModelID)}
 	selections, issues := map[string]any{}, map[string]any{}
 	videoDuration := map[string]any{"supported": false}
 	for _, mode := range []string{"image", "video", "audio"} {
 		pref := selection.Media[mode]
-		result, selected, err := a.Channels.PreflightAgentMedia(userID, map[string]any{
+		result, selected, err := channels.PreflightAgentMedia(userID, map[string]any{
 			"mode": mode, "logicalModelId": pref.LogicalModelID, "channelId": pref.ChannelID, "modelKey": pref.ModelKey,
 		})
 		if err != nil {
@@ -90,20 +91,24 @@ func (a CatalogAdapter) GenerationConfig(_ context.Context, userID string, selec
 
 func resolvedModelInfoFromChannels(info channelssvc.AgentTextModelInfo) agentdto.ResolvedModelInfo {
 	return agentdto.ResolvedModelInfo{
-		RouteID:             info.RouteID,
-		LogicalModelID:      info.LogicalModelID,
-		ChannelID:           info.ChannelID,
-		ModelKey:            info.ModelKey,
-		DisplayName:         info.DisplayName,
-		Provider:            info.Provider,
-		Config:              info.Config,
-		ContextWindow:       info.ContextWindow,
-		MaxTokens:           info.MaxTokens,
-		ThinkingLevels:      info.ThinkingLevels,
-		ThinkingDefault:     info.ThinkingDefault,
-		SupportsThinking:    info.SupportsThinking,
-		SupportsImages:      info.SupportsImages,
-		MaxImages:           info.MaxImages,
-		SupportsNativeTools: info.SupportsNativeTools,
+		RouteID:                 info.RouteID,
+		LogicalModelID:          info.LogicalModelID,
+		ChannelID:               info.ChannelID,
+		ModelKey:                info.ModelKey,
+		DisplayName:             info.DisplayName,
+		Provider:                info.Provider,
+		Config:                  info.Config,
+		ContextWindow:           info.ContextWindow,
+		MaxTokens:               info.MaxTokens,
+		SafeContextWindow:       info.SafeContextWindow,
+		SafeMaxTokens:           info.SafeMaxTokens,
+		ContextWindowConfigured: info.ContextWindowConfigured,
+		BudgetSource:            info.BudgetSource,
+		ThinkingLevels:          info.ThinkingLevels,
+		ThinkingDefault:         info.ThinkingDefault,
+		SupportsThinking:        info.SupportsThinking,
+		SupportsImages:          info.SupportsImages,
+		MaxImages:               info.MaxImages,
+		SupportsNativeTools:     info.SupportsNativeTools,
 	}
 }

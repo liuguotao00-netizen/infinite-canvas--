@@ -33,6 +33,7 @@ import (
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/pluginruntime"
 	"mfncanvas/internal/shared/protocol"
+	"mfncanvas/internal/shared/taskstate"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
@@ -70,6 +71,7 @@ type generationBootstrapDeps struct {
 	protocols      func() (*protocol.Registry, error)
 	metrics        *observability.Metrics
 	agentNode      generationapp.AgentDeps
+	onTaskTerminal func(taskID string, status taskstate.TaskStatus)
 }
 
 // generationTurnBudgetLimits 把 Agent 域轮次预算快照适配为生成域窄 DTO，供切线/确认复核本轮授权。
@@ -176,8 +178,8 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 				}
 				return cfg.channelsApp.ResolveStoredChannelModelCapability(loaded)
 			},
-			ResolveLogicalModelSelection: func(tx *gorm.DB, actor generationapp.Actor, logicalModelID string, input map[string]any, taskType, operation string) (map[string]any, *channelssvc.RoutedModel, error) {
-				return cfg.channelsApp.ResolveLogicalModelTaskSelection(tx, actor.ID, logicalModelID, input, taskType, operation)
+			ResolveLogicalModelSelection: func(tx *gorm.DB, actor generationapp.Actor, logicalModelID string, input map[string]any, taskType, operation, requiredRouteID string) (map[string]any, *channelssvc.RoutedModel, error) {
+				return cfg.channelsApp.ResolveLogicalModelTaskSelection(tx, actor.ID, logicalModelID, input, taskType, operation, requiredRouteID)
 			},
 			ResolveLogicalModelSelectionExcluding: func(tx *gorm.DB, actor generationapp.Actor, logicalModelID string, input map[string]any, taskType, operation string, excludeRouteIDs []string) (map[string]any, *channelssvc.RoutedModel, error) {
 				return cfg.channelsApp.ResolveLogicalModelTaskSelectionExcluding(tx, actor.ID, logicalModelID, input, taskType, operation, excludeRouteIDs)
@@ -444,6 +446,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 		Runtime: generationapp.RuntimeDeps{
 			Wake:             cfg.runtime.Wake,
 			NotifyTerminal:   cfg.runtime.Notify,
+			OnTaskTerminal:   cfg.onTaskTerminal,
 			TryMedia:         cfg.runtime.TryMedia,
 			RunWorker:        cfg.runtime.Run,
 			ProtocolRegistry: cfg.protocols,

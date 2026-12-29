@@ -164,7 +164,7 @@ func TestAgentCanvasStepUndoEndToEndWithRealCanvasService(t *testing.T) {
 		ExpectedSnapshotHash: toolPayload.Undo.ExpectedSnapshotHash,
 	})
 	var appErr *kernel.AppError
-	if !errors.As(conflictErr, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != canvassvc.ReasonCanvasSnapshotConflict {
+	if !errors.As(conflictErr, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != kernel.ReasonCanvasSnapshotConflict {
 		t.Fatalf("expected 409 canvas_snapshot_conflict, got %#v", conflictErr)
 	}
 }
@@ -331,7 +331,7 @@ func TestAgentCanvasStepUndoEndToEndCleanedHashReplayAndAtomicBusyGuard(t *testi
 		StepID:               toolPayload.Undo.StepID,
 		ExpectedSnapshotHash: toolPayload.Undo.ExpectedSnapshotHash,
 	})
-	if !errors.As(driftErr, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != canvassvc.ReasonCanvasSnapshotConflict {
+	if !errors.As(driftErr, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != kernel.ReasonCanvasSnapshotConflict {
 		t.Fatalf("expected 409 canvas_snapshot_conflict after manual edit, got %#v", driftErr)
 	}
 }

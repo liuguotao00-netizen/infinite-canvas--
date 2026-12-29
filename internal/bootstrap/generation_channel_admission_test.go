@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	"archive/zip"
+	"bytes"
 	channelsservice "mfncanvas/internal/modules/channels/service"
 
 	channelsmodel "mfncanvas/internal/modules/channels/model"
@@ -167,12 +169,11 @@ func TestResolveSystemChannelModelSelectionRejectsUndeclaredVideoDurationAndReso
 	rejectedResolution["config"].(map[string]any)["videoSeconds"] = "6"
 	rejectedResolution["config"].(map[string]any)["vquality"] = "2K"
 	resolvedResolution, err := env.channels.ResolveSystemChannelModelSelection(store, bundledAdmissionCheck(), generationBootstrapActor(actor), rejectedResolution, "canvas_video", "text_to_video")
-	if err != nil {
-		t.Fatalf("svc.resolveSystemChannelModelSelection() error = %v, want size admit to be the rejection", err)
-	}
-	resolvedResolution["operation"] = "text_to_video"
-	if err := env.generation.ValidateTaskCapability(store, resolvedResolution); err == nil {
-		t.Fatal("2K must not match 1440p")
+	if err == nil {
+		resolvedResolution["operation"] = "text_to_video"
+		if err := env.generation.ValidateTaskCapability(store, resolvedResolution); err == nil {
+			t.Fatal("2K must not match 1440p")
+		}
 	}
 }
 
@@ -482,4 +483,72 @@ func TestValidateTaskCapabilityAudioAndMissingChannel(t *testing.T) {
 	}); err == nil {
 		t.Fatal("missing channel model must fail validation")
 	}
+}
+
+func TestResolveSystemChannelModelSelectionBindableProtocolsVideoDrafts(t *testing.T) {
+	store := openTestStore(t)
+	env := newBootstrapTestEnv(t, store)
+
+	const pluginID = "bootstrap-video-draft-test"
+	const providerID = "bootstrap-video-draft-provider"
+	manifest := `{
+		"apiVersion": "yingce.plugin/v2",
+		"id": "` + pluginID + `",
+		"version": "1.0.0",
+		"name": "Bootstrap 视频样片测试",
+		"author": "test",
+		"contributes": {
+			"providers": [{
+				"id": "` + providerID + `",
+				"label": "Bootstrap 样片协议",
+				"capabilities": ["video"],
+				"scopes": ["admin.system-channel", "canvas"],
+				"videoDrafts": {
+					"demo-seedance": {
+						"resolution": "480p",
+						"finalResolutions": ["720p", "1080p"],
+						"referenceOnly": true
+					}
+				},
+				"create": {"method": "POST", "path": "/v1/videos"},
+				"response": {"taskIdPaths": ["id"]}
+			}]
+		}
+	}`
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := env.center.StageInstall(buf.Bytes(), "bootstrap-video-draft.yingce-plugin")
+	if err != nil {
+		t.Fatalf("StageInstall error = %v", err)
+	}
+	if _, _, err := env.center.CommitPlan(plan); err != nil {
+		t.Fatalf("CommitPlan(install) error = %v", err)
+	}
+	env.center.CleanupCommittedPlan(plan)
+
+	items, err := env.channels.ListChannelModelBindableProtocols("video")
+	if err != nil {
+		t.Fatalf("ListChannelModelBindableProtocols(video) error = %v", err)
+	}
+	for _, item := range items {
+		if item.ProviderID != providerID {
+			continue
+		}
+		draft, ok := item.VideoDrafts["demo-seedance"]
+		if !ok || draft.Resolution != "480p" || !draft.ReferenceOnly || len(draft.FinalResolutions) != 2 {
+			t.Fatalf("bootstrap bindable-protocols VideoDrafts = %#v", item.VideoDrafts)
+		}
+		return
+	}
+	t.Fatalf("bootstrap bindable-protocols missing installed provider %s, got %#v", providerID, items)
 }

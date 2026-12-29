@@ -277,7 +277,7 @@ func (a CanvasAdapter) LockRunStart(ctx context.Context, unit any, userID, proje
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
 		return errors.New("Run 启动校验必须在事务内")
 	}
-	return docs.LockCanvasForRunStartTx(tx, userID, projectID)
+	return docs.LockCanvasForRunStartTx(tx.WithContext(ctx), userID, projectID)
 }
 
 // NotifyCommitted 在最外层事务提交后向实时房间广播画布失效通知。

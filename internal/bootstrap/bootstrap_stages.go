@@ -16,7 +16,6 @@ import (
 	adminapp "mfncanvas/internal/modules/admin/application"
 	adminsvc "mfncanvas/internal/modules/admin/service"
 	agentapp "mfncanvas/internal/modules/agent/application"
-	agenthandler "mfncanvas/internal/modules/agent/handler"
 	agentbridge "mfncanvas/internal/modules/agent/handler/bridge"
 	agentruntime "mfncanvas/internal/modules/agent/runtime"
 	authapp "mfncanvas/internal/modules/auth/application"
@@ -190,6 +189,7 @@ type bootstrapApps struct {
 	mediaClient       storageapp.MediaClient
 	videos            *canvas.VideoAnalyses
 	runnerHealth      *agentRunnerHealthMonitor
+	taskTerminalBus   *taskTerminalDispatcher
 	agentService      *agentapp.Service
 	projects          canvasapp.CanvasProjects
 	refunds           billingsvc.Refunds
@@ -328,7 +328,11 @@ func assembleBootstrapApps(
 	}
 	apps.videoPresets = videoPresets
 	apps.channelsApp = newChannelsApplication(store, pool, channelHealth, apps.channelCatalog, routeCircuitBreaker, providers, apps.pluginsApp, apps.logsApp, apps.usersApp, center, pricing, videoPresets)
+	// 全站任务终态零轮询异步有界事件总线：统一承接 generation 与 workflows 终态，
+	// 本机直推 Agent 观察池与批量调度器，跨实例经有界异步队列发布至 Redis Pub/Sub（0ms 阻塞任务结算）。
+	apps.taskTerminalBus = newTaskTerminalDispatcher(config.InstanceID(), redisClient, logger)
 	apps.workflowsApp = newWorkflowsApplication(store, apps.settingsApp, apps.channelsApp, apps.logsApp, apps.pluginsApp, apps.poller, pool, settlement, apps.storageService, pricing, apps.usersApp)
+	apps.workflowsApp.SetOnTaskTerminal(apps.taskTerminalBus.Dispatch)
 	protocols := protocolRegistryLoader(center)
 	apps.runtime = genmod.NewRuntime(protocols)
 	apps.generationApp = newGenerationApplication(generationBootstrapDeps{
@@ -336,7 +340,8 @@ func assembleBootstrapApps(
 		storageService: apps.storageService, storageRuntime: apps.storageRuntime,
 		usersApp: apps.usersApp, logsApp: apps.logsApp, workflowsApp: apps.workflowsApp, channelsApp: apps.channelsApp,
 		pricing: pricing, settlement: settlement, protocols: protocols,
-		metrics: metrics,
+		metrics:        metrics,
+		onTaskTerminal: apps.taskTerminalBus.Dispatch,
 		agentNode: generationapp.AgentDeps{
 			SupersedeNodeApprovalTx: func(ctx context.Context, tx *gorm.DB, userID, projectID, nodeID, taskID, taskType string) ([]string, error) {
 				return agentSupersede.SupersedeInTx(ctx, tx, agentapp.NodeSupersedeScope{
@@ -392,7 +397,8 @@ func assembleBootstrapApps(
 		},
 		Realtime: hub,
 	}
-	apps.agentService = wireAgentWithHealth(cfg, store, canvasDocs, apps.generationApp, apps.channelsApp, apps.videos, apps.settingsApp, apps.agentBroker, agentRunner, agentBridge, apps.runnerHealth.CheckReady, logger, metrics)
+	apps.agentService = wireAgentWithHealth(cfg, store, canvasDocs, apps.generationApp, apps.channelsApp, apps.videos, &apps.storageService, apps.settingsApp, apps.agentBroker, agentRunner, agentBridge, apps.runnerHealth.CheckReady, logger, metrics)
+	apps.taskTerminalBus.BindLocal(apps.agentService.NotifyTaskDone)
 	agentBridge.SetHandler(apps.agentService)
 	canvasActivity := agentadapters.CanvasAgentActivityAdapter{Agent: apps.agentService}
 	apps.projects = canvasapp.CanvasProjects{
@@ -538,6 +544,15 @@ func startBootstrapWorkers(
 	})
 	apps.agentBroker.AttachRemote(platformredis.NewAgentRunPubSub(infra.cleanup.redis, logger))
 	lifecycle.GoWorker("agent-event-pubsub", apps.agentBroker.RunRemoteListener)
+	if redisClient != nil && apps.taskTerminalBus != nil {
+		lifecycle.GoWorker("agent-task-done-publisher", apps.taskTerminalBus.RunPublisher)
+	}
+	if redisClient != nil && apps.agentService != nil {
+		instanceID := config.InstanceID()
+		lifecycle.GoWorker("agent-task-done-listener", func(workerCtx context.Context) error {
+			return runAgentTaskDoneListener(workerCtx, redisClient, instanceID, apps.agentService.NotifyTaskDone, logger)
+		})
+	}
 	lifecycle.GoWorker("agent-recovery", apps.agentService.RunRecoveryWorker)
 	lifecycle.GoWorker("agent-cleanup", apps.agentService.RunCleanupWorker)
 	lifecycle.GoWorker("prompt-sync", func(ctx context.Context) error {
@@ -589,14 +604,9 @@ func buildBootstrapHTTPServer(
 			return projected, true
 		},
 
-		Admin:     bindAdminHTTP(store, apps.billing, apps.usersApp, apps.authApp, infra.cleanup.redis, apps.logsApp, apps.generationApp, storageHTTP, apps.channelsApp, apps.userDetailAgg, apps.promptSync),
-		Analytics: bindAnalyticsHTTP(store),
-		Agent: agenthandler.Endpoints{
-			Runs:            apps.agentService,
-			UserFromContext: userssvc.UserFromContext,
-			Metrics:         metrics,
-			ShutdownCh:      sseShutdownCh,
-		},
+		Admin:         bindAdminHTTP(store, apps.billing, apps.usersApp, apps.authApp, infra.cleanup.redis, apps.logsApp, apps.generationApp, storageHTTP, apps.channelsApp, apps.userDetailAgg, apps.promptSync),
+		Analytics:     bindAnalyticsHTTP(store),
+		Agent:         bindAgentHTTP(apps.agentService, metrics, sseShutdownCh),
 		Proxy:         bindProxyHTTP(apps.channelsApp, apps.usersApp, apps.logsApp, apps.generationApp.UserOwnsVideoTask),
 		Auth:          bindAuthHTTP(store, apps.authApp),
 		Billing:       bindBillingHTTP(store, apps.billing, apps.membershipService, apps.topupService, metrics),

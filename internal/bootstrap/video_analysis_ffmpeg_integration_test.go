@@ -183,11 +183,15 @@ func newRealVideoHarness(t *testing.T, videoPath string, maxImages int) *realVid
 	step := &realVideoModelStepStub{}
 	usage := &realVideoTurnUsageStub{}
 	service := agentapp.NewService(openTestStore(t), agentapp.Ports{
-		Canvas:    realVideoCanvasStub{nodes: []map[string]any{{"id": "v1", "type": "video", "metadata": map[string]any{"storageKey": "resource:video-1"}}}},
-		Catalog:   realVideoCatalogStub{maxImages: maxImages},
-		ModelStep: step,
-		Video:     port,
-		Usage:     usage,
+		Execution: agentapp.ExecutionPorts{ModelStep: step},
+		Workspace: agentapp.WorkspacePorts{
+			Canvas: realVideoCanvasStub{nodes: []map[string]any{{"id": "v1", "type": "video", "metadata": map[string]any{"storageKey": "resource:video-1"}}}},
+			Video:  port,
+		},
+		Media: agentapp.MediaPorts{
+			Catalog: realVideoCatalogStub{maxImages: maxImages},
+			Usage:   usage,
+		},
 	}, agentapp.Config{}, nil, nil)
 	return &realVideoHarness{service: service, step: step, usage: usage, videos: videos, port: port, tempDir: tempRoot}
 }
@@ -333,7 +337,7 @@ func TestRealFFmpegVideoAnalysisTailAfter48FramesAcrossBatches(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{"text": text})
 		return agentdto.ModelStepResult{Text: string(raw), TaskID: fmt.Sprintf("task-%d", call)}, nil
 	}
-	result, err := h.service.AnalyzeVideo(context.Background(), realAnalysisRequest())
+	result, err := h.service.VideoAnalyzer().AnalyzeVideo(context.Background(), realAnalysisRequest())
 	if err != nil {
 		t.Fatalf("analyze video: %v", err)
 	}
@@ -384,7 +388,7 @@ func TestRealFFmpegVideoAnalysisStaticFramesDeduplicate(t *testing.T) {
 		}
 		return agentdto.ModelStepResult{Text: `{"text":"静态画面"}`, TaskID: fmt.Sprintf("task-%d", call)}, nil
 	}
-	result, err := h.service.AnalyzeVideo(context.Background(), realAnalysisRequest())
+	result, err := h.service.VideoAnalyzer().AnalyzeVideo(context.Background(), realAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +423,7 @@ func TestRealFFmpegVideoAnalysisShortRangeOriginalFrames(t *testing.T) {
 	}
 	req := realAnalysisRequest()
 	req.StartMs, req.EndMs = 1000, 1200
-	result, err := h.service.AnalyzeVideo(context.Background(), req)
+	result, err := h.service.VideoAnalyzer().AnalyzeVideo(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +464,7 @@ func TestRealFFmpegVideoAnalysisReviewsMergeAndLimits(t *testing.T) {
 		}
 		return agentdto.ModelStepResult{Text: `{"text":"主观察"}`, TaskID: fmt.Sprintf("task-main-%d", mainCalls)}, nil
 	}
-	result, err := h.service.AnalyzeVideo(context.Background(), realAnalysisRequest())
+	result, err := h.service.VideoAnalyzer().AnalyzeVideo(context.Background(), realAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +508,7 @@ func TestRealFFmpegVideoAnalysisTailFailureReturnsPartialCoverage(t *testing.T) 
 		}
 		return agentdto.ModelStepResult{Text: fmt.Sprintf(`{"text":"观察 %d"}`, call), TaskID: fmt.Sprintf("task-%d", call)}, nil
 	}
-	result, err := h.service.AnalyzeVideo(context.Background(), realAnalysisRequest())
+	result, err := h.service.VideoAnalyzer().AnalyzeVideo(context.Background(), realAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +533,7 @@ func TestRealFFmpegVideoAnalysisBudgetExhaustedKeepsPartialResult(t *testing.T) 
 		h.usage.setHeld(100_000_000)
 		return agentdto.ModelStepResult{Text: `{"text":"首批观察"}`, TaskID: fmt.Sprintf("task-%d", call)}, nil
 	}
-	result, err := h.service.AnalyzeVideo(context.Background(), realAnalysisRequest())
+	result, err := h.service.VideoAnalyzer().AnalyzeVideo(context.Background(), realAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +560,7 @@ func TestRealFFmpegVideoAnalysisCancelAndTimeoutReleaseSession(t *testing.T) {
 			cancel()
 			return agentdto.ModelStepResult{Text: `{"text":"取消前观察"}`, TaskID: fmt.Sprintf("task-%d", call)}, nil
 		}
-		result, err := h.service.AnalyzeVideo(ctx, realAnalysisRequest())
+		result, err := h.service.VideoAnalyzer().AnalyzeVideo(ctx, realAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -580,7 +584,7 @@ func TestRealFFmpegVideoAnalysisCancelAndTimeoutReleaseSession(t *testing.T) {
 				return agentdto.ModelStepResult{}, stepCtx.Err()
 			}
 		}
-		result, err := h.service.AnalyzeVideo(ctx, realAnalysisRequest())
+		result, err := h.service.VideoAnalyzer().AnalyzeVideo(ctx, realAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}

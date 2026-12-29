@@ -9,12 +9,15 @@ import (
 	"gorm.io/gorm"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	generation "mfncanvas/internal/modules/generation"
 	generationapp "mfncanvas/internal/modules/generation/application"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	"mfncanvas/internal/shared/userprincipal"
 )
 
-// MediaAdapter 用 generation 模块公开任务能力实现媒体生成、状态查询与取消端口。
+var _ agentdto.ActiveTaskBudgetPort = MediaAdapter{}
+
+// MediaAdapter 用 generation 模块公开任务能力实现媒体生成、状态查询与并发预算端口。
 // 媒体输入规范构造与视频 operation 推导已归位 generation/service，本适配器仅做薄转换。
 type MediaAdapter struct {
 	Generation generationapp.Service
@@ -26,7 +29,7 @@ func (a MediaAdapter) QuoteMedia(ctx context.Context, req agentdto.MediaTaskRequ
 	if err != nil {
 		return agentdto.MediaPrice{}, err
 	}
-	quote, err := a.Generation.QuoteTask(ctx, userprincipal.Actor{ID: req.UserID}, cmd)
+	quote, err := a.Generation.WithContext(ctx).QuoteTask(ctx, userprincipal.Actor{ID: req.UserID}, cmd)
 	if err != nil {
 		return agentdto.MediaPrice{}, err
 	}
@@ -46,7 +49,7 @@ func (a MediaAdapter) CreateAndWaitTask(ctx context.Context, req agentdto.MediaT
 	if err != nil {
 		return agentdto.MediaTaskResult{}, err
 	}
-	created, err := a.Generation.CreateQuotedTask(ctx, userprincipal.Actor{ID: req.UserID}, createReq, taskPriceFromMediaPrice(*req.Price), func(tx *gorm.DB) error {
+	created, err := a.Generation.WithContext(ctx).CreateQuotedTask(ctx, userprincipal.Actor{ID: req.UserID}, createReq, taskPriceFromMediaPrice(*req.Price), func(tx *gorm.DB) error {
 		return req.Consume(tx)
 	}, req.AfterCommit)
 	if err != nil {
@@ -66,12 +69,12 @@ func (a MediaAdapter) CreateAndWaitTask(ctx context.Context, req agentdto.MediaT
 
 // AgentMediaTaskID 查询 Agent 媒体尝试对应的任务 ID。
 func (a MediaAdapter) AgentMediaTaskID(ctx context.Context, userID, projectID, nodeID, attemptID string) (string, error) {
-	return a.Generation.AgentMediaTaskID(ctx, userID, projectID, nodeID, attemptID)
+	return a.Generation.WithContext(ctx).AgentMediaTaskID(ctx, userID, projectID, nodeID, attemptID)
 }
 
 // GetTask 读取单个媒体生成任务摘要与产物。
 func (a MediaAdapter) GetTask(ctx context.Context, userID, taskID string) (agentdto.MediaTaskResult, error) {
-	result, err := a.Generation.GetTask(ctx, userprincipal.Actor{ID: userID}, taskID)
+	result, err := a.Generation.WithContext(ctx).GetTask(ctx, userprincipal.Actor{ID: userID}, taskID)
 	if err != nil {
 		return agentdto.MediaTaskResult{}, err
 	}
@@ -81,9 +84,19 @@ func (a MediaAdapter) GetTask(ctx context.Context, userID, taskID string) (agent
 	return buildMediaTaskResult(result.Task.ID, result.Task), nil
 }
 
-// CancelTask 取消指定媒体生成任务。
-func (a MediaAdapter) CancelTask(_ context.Context, userID, taskID string) error {
-	return a.Generation.CancelTask(userprincipal.Actor{ID: userID}, taskID)
+// ActiveTaskCount 返回指定用户当前在途（queued/running）媒体生成任务数，供 Agent 批量并发流控使用。
+func (a MediaAdapter) ActiveTaskCount(ctx context.Context, userID string) (int64, error) {
+	return a.Generation.WithContext(ctx).ActiveMediaTaskCount(ctx, userID)
+}
+
+// ActiveTaskLimit 返回系统单实例媒体任务并发上限。
+func (a MediaAdapter) ActiveTaskLimit(ctx context.Context) (int, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return generation.MaxConcurrentTasks, nil
 }
 
 func mediaTaskCreateRequest(req agentdto.MediaTaskRequest) (generationsvc.CreateTaskRequest, error) {
@@ -124,8 +137,9 @@ func toGenerationMediaRefs(refs []agentdto.MediaRefInfo) []generationsvc.AgentMe
 func mediaPriceFromTaskPrice(quote generationapp.TaskPrice) agentdto.MediaPrice {
 	return agentdto.MediaPrice{
 		Amount: quote.Amount, ReservedAmount: quote.ReservedAmount, AuthorizedHoldLimit: quote.AuthorizedHoldLimit,
-		ChargeLimit: quote.ChargeLimit, BillingMode: quote.BillingMode, Quantity: quote.Quantity,
-		BusinessQuantity: quote.BusinessQuantity, ExpiresAt: quote.ExpiresAt,
+		ChargeLimit: quote.ChargeLimit, BillingMode: quote.BillingMode,
+		Free:     strings.EqualFold(strings.TrimSpace(quote.BillingMode), "free"),
+		Quantity: quote.Quantity, BusinessQuantity: quote.BusinessQuantity, ExpiresAt: quote.ExpiresAt,
 		Tier: quote.Tier, Version: quote.Version, Channel: quote.Channel, Model: quote.Model,
 		PricePolicy: quote.PricePolicy, LogicalModelID: quote.LogicalModelID, LogicalModelRevisionID: quote.LogicalModelRevisionID,
 	}

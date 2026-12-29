@@ -15,7 +15,7 @@ import (
 )
 
 // TestCanvasCapabilityCrossEndContract 永久双向对账后端 canvascap.BuiltinRegistry() 与前端：
-// 1. web/src/shared/types/canvas-node.ts + web/src/features/canvas/editor/node-registry.ts 的 8 种 CanvasNodeType 与默认宽高；
+// 1. web/src/shared/types/canvas-node.ts + web/src/features/canvas/editor/node-registry.ts 的 10 种 CanvasNodeType 与默认宽高；
 // 2. web/src/features/canvas/connection/policy.ts 的连线策略矩阵；
 // 3. internal/modules/agent/toolcatalog/specs/query_canvas_nodes.json 的 type.enum；
 // 4. 角色卡变体 workflowKind="character" 前后端保护一致；
@@ -23,8 +23,8 @@ import (
 func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 	reg := canvascap.BuiltinRegistry()
 	backendTypes := reg.Types()
-	if len(backendTypes) != 8 {
-		t.Fatalf("BuiltinRegistry 应声明精确 8 种基础节点类型，实际 %d: %v", len(backendTypes), backendTypes)
+	if len(backendTypes) != 10 {
+		t.Fatalf("BuiltinRegistry 应声明精确 10 种基础节点类型，实际 %d: %v", len(backendTypes), backendTypes)
 	}
 
 	// 1. 解析前端 CanvasNodeType 枚举定义并双向核对 8 种类型名。
@@ -114,7 +114,7 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 	// 3. 核对 web/src/features/canvas/connection/policy.ts 与 canvascap 连线矩阵 100% 一致。
 	policyTS := readRepoFile(t, "web/src/features/canvas/connection/policy.ts")
 	for _, snippet := range []string{
-		`node.type === Type.Image || node.type === Type.Panorama`,
+		`node.type === Type.Image || node.type === Type.Panorama || node.type === Type.ColorGrade || node.type === Type.MediaConversion`,
 		`first.type === Type.Group || second.type === Type.Group`,
 		`first.type === Type.Config && second.type === Type.Config`,
 		`target.type === Type.Director && !visual(source)`,
@@ -147,16 +147,27 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 	}
 	// config ↔ config 禁连。
 	assertConn("config", "config", false)
-	// director 仅可接收 image / panorama，但作为 source 允许输出至 image / panorama / video。
+	// director 仅可接收视觉节点（image / panorama / colorgrade / media-conversion），作为 source 允许输出至视觉节点或 video。
+	isVisual := func(t string) bool {
+		return t == "image" || t == "panorama" || t == "colorgrade" || t == "media-conversion"
+	}
 	for _, other := range backendTypes {
-		assertConn("director", other, other == "image" || other == "panorama" || other == "video")
-		assertConn(other, "director", other == "image" || other == "panorama")
+		assertConn("director", other, isVisual(other) || other == "video")
+		assertConn(other, "director", isVisual(other))
 	}
 	// 媒体目标输入拒绝矩阵。
 	assertConn("video", "image", false)
 	assertConn("audio", "image", false)
 	assertConn("video", "panorama", false)
 	assertConn("audio", "panorama", false)
+	assertConn("video", "colorgrade", false)
+	assertConn("audio", "colorgrade", false)
+	assertConn("video", "media-conversion", false)
+	assertConn("audio", "media-conversion", false)
+	assertConn("image", "colorgrade", true)
+	assertConn("colorgrade", "image", true)
+	assertConn("image", "media-conversion", true)
+	assertConn("media-conversion", "image", true)
 	assertConn("audio", "text", false)
 	assertConn("video", "audio", false)
 	// 典型合法连线。

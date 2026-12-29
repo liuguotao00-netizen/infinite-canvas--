@@ -76,7 +76,7 @@ func newLockOrderApprovalFixture(t *testing.T, store *gorm.DB) *lockOrderApprova
 	projects := testProjectsForEnv(f.env)
 	projects.Realtime = hub
 	f.projects = projects
-	svc := wireAgentWithHealth(config.Cfg, store, f.projects.CanvasDocumentService, f.env.generation, f.env.channels, nil, f.env.settings, nil, nil,
+	svc := wireAgentWithHealth(config.Cfg, store, f.projects.CanvasDocumentService, f.env.generation, f.env.channels, nil, nil, f.env.settings, nil, nil,
 		nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	t.Cleanup(func() { svc.Close(500 * time.Millisecond) })
 	f.agent = svc

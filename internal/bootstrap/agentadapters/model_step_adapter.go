@@ -98,6 +98,7 @@ func (a ModelStepAdapter) ExecuteTextStep(ctx context.Context, input agentdto.Mo
 		ToolChoice:             input.ToolChoice,
 		ResponseFormat:         input.ResponseFormat,
 		TextOptions:            &generationdto.DirectTextOptions{ThinkingLevel: thinkingLevel},
+		BoostOutputBudget:      input.BoostOutputBudget,
 		Metadata:               input.Metadata,
 		Config:                 config,
 	}
@@ -264,6 +265,16 @@ func lastUserText(messages []map[string]any) string {
 			if b.Len() > 0 {
 				return b.String()
 			}
+		case []map[string]any:
+			var b strings.Builder
+			for _, object := range content {
+				if stringValue(object["type"]) == "text" {
+					b.WriteString(stringValue(object["text"]))
+				}
+			}
+			if b.Len() > 0 {
+				return b.String()
+			}
 		}
 	}
 	return ""
@@ -334,6 +345,20 @@ func stringValue(value any) string {
 	return strings.TrimSpace(text)
 }
 
+// normalizeMessageContent 将 Go 内存直传的 []map[string]any 多模态消息分片规范化为 []any，
+// 确保下游 generation 多模态检测与水合链路统一处理。
+func normalizeMessageContent(raw any) any {
+	typed, ok := raw.([]map[string]any)
+	if !ok {
+		return raw
+	}
+	out := make([]any, len(typed))
+	for i, item := range typed {
+		out[i] = item
+	}
+	return out
+}
+
 func directTextMessagesFromRaw(raw []map[string]any) []generationdto.DirectTextMessage {
 	if len(raw) == 0 {
 		return nil
@@ -345,7 +370,7 @@ func directTextMessagesFromRaw(raw []map[string]any) []generationdto.DirectTextM
 		}
 		msg := generationdto.DirectTextMessage{
 			Role:             stringValue(item["role"]),
-			Content:          item["content"],
+			Content:          normalizeMessageContent(item["content"]),
 			ToolCallID:       stringValue(item["toolCallId"]),
 			Name:             stringValue(item["name"]),
 			ReasoningContent: stringValue(item["reasoningContent"]),

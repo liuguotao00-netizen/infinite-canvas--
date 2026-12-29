@@ -84,10 +84,9 @@ func TestSyncAutoRouteSwitchAndCircuitBreaker(t *testing.T) {
 			IdempotencyKey:         "direct-agent-rsw-1",
 			AgentTurnID:            "turn-rsw-1",
 			MaxCreditsMicrocredits: 20_000_000,
-			Input: map[string]any{
-				"mode": "text", "operation": "agent_text", "prompt": "plan", "config": map[string]any{},
-				"messages": []any{map[string]any{"role": "user", "content": "plan"}},
-			},
+			Prompt:                 "plan",
+			Config:                 map[string]any{},
+			Messages:               []generationdto.DirectTextMessage{{Role: "user", Content: "plan"}},
 		}, nil)
 		if err != nil {
 			t.Fatalf("ExecuteDirectTextStep returned unexpected infra error: %v", err)

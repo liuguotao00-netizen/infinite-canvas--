@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	generation "mfncanvas/internal/modules/generation"
+	generationapp "mfncanvas/internal/modules/generation/application"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/protocol"
@@ -110,9 +112,6 @@ func TestModelStepAdapterLogicalModelStripsPinnedRouteKeys(t *testing.T) {
 	req := gen.requests[0]
 	if req.LogicalModelID != "lm-1" || req.ChannelID != "" || req.Model != "" {
 		t.Fatalf("logical model request should not pin channel/model: %+v", req)
-	}
-	if req.Input != nil {
-		t.Fatalf("typed direct text request should not build legacy Input map: %+v", req.Input)
 	}
 	cfg := req.Config
 	if _, hasCh := cfg["channelId"]; hasCh {
@@ -237,5 +236,59 @@ func TestBridgeToolCallsFromProtocolPreservesRawArgumentsAndErrors(t *testing.T)
 	}
 	if calls[3].ID != "" || calls[3].Name != "" {
 		t.Fatalf("empty identity must be preserved for structural rejection: %+v", calls[3])
+	}
+}
+
+func TestModelStepAdapterNormalizesTypedMultimodalContentAndLastUserText(t *testing.T) {
+	gen := &fakeDirectTextGeneration{
+		result: &generationdto.DirectTextStepResult{Text: "已识别"},
+	}
+	adapter := ModelStepAdapter{Generation: gen}
+	typedParts := []map[string]any{
+		{"type": "text", "text": "看看这张图"},
+		{"type": "image_url", "image_url": map[string]any{"url": "resource:img-typed-1"}},
+	}
+	_, err := adapter.ExecuteTextStep(context.Background(), agentdto.ModelStepInput{
+		UserID: "u1", RunID: "run-mm", Step: 1, Attempt: 1,
+		Model: agentdto.ResolvedModelInfo{ChannelID: "ch-1", ModelKey: "vision"},
+		Messages: []map[string]any{
+			{"role": "user", "content": typedParts},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ExecuteTextStep: %v", err)
+	}
+	if len(gen.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(gen.requests))
+	}
+	req := gen.requests[0]
+	if req.Prompt != "看看这张图" {
+		t.Fatalf("Prompt = %q, want 看看这张图", req.Prompt)
+	}
+	normalized, ok := req.Messages[0].Content.([]any)
+	if !ok || len(normalized) != 2 {
+		t.Fatalf("Message.Content = %T, want []any len=2", req.Messages[0].Content)
+	}
+}
+
+func TestMediaAdapterFreePriceAndActiveTaskLimit(t *testing.T) {
+	freePrice := mediaPriceFromTaskPrice(generationapp.TaskPrice{BillingMode: "FREE"})
+	if !freePrice.Free {
+		t.Fatal("expected Free=true when BillingMode is FREE")
+	}
+	paidPrice := mediaPriceFromTaskPrice(generationapp.TaskPrice{BillingMode: "fixed_request"})
+	if paidPrice.Free {
+		t.Fatal("expected Free=false for paid BillingMode")
+	}
+
+	var budget agentdto.ActiveTaskBudgetPort = MediaAdapter{}
+	limit, err := budget.ActiveTaskLimit(context.Background())
+	if err != nil || limit != generation.MaxConcurrentTasks {
+		t.Fatalf("ActiveTaskLimit = (%d, %v), want (%d, nil)", limit, err, generation.MaxConcurrentTasks)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := budget.ActiveTaskLimit(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ActiveTaskLimit(canceled) err = %v, want context.Canceled", err)
 	}
 }

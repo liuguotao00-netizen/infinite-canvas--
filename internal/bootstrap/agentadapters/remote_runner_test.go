@@ -415,3 +415,61 @@ func TestRemoteRunnerCancelRunRemoteLocalAndCrossInstance(t *testing.T) {
 		_ = sess.Wait()
 	})
 }
+
+func TestRemoteRunnerStartingSplitTrimAndCancelBeforeHTTP200(t *testing.T) {
+	inHandler := make(chan struct{}, 1)
+	releaseHandler := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/runs" {
+			http.NotFound(w, r)
+			return
+		}
+		select {
+		case inHandler <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-releaseHandler:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer server.Close()
+	defer close(releaseHandler)
+
+	runner := NewRemoteRunner(server.URL, testRunnerToken, nil)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := runner.StartSession(context.Background(), runtime.Request{RunID: "  run-starting-1  "})
+		errCh <- err
+	}()
+	select {
+	case <-inHandler:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler never received starting request")
+	}
+
+	// 建连未返回 HTTP 200 前，绝不挂载 active。
+	if _, exists := runner.ActiveSession("run-starting-1"); exists {
+		t.Fatal("starting session must not appear in active map before HTTP 200")
+	}
+	// CancelRunRemote 命中 starting 并立即中止在途建连。
+	if !runner.CancelRunRemote(" run-starting-1 ") {
+		t.Fatal("CancelRunRemote should cancel in-flight starting session")
+	}
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected StartSession error after cancel")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartSession did not unblock after CancelRunRemote")
+	}
+	runner.mu.Lock()
+	startingCount := len(runner.starting)
+	activeCount := len(runner.active)
+	runner.mu.Unlock()
+	if startingCount != 0 || activeCount != 0 {
+		t.Fatalf("leaked runner state: starting=%d active=%d", startingCount, activeCount)
+	}
+}
