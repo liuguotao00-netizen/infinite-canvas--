@@ -13,6 +13,7 @@ import {
     AdminFeaturesPage,
     AdminHomeBannersPage,
     AdminHomePage,
+    AdminKnowledgePage,
     AdminLayout,
     AdminLogicalModelsPage,
     AdminLogsPage,
@@ -20,6 +21,7 @@ import {
     AdminOffloadJobsPage,
     AdminPaymentsPage,
     AdminPluginsPage,
+    AdminPoseLibraryPage,
     AdminPromptsPage,
     AdminPublicPage,
     AdminRedeemCodesPage,
@@ -134,6 +136,7 @@ export const router = createBrowserRouter([
                     { path: "request-protocols", element: lazyPage(AdminRequestProtocolsPage) },
                     { path: "public", element: lazyPage(AdminPublicPage) },
                     { path: "prompts", element: lazyPage(AdminPromptsPage) },
+                    { path: "pose-library", element: lazyPage(AdminPoseLibraryPage) },
                     {
                         path: "agent",
                         children: [
@@ -141,6 +144,7 @@ export const router = createBrowserRouter([
                             { path: "tools", element: lazyPage(AdminAgentToolsPage) },
                             { path: "skills", element: lazyPage(AdminAgentSkillsPage) },
                             { path: "memory", element: lazyPage(AdminAgentMemoryPage) },
+                            { path: "knowledge", element: lazyPage(AdminKnowledgePage) },
                         ],
                     },
                     { path: "workflows", element: lazyPage(AdminWorkflowsPage) },

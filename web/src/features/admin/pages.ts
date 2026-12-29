@@ -28,6 +28,8 @@ export const AdminPluginsPage = lazy(() => import("./workspace/plugins/page"));
 export const AdminRequestProtocolsPage = lazy(() => import("./workspace/request-protocols/page"));
 export const AdminPublicPage = lazy(() => import("./workspace/public/page"));
 export const AdminPromptsPage = lazy(() => import("./workspace/prompts/page"));
+export const AdminPoseLibraryPage = lazy(() => import("./workspace/pose-library/page"));
+export const AdminKnowledgePage = lazy(() => import("./workspace/knowledge/page"));
 export const AdminAgentToolsPage = lazy(() => import("./workspace/agent/tools/page"));
 export const AdminAgentSkillsPage = lazy(() => import("./workspace/agent/skills/page"));
 export const AdminAgentMemoryPage = lazy(() => import("./workspace/agent/memory/page"));

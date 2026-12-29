@@ -13,8 +13,10 @@ import (
 	channelshandler "mfncanvas/internal/modules/channels/handler"
 	channelshandlerproxy "mfncanvas/internal/modules/channels/handler/proxy"
 	generationhandler "mfncanvas/internal/modules/generation/handler"
+	knowledgehandler "mfncanvas/internal/modules/knowledge/handler"
 	logshandler "mfncanvas/internal/modules/logs/handler"
 	paymenthandler "mfncanvas/internal/modules/payment/handler"
+	poselibraryhandler "mfncanvas/internal/modules/poselibrary/handler"
 	settingshandlerfeatures "mfncanvas/internal/modules/settings/handler/features"
 	storagehandler "mfncanvas/internal/modules/storage/handler"
 	usershandler "mfncanvas/internal/modules/users/handler"
@@ -63,6 +65,8 @@ type Deps struct {
 	Logs          logshandler.Endpoints
 	Plugins       adminhandlerplugins.Endpoints
 	Skills        usershandlerskills.Endpoints
+	Knowledge     knowledgehandler.Endpoints
+	PoseLibrary   poselibraryhandler.Endpoints
 	Settings      settingshandlerfeatures.Endpoints
 	Prompts       adminhandlerprompts.Endpoints
 	Configuration adminhandlerconfiguration.Endpoints

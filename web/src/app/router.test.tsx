@@ -37,6 +37,7 @@ test("路由不包含团队入口与被合并的管理端旧日志/财务路由"
     assert.ok(paths.includes("admin/agent/tools"));
     assert.ok(paths.includes("admin/agent/skills"));
     assert.ok(paths.includes("admin/agent/memory"));
+    assert.ok(paths.includes("admin/agent/knowledge"));
     assert.equal(paths.includes("admin/skills"), false);
     // 独立个人中心嵌套路由
     assert.ok(paths.includes("account"));

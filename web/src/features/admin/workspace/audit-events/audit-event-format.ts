@@ -86,6 +86,22 @@ const AUDIT_ACTION_META: Record<string, AuditActionMeta> = {
     "prompt.delete": { label: "删除提示词模板", color: "red" },
     "prompt.batch_delete": { label: "批量删除提示词模板", color: "red" },
 
+    "knowledge.source.enable": { label: "启用系统知识源", color: "green" },
+    "knowledge.source.disable": { label: "停用系统知识源", color: "orange" },
+    "knowledge.bundle.resync": { label: "补齐内置知识包", color: "blue" },
+    "knowledge.entry.create": { label: "新建系统知识条目", color: "green" },
+    "knowledge.entry.update": { label: "更新系统知识条目", color: "blue" },
+    "knowledge.entry.delete": { label: "删除系统知识条目", color: "red" },
+    "knowledge.entry.review": { label: "审核系统知识条目", color: "cyan" },
+    "knowledge.entry.import": { label: "批量导入系统知识条目", color: "green" },
+
+    "pose_library.item.create": { label: "上传姿势参考图", color: "green" },
+    "pose_library.item.update": { label: "更新姿势参考条目", color: "blue" },
+    "pose_library.item.delete": { label: "删除姿势参考条目", color: "red" },
+    "pose_library.system.bulk": { label: "批量治理姿势体系", color: "orange" },
+    "pose_library.source.import": { label: "导入姿势参考包", color: "green" },
+    "pose_library.sync": { label: "同步姿势参考图片", color: "cyan" },
+
     "api_log.query_provider_task": { label: "核查上游任务状态", color: "default" },
     "api_log.recover_video_url": { label: "人工转存上游视频", color: "cyan" },
     "api_log.cleanup": { label: "清理请求明细日志", color: "orange" },
@@ -127,6 +143,16 @@ const METADATA_FIELD_LABELS: Record<string, string> = {
     channelId: "渠道 ID",
     sourceChannelId: "源渠道",
     targetChannelId: "目标渠道",
+    sourceKey: "来源标识",
+    system: "姿势体系",
+    category: "分类",
+    angle: "视角",
+    affected: "影响条数",
+    created: "新增条数",
+    updated: "更新条数",
+    skipped: "跳过条数",
+    succeeded: "成功条数",
+    failed: "失败条数",
 };
 
 /** 返回中文动作名与标签色；未登记动作保留原英文标识。 */

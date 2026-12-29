@@ -246,7 +246,7 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
         expect(screen.getByTestId("audit-metadata-raw").textContent).toBe("not-valid-json{broken");
     });
 
-    test("AUDIT_TARGET_TYPE_OPTIONS 与后端权威 audit.TargetType 23 项 100% 精确对齐", () => {
+    test("AUDIT_TARGET_TYPE_OPTIONS 与后端权威 audit.TargetType 27 项 100% 精确对齐", () => {
         const expected = [
             "api_call_log",
             "banner_announcement",
@@ -254,6 +254,8 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
             "capability_template",
             "channel_model",
             "client_diagnostic_report",
+            "knowledge_entry",
+            "knowledge_source",
             "logical_model",
             "membership",
             "model_channel",
@@ -261,6 +263,8 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
             "payment_provider",
             "payment_reconciliation_run",
             "plugin",
+            "pose_library_item",
+            "pose_library_source",
             "prompt",
             "prompt_category",
             "redeem_batch",
@@ -273,7 +277,7 @@ describe("AdminAuditEventsPage 多维筛选与 Before/After Diff 抽屉", () => 
             "user_group",
         ];
         const actual = AUDIT_TARGET_TYPE_OPTIONS.map((item) => item.value).sort();
-        expect(actual).toHaveLength(23);
+        expect(actual).toHaveLength(27);
         expect(actual).toEqual(expected);
     });
 });

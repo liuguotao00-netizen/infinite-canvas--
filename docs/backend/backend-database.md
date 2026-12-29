@@ -1,11 +1,11 @@
 ---
 title: 数据库说明
-description: PostgreSQL 专一支持 + Dialect 方言扩展口、Goose 原生 00001_init.sql 基线、SHA-256 指纹预检、14 模块 model/dto 93 张业务表归属与重置流程
+description: PostgreSQL 专一支持 + Dialect 方言扩展口、Goose 原生 00001_init.sql 基线、SHA-256 指纹预检、16 模块 model/dto 98 张业务表归属与重置流程
 ---
 
 # 数据库说明
 
-本文档描述后端当前目标 schema、版本化迁移流程、迁移锁与 14 模块 93 张业务表归属（另含 1 张元数据表 `schema_meta`）。后端通过 GORM 访问数据库，但**生产建表只允许版本化迁移**，启动路径不执行 `AutoMigrate`。
+本文档描述后端当前目标 schema、版本化迁移流程、迁移锁与 16 模块 98 张业务表归属（另含 1 张元数据表 `schema_meta`）。后端通过 GORM 访问数据库，但**生产建表只允许版本化迁移**，启动路径不执行 `AutoMigrate`。
 
 ## 1. 数据库支持范围
 
@@ -47,7 +47,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| 1 | `internal/platform/database/migrations/postgres/00001_init.sql` | **最终完整 PostgreSQL schema 单一来源**（93 张业务表 + 1 张 `schema_meta`，含部分索引与部分唯一索引）；与 14 模块 `model/` 通过真实 PG 物理测试双向对齐 |
+| 1 | `internal/platform/database/migrations/postgres/00001_init.sql` | **最终完整 PostgreSQL schema 单一来源**（98 张业务表 + 1 张 `schema_meta`，含部分索引与部分唯一索引）；与 16 模块 `model/` 通过真实 PG 物理测试双向对齐 |
 
 - **未发布前可直接修改 `00001_init.sql` 基线**：项目尚未上线，不保留旧数据兼容/回填/双读；任何 schema 变更直接同步对应模块的 `model/` 结构体与 `migrations/postgres/00001_init.sql`（不追加 `00002+` 修旧数据迁移，也不保留历史列兼容；已彻底删除旧 GORM `00001_init.go`、`initschema/` 64 文件与手写列/索引预检）。
 - **发布后只能追加版本**：一旦正式发布/冻结基线，`00001_init.sql` 不可再修改，后续结构变更必须新增 `00002_*.sql`、`00003_*.sql` 等版本，且迁移版本必须保持单向、可回滚。
@@ -57,8 +57,8 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
   - 已初始化库必须满足 `current == migrations.LatestVersion()`，且 `schema_meta(key='baseline_sha256')` 与嵌入 `00001_init.sql` 的 SHA-256 指纹完全一致；
   - 凡旧同号 v1、缺 `schema_meta`、手工改表或基线 SQL 已更新的旧库均只读拒绝并完整保留原库业务数据。
 - **物理 schema 自动防漂移（`internal/archtest`）**：
-  - `schema_ownership_test.go`（`TestTableOwnershipExplicitAndUnique`、`TestMigrationDisablesForeignKeyConstraints`）汇总 14 模块 `model.Models()` + `billing/team` + `platform/audit` 共 **93 张业务表**（另含 1 张元数据表 `schema_meta`），与 `00001_init.sql` 的 `CREATE TABLE` 双向精确对齐并断言零外键。
-  - `schema_physical_test.go`（`TestPhysicalSchemaPostgres`）在真实 PostgreSQL 隔离 schema 上执行 `00001_init.sql` 后，读取 `pg_attribute`/`format_type`、`pg_index`、`pg_constraint`、`pg_get_expr` 逐表自动核对全部 **93 张业务表** 的列、数据类型族、NotNull、复合主键（如 `canvas_edit_leases(owner_key, canvas_id, node_id)`、`canvas_media_version_counters(owner_key, canvas_id, node_id)`）、全部 **343 个索引**（唯一/普通/部分索引，含 `idx_canvas_snapshots_owner_canvas_created`、`idx_api_call_logs_health_7d`、`client_diagnostic_reports` 4 个索引与 `agent_canvas_mutations` 3 个索引）以及全部 **8 个部分索引**（6 个部分唯一索引 + 2 个 `tasks` 调度热部分索引）的 `WHERE` 谓词：
+  - `schema_ownership_test.go`（`TestTableOwnershipExplicitAndUnique`、`TestMigrationDisablesForeignKeyConstraints`）汇总 16 模块 `model.Models()` + `billing/team` + `platform/audit` 共 **98 张业务表**（另含 1 张元数据表 `schema_meta`），与 `00001_init.sql` 的 `CREATE TABLE` 双向精确对齐并断言零外键。
+  - `schema_physical_test.go`（`TestPhysicalSchemaPostgres`）在真实 PostgreSQL 隔离 schema 上执行 `00001_init.sql` 后，读取 `pg_attribute`/`format_type`、`pg_index`、`pg_constraint`、`pg_get_expr` 逐表自动核对全部 **98 张业务表** 的列、数据类型族、NotNull、复合主键（如 `canvas_edit_leases(owner_key, canvas_id, node_id)`、`canvas_media_version_counters(owner_key, canvas_id, node_id)`）、全部索引与部分索引的 `WHERE` 谓词：
     - `idx_users_phone_unique ON users (phone) WHERE (phone <> ''::text)`（部分唯一）
     - `idx_channel_model_key_active ON channel_models (channel_id, model_key) WHERE (deleted_at IS NULL)`（部分唯一）
     - `idx_channel_model_price_tier_active ON channel_model_price_tiers (channel_model_id, selector_key) WHERE (deleted_at IS NULL)`（部分唯一）
@@ -77,7 +77,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 - `billing_orders` 包含 `request_hash`（请求指纹）、`agent_turn_id`（画布 Agent 单轮预算累计键）、`amount_microcredits`（报价预计金额/消费上限来源）、`reserved_amount_microcredits`（实际冻结，可含视频 Token 10% 缓冲）、`authorized_hold_limit_microcredits`（授权冻结上限）、`charge_limit_set` 与正数 `charge_limit_microcredits`（可设最终实扣上限）、`uncapped_amount_microcredits`（超限前未截断金额，如 Token 实际费用）、`actual_amount_microcredits`（结算实收）、`price_policy`（`unified`/`channel`）与独立成本快照 `cost_*`（供应商成本）；唯一索引 `ux_billing_user_idempotency (user_id, idempotency_key)`；同一用户同幂等键仅允许一单，跨用户互不复用；状态 `reserved/running/settled/refunded/uncertain`，人工核对补充的 `resolution_note`/`resolved_by` 等字段随单持久化。
 - `payment_orders` 包含支付订单金额/商品/库存预留/状态/插件快照与履约字段；关键唯一约束：`idx_payment_user_idempotency (user_id, idempotency_key)`（唯一）、`merchant_order_no` 唯一、**`ux_payment_provider_trade_no (provider_trade_no) WHERE provider_trade_no <> ''` 部分唯一索引**（同一非空渠道流水号最多被一个订单占用入账，空流水号允许多笔未支付订单共存）。`payment_anomalies` 为支付异常一等表（如关单后收到真实支付 `closed_order_paid`、已付款会员目标用户组被删 `membership_group_missing`），唯一约束 `idx_payment_anomaly_order_kind (order_id, kind)`。
 - `upload_reservations` 包含 `reserved_bytes`、`status`（`active`/`consumed`/`released`）、`expires_at`、`consumed_at`、`resource_id` 等配额预留字段，并新增 **4 列 S3 Multipart 无状态分片状态列**（`storage_location_id`、`object_key`、`multipart_upload_id`、`parts_json`），云存储分片上传跨实例全无状态；建立 `user_id`/`status`/`expires_at` 索引。
-- `api_call_logs` 的 `request_id`、`trace_id` 为非空列并建索引；**14 个业务模块严格拆清 `model/` 与 `dto/`**：带 `gorm:` tag 的持久化实体统一归属 `internal/modules/<module>/model/`（实现 `model.Models() []any`，由 `TestNoCrossModuleModelImport` 禁止跨模块导入），纯对外/跨模块契约归属 `internal/modules/<module>/dto/`（由 `TestNoGormTagInDTO` 禁止含 `gorm:` tag）。
+- `api_call_logs` 的 `request_id`、`trace_id` 为非空列并建索引；**16 个业务模块严格拆清 `model/` 与 `dto/`**：带 `gorm:` tag 的持久化实体统一归属 `internal/modules/<module>/model/`（实现 `model.Models() []any`，由 `TestNoCrossModuleModelImport` 禁止跨模块导入），纯对外/跨模块契约归属 `internal/modules/<module>/dto/`（由 `TestNoGormTagInDTO` 禁止含 `gorm:` tag）。
 - `resources` 不含 `public_url` 列，对象访问只按 `storage_setting_id` 指向的 `storage_locations` 快照解析。
 - `storage_locations` 仅保留 9 列：`id, scope, owner_id, provider, location_digest, value_json, active, created_at, updated_at`；凭据密文写入 `value_json`（`enc:v1:`）。不建 `storage_provider_tests` 表，连接测试使用无状态 HMAC `testTicket`。
 - 补偿/队列表：`resource_deletion_jobs`（删除 outbox，软删后异步清理对象）、`resource_offload_jobs`（离线上传/落本地补偿队列，新增 `origin_instance_id` 列及复合热索引 `idx_resource_offload_jobs_origin (status, origin_instance_id, next_attempt_at)` 供多实例按来源实例精准领取本地待补传文件）与 `upload_reservations`（上传/生成结果配额预留、S3 Multipart 状态与过期索引）。
@@ -100,13 +100,15 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 ## 3. 表与模型归属
 
-每张业务表只允许有一个归属模块（`goose_db_version` 与 `schema_meta` 为迁移系统/元数据表，不计入业务表）。14 个业务模块的 `model/` 实体（`TableName()` / `model.Models()`）、`billing/team`（明确保留 `teams`/`team_memberships`/`credit_transfers` 3 张团队扩展骨架表）、`platform/audit`、`internal/archtest/schema_ownership_test.go`（共 **93 张运行时业务表 + 1 张 `schema_meta`**）与 `internal/platform/database/migrations/postgres/00001_init.sql` 必须与下表 100% 双向一致；新增表必须先确定唯一归属并同步本文档与 schema 门禁测试。
+每张业务表只允许有一个归属模块（`goose_db_version` 与 `schema_meta` 为迁移系统/元数据表，不计入业务表）。16 个业务模块的 `model/` 实体（`TableName()` / `model.Models()`）、`billing/team`（明确保留 `teams`/`team_memberships`/`credit_transfers` 3 张团队扩展骨架表）、`platform/audit`、`internal/archtest/schema_ownership_test.go`（共 **98 张运行时业务表 + 1 张 `schema_meta`**）与 `internal/platform/database/migrations/postgres/00001_init.sql` 必须与下表 100% 双向一致；新增表必须先确定唯一归属并同步本文档与 schema 门禁测试。
 
 | 归属（`model/` 路径） | 表数 | 表 |
 | --- | ---: | --- |
 | `settings` | 2 | `settings`、`banner_announcements` |
+| `knowledge` | 2 | `knowledge_sources`、`knowledge_entries` |
+| `poselibrary` | 2 | `pose_library_sources`、`pose_library_items` |
 | `logs` | 2 | `api_call_logs`（替代旧 `ai_call_logs`）、`client_diagnostic_reports` |
-| `users` | 9 | `users`、`user_configs`、`user_groups`、`user_group_channels`、`assets`、`asset_folders`、`official_assets`、`agent_skills`、`agent_skill_files` |
+| `users` | 10 | `users`、`user_configs`、`user_voices`、`user_groups`、`user_group_channels`、`assets`、`asset_folders`、`official_assets`、`agent_skills`、`agent_skill_files` |
 | `auth` | 4 | `user_sessions`、`login_logs`、`risk_events`、`sms_send_records` |
 | `storage` | 10 | `resources`、`resource_references`、`storage_locations`、`storage_settings`、`upload_reservations`、`resource_deletion_jobs`、`resource_offload_jobs`、`user_storage_grants`、`user_storage_states`、`user_daily_upload_usages` |
 | `billing` + `billing/team` | 7 + 3 | `credit_accounts`、`credit_ledger_entries`、`billing_orders`、`membership_periods`、`topup_products`、`redeem_batches`、`redeem_codes`；团队扩展骨架 `teams`、`team_memberships`、`credit_transfers`（`internal/modules/billing/team` 保留模型/仓储与单测，不挂路由） |
@@ -128,6 +130,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 - `users`：`id`（主键）、`username`（唯一）、`display_name`（展示昵称，`varchar(64) DEFAULT '' NOT NULL`，允许重名且不影响登录 `username`）、`password`（哈希）、`avatar_url`、`role`（`guest`/`user`/`admin`）、`user_group`（基础组 code）、`membership_until`（会员权益链游标）、`wechat_id`、`phone`（规范化存储）、`status`（`active`/`ban`）、`last_login_at`、`password_updated_at`、`extra` JSON、`created_at`/`updated_at`。不再有旧自定义渠道权限列；用户可用算力不落 `users`，统一由 `credit_accounts` 微积分账户投影。
 - `user_configs`：`user_id` 主键，`model_config`（用户模型/偏好配置 JSON）、`image_history`（历史同步数据）与时间戳；不支持用户自配 S3/WebDAV，也拒绝旧本地渠道凭据字段。
+- `user_voices`：用户个人音色库（`id` 主键，`(user_id, updated_at)` 复合索引），承载收藏渠道音色（`favorite`）、文字描述设计音色（`designed`）、授权参考录音克隆音色（`cloned`）及通用音色档案（`reference`）。
 - `user_groups`：分组定义（倍率 `ratio_basis_points`、徽章等）；`user_group_channels` 为分组可访问渠道关联表。
 
 ### user_sessions
@@ -209,7 +212,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 - `credit_accounts` / `credit_ledger_entries`：算力账户与流水（保留团队账户 Kind、`TeamID`/`MembershipID`/`TransferID` 等扩展列）；`billing_orders`：任务预占/结算/退款/待核对订单，含 `request_hash` 与唯一索引 `ux_billing_user_idempotency (user_id, idempotency_key)`，状态 `reserved/running/settled/refunded/uncertain`；`price_policy` 记录本单用户售价策略（`unified`/`channel`），`quantity` 为计费用量，`business_quantity` 记录规范业务用量（视频/音频生成秒数、图片/文本请求数），`reference_video_billed` 与 `reference_video_seconds` 记录参考视频是否计入本次计费及规范参考秒数（人工核对/恢复补扣与终态结算共用同一成本口径）；`cost_*` 为独立成本快照（`cost_configured`/`cost_unit_price_microcredits`/`cost_output_token_price_microcredits`/`cost_billing_mode`/`cost_quantity`/`cost_amount_microcredits` 等，不向用户公开）；`topup_products`（库存商品以原子预留扣减 `stock_remaining`，不再按已支付订单重算）、`redeem_batches`、`redeem_codes`、`membership_periods`。
 - `teams` / `team_memberships` / `credit_transfers`：团队 wallet 扩展骨架，仅 `internal/modules/billing/team` 单测覆盖，不挂路由/前端入口；未来启用需接入团队路由、权限与 `OwnerKey` 解析。
 - `model_channels`：渠道连接（名称、`api_format`、`base_url`、密钥加密存储、`media_transport_json` 渠道参考素材发送方式、桥接 `bridge_id`、启停）；`channel_models`：模型行（`protocol` 存注册表 providerId、`protocol_release`、`capability_config`、价档、`catalog_model_key` 等，含部分唯一索引 `idx_channel_model_key_active (channel_id, model_key) WHERE deleted_at IS NULL`），真相源；`channel_model_price_tiers`（渠道价档表，销售价与 `cost_*` 成本价分离）；`logical_models` / `logical_model_revisions` / `logical_model_routes`：前台逻辑模型（`price_policy` 为 `unified` 或 `channel`；统一价字段 `billing_mode`/`unit_price_microcredits`/`input_price_microcredits`/`output_price_microcredits`/`cached_price_microcredits`/`cache_write_price_microcredits`/`image_pricing` 与视频参考单价 `reference_video_billing`/`reference_video_unit_price_microcredits`/`reference_video_output_token_price_microcredits`）；`model_capability_templates`、`channel_protocol_selections`、`channel_catalog_snapshots`。
-- `creative_workflows`：公开/个人创作工作流模板（JSON 定义与归属）；`prompts` / `prompt_categories`：提示词库；`plugin_platform_states` / `user_plugin_states`：插件平台/用户状态；`plugin_registry_entries` / `plugin_package_blobs`：多实例共享的插件注册表元数据与按内容寻址的插件包二进制体；`admin_audit_events`：管理端审计事件（目标类型使用 `audit.TargetType` 23 项权威枚举，跨模块对象名称水合与查询入口归口 `admin` 模块，`platform/audit` 保持纯单表基础设施零业务表耦合）。
+- `creative_workflows`：公开/个人创作工作流模板（JSON 定义与归属）；`prompts` / `prompt_categories`：提示词库；`pose_library_sources` / `pose_library_items`：站点级姿势参考图库来源元数据与图片对象存储同步条目（原图与缩略图由 `storage` 统一写入对象存储，用户选用时独立复制为个人 `resources`，删除姿势条目不影响已复制资源）；`plugin_platform_states` / `user_plugin_states`：插件平台/用户状态；`plugin_registry_entries` / `plugin_package_blobs`：多实例共享的插件注册表元数据与按内容寻址的插件包二进制体；`admin_audit_events`：管理端审计事件（目标类型使用 `audit.TargetType` 权威枚举，跨模块对象名称水合与查询入口归口 `admin` 模块，`platform/audit` 保持纯单表基础设施零业务表耦合）。
 
 ## 5. 开发环境重置流程
 
@@ -223,7 +226,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 ## 6. CI 与验证
 
-- `.github/workflows/ci.yml` 的后端测试 job 在真实 **PostgreSQL** service 上设置 `TEST_DATABASE_DSN`，验证 `up → status → down（显式 --allow-destructive）→ status → up`、`go test -count=1 ./...`（含 `./internal/archtest`、`./internal/bootstrap` 与 93 张业务表 / 343 个索引物理 schema 校验 `TestPhysicalSchemaPostgres`）、Pi 运行时与 `agent-runner/server.test.mjs` 测试，以及关键并发包 `go test -race`。
+- `.github/workflows/ci.yml` 的后端测试 job 在真实 **PostgreSQL** service 上设置 `TEST_DATABASE_DSN`，验证 `up → status → down（显式 --allow-destructive）→ status → up`、`go test -count=1 ./...`（含 `./internal/archtest`、`./internal/bootstrap` 与 98 张业务表物理 schema 校验 `TestPhysicalSchemaPostgres`）、Pi 运行时与 `agent-runner/server.test.mjs` 测试，以及关键并发包 `go test -race`。
 - `docker-smoke` job 在构建主镜像与 `agent-runner` 镜像后，启动 PostgreSQL、Redis 与独立 runner，验证缺少 `AGENT_*` 的生产配置 fail-fast、通过容器内 `/app/migrate` 对空 PostgreSQL 执行迁移，并验证 `/readyz`、不带 token 的 `/metrics` 401、带 `METRICS_TOKEN` 的 `/metrics` 200 以及默认容器端口 3000。
 - 模块仓储与应用测试统一通过 `database.OpenTestDB(t)` 连接 `TEST_DATABASE_DSN`（支持 Unix Domain Socket 与 TCP）在隔离随机 PostgreSQL schema 上执行 `BaselineUpSQL("postgres")` 并自动清理，禁止手写建表。
 

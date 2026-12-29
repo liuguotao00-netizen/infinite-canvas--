@@ -343,6 +343,36 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.DELETE("/agent-skills/:id", func(c *gin.Context) {
 		deps.Skills.AdminDeleteAgentSkill(c.Writer, c.Request, c.Param("id"))
 	})
+	admin.GET("/knowledge/stats", gin.WrapF(deps.Knowledge.AdminStats))
+	admin.GET("/knowledge/categories", gin.WrapF(deps.Knowledge.AdminBrowseCategories))
+	admin.PATCH("/knowledge/sources/:id", func(c *gin.Context) {
+		deps.Knowledge.AdminToggleSource(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/knowledge/sources/resync", gin.WrapF(deps.Knowledge.AdminResyncBuiltin))
+	admin.GET("/knowledge/entries", gin.WrapF(deps.Knowledge.AdminListEntries))
+	admin.POST("/knowledge/entries", gin.WrapF(deps.Knowledge.AdminCreateEntry))
+	admin.POST("/knowledge/entries/import", gin.WrapF(deps.Knowledge.AdminImportEntries))
+	admin.PATCH("/knowledge/entries/:id", func(c *gin.Context) {
+		deps.Knowledge.AdminUpdateEntry(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/knowledge/entries/:id", func(c *gin.Context) {
+		deps.Knowledge.AdminDeleteEntry(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/knowledge/entries/:id/review", func(c *gin.Context) {
+		deps.Knowledge.AdminReviewEntry(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/pose-library", gin.WrapF(deps.PoseLibrary.AdminList))
+	admin.POST("/pose-library/items", gin.WrapF(deps.PoseLibrary.AdminCreateItem))
+	admin.PATCH("/pose-library/items/:id", func(c *gin.Context) {
+		deps.PoseLibrary.AdminUpdateItem(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.DELETE("/pose-library/items/:id", func(c *gin.Context) {
+		deps.PoseLibrary.AdminDeleteItem(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/pose-library/bulk", gin.WrapF(deps.PoseLibrary.AdminBulk))
+	admin.POST("/pose-library/import/preview", gin.WrapF(deps.PoseLibrary.AdminImportPreview))
+	admin.POST("/pose-library/import", gin.WrapF(deps.PoseLibrary.AdminImport))
+	admin.POST("/pose-library/sync", gin.WrapF(deps.PoseLibrary.AdminSync))
 	admin.GET("/assets", gin.WrapF(deps.Users.AdminAssets))
 	admin.POST("/assets", gin.WrapF(deps.Users.AdminSaveAsset))
 	admin.DELETE("/assets/:id", func(c *gin.Context) {

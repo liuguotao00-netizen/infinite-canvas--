@@ -73,6 +73,16 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	})
 	v1Writable.PATCH("/agent/profile", gin.WrapF(agentHTTP.UpdateAgentProfile))
 	v1Writable.GET("/tts/voices", gin.WrapF(deps.Proxy.AITTSVoices))
+	v1Writable.POST("/tts/voices/design", aiTaskCreateLimit, gin.WrapF(taskHTTP.VoiceDesign))
+	v1Writable.POST("/tts/voices/clone", aiTaskCreateLimit, gin.WrapF(taskHTTP.VoiceClone))
+	v1.GET("/voices", gin.WrapF(deps.Users.UserVoices))
+	v1Writable.POST("/voices", gin.WrapF(deps.Users.CreateUserVoice))
+	v1Writable.PATCH("/voices/:id", func(c *gin.Context) {
+		deps.Users.UpdateUserVoice(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.DELETE("/voices/:id", func(c *gin.Context) {
+		deps.Users.DeleteUserVoice(c.Writer, c.Request, c.Param("id"))
+	})
 	v1.POST("/canvas/tasks/stop", gin.WrapF(canvasTasks.StopCanvasTask))
 	v1Writable.POST("/canvas-shares/:token/clone", uploadLimit, func(c *gin.Context) {
 		canvasHTTP.CloneSharedCanvasProject(c.Writer, c.Request, c.Param("token"))
@@ -136,6 +146,32 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	v1Writable.DELETE("/agent-skills/:id", func(c *gin.Context) {
 		deps.Skills.DeleteUserAgentSkill(c.Writer, c.Request, c.Param("id"))
 	})
+	v1Writable.GET("/knowledge/sources", gin.WrapF(deps.Knowledge.UserListSources))
+	v1Writable.GET("/knowledge/styles", gin.WrapF(deps.Knowledge.UserListStyles))
+	v1Writable.POST("/knowledge/sources", gin.WrapF(deps.Knowledge.UserCreateSource))
+	v1Writable.PATCH("/knowledge/sources/:id", func(c *gin.Context) {
+		deps.Knowledge.UserUpdateSource(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.DELETE("/knowledge/sources/:id", func(c *gin.Context) {
+		deps.Knowledge.UserDeleteSource(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.GET("/knowledge/sources/:id/entries", func(c *gin.Context) {
+		deps.Knowledge.UserListEntries(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.POST("/knowledge/sources/:id/entries", func(c *gin.Context) {
+		deps.Knowledge.UserCreateEntries(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.PATCH("/knowledge/entries/:id", func(c *gin.Context) {
+		deps.Knowledge.UserUpdateEntry(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.DELETE("/knowledge/entries/:id", func(c *gin.Context) {
+		deps.Knowledge.UserDeleteEntry(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.GET("/pose-library", gin.WrapF(deps.PoseLibrary.UserCatalog))
+	v1.GET("/pose-library/items/:id/file", func(c *gin.Context) {
+		deps.PoseLibrary.UserItemFile(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.POST("/pose-library/copy", gin.WrapF(deps.PoseLibrary.UserCopy))
 	v1.POST("/resources/access", gin.WrapF(deps.Storage.ResourceAccessBatch))
 	v1Writable.GET("/storage/usage", gin.WrapF(deps.Storage.CurrentUserStorageUsage))
 	v1Writable.GET("/storage/grants", gin.WrapF(deps.Storage.UserStorageGrants))

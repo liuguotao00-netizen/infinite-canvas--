@@ -84,7 +84,7 @@ type CanvasProject = {
 - `agentConfig` / `autoTitlePending` / `pendingAgentRequest`：Agent 配置、自动标题待办与待处理引用请求。
 - `backgroundMode` / `connectionStyle` / `showImageInfo` / `viewport` / `sidePanel` / `agentPanel`：画布展示与面板状态（`connectionStyle` 为全栈一等字段，支持跨设备同步、公开分享保真与 `Ctrl+Z` 撤销/重做；`viewport` 仅本地视角，不触发脏内容版本递增）。
 - **瞬态运行态分离与空白草稿延迟物化**：文件上传百分比（已彻底移除持久字段 `fileUploadProgress`）与在途生成任务轮询 `progress` 仅存在于前端纯内存按 `nodeId` 局部订阅 Store（不写入 `CanvasProject.nodes[]`、不触发 IndexedDB 与远端同步；后端 `document.go` 同步加装写前瞬态剥离守卫，并严格保留 `taskId`/`status`/`startedAt`/`taskUpdatedAt` 供刷新恢复与三方合并裁决）。空白新建画布走唯一 `createProject` 入口先进入纯内存草稿（10 条 LRU + 切号清理 + `history.state` 刷新防 404），首次产生实质编辑后原子物化入库并同步云端。
-- **单节点错误隔离、Outbox 同步抽屉与全栈诊断上报**：每个画布节点由 `<CanvasNodeErrorBoundary>` 独立隔离（原位故障卡支持重试重建/删除坏节点且不吞 `isChunkLoadError`）；顶栏保存状态点击打开唯一 `<CanvasSyncOutboxDrawer>` 透明呈现上传队列、待同步 Outbox、待删队列与冲突态「备份并采用云端最新」安全逃生通道，并支持一键脱敏上报客户端诊断报告（`POST /api/v1/diagnostics/client-reports` 落库 `client_diagnostic_reports` 表、计算故障聚合 `fingerprint`、7 天自动定时清理，管理员于 `/admin/logs`「客户端诊断」视图按指纹聚合排查）。
+- **单节点错误隔离、按需同步故障浮层与全栈诊断上报**：每个画布节点由 `<CanvasNodeErrorBoundary>` 独立隔离（原位故障卡支持重试重建/删除坏节点且不吞 `isChunkLoadError`）；顶栏同步图标常态仅做不可点击的极简状态展示与 Hover 提示，仅在离线、保存/上传失败或云端冲突时允许点击展开紧凑故障浮层（`<CanvasSyncIssuePopoverContent>`），按需提供重试、冲突态「备份并采用云端最新」/ZIP 备份安全逃生及低调脱敏诊断上报入口（`POST /api/v1/diagnostics/client-reports` 落库 `client_diagnostic_reports` 表、计算故障聚合 `fingerprint`、7 天自动定时清理，管理员于 `/admin/logs`「客户端诊断」视图按指纹聚合排查）。
 
 ## 远端同步合同（L3）
 

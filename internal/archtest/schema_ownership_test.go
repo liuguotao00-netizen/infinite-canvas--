@@ -17,8 +17,10 @@ import (
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	channelsmodel "mfncanvas/internal/modules/channels/model"
 	generationmodel "mfncanvas/internal/modules/generation/model"
+	knowledgemodel "mfncanvas/internal/modules/knowledge/model"
 	logsmodel "mfncanvas/internal/modules/logs/model"
 	paymentmodel "mfncanvas/internal/modules/payment/model"
+	poselibrarymodel "mfncanvas/internal/modules/poselibrary/model"
 	settingsmodel "mfncanvas/internal/modules/settings/model"
 	storagemodel "mfncanvas/internal/modules/storage/model"
 	usersmodel "mfncanvas/internal/modules/users/model"
@@ -28,7 +30,7 @@ import (
 
 type tableNamer interface{ TableName() string }
 
-// runtimeModelInstances 自动汇总 14 个业务模块 model.Models() + billing/team + platform/audit（共 91 张业务表）。
+// runtimeModelInstances 自动汇总 16 个业务模块 model.Models() + billing/team + platform/audit（共 98 张业务表）。
 // 每次新增/删除表必须同步对应模块的 model/Models()、internal/platform/database/migrations/postgres/00001_init.sql 与 docs/backend/backend-database.md。
 func runtimeModelInstances() []any {
 	groups := [][]any{
@@ -39,8 +41,10 @@ func runtimeModelInstances() []any {
 		canvasmodel.Models(),
 		channelsmodel.Models(),
 		generationmodel.Models(),
+		knowledgemodel.Models(),
 		logsmodel.Models(),
 		paymentmodel.Models(),
+		poselibrarymodel.Models(),
 		settingsmodel.Models(),
 		storagemodel.Models(),
 		usersmodel.Models(),

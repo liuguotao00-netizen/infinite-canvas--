@@ -93,14 +93,16 @@ func repoRootForTest(t *testing.T) string {
 
 // allowedModuleDeps 是模块依赖白名单；新增模块或依赖必须先更新架构文档与白名单。
 var allowedModuleDeps = map[string]map[string]bool{
-	"settings": {},
-	"logs":     {"settings": true, "storage": true},
-	"users":    {"settings": true, "storage": true},
-	"auth":     {"users": true, "settings": true},
-	"storage":  {"settings": true},
-	"billing":  {"settings": true, "users": true},
-	"channels": {"settings": true, "logs": true},
-	"payment":  {"billing": true, "users": true, "storage": true, "settings": true},
+	"settings":    {},
+	"knowledge":   {},
+	"poselibrary": {"storage": true, "settings": true},
+	"logs":        {"settings": true, "storage": true},
+	"users":       {"settings": true, "storage": true},
+	"auth":        {"users": true, "settings": true},
+	"storage":     {"settings": true},
+	"billing":     {"settings": true, "users": true},
+	"channels":    {"settings": true, "logs": true},
+	"payment":     {"billing": true, "users": true, "storage": true, "settings": true},
 	"generation": {
 		"channels": true, "billing": true, "storage": true, "logs": true, "settings": true,
 	},
@@ -109,7 +111,7 @@ var allowedModuleDeps = map[string]map[string]bool{
 	"analytics": {"logs": true, "generation": true, "billing": true, "users": true, "storage": true, "channels": true},
 	"agent":     {},
 	"admin": {
-		"settings": true, "users": true, "storage": true, "logs": true, "billing": true,
+		"settings": true, "knowledge": true, "poselibrary": true, "users": true, "storage": true, "logs": true, "billing": true,
 		"channels": true, "payment": true, "workflows": true, "auth": true, "generation": true,
 	},
 }

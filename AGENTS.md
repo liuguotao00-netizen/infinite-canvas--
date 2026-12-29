@@ -37,7 +37,7 @@ flowchart TD
 
 - **单模块内部分层**：`handler/`（解码+信封）→ `application/`（编排，禁直写 GORM）→ `service/`（业务规则/校验）→ `repository/`（纯 DB，全传 `WithContext(ctx)`）；`model/` 持本模块带 `gorm:` 实体（**禁跨模块导入**），`dto/` 持对外/跨模块契约（**零 `gorm:` tag**）。
 - **模块职责速查**（DAG 白名单见 `internal/archtest/deps_test.go` 与 [ADR 0001](docs/adr/0001-modular-monolith-dag.md)，表归属见 [backend-database.md](docs/backend/backend-database.md)）：
-  - **基础**：`settings`（站点/开关/策略/公告，非存储/渠道）、`logs`（`api_call_logs`/诊断）、`users`（用户/分组/素材/技能/配置）、`auth`（登录/会话/Cookie+Bearer/短信/安全）。
+  - **基础**：`settings`（站点/开关/策略/公告，非存储/渠道）、`knowledge`（系统+用户通用知识库/品类树）、`poselibrary`（姿势参考图库）、`logs`（`api_call_logs`/诊断）、`users`（用户/分组/素材/技能/音色/配置）、`auth`（登录/会话/Cookie+Bearer/短信/安全）。
   - **核心**：`storage`（存储配置与驱动/资源/配额/上传/回收）、`billing`（算力账户/流水/账单/定价/会员/兑换码+`team` 骨架）、`channels`（渠道 CRUD/逻辑模型/能力边界/熔断/AI 代理）、`payment`（支付配置/订单/通知履约/对账/异常）、`generation`（任务状态机/直连流式 `ExecuteDirectTextStep`/无感切线/计费收敛）、`canvas`（`document/` 纯域/同步/租约/分享/版本/快照/视频分析）、`workflows`（工作流/RunningHub/Comfy 桥接）、`agent`（独立 Run 编排/9 子包 DAG/Bridge/`toolcatalog`）。
   - **顶层**：`analytics`（只读运营聚合）、`admin`（管理端聚合/插件管理/审计日志归口）。
 
@@ -95,7 +95,7 @@ flowchart LR
   - 存储固定 `server_s3`（七牛 Kodo 走 S3、云分片走无状态 S3 Multipart）；`runtimePolicy` 读错显式报错；容量超限只告警不禁用 S3；资源反向引用存 `resource_references`。
   - 支付配置单源 `payment/service/gateway/config_fields.go`（`siteOrigin`、支付宝必填 `sellerId`）；生产禁 HTTP 上传可执行支付插件（仅声明式 JSON 且禁覆写内置）；RPC 启前校验宿主机二进制魔数与限流；删会员组前单事务 `FOR UPDATE` 校验关联用户/会员卡/未结订单/生效会员期（下单 `FOR SHARE`），履约缺组登记 `payment_anomalies` 并推订单至 `paid_anomaly` 终态（人工处理，不自动退款）。
   - 画布 `GET` 不改写 DB 原文（保存经 `RepairPurgedCanvasMediaOnSave` 自愈强删断链）；删除为立即物理硬删（无 `deleted_at`）；同步走叶子路径合并，`patch_node` 强制完整 `Before` 校验；媒体版本缺父画布/节点/父版本即 404/409 拒写。
-  - 审计查询归口 `admin`（持久化归 `platform/audit`），目标类型严守 `audit.TargetType` 23 项枚举前后端对账；插件热变更经 `pluginruntime.Center` 两阶段移出 PG 事务 + Redis 广播。
+  - 审计查询归口 `admin`（持久化归 `platform/audit`），目标类型严守 `audit.TargetType` 27 项枚举前后端对账；插件热变更经 `pluginruntime.Center` 两阶段移出 PG 事务 + Redis 广播。
 - **运行时生命周期、出站与可观测性**（[ADR 0005](docs/adr/0005-runtime-lifecycle-observability.md)）：
   - 出站统一走 `internal/platform/outbound`（防 SSRF + 重定向校验），禁裸 `http.Client`。
   - **优雅关停严禁设 `http.Server.BaseContext`**：仅关独立 `sseShutdownCh` 让 SSE/WS 退出，确保在途写请求在 14s HTTP 排空完成（35s 预算：14s HTTP / 9s Agent / 12s Worker）。

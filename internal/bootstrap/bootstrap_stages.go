@@ -32,6 +32,7 @@ import (
 	genmod "mfncanvas/internal/modules/generation"
 	generationapp "mfncanvas/internal/modules/generation/application"
 	generationsvc "mfncanvas/internal/modules/generation/service"
+	knowledgeapp "mfncanvas/internal/modules/knowledge/application"
 	"mfncanvas/internal/modules/logs"
 	logsapp "mfncanvas/internal/modules/logs/application"
 	logssvc "mfncanvas/internal/modules/logs/service"
@@ -39,6 +40,7 @@ import (
 	paymentapp "mfncanvas/internal/modules/payment/application"
 	paymentsvc "mfncanvas/internal/modules/payment/service"
 	paymenthost "mfncanvas/internal/modules/payment/service/gateway"
+	poselibraryapp "mfncanvas/internal/modules/poselibrary/application"
 	settingsapp "mfncanvas/internal/modules/settings/application"
 	bannerhandler "mfncanvas/internal/modules/settings/handler"
 	settingssvc "mfncanvas/internal/modules/settings/service"
@@ -165,6 +167,8 @@ type bootstrapApps struct {
 	cleanupLogs       *logs.Cleanup
 	channelCatalog    *channels.Catalog[channelssvc.RouteSnapshot]
 	settingsApp       settingsapp.Service
+	knowledgeApp      *knowledgeapp.Service
+	poseLibraryApp    *poselibraryapp.Service
 	poller            *workflows.Poller
 	storageRuntime    *storageMod.Runtime
 	pluginsApp        adminapp.Plugins
@@ -375,6 +379,13 @@ func assembleBootstrapApps(
 	if err := usersapp.EnsureDefaultAgentSkills(store); err != nil {
 		return nil, fmt.Errorf("初始化默认 Agent Skills 失败: %w", err)
 	}
+	apps.knowledgeApp = knowledgeapp.New(store)
+	apps.poseLibraryApp = poselibraryapp.New(store, apps.storageService, pool, logger)
+	if summary, err := apps.knowledgeApp.EnsureBuiltin(context.Background(), false); err != nil {
+		return nil, fmt.Errorf("初始化内置知识库失败: %w", err)
+	} else if !summary.Skipped {
+		logger.Info("builtin knowledge bundle bootstrapped", "bundle_hash", summary.BundleHash, "sources_inserted", summary.SourcesInserted, "entries_inserted", summary.EntriesInserted)
+	}
 	if err := workflowsapp.EnsureDefaultOfficialCreativeWorkflows(store); err != nil {
 		return nil, fmt.Errorf("初始化默认创意工作流失败: %w", err)
 	}
@@ -397,7 +408,23 @@ func assembleBootstrapApps(
 		},
 		Realtime: hub,
 	}
-	apps.agentService = wireAgentWithHealth(cfg, store, canvasDocs, apps.generationApp, apps.channelsApp, apps.videos, &apps.storageService, apps.settingsApp, apps.agentBroker, agentRunner, agentBridge, apps.runnerHealth.CheckReady, logger, metrics)
+	apps.agentService = wireAgentWithHealth(agentWiringDeps{
+		Cfg:           cfg,
+		Store:         store,
+		CanvasDocs:    canvasDocs,
+		GenerationApp: apps.generationApp,
+		UsersApp:      apps.usersApp,
+		ChannelsApp:   apps.channelsApp,
+		Videos:        apps.videos,
+		StorageSvc:    &apps.storageService,
+		SettingsApp:   apps.settingsApp,
+		Broker:        apps.agentBroker,
+		Runner:        agentRunner,
+		BridgePort:    agentBridge,
+		RunnerHealth:  apps.runnerHealth.CheckReady,
+		Logger:        logger,
+		Metrics:       metrics,
+	})
 	apps.taskTerminalBus.BindLocal(apps.agentService.NotifyTaskDone)
 	agentBridge.SetHandler(apps.agentService)
 	canvasActivity := agentadapters.CanvasAgentActivityAdapter{Agent: apps.agentService}
@@ -616,6 +643,8 @@ func buildBootstrapHTTPServer(
 		Logs:          bindLogsHTTP(newGenerationLogs(store), apps.logsApp),
 		Plugins:       bindPluginsHTTP(apps.pluginsApp, apps.channelsApp, apps.workflowsApp),
 		Skills:        bindSkillsHTTP(store),
+		Knowledge:     bindKnowledgeHTTP(store, apps.knowledgeApp, logger),
+		PoseLibrary:   bindPoseLibraryHTTP(store, apps.poseLibraryApp, logger),
 		Settings:      bindSettingsHTTP(apps.settingsApp),
 		Prompts:       bindPromptsHTTP(store),
 		Configuration: bindConfigurationHTTP(apps.settingsApp),

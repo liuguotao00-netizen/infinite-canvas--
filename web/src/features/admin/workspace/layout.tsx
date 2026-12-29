@@ -1,35 +1,4 @@
-import {
-    BarChart3,
-    Bell,
-    BookOpen,
-    Bot,
-    ClipboardCheck,
-    CloudCog,
-    Database,
-    FileSearch,
-    FileText,
-    GitBranch,
-    Globe,
-    HardDrive,
-    Home,
-    Image as ImageIcon,
-    KeyRound,
-    LayoutDashboard,
-    LayoutGrid,
-    Network,
-    PanelLeftClose,
-    PanelLeftOpen,
-    Plug,
-    Server,
-    Settings,
-    ShieldCheck,
-    ShoppingBag,
-    TrendingUp,
-    User,
-    Users,
-    Wrench,
-    Zap,
-} from "lucide-react";
+import { Home, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { ProConfigProvider } from "@ant-design/pro-components";
 import { Button, Flex, Layout, Menu, Tooltip, Typography, theme } from "antd";
 import { Outlet } from "react-router";
@@ -42,7 +11,7 @@ import { useLocation, useNavigate } from "react-router";
 import { queryErrorMessage } from "@/shared/api/client";
 import { fetchAdminFeatureAvailability } from "@/features/admin";
 import { adminFeaturesQueryKey, normalizeAdminFeatures } from "@/features/admin/lib/admin-features";
-import { filterAdminMenuGroups, isAdminLogicalModelsPath } from "@/features/admin/lib/admin-menu";
+import { ADMIN_MENU_GROUPS, filterAdminMenuGroups, isAdminLogicalModelsPath, type AdminMenuGroup } from "@/features/admin/lib/admin-menu";
 import { UserStatusActions } from "@/shared/components/user-status-actions";
 import { BRAND_LOGO_URL, BRAND_NAME } from "@/shared/constant/brand";
 import { adminLayoutStyle } from "@/shared/lib/app-theme";
@@ -68,89 +37,7 @@ function writeAdminSiderCollapsed(collapsed: boolean) {
     }
 }
 
-const adminMenuGroups = [
-    {
-        key: "ops-monitor",
-        label: "运营监控",
-        icon: <BarChart3 size={15} />,
-        children: [
-            { key: "/admin", label: "运行总览", icon: <BarChart3 size={15} />, title: "运行总览" },
-            { key: "/admin/logs", label: "请求明细", icon: <ClipboardCheck size={15} />, title: "请求明细" },
-            { key: "/admin/security-logs", label: "登录日志", icon: <ShieldCheck size={15} />, title: "登录日志" },
-        ],
-    },
-    {
-        key: "user-ops",
-        label: "用户与运营",
-        icon: <Users size={15} />,
-        children: [
-            { key: "/admin/users", label: "用户管理", icon: <User size={15} />, title: "用户管理" },
-            { key: "/admin/user-groups", label: "用户分组", icon: <Users size={15} />, title: "用户分组" },
-            { key: "/admin/announcements", label: "常驻通知", icon: <Bell size={15} />, title: "常驻通知" },
-            { key: "/admin/home-banners", label: "首页走马灯", icon: <ImageIcon size={15} />, title: "首页走马灯" },
-            { key: "/admin/credit-operations", label: "算力运营", icon: <TrendingUp size={15} />, title: "算力运营" },
-            { key: "/admin/payments", label: "支付与充值", icon: <ShoppingBag size={15} />, title: "支付与充值" },
-            { key: "/admin/redeem-codes", label: "兑换码", icon: <KeyRound size={15} />, title: "兑换码" },
-        ],
-    },
-    {
-        key: "storage",
-        label: "存储管理",
-        icon: <Database size={15} />,
-        children: [
-            { key: "/admin/storage-settings", label: "存储服务", icon: <Database size={15} />, title: "存储服务" },
-            { key: "/admin/user-storage", label: "用户存储", icon: <Server size={15} />, title: "用户存储" },
-            { key: "/admin/storage-resources", label: "存储资源", icon: <HardDrive size={15} />, title: "存储资源" },
-            { key: "/admin/runtime-policy", label: "运行时配额", icon: <LayoutDashboard size={15} />, title: "运行时配额" },
-            { key: "/admin/offload-jobs", label: "补传队列", icon: <CloudCog size={15} />, title: "补传队列" },
-        ],
-    },
-    {
-        key: "model-channel",
-        label: "模型与渠道",
-        icon: <Plug size={15} />,
-        children: [
-            { key: "/admin/channels", label: "渠道管理", icon: <Plug size={15} />, title: "渠道管理" },
-            { key: "/admin/models", label: "模型管理", icon: <Zap size={15} />, title: "模型管理" },
-            { key: "/admin/logical-models", label: "前台模型", icon: <GitBranch size={15} />, title: "前台模型" },
-            { key: "/admin/plugins", label: "插件管理", icon: <Network size={15} />, title: "插件管理" },
-            { key: "/admin/request-protocols", label: "请求协议", icon: <Plug size={15} />, title: "请求协议" },
-        ],
-    },
-    {
-        key: "agent-config",
-        label: "Agent 配置",
-        icon: <Bot size={15} />,
-        children: [
-            { key: "/admin/agent/tools", label: "工具调用", icon: <Wrench size={15} />, title: "Agent 工具调用配置" },
-            { key: "/admin/agent/skills", label: "技能管理", icon: <LayoutGrid size={15} />, title: "技能管理" },
-            { key: "/admin/agent/memory", label: "记忆管理", icon: <BookOpen size={15} />, title: "记忆管理" },
-        ],
-    },
-    {
-        key: "creative",
-        label: "创作与扩展",
-        icon: <LayoutGrid size={15} />,
-        children: [
-            { key: "/admin/public", label: "公开配置", icon: <Globe size={15} />, title: "公开配置" },
-            { key: "/admin/prompts", label: "提示词模板", icon: <FileText size={15} />, title: "提示词模板" },
-            { key: "/admin/workflows", label: "工作流管理", icon: <GitBranch size={15} />, title: "工作流管理" },
-            { key: "/admin/assets", label: "素材库", icon: <LayoutGrid size={15} />, title: "素材库" },
-        ],
-    },
-    {
-        key: "system",
-        label: "登录管理",
-        icon: <Settings size={15} />,
-        children: [
-            { key: "/admin/settings", label: "登录与注册", icon: <Settings size={15} />, title: "登录与注册" },
-            { key: "/admin/features", label: "功能开放", icon: <ShieldCheck size={15} />, title: "功能开放" },
-            { key: "/admin/audit-events", label: "审计日志", icon: <FileSearch size={15} />, title: "审计日志" },
-        ],
-    },
-];
-
-function matchAdminNavItem(pathname: string, groups: typeof adminMenuGroups = adminMenuGroups) {
+function matchAdminNavItem(pathname: string, groups: AdminMenuGroup[] = ADMIN_MENU_GROUPS) {
     return groups
         .flatMap((group) => group.children)
         .filter((item) => pathname === item.key || pathname.startsWith(`${item.key}/`))
@@ -174,7 +61,7 @@ export default function AdminLayout() {
     // 功能开关读取失败不能等同于「已关闭」：失败时保留管理入口并提示，避免误隐藏前台模型菜单或重定向。
     const featuresError = featuresQuery.isError ? queryErrorMessage(featuresQuery.error, "读取功能开放配置失败") : "";
     const frontendModelsEnabled = featuresQuery.isSuccess ? featuresQuery.data?.frontendModelsEnabled === true : true;
-    const visibleMenuGroups = useMemo(() => filterAdminMenuGroups(adminMenuGroups, frontendModelsEnabled), [frontendModelsEnabled]);
+    const visibleMenuGroups = useMemo(() => filterAdminMenuGroups(ADMIN_MENU_GROUPS, frontendModelsEnabled), [frontendModelsEnabled]);
     const activeNavItem = useMemo(() => matchAdminNavItem(pathname, visibleMenuGroups), [pathname, visibleMenuGroups]);
     const activeKey = activeNavItem?.key || "";
     const pageTitle = activeNavItem?.title || "管理后台";
@@ -252,21 +139,27 @@ export default function AdminLayout() {
                             openKeys={siderCollapsed ? undefined : menuOpenKeys}
                             onOpenChange={setMenuOpenKeys}
                             style={{ ...adminLayoutStyle.menu, padding: siderCollapsed ? "8px 0 88px" : adminLayoutStyle.menu.padding }}
-                            items={visibleMenuGroups.map((group) => ({
-                                key: group.key,
-                                icon: group.icon,
-                                label: group.label,
-                                children: group.children.map((item) => ({
-                                    key: item.key,
-                                    icon: item.icon,
-                                    label: (
-                                        <Link to={item.key} style={{ color: "inherit" }}>
-                                            {item.label}
-                                        </Link>
-                                    ),
-                                    style: adminLayoutStyle.menuItem,
-                                })),
-                            }))}
+                            items={visibleMenuGroups.map((group) => {
+                                const GroupIcon = group.icon;
+                                return {
+                                    key: group.key,
+                                    icon: <GroupIcon size={15} />,
+                                    label: group.label,
+                                    children: group.children.map((item) => {
+                                        const ItemIcon = item.icon;
+                                        return {
+                                            key: item.key,
+                                            icon: <ItemIcon size={15} />,
+                                            label: (
+                                                <Link to={item.key} style={{ color: "inherit" }}>
+                                                    {item.label}
+                                                </Link>
+                                            ),
+                                            style: adminLayoutStyle.menuItem,
+                                        };
+                                    }),
+                                };
+                            })}
                         />
                     </div>
                     <Flex vertical={siderCollapsed} align="center" gap={6} style={{ position: "absolute", bottom: 0, insetInline: 0, padding: 8, borderTop: `1px solid ${antToken.colorBorder}`, background: antToken.colorBgContainer }}>
