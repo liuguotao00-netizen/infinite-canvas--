@@ -9,6 +9,8 @@ import {
 } from "@/features/admin";
 import { isAbortError } from "@/shared/api/client";
 import type { CapabilitySpec, OptionConstraint } from "@/shared/api/logical-models";
+import { FPS_BAND_LABELS, THINKING_LABELS } from "@/shared/lib/video-fps";
+import type { VideoDraftCapability } from "@/shared/types/model-contracts";
 
 export type CapabilityKind = CapabilitySpec["capability"];
 
@@ -187,6 +189,7 @@ export function useLogicalCapabilityPreview(params: {
 type Props = {
     capability: CapabilityKind;
     preview: LogicalCapabilityPreviewResponse | null;
+    videoDraft?: VideoDraftCapability | null;
     loading?: boolean;
     error?: string;
     value?: CapabilitySpec;
@@ -199,6 +202,8 @@ const OPERATION_LABELS: Record<string, string> = {
     reference_to_video: "全模态参考",
     audio_to_video: "音频生视频",
     extend: "视频续写",
+    enhance: "画质增强",
+    depth: "深度估计",
     inpaint: "局部修改",
     replace_element: "元素替换",
     camera_motion: "运镜调整",
@@ -240,15 +245,6 @@ const OPTION_LABELS: Record<string, { label: string; unit?: string }> = {
     audioInstructions: { label: "朗读指令" },
 };
 
-const THINKING_LABELS: Record<string, string> = {
-    off: "关闭 (off)",
-    minimal: "极简 (minimal)",
-    low: "低 (low)",
-    medium: "中 (medium)",
-    high: "高 (high)",
-    max: "最高 (max)",
-};
-
 function scalarDisplayLabel(optionName: string, value: unknown): string {
     const normalized = normalizeCapabilityScalar(value);
     if (normalized === true) return "支持";
@@ -256,6 +252,9 @@ function scalarDisplayLabel(optionName: string, value: unknown): string {
     if (normalized === "*") return "自定义 (*)";
     if (optionName === "thinkingLevel" && typeof normalized === "string" && THINKING_LABELS[normalized]) {
         return THINKING_LABELS[normalized];
+    }
+    if (optionName === "fpsBand" && typeof normalized === "string" && normalized in FPS_BAND_LABELS) {
+        return FPS_BAND_LABELS[normalized as keyof typeof FPS_BAND_LABELS];
     }
     return String(normalized);
 }
@@ -271,7 +270,7 @@ function summarizeConstraint(optionName: string, constraint: OptionConstraint, u
 }
 
 /** 逻辑模型对外能力范围裁剪编辑器：直接消费后端 `/api/admin/logical-models/capability-preview` 单源结果。 */
-export function CapabilityScopeEditor({ capability, preview, loading = false, error = "", value, onChange }: Props) {
+export function CapabilityScopeEditor({ capability, preview, videoDraft: videoDraftProp, loading = false, error = "", value, onChange }: Props) {
     const brokenRoutes = useMemo(
         () => (preview?.routeSpecs || []).filter((item) => item.broken === true),
         [preview?.routeSpecs],
@@ -323,6 +322,12 @@ export function CapabilityScopeEditor({ capability, preview, loading = false, er
     const inputDefs = INPUT_DEFINITIONS[capability].filter((item) => Boolean(unionSpec.inputs?.[item.name]));
     const optionKeys = Object.keys(unionSpec.options || {});
     const imageParamLabels = new Map((unionSpec.imageParameters || []).map((p) => [p.name, p.label || p.name]));
+    const effectiveVideoDraft = capability === "video" ? (preview.videoDraft ?? videoDraftProp ?? null) : null;
+    const draftResolution = String(effectiveVideoDraft?.resolution || "").trim();
+    const draftFinalResolutions = Array.isArray(effectiveVideoDraft?.finalResolutions)
+        ? effectiveVideoDraft.finalResolutions.map((item) => String(item || "").trim()).filter(Boolean)
+        : [];
+    const hasVideoDraft = Boolean(draftResolution || draftFinalResolutions.length);
 
     return (
         <div className="space-y-4">
@@ -405,6 +410,21 @@ export function CapabilityScopeEditor({ capability, preview, loading = false, er
                     title="当前无有效可用供应线路"
                     description="请检查供应线路是否已启用、权重是否大于 0，或修复上方标红的失效线路。"
                 />
+            ) : null}
+
+            {hasVideoDraft ? (
+                <section data-testid="logical-video-draft-preview" className="space-y-2 rounded-md border border-border/70 p-3">
+                    <div className="text-xs font-semibold">视频样片能力（由供应线路自动聚合）</div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        {draftResolution ? <Tag color="purple" className="!m-0">预览：{draftResolution}</Tag> : null}
+                        {draftFinalResolutions.length ? (
+                            <Tag className="!m-0">可升成片：{draftFinalResolutions.join(" / ")}</Tag>
+                        ) : null}
+                        {effectiveVideoDraft?.referenceOnly ? (
+                            <Tag color="cyan" className="!m-0">支持仅参考素材生样片</Tag>
+                        ) : null}
+                    </div>
+                </section>
             ) : null}
 
             {/* 1. 生成方式（Operations） */}

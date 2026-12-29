@@ -198,4 +198,44 @@ describe("CapabilityScopeEditor 后端单源能力预览与防乱序", () => {
         expect(clamped.inputs?.image).toEqual({ min: 0, max: 2 });
         expect(clamped.options?.vquality?.values).toEqual(["720p"]);
     });
+
+    test("展示 enhance/depth 操作中文标签、fpsBand 友好帧率标签与 videoDraft 样片能力预览", () => {
+        const preview = {
+            ...makePreview({
+                union: {
+                    version: 1,
+                    capability: "video",
+                    operations: ["enhance", "depth"],
+                    inputs: { video: { min: 1, max: 1 } },
+                    options: {
+                        fpsBand: { values: ["le30", "le60", "le120"] },
+                    },
+                },
+                intersection: {
+                    version: 1,
+                    capability: "video",
+                    operations: ["enhance"],
+                    inputs: { video: { min: 1, max: 1 } },
+                    options: {
+                        fpsBand: { values: ["le30", "le60"] },
+                    },
+                },
+            }),
+            videoDraft: {
+                resolution: "480p",
+                finalResolutions: ["720p", "1080p", "4k"],
+                referenceOnly: true,
+            },
+        };
+
+        render(<CapabilityScopeEditor capability="video" preview={preview} value={preview.union} onChange={vi.fn()} />);
+
+        expect(screen.getByText("交集：画质增强")).toBeTruthy();
+        expect(screen.getByText("深度估计")).toBeTruthy();
+        expect(screen.getByText(/≤30fps \/ ≤60fps \/ ≤120fps/)).toBeTruthy();
+        const draftPreview = screen.getByTestId("logical-video-draft-preview");
+        expect(draftPreview.textContent).toContain("预览：480p");
+        expect(draftPreview.textContent).toContain("可升成片：720p / 1080p / 4k");
+        expect(draftPreview.textContent).toContain("支持仅参考素材生样片");
+    });
 });

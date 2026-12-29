@@ -268,7 +268,7 @@ export default function AdminSkillsPage() {
                     showIcon
                     title={
                         <span>
-                            Agent 读取系统技能文件依赖工具 <code>read_skill_file</code>；如该工具被禁用，系统技能内容不会被读取。可前往{" "}
+                            Agent 按需检索与读取技能依赖工具 <code>skill_search</code> 与 <code>read_skill_file</code>；如被禁用，Agent 将无法按需加载技能文档。可前往{" "}
                             <Link to="/admin/agent/tools">Agent 工具调用配置</Link> 查看当前状态。
                         </span>
                     }

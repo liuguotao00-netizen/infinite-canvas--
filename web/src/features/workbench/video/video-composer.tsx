@@ -6,7 +6,7 @@ import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import { CompactOptionBar, CompactOptionSelect, type CompactOption } from "@/features/workbench/components/compact-option-select";
 import { AspectParamIcon, CountParamIcon, DurationParamIcon, ResolutionParamIcon } from "@/features/workbench/components/workbench-compact-param-icons";
 import { MediaUploadZone, type MediaUploadCount } from "@/features/workbench/components/media-upload-zone";
-import { videoResolutionOptions, videoSizeLabel } from "@/shared/components/workbench/video-settings-panel";
+import { videoResolutionOptions, videoSizeLabel } from "@/shared/components/workbench/contract-video-settings-panel";
 import { WorkbenchPromptInput } from "@/features/workbench/components/workbench-prompt-input";
 import { WorkbenchPromptSettingRow, WorkbenchPromptSettingsPanel } from "@/features/workbench/components/workbench-prompt-settings";
 
@@ -14,7 +14,10 @@ import {
     catalogHasPricedSelector,
     catalogPriceTiersForModel,
     catalogVideoCapability,
+    formatVideoResolutionLabel,
     resolveVideoOperation,
+    videoDraftCapabilityFor,
+    videoDraftSupportsReferenceOnly,
     videoDurationOptions,
     videoGenerateAudioSupported,
     videoInputRoleDisplayLabel,
@@ -135,6 +138,12 @@ export function WorkbenchPanel({
     const quoteImageCount = plan.effectiveCounts.image;
     const quoteVideoCount = plan.effectiveCounts.video;
     const quoteAudioCount = plan.effectiveCounts.audio;
+    const canDraftReferenceOnly = Boolean(
+        !workflowSelected &&
+            config.videoMode === "draft" &&
+            videoDraftSupportsReferenceOnly(videoCapability) &&
+            quoteImageCount + quoteVideoCount + quoteAudioCount > 0,
+    );
     const audioGenerationEnabled = videoGenerateAudioSupported(videoCapability);
     const generateAudio = boolConfig(config.videoGenerateAudio, false);
     const quoteOperation =
@@ -197,7 +206,7 @@ export function WorkbenchPanel({
                 );
             }}
             capability="video"
-            className="canvas-compact-control !h-10 !rounded-lg !border-zinc-200/90 !bg-zinc-50/70 dark:!border-white/[0.09] dark:!bg-white/[0.04]"
+            className="!h-10 !rounded-lg !border-zinc-200/90 !bg-zinc-50/70 dark:!border-white/[0.09] dark:!bg-white/[0.04]"
             showSelectedPrice={false}
             onMissingConfig={() => openConfigDialog(false)}
             fullWidth
@@ -451,7 +460,11 @@ export function WorkbenchPanel({
                     <WorkbenchPromptInput
                         value={prompt}
                         onChange={onPromptChange}
-                        placeholder="描述镜头运动、主体动作、场景氛围和画面风格"
+                        placeholder={
+                            canDraftReferenceOnly
+                                ? "描述镜头运动、主体动作、场景氛围和画面风格（可留空，直接按参考素材生成样片）"
+                                : "描述镜头运动、主体动作、场景氛围和画面风格"
+                        }
                         onOpenPromptLibrary={onOpenPromptLibrary}
                         onOpenAssetPicker={() => onOpenAssetPicker()}
                     />
@@ -494,8 +507,13 @@ function VideoOptionsBar({
     onTaskCountChange: (value: number) => void;
     updateConfig: UpdateAiConfig;
 }) {
-    const videoCapability = catalogVideoCapability(config, model, config.videoChannelId || config.activeChannelId);
+    const channelId = config.videoChannelId || config.activeChannelId;
+    const videoCapability = catalogVideoCapability(config, model, channelId);
     const contract = videoProfileForOperation(videoCapability, operation) || videoCapability;
+    const draftCapability = videoDraftCapabilityFor(config, model, channelId);
+    const isDraftMode = config.videoMode === "draft" && draftCapability.supported;
+    const draftResolution = draftCapability.previewResolution || "480p";
+    const draftResolutionLabel = `${formatVideoResolutionLabel(draftResolution) || draftResolution} 样片`;
     const protocol = catalogModelProtocol(config, model, config.videoChannelId) || undefined;
     const preserved = contract
         ? preserveVideoSettings(
@@ -509,7 +527,7 @@ function VideoOptionsBar({
         !tiers.length ||
         catalogHasPricedSelector(tiers, {
             operation,
-            vquality: preserved?.resolution || config.vquality,
+            vquality: isDraftMode ? draftResolution : preserved?.resolution || config.vquality,
             size: preserved?.ratio || config.size,
             videoSeconds: preserved?.seconds || config.videoSeconds,
             videoGenerateAudio: config.videoGenerateAudio,
@@ -519,12 +537,14 @@ function VideoOptionsBar({
     const resolutionValues = contract?.resolutions?.length
         ? contract.resolutions.map(String)
         : videoResolutionOptions.map((item) => item.value);
-    const resolutionValue = preserved?.resolution || resolutionValues[0] || config.vquality;
-    const resolutionOptions: CompactOption[] = resolutionValues.map((value) => ({
-        value,
-        label: videoResolutionOptions.find((item) => item.value === value)?.label || value,
-        disabled: !priced({ vquality: value }),
-    }));
+    const resolutionValue = isDraftMode ? draftResolution : preserved?.resolution || resolutionValues[0] || config.vquality;
+    const resolutionOptions: CompactOption[] = isDraftMode
+        ? [{ value: draftResolution, label: draftResolutionLabel }]
+        : resolutionValues.map((value) => ({
+              value,
+              label: videoResolutionOptions.find((item) => item.value === value)?.label || value,
+              disabled: !priced({ vquality: value }),
+          }));
 
     const ratioValues = contract?.ratios?.length ? contract.ratios.map(String) : [];
     const ratioValue = preserved?.ratio || ratioValues[0] || config.size;
@@ -552,9 +572,10 @@ function VideoOptionsBar({
             {resolutionOptions.length ? (
                 <CompactOptionSelect
                     labelIcon={<ResolutionParamIcon />}
-                    title="分辨率"
+                    title={isDraftMode ? "样片分辨率（已锁定）" : "分辨率"}
                     value={resolutionValue}
                     options={resolutionOptions}
+                    disabled={isDraftMode}
                     onChange={(value) => updateConfig("vquality", value)}
                 />
             ) : null}

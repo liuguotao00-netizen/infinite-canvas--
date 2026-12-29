@@ -1,14 +1,150 @@
-import { AlertCircle, Check, Copy, Download, Ellipsis, FolderPlus, RotateCcw, Sparkles, Square, Trash2, VideoIcon } from "lucide-react";
-import { useState } from "react";
-import { Dropdown } from "antd";
-import { ResourceVideo } from "@/shared/components/media/resource-media";
+import { AlertCircle, Check, ChevronDown, Copy, Download, Ellipsis, FolderPlus, Play, RotateCcw, Sparkles, Square, Trash2, VideoIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Dropdown, type MenuProps } from "antd";
+import { ResourceVideo, ResourceVideoThumbnail } from "@/shared/components/media/resource-media";
 import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/features/workbench/components/generation-history-shared";
 import { formatDuration } from "@/shared/lib/image-utils";
-import { catalogVideoCapability, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
+import { formatVideoResolutionLabel, videoDraftCapabilityFor } from "@/shared/lib/catalog-capability";
+import type { AiConfig } from "@/shared/lib/model-config-pure";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 import { cn } from "@/shared/lib/utils";
 import type { GeneratedVideo, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/video-workbench-types";
 import { isClientVideoTaskId, videoLogIdentityKeys, videoResultIdentityKeys } from "@/features/workbench/services/generation-history/video-history";
+
+type DraftFinalizeSpec = {
+    draftTaskId: string;
+    finalResolutions: string[];
+};
+
+/** 单源解析视频工作台结果/历史卡片的样片升成片能力与可选分辨率列表（与画布共用 videoDraftCapabilityFor）。 */
+function resolveDraftFinalizeSpec(
+    item: {
+        model: string;
+        config: GenerationLog["config"];
+        task?: GenerationLog["task"];
+        video?: GeneratedVideo;
+        taskBackend?: GenerationLog["taskBackend"];
+        status: string;
+    },
+    catalog: AiConfig,
+): DraftFinalizeSpec | null {
+    if (item.taskBackend === "workflow") return null;
+    if (!item.video || !item.task?.draft) return null;
+    if (item.status !== "成功" && item.status !== "success") return null;
+    const draftTaskId = item.task.id || "";
+    if (!draftTaskId || isClientVideoTaskId(draftTaskId)) return null;
+    const capability = videoDraftCapabilityFor(
+        catalog,
+        item.model,
+        item.config?.videoChannelId || item.config?.activeChannelId || catalog.videoChannelId,
+    );
+    if (!capability.supported) return null;
+    return {
+        draftTaskId,
+        finalResolutions: capability.finalResolutions,
+    };
+}
+
+function finalizeResolutionLabel(resolution: string) {
+    const label = formatVideoResolutionLabel(resolution);
+    return label ? `生成 ${label} 成片` : "生成成片";
+}
+
+function buildFinalizeDraftMenuItems(
+    finalResolutions: readonly string[],
+    onFinalize: (resolution: string) => void,
+): NonNullable<MenuProps["items"]> {
+    if (finalResolutions.length > 1) {
+        return [
+            {
+                key: "finalize",
+                icon: <Sparkles className="size-3.5" />,
+                label: "生成成片",
+                children: finalResolutions.map((resolution) => ({
+                    key: `finalize-${resolution}`,
+                    label: finalizeResolutionLabel(resolution),
+                    onClick: () => onFinalize(resolution),
+                })),
+            },
+        ];
+    }
+    const resolution = finalResolutions[0] || "";
+    return [
+        {
+            key: "finalize",
+            icon: <Sparkles className="size-3.5" />,
+            label: finalizeResolutionLabel(resolution),
+            onClick: () => onFinalize(resolution),
+        },
+    ];
+}
+
+function FinalizeDraftTrigger({
+    finalResolutions,
+    onFinalize,
+}: {
+    finalResolutions: readonly string[];
+    onFinalize: (resolution: string) => void;
+}) {
+    if (finalResolutions.length > 1) {
+        return (
+            <Dropdown
+                trigger={["click"]}
+                placement="bottomLeft"
+                menu={{
+                    items: finalResolutions.map((resolution) => ({
+                        key: resolution,
+                        label: finalizeResolutionLabel(resolution),
+                        onClick: () => onFinalize(resolution),
+                    })),
+                }}
+            >
+                <button
+                    type="button"
+                    onClick={(event) => event.stopPropagation()}
+                    className="inline-flex cursor-pointer items-center gap-0.5 border-0 !bg-transparent p-0 font-medium !text-white underline"
+                >
+                    <span>生成成片</span>
+                    <ChevronDown className="size-3" />
+                </button>
+            </Dropdown>
+        );
+    }
+    const targetResolution = finalResolutions[0] || "";
+    return (
+        <button
+            type="button"
+            onClick={() => onFinalize(targetResolution)}
+            className="cursor-pointer border-0 !bg-transparent p-0 font-medium !text-white underline"
+        >
+            {finalizeResolutionLabel(targetResolution)}
+        </button>
+    );
+}
+
+function resultToFallbackLog(result: GenerationResult): GenerationLog {
+    return {
+        id: result.taskLogId || result.id,
+        createdAt: result.createdAt,
+        title: (result.prompt || result.model || "视频任务").slice(0, 12) || "视频任务",
+        prompt: result.prompt,
+        time: new Date(result.createdAt).toLocaleString("zh-CN", { hour12: false }),
+        model: result.model,
+        config: result.config,
+        references: result.references,
+        firstFrame: result.firstFrame,
+        lastFrame: result.lastFrame,
+        videoReferences: result.videoReferences,
+        audioReferences: result.audioReferences,
+        taskCount: result.taskCount,
+        durationMs: result.durationMs || 0,
+        status: "成功",
+        task: result.task,
+        video: result.video,
+        requestBody: result.requestBody,
+        lastPolledAt: result.lastPolledAt,
+    };
+}
 
 /** 视频创作台右侧通透无界沉浸画廊：无外框大盒子、无边框轻操作顶条、不遮挡播放条的悬停上浮层卡片。 */
 export function ResultsPanel({
@@ -44,7 +180,7 @@ export function ResultsPanel({
     onDeleteSelected: () => void;
     onDeleteLog: (log: GenerationLog) => void;
     onPreviewLog: (log: GenerationLog) => void;
-    onRetryLog: (log: GenerationLog, draftTaskId?: string) => void;
+    onRetryLog: (log: GenerationLog, draftTaskId?: string, finalizeResolution?: string) => void;
     onPreviewResult: (result: GenerationResult) => void;
     onRetryResult: (result: GenerationResult) => void;
     onStopResult: (result: GenerationResult) => void;
@@ -53,6 +189,8 @@ export function ResultsPanel({
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     const [selecting, setSelecting] = useState(false);
+    const [activeVideoKey, setActiveVideoKey] = useState<string | null>(null);
+    const catalog = useConfigStore((state) => state.config);
 
     const visibleResults = results.filter((result) => result.status !== "failed" || pendingCount > 0);
     const liveResultKeys = new Set(visibleResults.flatMap(videoResultIdentityKeys));
@@ -62,6 +200,21 @@ export function ResultsPanel({
     const visibleLogs = logs.filter(
         (log) => !liveLogIds.has(log.id) && !videoLogIdentityKeys(log).some((key) => liveResultKeys.has(key)),
     );
+    const playableVideoKeys = new Set<string>();
+    for (const result of visibleResults) {
+        if (result.status === "success" && result.video) playableVideoKeys.add(`result:${result.id}`);
+    }
+    for (const log of visibleLogs) {
+        if (log.video) playableVideoKeys.add(`log:${log.id}`);
+    }
+    const activeVideoExists = activeVideoKey !== null && playableVideoKeys.has(activeVideoKey);
+    const effectiveActiveVideoKey = activeVideoExists ? activeVideoKey : null;
+
+    useEffect(() => {
+        if (activeVideoKey !== null && !activeVideoExists) {
+            setActiveVideoKey(null);
+        }
+    }, [activeVideoKey, activeVideoExists]);
     const totalCount = visibleResults.length + visibleLogs.length;
     const allSelected = Boolean(visibleLogs.length) && visibleLogs.every((log) => selectedLogIds.includes(log.id));
     const selectedVideos = visibleLogs.flatMap((log) => (selectedLogIds.includes(log.id) && log.video ? [log.video] : []));
@@ -160,26 +313,63 @@ export function ResultsPanel({
             <div className="hover-scrollbar min-h-0 flex-1 overflow-y-auto px-1 pb-6">
                 {totalCount ? (
                     <div className="grid gap-5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
-                        {visibleResults.map((result) =>
-                            result.status === "success" && result.video ? (
-                                <ResultVideoCard
-                                    key={result.id}
-                                    result={result}
-                                    video={result.video}
-                                    onCopyPrompt={onCopyPrompt}
-                                    onDownload={onDownload}
-                                    onSaveAsset={onSaveAsset}
-                                />
-                            ) : result.status === "failed" ? (
-                                <FailedVideoCard
-                                    key={result.id}
-                                    result={result}
-                                    error={result.error || "生成失败"}
-                                    onCopyPrompt={onCopyPrompt}
-                                    onPreview={() => onPreviewResult(result)}
-                                    onRetry={() => onRetryResult(result)}
-                                />
-                            ) : (
+                        {visibleResults.map((result) => {
+                            if (result.status === "success" && result.video) {
+                                const resultKeys = videoResultIdentityKeys(result);
+                                const matchedLog = logs.find(
+                                    (item) =>
+                                        item.id === (result.taskLogId || result.id) ||
+                                        videoLogIdentityKeys(item).some((key) => resultKeys.includes(key)),
+                                );
+                                const draftSpec = resolveDraftFinalizeSpec(
+                                    {
+                                        model: result.model,
+                                        config: result.config,
+                                        task: result.task,
+                                        video: result.video,
+                                        taskBackend: matchedLog?.taskBackend,
+                                        status: result.status,
+                                    },
+                                    catalog,
+                                );
+                                const videoKey = `result:${result.id}`;
+                                return (
+                                    <ResultVideoCard
+                                        key={result.id}
+                                        result={result}
+                                        video={result.video}
+                                        isPlaying={effectiveActiveVideoKey === videoKey}
+                                        onPlay={() => setActiveVideoKey(videoKey)}
+                                        finalizeResolutions={draftSpec?.finalResolutions}
+                                        onFinalizeDraft={
+                                            draftSpec
+                                                ? (resolution) =>
+                                                      onRetryLog(
+                                                          matchedLog || resultToFallbackLog(result),
+                                                          draftSpec.draftTaskId,
+                                                          resolution || undefined,
+                                                      )
+                                                : undefined
+                                        }
+                                        onCopyPrompt={onCopyPrompt}
+                                        onDownload={onDownload}
+                                        onSaveAsset={onSaveAsset}
+                                    />
+                                );
+                            }
+                            if (result.status === "failed") {
+                                return (
+                                    <FailedVideoCard
+                                        key={result.id}
+                                        result={result}
+                                        error={result.error || "生成失败"}
+                                        onCopyPrompt={onCopyPrompt}
+                                        onPreview={() => onPreviewResult(result)}
+                                        onRetry={() => onRetryResult(result)}
+                                    />
+                                );
+                            }
+                            return (
                                 <PendingVideoCard
                                     key={result.id}
                                     result={result}
@@ -192,28 +382,11 @@ export function ResultsPanel({
                                         if (log) onDeleteLog(log);
                                     }}
                                 />
-                            ),
-                        )}
+                            );
+                        })}
                         {visibleLogs.map((log) => {
-                            const draftTaskId =
-                                log.task?.draft && log.task?.id && !isClientVideoTaskId(log.task.id) ? log.task.id : "";
-                            const catalog = useConfigStore.getState().config;
-                            const supportsDraft = videoSupportsDraftFinalize(
-                                catalogVideoCapability(
-                                    catalog,
-                                    log.model,
-                                    log.config?.videoChannelId || log.config?.activeChannelId || catalog.videoChannelId,
-                                ),
-                            );
-                            const canFinalizeDraft = Boolean(
-                                log.taskBackend !== "workflow" &&
-                                    supportsDraft &&
-                                    log.status === "成功" &&
-                                    log.video &&
-                                    log.task?.draft &&
-                                    draftTaskId &&
-                                    !isClientVideoTaskId(draftTaskId),
-                            );
+                            const draftSpec = resolveDraftFinalizeSpec(log, catalog);
+                            const videoKey = `log:${log.id}`;
                             return (
                                 <HistoryLogCard
                                     key={log.id}
@@ -221,6 +394,8 @@ export function ResultsPanel({
                                     selecting={effectiveSelecting}
                                     selected={selectedLogIds.includes(log.id)}
                                     active={activeLogId === log.id}
+                                    isPlaying={effectiveActiveVideoKey === videoKey}
+                                    onPlay={() => setActiveVideoKey(videoKey)}
                                     onSelectedChange={(checked) =>
                                         onSelectedLogIdsChange(
                                             checked
@@ -231,7 +406,12 @@ export function ResultsPanel({
                                     onDelete={() => onDeleteLog(log)}
                                     onPreview={() => onPreviewLog(log)}
                                     onRetry={() => onRetryLog(log)}
-                                    onFinalizeDraft={canFinalizeDraft ? () => onRetryLog(log, draftTaskId) : undefined}
+                                    finalizeResolutions={draftSpec?.finalResolutions}
+                                    onFinalizeDraft={
+                                        draftSpec
+                                            ? (resolution) => onRetryLog(log, draftSpec.draftTaskId, resolution || undefined)
+                                            : undefined
+                                    }
                                     onCopyPrompt={onCopyPrompt}
                                     onDownload={onDownload}
                                     onSaveAsset={onSaveAsset}
@@ -250,23 +430,84 @@ export function ResultsPanel({
     );
 }
 
+/** 卡片媒体槽位：默认态走轻量首帧静图防多路硬件解码器占用，点击播放后挂载唯一活跃 `<video>`。 */
+function VideoCardMedia({
+    video,
+    alt,
+    isPlaying,
+    onPlay,
+}: {
+    video: GeneratedVideo;
+    alt: string;
+    isPlaying: boolean;
+    onPlay: () => void;
+}) {
+    if (isPlaying) {
+        return (
+            <ResourceVideo
+                storageKey={video.storageKey}
+                src={video.url}
+                controls
+                autoPlay
+                playsInline
+                className="size-full bg-black object-contain"
+            />
+        );
+    }
+    return (
+        <>
+            <ResourceVideoThumbnail
+                storageKey={video.storageKey}
+                src={video.url}
+                alt={alt}
+                className="size-full bg-black object-contain"
+            />
+            <button
+                type="button"
+                aria-label="播放视频"
+                onClick={onPlay}
+                className="absolute inset-0 z-[5] flex cursor-pointer items-center justify-center border-0 !bg-black/15 transition-colors hover:!bg-black/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/80"
+            >
+                <span className="grid size-12 place-items-center rounded-full bg-black/60 text-white shadow-md backdrop-blur-xs transition-transform duration-150 group-hover/card:scale-105">
+                    <Play className="ml-0.5 size-5 fill-current" />
+                </span>
+            </button>
+        </>
+    );
+}
+
 /** 即时生成成功视频卡：全铺 16:9 画面，悬停顶部轻浮层（不遮挡底部原生视频播放条）。 */
 function ResultVideoCard({
     result,
     video,
+    isPlaying,
+    onPlay,
+    finalizeResolutions,
+    onFinalizeDraft,
     onCopyPrompt,
     onDownload,
     onSaveAsset,
 }: {
     result: GenerationResult;
     video: GeneratedVideo;
+    isPlaying: boolean;
+    onPlay: () => void;
+    finalizeResolutions?: readonly string[];
+    onFinalizeDraft?: (resolution: string) => void;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
 }) {
     return (
         <article className="group/card relative aspect-video overflow-hidden rounded-lg border border-zinc-200/70 bg-black transition-colors hover:border-zinc-400 dark:border-zinc-800/80 dark:hover:border-zinc-600">
-            <ResourceVideo storageKey={video.storageKey} src={video.url} controls className="size-full object-contain" />
+            <VideoCardMedia video={video} alt={result.prompt || "视频预览"} isPlaying={isPlaying} onPlay={onPlay} />
+
+            {/* 静止态仅对样片显示极轻角标 */}
+            {result.task?.draft ? (
+                <span className="pointer-events-none absolute left-2.5 top-2.5 z-10 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs transition-opacity group-hover/card:opacity-0">
+                    样片
+                </span>
+            ) : null}
 
             {/* 顶部柔和渐变浮层：展示提示词与高频操作，留出底部完整空间给原生视频进度条 */}
             <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 bg-gradient-to-b from-black/80 via-black/35 to-transparent px-3.5 pb-8 pt-2.5 opacity-0 transition-opacity duration-200 group-hover/card:opacity-100 group-focus-within/card:opacity-100">
@@ -274,6 +515,12 @@ function ResultVideoCard({
                     {result.prompt}
                 </div>
                 <div className="pointer-events-auto flex shrink-0 items-center gap-2.5 text-[11px]">
+                    {onFinalizeDraft ? (
+                        <FinalizeDraftTrigger
+                            finalResolutions={finalizeResolutions || []}
+                            onFinalize={onFinalizeDraft}
+                        />
+                    ) : null}
                     <button
                         type="button"
                         onClick={() => void onCopyPrompt(result.prompt)}
@@ -459,10 +706,13 @@ function HistoryLogCard({
     selecting,
     selected,
     active,
+    isPlaying,
+    onPlay,
     onSelectedChange,
     onDelete,
     onPreview,
     onRetry,
+    finalizeResolutions,
     onFinalizeDraft,
     onCopyPrompt,
     onDownload,
@@ -472,11 +722,14 @@ function HistoryLogCard({
     selecting: boolean;
     selected: boolean;
     active: boolean;
+    isPlaying: boolean;
+    onPlay: () => void;
     onSelectedChange: (checked: boolean) => void;
     onDelete: () => void;
     onPreview: () => void;
     onRetry: () => void;
-    onFinalizeDraft?: () => void;
+    finalizeResolutions?: readonly string[];
+    onFinalizeDraft?: (resolution: string) => void;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onDownload: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
@@ -515,7 +768,7 @@ function HistoryLogCard({
                     { key: "copy", icon: <Copy className="size-3.5" />, label: "复制提示词", onClick: () => void onCopyPrompt(log.prompt) },
                     { key: "retry", icon: <RotateCcw className="size-3.5" />, label: "重试", onClick: onRetry },
                     ...(onFinalizeDraft
-                        ? [{ key: "finalize", icon: <Sparkles className="size-3.5" />, label: "生成正片", onClick: onFinalizeDraft }]
+                        ? buildFinalizeDraftMenuItems(finalizeResolutions || [], onFinalizeDraft)
                         : []),
                     ...(log.video
                         ? [
@@ -616,17 +869,12 @@ function HistoryLogCard({
             {selectToggle}
             {moreMenu}
 
-            <ResourceVideo
-                storageKey={log.video.storageKey}
-                src={log.video.url}
-                controls
-                className="size-full bg-black object-contain"
-            />
+            <VideoCardMedia video={log.video} alt={log.prompt || log.title || "视频预览"} isPlaying={isPlaying} onPlay={onPlay} />
 
-            {/* 静止态仅对草稿显示极轻角标 */}
+            {/* 静止态仅对样片显示极轻角标 */}
             {log.task?.draft ? (
                 <span className="pointer-events-none absolute left-2.5 top-2.5 z-10 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-xs transition-opacity group-hover/card:opacity-0">
-                    草稿
+                    样片
                 </span>
             ) : null}
 
@@ -637,13 +885,10 @@ function HistoryLogCard({
                 </div>
                 <div className="pointer-events-auto flex items-center gap-3 text-[11px]">
                     {onFinalizeDraft ? (
-                        <button
-                            type="button"
-                            onClick={onFinalizeDraft}
-                            className="cursor-pointer border-0 !bg-transparent p-0 font-medium !text-white underline"
-                        >
-                            生成正片
-                        </button>
+                        <FinalizeDraftTrigger
+                            finalResolutions={finalizeResolutions || []}
+                            onFinalize={onFinalizeDraft}
+                        />
                     ) : null}
                     <button
                         type="button"

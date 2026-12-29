@@ -262,7 +262,7 @@ function buildFallbackDocumentation(manifest: PluginManifestView, omitConfigFiel
     if (!providers.length && !configFields.length) {
         parts.push(
             "> 影策同类插件会在官方 `.yingce-plugin` 包的 `documentation` 字段内嵌完整接口说明（配置字段表、统一字段映射、上游请求模板等）。",
-            "> 当前项目若尚未同步该协议包，或内置占位插件未写入文档，此处只能展示清单字段；接入完整官方包后会与影策一致。",
+            "> 当前项目若尚未同步该协议包，或内置占位插件未写入文档，此处只能展示清单字段；接入完整官方包后会自动补全完整说明。",
         );
     } else if (providers.length && !unifiedMappingTable(providers[0]?.parameters, providers[0]?.imageParameters)) {
         parts.push(

@@ -1,6 +1,7 @@
 // 管理端系统渠道单条 CRUD 与自定义分组排序 API（彻底替代旧 settings/channels 全量覆写）。
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/shared/api/client";
 import type { CapabilitySpec } from "@/shared/api/logical-models";
+import type { VideoDraftCapability } from "@/shared/types/model-contracts";
 import type { SaveAdminChannelModelBody } from "./channel-models";
 import type { AdminModelChannel, AdminReferenceMediaTransport, ChannelAPIFormat } from "./types/settings";
 
@@ -102,6 +103,7 @@ export type LogicalCapabilityPreviewResponse = {
     totalRouteCount: number;
     routeSpecs: LogicalCapabilityPreviewRoute[];
     warnings?: string[];
+    videoDraft?: VideoDraftCapability;
 };
 
 export type AdminComfyBridgeSummary = {

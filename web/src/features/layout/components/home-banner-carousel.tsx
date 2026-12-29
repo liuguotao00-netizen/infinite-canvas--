@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { Button, Modal } from "antd";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 
+import { ResourceVideo } from "@/shared/components/media/resource-media";
 import { openExternalUrl } from "@/shared/lib/safe-url";
 import { cn } from "@/shared/lib/utils";
 
@@ -241,7 +242,7 @@ export const HomeBannerCarousel = memo(function HomeBannerCarousel({ banners }: 
                 ))}
             </div>
             <Modal open={Boolean(activeVideoUrl)} footer={null} centered width={960} destroyOnHidden onCancel={() => setActiveVideoUrl("")}>
-                {activeVideoUrl ? <video key={activeVideoUrl} src={activeVideoUrl} controls autoPlay playsInline className="max-h-[78vh] w-full bg-black object-contain" /> : null}
+                {activeVideoUrl ? <ResourceVideo src={activeVideoUrl} controls autoPlay playsInline className="max-h-[78vh] w-full bg-black object-contain" /> : null}
             </Modal>
         </>
     );

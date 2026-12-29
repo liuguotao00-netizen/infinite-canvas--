@@ -203,7 +203,7 @@ export default function AdminAgentToolsPage() {
         if (willDisableSkillRead) {
             modal.confirm({
                 title: "禁用 read_skill_file？",
-                content: `禁用后 Agent 无法读取系统技能文件，已选中的系统技能不会生效。${IMPACT_DESCRIPTION}`,
+                content: `禁用后 Agent 无法读取技能文档（SKILL.md 及附属参考文件），固定或点名的技能不会生效。${IMPACT_DESCRIPTION}`,
                 okText: "确认禁用",
                 cancelText: "取消",
                 okButtonProps: { danger: true },

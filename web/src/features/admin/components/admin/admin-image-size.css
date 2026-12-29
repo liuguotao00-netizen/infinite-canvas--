@@ -8,6 +8,10 @@
     width: 100%;
 }
 
+.admin-model-editor-modal .image-size-presets-editor {
+    container: image-presets / inline-size;
+}
+
 .admin-model-editor-modal .image-size-hint,
 .admin-model-editor-modal .image-size-error,
 .admin-model-editor-modal .image-size-parameter-help {
@@ -24,10 +28,6 @@
 
 .admin-model-editor-modal .image-size-error {
     color: #ff4d4f;
-}
-
-.admin-model-editor-modal .image-size-presets-editor {
-    container: image-presets / inline-size;
 }
 
 .admin-model-editor-modal .image-size-mappings {

@@ -127,12 +127,17 @@ export function mergeBackendVideoTasks(localLogs: GenerationLog[], tasks: VideoR
     for (const task of tasks) {
         if (isGenerationHistoryTombstoned(videoTaskIdentityKeys(task))) continue;
         const incoming = backendTaskToLog(task, fallbackConfig);
-        const existing =
-            byKey.get(task.sourceId || "") ||
-            videoTaskIdentityKeys(task)
-                .map((key) => byKey.get(key))
-                .find(Boolean);
-        const nextLog = mergeBackendTaskIntoLog(existing, incoming, task);
+        const taskKeys = videoTaskIdentityKeys(task);
+        const matchedByTaskKey = taskKeys.map((key) => byKey.get(key)).find(Boolean);
+        const matchedBySourceId = task.sourceId ? byKey.get(task.sourceId) : undefined;
+        // 优先按服务端任务键匹配；按 sourceId 兜底时严禁把升成片新任务误合并到已绑定原样片的旧日志。
+        const canMatchSourceId = Boolean(
+            matchedBySourceId &&
+                (!hasBackendVideoTaskBinding(matchedBySourceId.task) ||
+                    videoTaskIdentityKeys(matchedBySourceId.task).some((key) => taskKeys.includes(key))),
+        );
+        const existing = matchedByTaskKey || (canMatchSourceId ? matchedBySourceId : undefined);
+        const nextLog = mergeBackendTaskIntoLog(existing, incoming, incoming.task || task);
         if (existing) {
             const index = merged.findIndex((item) => item.id === existing.id);
             if (index >= 0) merged[index] = nextLog;
@@ -155,7 +160,7 @@ function videoLogBackendMergeKeys(log: GenerationLog) {
 }
 
 function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): GenerationLog {
-    const request = parseBackendVideoRequest(undefined);
+    const request = parseBackendVideoRequest(task.inputJson, task);
     const model = task.model || request.model || fallbackConfig.videoModel || fallbackConfig.model || "";
     const taskChannelId = videoTaskChannelId(task);
     const config = buildVideoConfig(
@@ -178,20 +183,36 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
         },
         model,
     );
-    if (videoSupportsDraftFinalize(catalogVideoCapability(fallbackConfig, model, taskChannelId || fallbackConfig.videoChannelId))) {
-        task.draft = Boolean(request.draft && !request.sourceDraftId);
-        if (task.draft) config.videoMode = "draft";
+    const supportsDraft = videoSupportsDraftFinalize(
+        catalogVideoCapability(fallbackConfig, model, taskChannelId || fallbackConfig.videoChannelId),
+    );
+    let resolvedDraft: boolean | undefined = task.draft;
+    if (supportsDraft) {
+        if (request.sourceDraftId) {
+            resolvedDraft = false;
+        } else if (request.draft) {
+            resolvedDraft = true;
+        } else if (task.draft !== undefined) {
+            resolvedDraft = task.draft;
+        }
+        if (resolvedDraft === true) config.videoMode = "draft";
+        else if (resolvedDraft === false && config.videoMode === "draft") config.videoMode = "";
+    } else if (task.draft !== undefined) {
+        resolvedDraft = false;
     }
+    const normalizedTask: VideoResponse =
+        resolvedDraft !== undefined ? { ...task, draft: resolvedDraft } : { ...task };
+    const prompt = request.prompt || task.prompt || "";
     const createdAt = parseTaskTimestamp(task.createdAt) || Date.now();
-    const status = isFailedVideoTask(task) ? "失败" : isCompletedVideoTask(task) ? "成功" : "生成中";
+    const status = isFailedVideoTask(normalizedTask) ? "失败" : isCompletedVideoTask(normalizedTask) ? "成功" : "生成中";
     const durationMs = Math.max(0, Date.now() - createdAt);
-    const video = workbenchLogRuntimeStatus(status) === "success" && videoTaskMediaURL(task) ? videoFromTaskResponse(task, durationMs) : undefined;
-    const workflowTask = isWorkflowTaskId(task.id);
+    const video = workbenchLogRuntimeStatus(status) === "success" && videoTaskMediaURL(normalizedTask) ? videoFromTaskResponse(normalizedTask, durationMs) : undefined;
+    const workflowTask = isWorkflowTaskId(normalizedTask.id);
     return {
-        id: `backend-${videoTaskIdentityKeys(task)[0] || nanoid()}`,
+        id: `backend-${videoTaskIdentityKeys(normalizedTask)[0] || nanoid()}`,
         createdAt,
-        title: (request.prompt || model || "视频任务").slice(0, 12) || "视频任务",
-        prompt: request.prompt || "",
+        title: (prompt || model || "视频任务").slice(0, 12) || "视频任务",
+        prompt,
         time: new Date(createdAt).toLocaleString("zh-CN", { hour12: false }),
         model,
         config: buildDisplayConfig(config, model),
@@ -203,10 +224,11 @@ function backendTaskToLog(task: VideoResponse, fallbackConfig: AiConfig): Genera
         audioReferences: [],
         durationMs,
         status,
-        task,
+        task: normalizedTask,
+        ...(task.inputJson ? { requestBody: task.inputJson } : {}),
         video,
-        error: workbenchLogRuntimeStatus(status) === "error" ? videoTaskErrorMessage(task) || "视频生成失败" : undefined,
-        errorDiagnostics: workbenchLogRuntimeStatus(status) === "error" ? formatWorkbenchErrorDiagnostics(new VideoRequestError(videoTaskErrorMessage(task) || "视频生成失败", task)) : undefined,
+        error: workbenchLogRuntimeStatus(status) === "error" ? videoTaskErrorMessage(normalizedTask) || "视频生成失败" : undefined,
+        errorDiagnostics: workbenchLogRuntimeStatus(status) === "error" ? formatWorkbenchErrorDiagnostics(new VideoRequestError(videoTaskErrorMessage(normalizedTask) || "视频生成失败", normalizedTask)) : undefined,
         lastPolledAt: Date.now(),
     };
 }
@@ -215,8 +237,36 @@ function mergeBackendTaskIntoLog(existing: GenerationLog | undefined, incoming: 
     if (!existing) return incoming;
     if (workbenchLogStoppedStatus(existing.status)) return existing;
     const durationMs = Math.max(existing.durationMs || 0, incoming.durationMs || 0);
-    const baseConfig = { ...existing.config, videoChannelId: incoming.config.videoChannelId || existing.config.videoChannelId, activeChannelId: incoming.config.activeChannelId || existing.config.activeChannelId };
-    const base = { ...existing, taskBackend: existing.taskBackend || incoming.taskBackend, task, config: baseConfig, durationMs, lastPolledAt: Date.now() };
+    const existingRequest = existing.requestBody ? parseBackendVideoRequest(existing.requestBody, existing.task) : null;
+    const existingConfirmedDraft =
+        existing.task?.draft === true ||
+        (existing.task?.draft !== false && Boolean(existingRequest?.draft && !existingRequest?.sourceDraftId));
+    const incomingDraft = incoming.task?.draft ?? task.draft;
+    const resolvedDraft =
+        incomingDraft === true
+            ? true
+            : existingConfirmedDraft
+              ? true
+              : incomingDraft !== undefined
+                ? incomingDraft
+                : existing.task?.draft;
+    const mergedTask: VideoResponse =
+        resolvedDraft !== undefined ? { ...task, draft: resolvedDraft } : { ...task };
+    const baseConfig = {
+        ...existing.config,
+        videoChannelId: incoming.config.videoChannelId || existing.config.videoChannelId,
+        activeChannelId: incoming.config.activeChannelId || existing.config.activeChannelId,
+        ...(resolvedDraft === true ? { videoMode: "draft" } : {}),
+    };
+    const base = {
+        ...existing,
+        taskBackend: existing.taskBackend || incoming.taskBackend,
+        task: mergedTask,
+        requestBody: existing.requestBody || incoming.requestBody,
+        config: baseConfig,
+        durationMs,
+        lastPolledAt: Date.now(),
+    };
     if (workbenchLogRuntimeStatus(existing.status) === "success" || existing.video) {
         return { ...base, status: "成功", video: existing.video || incoming.video, error: undefined, errorDiagnostics: undefined };
     }

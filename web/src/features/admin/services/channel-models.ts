@@ -1,4 +1,5 @@
 export type { ChannelModelCatalogItem } from "@/shared/types/model-contracts";
+import type { VideoDraftCapability } from "@/shared/types/model-contracts";
 
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/shared/api/client";
 
@@ -92,6 +93,7 @@ export type AdminChannelModelBindableProtocol = {
     }>;
     videoModes?: Record<string, Record<string, { maxImages?: number; ratios?: string[]; inputRoles?: string[] }>>;
     videoOutputs?: Record<string, { resolutions?: string[]; minSeconds?: number; maxSeconds?: number; generateAudio?: boolean }>;
+    videoDrafts?: Record<string, VideoDraftCapability>;
 };
 
 /** 模型绑定合法协议列表（channel_models.protocol 仅存 providerId）。 */

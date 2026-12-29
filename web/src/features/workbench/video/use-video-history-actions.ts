@@ -19,6 +19,7 @@ import { comfyOutputStorageKey, getWorkflowTask, isWorkflowTaskId } from "@/shar
 import { generationMediaItem, stringifyGenerationResultJson } from "@/shared/api/generation-task/generation-task";
 import { materializeGenerationTask } from "@/shared/runtime-bridge";
 
+import { formatVideoResolutionLabel, videoDraftCapabilityFor } from "@/shared/lib/catalog-capability";
 import { type AiConfig } from "@/shared/lib/model-config-pure";
 
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -252,7 +253,8 @@ export function useVideoHistoryActions({ state, logActions, generationActions, r
         if (log.config.size) updateConfig("videoSize", log.config.size);
         if (log.config.vquality) updateConfig("vquality", log.config.vquality);
         if (log.config.videoSeconds) updateConfig("videoSeconds", log.config.videoSeconds);
-        if (log.config.videoMode) updateConfig("videoMode", log.config.videoMode);
+        // 显式回写 videoMode，确保从样片模式载入普通视频历史时正确退出 draft 模式。
+        updateConfig("videoMode", log.config.videoMode || "");
         updateConfig("videoMultiShot", log.config.videoMultiShot || "false");
         updateConfig("videoShotType", log.config.videoShotType || "intelligence");
         updateConfig("videoMultiPrompt", normalizeKlingMultiPrompts(log.config.videoMultiPrompt));
@@ -262,16 +264,73 @@ export function useVideoHistoryActions({ state, logActions, generationActions, r
         updateConfig("videoCharacterOrientation", normalizeCharacterOrientation(log.config.videoCharacterOrientation));
     };
 
-    const retryGenerationLog = (log: GenerationLog, draftTaskId = parseBackendVideoRequest(log.requestBody, log.task).sourceDraftId) => {
+    const retryGenerationLog = (
+        log: GenerationLog,
+        draftTaskId = parseBackendVideoRequest(log.requestBody, log.task).sourceDraftId,
+        finalizeResolution?: string,
+    ) => {
         if (isSubmittingGeneration()) return;
+        const retryChannelId = videoTaskChannelId(log.task);
         if (draftTaskId) {
-            const config = { ...videoConfig, ...normalizeLogConfig(log), model: log.model, videoModel: log.model };
-            const snapshot = buildRequestSnapshot({ promptText: log.prompt, negativePromptText: log.config.videoNegativePrompt || "", referenceItems: [], firstFrameItem: null, lastFrameItem: null, videoReferenceItems: [], audioReferenceItems: [], taskCountValue: 1, configValue: config, modelValue: log.model });
+            const parsedRequest = parseBackendVideoRequest(log.requestBody, log.task);
+            const normalizedConfig = normalizeLogConfig(log);
+            const channelId = retryChannelId || normalizedConfig.videoChannelId || normalizedConfig.activeChannelId;
+            const baseConfig: AiConfig = {
+                ...videoConfig,
+                ...normalizedConfig,
+                ...(channelId ? { videoChannelId: channelId, activeChannelId: channelId } : {}),
+                model: log.model,
+                videoModel: log.model,
+            };
+            const draftCapability = videoDraftCapabilityFor(
+                baseConfig,
+                log.model,
+                channelId || baseConfig.videoChannelId || baseConfig.activeChannelId,
+            );
+            const savedFinalizeResolution = parsedRequest.sourceDraftId
+                ? parsedRequest.vquality || normalizedConfig.vquality
+                : "";
+            const validSavedResolution =
+                savedFinalizeResolution &&
+                (!draftCapability.finalResolutions.length ||
+                    draftCapability.finalResolutions.includes(savedFinalizeResolution))
+                    ? savedFinalizeResolution
+                    : "";
+            const targetResolution =
+                finalizeResolution?.trim() ||
+                validSavedResolution ||
+                draftCapability.finalResolutions[0] ||
+                "";
+            // 升成片强制清空旧样片 videoMode: "draft" 并写入目标成片分辨率，绝不被原样片 480p 覆写。
+            const config: AiConfig = {
+                ...baseConfig,
+                videoMode: "",
+                ...(targetResolution ? { vquality: targetResolution } : {}),
+            };
+            const resolutionLabel = targetResolution ? formatVideoResolutionLabel(targetResolution) : "";
+            const finalizePrompt = log.prompt.trim() || (resolutionLabel ? `生成 ${resolutionLabel} 成片` : "生成成片");
+            const snapshot = buildRequestSnapshot({
+                promptText: finalizePrompt,
+                negativePromptText: log.config.videoNegativePrompt || "",
+                referenceItems: [],
+                firstFrameItem: null,
+                lastFrameItem: null,
+                videoReferenceItems: [],
+                audioReferenceItems: [],
+                taskCountValue: 1,
+                configValue: config,
+                modelValue: log.model,
+                allowEmptyPrompt: true,
+            });
             if (!snapshot) return;
-            void submitGenerationSnapshot(snapshot, draftTaskId, log.id);
+            void submitGenerationSnapshot(
+                snapshot,
+                draftTaskId,
+                log.task?.sourceId || log.id,
+                targetResolution || undefined,
+            );
             return;
         }
-        const retryChannelId = videoTaskChannelId(log.task);
         const snapshot = buildRequestSnapshot({
             promptText: log.prompt,
             negativePromptText: log.config.videoNegativePrompt || "",

@@ -8,6 +8,7 @@ import { cn } from "@/shared/lib/utils";
 
 import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult, ResultViewMode } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { imageLogIdentityKeys, imageResultIdentityKeys } from "@/features/workbench/services/generation-history/image-history";
+import type { AnnotationEditSource } from "./use-image-generation-actions";
 import { FailedImageCard, HistoryLogCard, PendingImageCard, ResultImageCard } from "./image-gallery-cards";
 
 /** 生图工作台右侧通透无界沉浸画廊：去掉外层大框与硬割线，采用无边框轻操作顶条与宽敞网格。 */
@@ -37,7 +38,7 @@ export function ResultsPanel({
     onRetryLog,
     onCopyPrompt,
     onEdit,
-    onMaskEdit,
+    onAnnotationEdit,
     onDownload,
     onSaveAsset,
     onRetry,
@@ -67,7 +68,7 @@ export function ResultsPanel({
     onRetryLog: (log: GenerationLog) => void;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onEdit: (image: GeneratedImage, index: number) => void;
-    onMaskEdit: (log: GenerationLog, image: GeneratedImage) => void;
+    onAnnotationEdit: (source: AnnotationEditSource, image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
     onRetry: (result: GenerationResult) => void;
@@ -282,6 +283,7 @@ export function ResultsPanel({
                                     index={index}
                                     onCopyPrompt={onCopyPrompt}
                                     onEdit={onEdit}
+                                    onAnnotationEdit={(targetImage) => onAnnotationEdit(result, targetImage)}
                                     onDownload={onDownload}
                                     onSaveAsset={onSaveAsset}
                                 />
@@ -338,7 +340,7 @@ export function ResultsPanel({
                                 onRetry={() => onRetryLog(log)}
                                 onCopyPrompt={onCopyPrompt}
                                 onEdit={onEdit}
-                                onMaskEdit={(image) => onMaskEdit(log, image)}
+                                onAnnotationEdit={(image) => onAnnotationEdit(log, image)}
                                 onDownload={onDownload}
                                 onSaveAsset={onSaveAsset}
                             />

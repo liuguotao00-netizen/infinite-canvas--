@@ -1,8 +1,10 @@
 import { ApiError, requestBlob } from "@/shared/api/client";
+import { resourceIdFromUrl, resourceStorageKey } from "@/shared/api/resources";
 import { Upload } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { App, Button, Form, Input, Modal, Select, Space, Tag, Typography } from "antd";
 
+import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { assignableAssetCategories, assetCategoryLabel, defaultAssetCategoryForKind } from "@/shared/lib/asset-category";
 import { formatBytes, readFileAsDataUrl } from "@/shared/lib/image-utils";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
@@ -41,13 +43,35 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
     const [formKind, setFormKind] = useState<AssetKind>("text");
     const [imageDraft, setImageDraft] = useState<ImageDraft>(null);
     const [mediaDraft, setMediaDraft] = useState<MediaDraft>(null);
-    const coverUrl = Form.useWatch("coverUrl", form) || "";
-    const title = Form.useWatch("title", form) || "";
-    const tags = Form.useWatch("tags", form) || [];
-    const content = Form.useWatch("content", form) || "";
-    const previewStorageKey = formKind === "image" ? imageDraft?.storageKey : formKind === "video" || formKind === "audio" ? mediaDraft?.storageKey : undefined;
-    const resolvedPreviewImageUrl = useResourceAccessUrl(previewStorageKey, coverUrl || imageDraft?.dataUrl || "");
-    const resolvedPreviewMediaUrl = useResourceAccessUrl(formKind !== "image" ? previewStorageKey : undefined, mediaDraft?.url || content, { variant: formKind === "video" ? "playback" : "original" });
+    const watchedCoverUrl = Form.useWatch("coverUrl", form);
+    const coverUrl = watchedCoverUrl ?? (open && asset ? asset.coverUrl : "");
+    const title = Form.useWatch("title", form) ?? (open && asset ? asset.title : "");
+    const tags = Form.useWatch("tags", form) ?? (open && asset ? asset.tags || [] : []);
+    const watchedContent = Form.useWatch("content", form);
+    const content =
+        watchedContent ??
+        (open && asset
+            ? asset.kind === "text"
+                ? asset.data.content
+                : asset.kind === "image"
+                  ? asset.data.dataUrl
+                  : asset.data.url
+            : "");
+    const mediaSourceUrl = mediaDraft?.url || content;
+    const mediaStorageKey = formKind === "video" || formKind === "audio" ? mediaDraft?.storageKey : undefined;
+    // 视频/音频的封面 <img> 严禁传入媒体本体的 mediaDraft.storageKey，仅解析封面自身的资源引用，避免将 .mp4/.mp3 直链挂给 <img> 裂图。
+    const trimmedCoverUrl = coverUrl.trim();
+    const hasDistinctCoverUrl = Boolean(
+        trimmedCoverUrl && (formKind === "text" || formKind === "image" || trimmedCoverUrl !== mediaSourceUrl),
+    );
+    const coverResourceId = hasDistinctCoverUrl ? resourceIdFromUrl(trimmedCoverUrl) : "";
+    const coverPreviewStorageKey = coverResourceId
+        ? resourceStorageKey(coverResourceId)
+        : formKind === "image" && (!trimmedCoverUrl || trimmedCoverUrl === imageDraft?.dataUrl)
+          ? imageDraft?.storageKey
+          : undefined;
+    const previewImageFallback = hasDistinctCoverUrl ? trimmedCoverUrl : formKind === "image" ? imageDraft?.dataUrl || "" : "";
+    const resolvedPreviewImageUrl = useResourceAccessUrl(coverPreviewStorageKey, previewImageFallback);
 
     useLayoutEffect(() => {
         if (!open) return;
@@ -254,12 +278,20 @@ export function AssetFormModal({ open, asset = null, onClose }: AssetFormModalPr
                     <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-950">
                         <Typography.Text strong>预览</Typography.Text>
                         <div className="mt-3 overflow-hidden rounded-lg border border-zinc-200 bg-background dark:border-zinc-800">
-                            {coverUrl || imageDraft?.dataUrl ? (
-                                <img src={resolvedPreviewImageUrl} alt="" className="aspect-[4/3] w-full object-cover" />
-                            ) : formKind === "video" && (mediaDraft?.url || content) ? (
-                                <video src={resolvedPreviewMediaUrl} className="aspect-[4/3] w-full bg-black object-contain" controls />
-                            ) : formKind === "audio" && (mediaDraft?.url || content) ? (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 dark:bg-zinc-900"><audio src={resolvedPreviewMediaUrl} controls className="w-full" /></div>
+                            {hasDistinctCoverUrl || (formKind === "image" && imageDraft?.dataUrl) ? (
+                                <img src={resolvedPreviewImageUrl || undefined} alt="" className="aspect-[4/3] w-full object-cover" />
+                            ) : formKind === "video" && mediaSourceUrl ? (
+                                <ResourceVideo
+                                    storageKey={mediaStorageKey}
+                                    src={mediaSourceUrl}
+                                    variant="playback"
+                                    className="aspect-[4/3] w-full bg-black object-contain"
+                                    controls
+                                />
+                            ) : formKind === "audio" && mediaSourceUrl ? (
+                                <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 dark:bg-zinc-900">
+                                    <ResourceAudio storageKey={mediaStorageKey} src={mediaSourceUrl} controls className="w-full" />
+                                </div>
                             ) : (
                                 <div className="flex aspect-[4/3] items-center justify-center bg-zinc-100 p-5 text-center text-sm text-zinc-500 dark:bg-zinc-900">{content || "暂无封面"}</div>
                             )}

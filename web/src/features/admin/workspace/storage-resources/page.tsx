@@ -6,6 +6,7 @@ import { Download, ImageOff, Music2, Play, RefreshCw, Search, Trash2, ZoomIn } f
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useEffect, useState } from "react";
 
+import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { queryErrorMessage, requestBlob } from "@/shared/api/client";
 import { withResourceProxy } from "@/shared/api/resources";
@@ -424,10 +425,10 @@ function ResourcePreview({ resource }: { resource: AdminStorageObject }) {
     if (previewable) {
         if (failed) return <div className="py-10 text-center text-sm text-zinc-500">媒体读取失败，请稍后重试。</div>;
         if (kind === "image" || mime.startsWith("image/")) return <img className="mx-auto max-h-[65vh] max-w-full object-contain" src={rawUrl} alt={fileName(resource.objectKey) || "资源预览"} onError={() => setFailed(true)} />;
-        if (kind === "video" || mime.startsWith("video/")) return <video className="mx-auto max-h-[65vh] max-w-full bg-black" src={rawUrl} controls playsInline onError={() => setFailed(true)} />;
+        if (kind === "video" || mime.startsWith("video/")) return <ResourceVideo className="mx-auto max-h-[65vh] max-w-full bg-black" src={rawUrl} controls playsInline onError={() => setFailed(true)} />;
         return (
             <div className="py-12">
-                <audio className="w-full" src={rawUrl} controls onError={() => setFailed(true)} />
+                <ResourceAudio className="w-full" src={rawUrl} controls onError={() => setFailed(true)} />
             </div>
         );
     }

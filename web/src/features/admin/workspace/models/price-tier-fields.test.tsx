@@ -7,7 +7,16 @@ import type { EditorForm } from "@/features/admin/types/admin-model-editor";
 import { emptyTier } from "./model-editor-form";
 import { PriceTierFields } from "./price-tier-fields";
 
-function renderTierForm(initialSelector: Record<string, string>, capability: "image" | "video" = "image") {
+function renderTierForm(
+    initialSelector: Record<string, string>,
+    capability: "image" | "video" = "image",
+    capabilityConfig: Record<string, unknown> = {
+        image: {
+            size: { values: ["1024x1024", "1536x1024"] },
+            resolution: { values: ["1k", "2k"] },
+        },
+    },
+) {
     let getSelector: () => Record<string, string> = () => ({});
 
     function Harness() {
@@ -38,12 +47,7 @@ function renderTierForm(initialSelector: Record<string, string>, capability: "im
                                     protocol="openai-images"
                                     priceCurrency="credits"
                                     referenceVideoBilling={false}
-                                    capabilityConfig={{
-                                        image: {
-                                            size: { values: ["1024x1024", "1536x1024"] },
-                                            resolution: { values: ["1k", "2k"] },
-                                        },
-                                    }}
+                                    capabilityConfig={capabilityConfig}
                                     modelUpstream="gpt-image-1"
                                     onRemove={() => undefined}
                                 />
@@ -123,5 +127,44 @@ describe("PriceTierFields 图片 operation 选择器回归", () => {
             expect(getSelector()).toEqual({});
         });
         expect(screen.getByText(/所有请求使用同一价格/)).toBeTruthy();
+    });
+
+    test("视频帧率档仅在 operations 含 enhance 且 fpsPolicy=user_select 时显示，并按 fpsOptions 收紧可选档位", async () => {
+        const { unmount } = renderTierForm({ operation: "enhance" }, "video", {
+            video: {
+                operations: ["enhance"],
+                defaultOperation: "enhance",
+                resolutions: ["1080p", "4k"],
+                processing: { fpsPolicy: "user_select", fpsOptions: [24, 30, 60] },
+            },
+        });
+
+        expect(screen.getByText("帧率档")).toBeTruthy();
+        const comboboxes = screen.getAllByRole("combobox");
+        fireEvent.mouseDown(comboboxes[comboboxes.length - 1]!);
+        expect(await screen.findByText("≤30fps")).toBeTruthy();
+        expect(screen.getByText("≤60fps")).toBeTruthy();
+        expect(screen.queryByText("≤120fps")).toBeNull();
+        unmount();
+
+        // 仅 depth 或 keep_source 时隐藏帧率档
+        const depthView = renderTierForm({ operation: "depth" }, "video", {
+            video: {
+                operations: ["depth"],
+                defaultOperation: "depth",
+                processing: { fpsPolicy: "keep_source", maxSourceSeconds: 600 },
+            },
+        });
+        expect(screen.queryByText("帧率档")).toBeNull();
+        depthView.unmount();
+
+        renderTierForm({ operation: "enhance" }, "video", {
+            video: {
+                operations: ["enhance"],
+                defaultOperation: "enhance",
+                processing: { fpsPolicy: "keep_source" },
+            },
+        });
+        expect(screen.queryByText("帧率档")).toBeNull();
     });
 });

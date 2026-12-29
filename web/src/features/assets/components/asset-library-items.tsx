@@ -2,6 +2,7 @@ import { Copy, Download, Ellipsis, PencilLine, RotateCcw, Trash2 } from "lucide-
 import { Button, Checkbox, Drawer, Dropdown, Space, Tag } from "antd";
 
 import { AssetMediaPreview } from "@/shared/components/media/asset-media-preview";
+import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { assetGenerationSummary } from "@/shared/lib/asset-generation";
 import {
     resourceStorageLabel,
@@ -10,7 +11,6 @@ import {
 } from "@/shared/lib/resource-storage-status";
 import { formatAssetDateTime } from "@/features/assets/lib/media-spec";
 import { cn } from "@/shared/lib/utils";
-import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import type { Asset } from "@/features/asset-state";
 import { assetArchiveFacts, assetKindLabel, assetPrompt } from "../lib/asset-library-helpers";
 
@@ -212,11 +212,6 @@ export function AssetDrawer({
 }) {
     const facts = asset ? assetArchiveFacts(asset) : [];
     const generationFacts = asset ? assetGenerationSummary(asset.generation) : [];
-    const mediaStorageKey = asset?.kind === "video" || asset?.kind === "audio" ? asset.data.storageKey : undefined;
-    const mediaFallback = asset?.kind === "video" || asset?.kind === "audio" ? asset.data.url || "" : "";
-    const mediaUrl = useResourceAccessUrl(mediaStorageKey, mediaFallback, {
-        variant: asset?.kind === "video" ? "playback" : "original",
-    });
 
     return (
         <Drawer title="素材详情" open={Boolean(asset)} size="large" onClose={onClose}>
@@ -245,10 +240,16 @@ export function AssetDrawer({
                             </div>
                         </div>
                     ) : asset.kind === "audio" ? (
-                        <audio src={mediaUrl} controls className="w-full" />
+                        <ResourceAudio
+                            storageKey={asset.data.storageKey}
+                            src={asset.data.url || ""}
+                            controls
+                            className="w-full"
+                        />
                     ) : asset.kind === "video" ? (
-                        <video
-                            src={mediaUrl}
+                        <ResourceVideo
+                            storageKey={asset.data.storageKey}
+                            src={asset.data.url || ""}
                             controls
                             className="max-h-[60vh] w-full rounded-xl bg-black object-contain"
                         />

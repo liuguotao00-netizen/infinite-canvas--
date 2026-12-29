@@ -1,5 +1,6 @@
 import { formatLatency } from "@/features/admin/lib/format";
 import { queryErrorMessage } from "@/shared/api/client";
+import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, App, Button, Checkbox, Descriptions, Drawer, Input, Skeleton, Tabs, Tag, Typography } from "antd";
@@ -338,9 +339,9 @@ function LogMediaPreview({ log }: { log: ApiCallLog }) {
     if (!source) return <Typography.Text type="secondary">无可预览媒体</Typography.Text>;
     if (failed) return <Typography.Text type="secondary">媒体读取失败，请稍后重试</Typography.Text>;
     return log.mediaPreviewKind === "video" ? (
-        <video controls src={source} className="max-h-[70vh] w-full rounded bg-black object-contain" onError={() => setFailed(true)} />
+        <ResourceVideo controls src={source} className="max-h-[70vh] w-full rounded bg-black object-contain" onError={() => setFailed(true)} />
     ) : log.mediaPreviewKind === "audio" ? (
-        <audio controls src={source} className="w-full" onError={() => setFailed(true)} />
+        <ResourceAudio controls src={source} className="w-full" onError={() => setFailed(true)} />
     ) : (
         <img src={source} alt="生成结果" className="max-h-[70vh] w-full rounded object-contain" onError={() => setFailed(true)} />
     );

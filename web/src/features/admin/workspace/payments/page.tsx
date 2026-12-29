@@ -30,7 +30,7 @@ function PaymentsTabs() {
                 支付与充值
             </Typography.Title>
             <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
-                影策对齐单页：支付渠道、充值商品、会员卡、订单与 T+1 对账（硬切，不再使用旧 billing 多入口）。
+                单页集成：支付渠道、充值商品、会员卡、订单与 T+1 对账（不再使用旧 billing 多入口）。
             </Typography.Paragraph>
             <Tabs
                 activeKey={active}

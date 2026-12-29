@@ -96,7 +96,7 @@ export function WorkbenchPanel({
                     updateConfig(key, val),
                 );
             }}
-            className="canvas-compact-control !h-10 !rounded-lg !border-zinc-200/90 !bg-zinc-50/70 dark:!border-white/[0.09] dark:!bg-white/[0.04]"
+            className="!h-10 !rounded-lg !border-zinc-200/90 !bg-zinc-50/70 dark:!border-white/[0.09] dark:!bg-white/[0.04]"
             showSelectedPrice={false}
             onMissingConfig={() => openConfigDialog(false)}
             fullWidth

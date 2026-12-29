@@ -92,12 +92,22 @@ export function useVideoLogActions(state: VideoPageState) {
         setLogs(nextLogs);
         logsRef.current = nextLogs;
         deletedLogs.forEach((log) => videoTaskRunsRef.current.delete(log.id));
-        setResults((value) => value.filter((item) => !selectedLogIds.includes(item.id) && !selectedLogIds.includes(item.taskLogId || "") && !videoResultIdentityKeys(item).some((key) => deleteKeys.has(key))));
-        if (previewLog && deletedLogs.some((log) => log.id === previewLog.id)) {
-            setPreviewLog(null);
-            setResults([]);
-        }
-        setSelectedLogIds([]);
+        const deletedIds = new Set([...ids, ...deletedLogs.map((log) => log.id)]);
+        const deletingPreview = Boolean(previewLog && deletedLogs.some((log) => log.id === previewLog.id));
+        setResults((value) => {
+            const remaining = value.filter(
+                (item) =>
+                    !deletedIds.has(item.id) &&
+                    !deletedIds.has(item.taskLogId || "") &&
+                    !videoResultIdentityKeys(item).some((key) => deleteKeys.has(key)),
+            );
+            // 删除当前预览日志时保留其他仍在途的 pending / stopping 任务卡片，避免误清其他生成中任务。
+            return deletingPreview
+                ? remaining.filter((item) => item.status === "pending" || item.status === "stopping")
+                : remaining;
+        });
+        if (deletingPreview) setPreviewLog(null);
+        setSelectedLogIds((value) => value.filter((id) => !deletedIds.has(id)));
         if (errors.length) message.error(errors.join("；"));
     };
 

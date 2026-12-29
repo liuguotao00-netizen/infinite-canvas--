@@ -26,7 +26,7 @@ const basePolicy: AdminAgentToolPolicy = {
     tools: [
         { name: "get_node", description: "读取节点", domain: "read", risk: "read", conditions: [], enabled: false },
         { name: "generate_image", description: "生成图片", domain: "media", risk: "media", conditions: [], enabled: true },
-        { name: "read_skill_file", description: "读取系统技能文件", domain: "read", risk: "read", conditions: [{ key: "system_skill_required", label: "需选中系统技能", description: "仅选中系统技能时可用", source: "run_context" }], enabled: true },
+        { name: "read_skill_file", description: "读取技能文档", domain: "read", risk: "read", conditions: [{ key: "skill_pool_available", label: "需有可用技能", description: "当前用户存在已启用技能时可用", source: "run_context" }], enabled: true },
         { name: "analyze_video", description: "分析视频画面", domain: "vision", risk: "read", conditions: [{ key: "video_analysis_required", label: "需开启视频分析", description: "仅开启视频分析时可用", source: "run_context" }], enabled: true },
     ],
 };

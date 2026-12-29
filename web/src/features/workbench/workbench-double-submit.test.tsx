@@ -42,7 +42,7 @@ vi.mock("@/shared/auth/auth-session", () => ({
 
 vi.mock("@/shared/lib/video-request-snapshot", () => ({
     buildVideoRequestSnapshot: ({ promptText, configValue, modelValue, taskCountValue }: any) => ({
-        plan: { workflowSelected: false },
+        plan: { workflowSelected: false, effectiveCounts: { image: 0, video: 0, audio: 0 } },
         issues: [],
         snapshot: {
             workflow: false,
@@ -86,14 +86,47 @@ beforeEach(() => {
 });
 
 describe("工作台同步 submittingRef 防 Double Submit 锁", () => {
-    test("生图工作台双击 generate 与 submitMaskEdit 在请求在途期间只建单一次，完成后可再次提交", async () => {
+    test("生图工作台双击 generate 与 submitAnnotationEdit 在请求在途期间只建单一次，完成后可再次提交", async () => {
         let resolveFirstTask: (value: unknown) => void = () => undefined;
         createCanvasImageTask
             .mockImplementationOnce(() => new Promise((resolve) => { resolveFirstTask = resolve; }))
             .mockResolvedValueOnce({ id: "img-task-2", status: "queued", progress: 0 });
         uploadImage.mockResolvedValue({ mimeType: "image/png", url: "https://cdn.example/mask.png", storageKey: "k1" });
 
-        const config = { ...defaultConfig, model: "gpt-image-1", imageModel: "gpt-image-1", count: "1" };
+        const config = {
+            ...defaultConfig,
+            model: "gpt-image-1",
+            imageModel: "gpt-image-1",
+            imageChannelId: "ch-1",
+            activeChannelId: "ch-1",
+            count: "1",
+            publicChannels: [
+                {
+                    id: "ch-1",
+                    name: "测试渠道",
+                    enabled: true,
+                    models: ["gpt-image-1"],
+                    modelCosts: [
+                        {
+                            model: "gpt-image-1",
+                            capability: "image" as const,
+                            protocol: "demo-image",
+                            capabilityConfig: {
+                                version: 1,
+                                image: {
+                                    size: { parameter: "size", values: ["1:1"], default: "1:1", allowCustom: false },
+                                    quality: { supported: false, values: [], default: "auto" },
+                                    resolution: { supported: false, values: [], default: "" },
+                                    transparentBackground: { supported: false },
+                                    maxOutputs: 1,
+                                    references: { maxImages: 1, maskSupported: false },
+                                },
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
         const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
         const { result } = renderHook(() =>
             useImageGenerationActions({
@@ -110,7 +143,7 @@ describe("工作台同步 submittingRef 防 Double Submit 锁", () => {
                 openConfigDialog: vi.fn(),
                 updateConfig: vi.fn(),
                 activeResultCategoryId: null,
-                maskEditTarget: {
+                annotationEditTarget: {
                     image: { id: "img-1", dataUrl: "https://cdn.example/origin.png", mimeType: "image/png", durationMs: 100, width: 1024, height: 1024, bytes: 1024 },
                     model: "gpt-image-1",
                     channelId: "ch-1",
@@ -126,7 +159,7 @@ describe("工作台同步 submittingRef 防 Double Submit 锁", () => {
                 setNow: vi.fn(),
                 setSelectedLogIds: vi.fn(),
                 setPreviewLog: vi.fn(),
-                setMaskEditTarget: vi.fn(),
+                setAnnotationEditTarget: vi.fn(),
                 saveLog: vi.fn().mockResolvedValue(undefined),
             }),
         );
@@ -135,13 +168,15 @@ describe("工作台同步 submittingRef 防 Double Submit 锁", () => {
         await act(async () => {
             firstCall = result.current.generate();
             const duplicateCall = result.current.generate();
-            const maskDuringBusy = result.current.submitMaskEdit({
+            const annotationDuringBusy = result.current.submitAnnotationEdit({
                 prompt: "把背景改成星空",
-                markedDataUrl: "data:image/png;base64,AAA",
+                sourceDataUrl: "data:image/png;base64,SRC",
+                annotatedDataUrl: "data:image/png;base64,AAA",
+                compositeDataUrl: "data:image/png;base64,AAA",
                 model: "gpt-image-1",
                 channelId: "ch-1",
             });
-            await Promise.all([duplicateCall, maskDuringBusy]);
+            await Promise.all([duplicateCall, annotationDuringBusy]);
         });
         expect(createCanvasImageTask).toHaveBeenCalledTimes(1);
         expect(uploadImage).not.toHaveBeenCalled();
@@ -152,9 +187,11 @@ describe("工作台同步 submittingRef 防 Double Submit 锁", () => {
         });
 
         await act(async () => {
-            await result.current.submitMaskEdit({
+            await result.current.submitAnnotationEdit({
                 prompt: "把背景改成星空",
-                markedDataUrl: "data:image/png;base64,AAA",
+                sourceDataUrl: "data:image/png;base64,SRC",
+                annotatedDataUrl: "data:image/png;base64,AAA",
+                compositeDataUrl: "data:image/png;base64,AAA",
                 model: "gpt-image-1",
                 channelId: "ch-1",
             });

@@ -6,7 +6,7 @@ import { App, Drawer } from "antd";
 
 import { PromptSelectDialog } from "@/features/prompts";
 import { AssetPickerModal } from "@/features/assets";
-import { CanvasNodeMaskEditDialog } from "@/shared/components/workbench/canvas-node-mask-edit-dialog";
+import { ImageAnnotationDialog } from "@/shared/components/workbench/image-annotation-dialog";
 
 
 
@@ -26,7 +26,7 @@ import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-s
 
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-import type { GeneratedImage, GenerationCategory, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/image-workbench-types";
+import type { GenerationCategory, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { imageUsesWorkflowProvider, readStoredCategories, readStoredLogs } from "@/features/workbench/services/generation-history/image-history";
 import { WorkbenchPanel } from "./image-composer";
 import { ResultsPanel } from "./image-gallery";
@@ -36,7 +36,7 @@ import { useImageWorkbenchLayout } from "./use-image-workbench-layout";
 import { useImageCategories } from "./use-image-categories";
 import { useImageReferenceInputs } from "./use-image-reference-inputs";
 import { useImageHistoryActions } from "./use-image-history-actions";
-import { useImageGenerationActions } from "./use-image-generation-actions";
+import { useImageGenerationActions, type AnnotationEditTarget } from "./use-image-generation-actions";
 import { useImageWorkflowEvents } from "./use-image-workflow-events";
 
 export default function ImagePage() {
@@ -57,7 +57,7 @@ export default function ImagePage() {
     const [activeResultCategoryId, setActiveResultCategoryId] = useState<string | null>(null);
     const [promptDialogOpen, setPromptDialogOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
-    const [maskEditTarget, setMaskEditTarget] = useState<{ image: GeneratedImage; model: string; channelId: string; quality: string; size: string; open: boolean } | null>(null);
+    const [annotationEditTarget, setAnnotationEditTarget] = useState<AnnotationEditTarget | null>(null);
     const [workflowDrawerOpen, setWorkflowDrawerOpen] = useState(false);
     const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
@@ -113,8 +113,8 @@ export default function ImagePage() {
         effectiveConfigRef.current = effectiveConfig;
     }, [effectiveConfig]);
 
-    const { generate, retryLog, openMaskEdit, submitMaskEdit, downloadImage, saveResultToAssets, createSession, previewGenerationLog, copyPrompt, retryResult } = useImageGenerationActions({
-        message, effectiveConfig, effectiveConfigRef, config, model, prompt, references, token, generationCount, isAiConfigReady, openConfigDialog, updateConfig, activeResultCategoryId, maskEditTarget, setPrompt, setReferences, logs, results, setResults, setNow, setSelectedLogIds, setPreviewLog, setMaskEditTarget, saveLog,
+    const { generate, retryLog, openAnnotationEdit, submitAnnotationEdit, loadAnnotationImageSource, downloadImage, saveResultToAssets, createSession, previewGenerationLog, copyPrompt, retryResult } = useImageGenerationActions({
+        message, effectiveConfig, effectiveConfigRef, config, model, prompt, references, token, generationCount, isAiConfigReady, openConfigDialog, updateConfig, activeResultCategoryId, annotationEditTarget, setPrompt, setReferences, logs, results, setResults, setNow, setSelectedLogIds, setPreviewLog, setAnnotationEditTarget, saveLog,
     });
     const { handleWorkflowTaskStarted, handleWorkflowTaskSuccess, handleWorkflowTaskFailure } = useImageWorkflowEvents({ effectiveConfig, setResultViewMode, setActiveResultCategoryId, setResults, setNow, refreshLogs, refreshCategories });
 
@@ -164,7 +164,7 @@ export default function ImagePage() {
                     onRetryLog={(log) => void retryLog(log)}
                     onCopyPrompt={copyPrompt}
                     onEdit={addResultToReferences}
-                    onMaskEdit={openMaskEdit}
+                    onAnnotationEdit={openAnnotationEdit}
                     onDownload={downloadImage}
                     onSaveAsset={saveResultToAssets}
                     onRetry={retryResult}
@@ -225,17 +225,30 @@ export default function ImagePage() {
             />
             <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
             <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
-            {maskEditTarget ? (
-                <CanvasNodeMaskEditDialog
-                    dataUrl={maskEditTarget.image.dataUrl}
-                    open={maskEditTarget.open}
-                    config={effectiveConfig}
-                    model={maskEditTarget.model}
-                    channelId={maskEditTarget.channelId}
-                    onModelChange={(nextModel, channelId) => setMaskEditTarget((value) => (value ? { ...value, model: nextModel, channelId: channelId || "" } : value))}
+            {annotationEditTarget ? (
+                <ImageAnnotationDialog
+                    open={annotationEditTarget.open}
+                    mode="annotationEdit"
+                    sourceUrl={annotationEditTarget.image.dataUrl}
+                    storageKey={annotationEditTarget.image.storageKey}
+                    resetKey={`${annotationEditTarget.image.id}:${annotationEditTarget.image.storageKey || annotationEditTarget.image.dataUrl}`}
+                    config={{
+                        ...effectiveConfig,
+                        quality: annotationEditTarget.quality,
+                        size: annotationEditTarget.size,
+                        ...(annotationEditTarget.imageResolution !== undefined
+                            ? { imageResolution: annotationEditTarget.imageResolution }
+                            : {}),
+                        ...(annotationEditTarget.imageParameters !== undefined
+                            ? { imageParameters: annotationEditTarget.imageParameters }
+                            : {}),
+                    }}
+                    initialModel={annotationEditTarget.model}
+                    initialChannelId={annotationEditTarget.channelId}
+                    loadImageSource={loadAnnotationImageSource}
                     onMissingConfig={() => openConfigDialog(true)}
-                    onClose={() => setMaskEditTarget((value) => (value ? { ...value, open: false } : value))}
-                    onConfirm={(payload) => void submitMaskEdit(payload)}
+                    onClose={() => setAnnotationEditTarget((value) => (value ? { ...value, open: false } : value))}
+                    onSubmitAnnotationEdit={(payload) => submitAnnotationEdit(payload)}
                 />
             ) : null}
         </div>

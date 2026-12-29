@@ -18,9 +18,10 @@ export function parseBackendVideoRequest(value?: string, _task?: VideoResponse) 
     const config = parseRecord(parsed.config) || {};
     const pick = (key: string) => fieldString(config[key] !== undefined ? config[key] : parsed[key]);
     const metadata = parseRecord(parsed.metadata);
+    const sourceDraftId = fieldString(metadata?.videoDraftSourceTaskId);
     return {
-        draft: pick("draft") === "true" || pick("videoMode") === "draft" || metadata?.videoDraft === true,
-        sourceDraftId: fieldString(metadata?.videoDraftSourceTaskId),
+        draft: !sourceDraftId && (metadata?.videoDraft === true || (metadata?.videoDraft !== false && fieldString(config.videoMode) === "draft")),
+        sourceDraftId,
         prompt: pick("prompt"),
         model: pick("model") || pick("videoModel"),
         size: pick("size"),

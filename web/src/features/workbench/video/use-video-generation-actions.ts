@@ -21,6 +21,7 @@ import { workflowProviderFromProtocol } from "@/shared/lib/model-channel";
 
 
 
+import { catalogVideoCapability, videoDraftSupportsReferenceOnly, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
 import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -40,6 +41,7 @@ import type { VideoPageState } from "./use-video-page-state";
 import type { VideoLogActions } from "./use-video-log-actions";
 
 type VideoGenerationInput = { state: VideoPageState; logActions: VideoLogActions };
+type WorkbenchVideoRequestSnapshot = VideoRequestSnapshot & { videoDraftReferenceOnly?: boolean };
 
 /**
  * useVideoGenerationActions：视频工作台拆分出的动作 Hook，依赖参数注入的状态与其他动作，避免页面单文件承载全部闭包。
@@ -70,6 +72,7 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
         taskCountValue = taskCount,
         configValue = videoConfig,
         modelValue = model,
+        allowEmptyPrompt = false,
     }: {
         promptText?: string;
         negativePromptText?: string;
@@ -81,7 +84,8 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
         taskCountValue?: number;
         configValue?: AiConfig;
         modelValue?: string;
-    } = {}) => {
+        allowEmptyPrompt?: boolean;
+    } = {}): WorkbenchVideoRequestSnapshot | null => {
         const currentNegativePrompt = (negativePromptText ?? configValue.videoNegativePrompt ?? negativePrompt).trim();
         const result = buildVideoRequestSnapshot({
             promptText,
@@ -96,8 +100,21 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                 audioReferences: audioReferenceItems,
             },
             taskCountValue,
+            requirePrompt: false,
         });
         const workflow = result.plan.workflowSelected;
+        const effectiveReferenceCount =
+            (result.plan.effectiveCounts?.image ?? 0) +
+            (result.plan.effectiveCounts?.video ?? 0) +
+            (result.plan.effectiveCounts?.audio ?? 0);
+        const isDraftReferenceOnly = Boolean(
+            !workflow &&
+                !allowEmptyPrompt &&
+                configValue.videoMode === "draft" &&
+                videoDraftSupportsReferenceOnly(result.plan.capability) &&
+                effectiveReferenceCount > 0 &&
+                !promptText.trim(),
+        );
         if (workflow) {
             if (!token) {
                 message.error(LOGIN_REQUIRED_MESSAGE);
@@ -109,7 +126,7 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                 return null;
             }
         } else {
-            if (!promptText.trim()) {
+            if (!promptText.trim() && !isDraftReferenceOnly && !allowEmptyPrompt) {
                 message.error("请输入视频提示词");
                 return null;
             }
@@ -127,13 +144,17 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
             if (error) message.error(error.message);
             return null;
         }
-        return result.snapshot;
+        return {
+            ...result.snapshot,
+            ...(isDraftReferenceOnly ? { videoDraftReferenceOnly: true } : {}),
+        };
     };
 
     const submitGenerationSnapshot = async (
-        snapshot: VideoRequestSnapshot,
+        snapshot: WorkbenchVideoRequestSnapshot,
         sourceDraftTaskId?: string,
         sourceDraftSourceId?: string,
+        finalizeResolution?: string,
     ) => {
         if (submittingRef.current) return;
         submittingRef.current = true;
@@ -143,9 +164,30 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
         setRunning(true);
         setPreviewLog(null);
         setNow(Date.now());
+        const isDraft = Boolean(
+            !snapshot.workflow &&
+                !sourceDraftTaskId &&
+                snapshot.config.videoMode === "draft" &&
+                videoSupportsDraftFinalize(
+                    catalogVideoCapability(
+                        snapshot.config,
+                        snapshot.model,
+                        snapshot.config.videoChannelId || snapshot.config.activeChannelId,
+                    ),
+                ),
+        );
         const pendingLogs = Array.from({ length: snapshot.taskCount }, (): GenerationLog => {
             const clientTaskId = `client_video_task_${nanoid()}`;
-            const task: VideoResponse = { id: clientTaskId, model: snapshot.model, status: "queued", progress: 0, createdAt: Date.now(), size: snapshot.config.size, videoSeconds: snapshot.config.videoSeconds };
+            const task: VideoResponse = {
+                id: clientTaskId,
+                model: snapshot.model,
+                status: "queued",
+                progress: 0,
+                createdAt: Date.now(),
+                size: snapshot.config.size,
+                videoSeconds: snapshot.config.videoSeconds,
+                draft: isDraft,
+            };
             return {
                 ...buildLog({
                     prompt: snapshot.text,
@@ -174,7 +216,15 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                 pendingLogs.map((log) => {
                     const run: VideoTaskRun = { id: log.task!.id, controller: new AbortController() };
                     videoTaskRunsRef.current.set(log.id, run);
-                    const submission = runVideoTask(log, snapshot, workflowToken, () => active() && !run.controller.signal.aborted, sourceDraftTaskId, sourceDraftSourceId);
+                    const submission = runVideoTask(
+                        log,
+                        snapshot,
+                        workflowToken,
+                        () => active() && !run.controller.signal.aborted,
+                        sourceDraftTaskId,
+                        sourceDraftSourceId,
+                        finalizeResolution,
+                    );
                     run.submission = submission;
                     return submission;
                 }),
@@ -197,11 +247,12 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
 
     const runVideoTask = async (
         pendingLog: GenerationLog,
-        snapshot: VideoRequestSnapshot,
+        snapshot: WorkbenchVideoRequestSnapshot,
         workflowToken: string,
         active: () => boolean,
         sourceDraftTaskId?: string,
         sourceDraftSourceId?: string,
+        finalizeResolution?: string,
     ) => {
         const run = videoTaskRunsRef.current.get(pendingLog.id)!;
         const signal = run.controller.signal;
@@ -270,6 +321,8 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                     source: "video-workbench",
                     sourceId: sourceDraftSourceId || pendingLog.id,
                     draftTaskId: sourceDraftTaskId,
+                    ...(finalizeResolution ? { finalizeResolution } : {}),
+                    ...(snapshot.videoDraftReferenceOnly && !sourceDraftTaskId ? { videoDraftReferenceOnly: true } : {}),
                     onRequest: async (requestBody) => {
                         signal.throwIfAborted();
                         pendingLog.requestBody = requestBody;

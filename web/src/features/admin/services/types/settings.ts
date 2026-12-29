@@ -9,7 +9,7 @@ export type AdminReferenceMediaTransport = {
 
 export type AdminModelChannel = {
     id: string;
-    /** 模型目录格式（影策同构） */
+    /** 模型目录格式 */
     apiFormat?: ChannelAPIFormat;
     name: string;
     baseUrl: string;

@@ -20,6 +20,7 @@ import { App } from "antd";
 
 
 import { type AiConfig } from "@/shared/lib/model-config-pure";
+import { videoDraftCapabilityFor } from "@/shared/lib/catalog-capability";
 import { workbenchLogPollableStatus, workbenchLogStoppingStatus } from "@/shared/lib/generation-task-status";
 import { useGenerationRuntime } from "@/shared/hooks/use-generation-runtime";
 import { planVideoInput, validateVideoInput } from "@/shared/lib/video-input-plan";
@@ -112,7 +113,22 @@ export function useVideoPageState() {
         [audioReferences, firstFrame, lastFrame, model, references, videoConfig, videoReferences],
     );
     const validationErrors = useMemo(() => validateVideoInput(videoInputPlan), [videoInputPlan]);
-    const canGenerate = Boolean(prompt.trim() || workflowSelected) && validationErrors.length === 0;
+    const draftCapability = useMemo(
+        () => videoDraftCapabilityFor(videoConfig, model, videoConfig.videoChannelId || videoConfig.activeChannelId),
+        [model, videoConfig],
+    );
+    const hasEffectiveVideoReference =
+        videoInputPlan.effectiveCounts.image +
+            videoInputPlan.effectiveCounts.video +
+            videoInputPlan.effectiveCounts.audio >
+        0;
+    const canDraftReferenceOnly = Boolean(
+        !workflowSelected &&
+            videoConfig.videoMode === "draft" &&
+            draftCapability.referenceOnly &&
+            hasEffectiveVideoReference,
+    );
+    const canGenerate = Boolean(prompt.trim() || workflowSelected || canDraftReferenceOnly) && validationErrors.length === 0;
 
 
     return {

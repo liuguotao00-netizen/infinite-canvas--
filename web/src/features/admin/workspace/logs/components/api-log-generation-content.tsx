@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Modal, Typography } from "antd";
 import { FileImage, Film, ImageOff, Music2 } from "lucide-react";
 
+import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { adminApiLogReferenceMediaURL, type ApiLogGenerationContent as GenerationContent, type ApiLogGenerationReference } from "@/features/admin";
 import { splitApiLogPrompt } from "../generation-content";
 
@@ -102,11 +103,11 @@ function ReferenceMedia({ logId, reference, onPreview }: { logId: string; refere
         );
     }
     if (reference.kind === "video") {
-        return <video controls preload="none" playsInline src={source} className="h-24 w-full rounded bg-black object-contain" onError={() => setFailed(true)} />;
+        return <ResourceVideo controls preload="none" playsInline src={source} className="h-24 w-full rounded bg-black object-contain" onError={() => setFailed(true)} />;
     }
     return (
         <div className="flex h-24 items-center justify-center rounded bg-zinc-100 dark:bg-zinc-800">
-            <audio controls preload="none" src={source} onError={() => setFailed(true)} />
+            <ResourceAudio controls preload="none" src={source} onError={() => setFailed(true)} />
         </div>
     );
 }

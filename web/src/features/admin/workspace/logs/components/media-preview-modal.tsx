@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Modal } from "antd";
 
+import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { adminApiLogMediaURL, type ApiCallLog } from "@/features/admin";
 
 /**
@@ -17,9 +18,9 @@ export function MediaPreviewModal({ log, onClose }: { log: ApiCallLog | null; on
             {!log ? null : !source || failed ? (
                 <div className="py-12 text-center text-sm text-zinc-500 dark:text-zinc-400">媒体读取失败，请稍后重试</div>
             ) : log.mediaPreviewKind === "video" ? (
-                <video controls src={source} className="max-h-[72vh] w-full bg-black object-contain" onError={() => setFailed(true)} />
+                <ResourceVideo controls src={source} className="max-h-[72vh] w-full bg-black object-contain" onError={() => setFailed(true)} />
             ) : log.mediaPreviewKind === "audio" ? (
-                <audio controls src={source} className="w-full" onError={() => setFailed(true)} />
+                <ResourceAudio controls src={source} className="w-full" onError={() => setFailed(true)} />
             ) : (
                 <img src={source} alt="生成结果" className="max-h-[72vh] w-full object-contain" onError={() => setFailed(true)} />
             )}

@@ -2,7 +2,7 @@ import { Segmented } from "antd";
 
 type CapabilitySectionView = "parameters" | "inputs" | "templates";
 
-/** 对齐影策：分段 + 右侧当前协议名 */
+/** 分段 + 右侧当前协议名 */
 export function CapabilitySectionsBar({
     capability,
     view,

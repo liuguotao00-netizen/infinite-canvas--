@@ -134,7 +134,8 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
         if (result.config.size) updateConfig("videoSize", result.config.size);
         if (result.config.vquality) updateConfig("vquality", result.config.vquality);
         if (result.config.videoSeconds) updateConfig("videoSeconds", result.config.videoSeconds);
-        if (result.config.videoMode) updateConfig("videoMode", result.config.videoMode);
+        // 显式回写 videoMode，确保载入普通结果时正确退出当前开启的样片模式。
+        updateConfig("videoMode", result.config.videoMode || "");
         updateConfig("videoMultiShot", result.config.videoMultiShot || "false");
         updateConfig("videoShotType", result.config.videoShotType || "intelligence");
         updateConfig("videoMultiPrompt", normalizeKlingMultiPrompts(result.config.videoMultiPrompt));
@@ -160,10 +161,11 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
         const result = results.find((item) => item.video?.id === video.id);
         const log = logs.find((item) => item.video?.id === video.id);
         const taskId = result?.task?.id || log?.task?.id || video.id;
+        const taskPrompt = log?.prompt || result?.prompt || prompt;
         const effectKey = materializeEffectKey(taskId, 0);
         const output = result?.task?.outputs?.[0] || log?.task?.outputs?.[0];
         void insertOrReturnAsset({
-            task: { id: taskId, status: "succeeded", prompt, outputs: output ? [output] : undefined, ...(result || log ? { generation: generationFromLog((result || log) as GenerationLog) } : {}) },
+            task: { id: taskId, status: "succeeded", prompt: taskPrompt, outputs: output ? [output] : undefined, ...(result || log ? { generation: generationFromLog((result || log) as GenerationLog) } : {}) },
             output: {
                 outputIndex: 0,
                 mediaType: "video",

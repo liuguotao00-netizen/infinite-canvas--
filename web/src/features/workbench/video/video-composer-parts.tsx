@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, Music2, Trash2 } from "lucide-react";
 import { Button } from "antd";
-import { ResourceAudio, ResourceImage, ResourceVideo } from "@/shared/components/media/resource-media";
+import { ResourceAudio, ResourceImage, ResourceVideoThumbnail } from "@/shared/components/media/resource-media";
 import { MediaUploadSlot, UPLOAD_GROUP_CLASS } from "@/features/workbench/components/media-upload-zone";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
@@ -142,12 +142,11 @@ export function ReferenceVideoStrip({
                     key={item.id}
                     className={`${compact ? "h-12 w-20" : "h-20 w-32"} group relative shrink-0 overflow-hidden rounded-lg border border-zinc-200 bg-black dark:border-zinc-800`}
                 >
-                    <ResourceVideo
+                    <ResourceVideoThumbnail
                         storageKey={item.storageKey}
                         src={item.url}
+                        alt={item.name}
                         className="size-full object-cover"
-                        muted
-                        preload="metadata"
                     />
                     <span className="absolute left-1 top-1 rounded bg-black/60 px-1 py-0.5 text-[10px] font-medium text-white">
                         {index + 1}

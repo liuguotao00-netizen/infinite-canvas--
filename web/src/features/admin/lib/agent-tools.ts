@@ -12,6 +12,7 @@ type DomainMeta = {
 
 const DOMAIN_ORDER: DomainMeta[] = [
     { key: "read", label: "画布读取", description: "读取画布、模型、任务或技能等只读信息。" },
+    { key: "prepare", label: "准备工具", description: "读取真实图片画面、准备文字识别或生成标注覆层，不修改画布也不产生生成费用。" },
     { key: "vision", label: "视觉分析", description: "分析视频画面，仅在开启对应能力的 Run 中可用。" },
     { key: "canvas_write", label: "画布写入", description: "创建、更新、删除节点或连线等画布写操作。" },
     { key: "media", label: "媒体生成", description: "提交图片、视频或音频生成任务，可能产生费用。" },
@@ -20,6 +21,7 @@ const DOMAIN_ORDER: DomainMeta[] = [
 
 const RISK_LABELS: Record<string, string> = {
     read: "只读",
+    prepare: "准备",
     write: "写操作",
     media: "媒体生成",
     control: "会话控制",

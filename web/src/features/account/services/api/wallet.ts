@@ -1,5 +1,5 @@
 /**
- * 影策对齐：用户钱包与算力流水 API。
+ * 用户钱包与算力流水 API。
  */
 import { apiGet, compactApiParams, type ApiParams } from "@/shared/api/client";
 import type { PaymentOrder } from "@/features/account/services/api/recharge";

@@ -15,6 +15,7 @@ export function ResultImageCard({
     index,
     onCopyPrompt,
     onEdit,
+    onAnnotationEdit,
     onDownload,
     onSaveAsset,
 }: {
@@ -23,6 +24,7 @@ export function ResultImageCard({
     index: number;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onEdit: (image: GeneratedImage, index: number) => void;
+    onAnnotationEdit: (image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
 }) {
@@ -49,6 +51,16 @@ export function ResultImageCard({
                         className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 transition-colors hover:!text-white"
                     >
                         复制
+                    </button>
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onAnnotationEdit(image);
+                        }}
+                        className="cursor-pointer border-0 !bg-transparent p-0 !text-white/80 transition-colors hover:!text-white"
+                    >
+                        标注编辑
                     </button>
                     <button
                         type="button"
@@ -186,7 +198,7 @@ export function HistoryLogCard({
     onRetry,
     onCopyPrompt,
     onEdit,
-    onMaskEdit,
+    onAnnotationEdit,
     onDownload,
     onSaveAsset,
 }: {
@@ -205,7 +217,7 @@ export function HistoryLogCard({
     onRetry: () => void;
     onCopyPrompt: (text: string) => void | Promise<void>;
     onEdit: (image: GeneratedImage, index: number) => void;
-    onMaskEdit: (image: GeneratedImage) => void;
+    onAnnotationEdit: (image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
     onSaveAsset: (image: GeneratedImage, index: number) => void;
 }) {
@@ -234,7 +246,7 @@ export function HistoryLogCard({
                         ? [{ key: "retry", icon: <RotateCcw className="size-3.5" />, label: "重试", onClick: onRetry }]
                         : []),
                     ...(firstImage
-                        ? [{ key: "mask", icon: <Brush className="size-3.5" />, label: "局部重绘", onClick: () => onMaskEdit(firstImage) }]
+                        ? [{ key: "annotationEdit", icon: <Brush className="size-3.5" />, label: "标注编辑", onClick: () => onAnnotationEdit(firstImage) }]
                         : []),
                     {
                         key: "category",

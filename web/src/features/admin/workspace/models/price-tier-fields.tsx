@@ -2,6 +2,7 @@ import { Alert, Button, Flex, Form, Input, InputNumber, Segmented, Select, Switc
 
 import { billingModeSegmentOptions, priceCurrencyUnit, tierCostReady, tierSalePriceReady } from "@/features/admin/lib/channel-model-billing";
 import { IMAGE_RESOLUTIONS } from "@/shared/lib/image-size-presets";
+import { fpsBandForFps, VIDEO_FPS_BAND_OPTIONS } from "@/shared/lib/video-fps";
 import type { ImageParameter } from "@/shared/types/image-capability";
 
 import { CreditCostFields } from "./credit-cost-fields";
@@ -28,7 +29,7 @@ type VideoCapabilityShape = {
     operations?: unknown;
     duration?: { selection?: string; values?: unknown[]; min?: number; max?: number; step?: number };
     durationSupported?: boolean;
-    processing?: unknown;
+    processing?: { fpsPolicy?: string; fpsOptions?: unknown; maxSourceSeconds?: number } | null;
     defaultOperation?: string;
 };
 
@@ -126,6 +127,15 @@ function PriceTierSelectorFields({
         return [];
     })();
     const videoDurationSupported = video.durationSupported !== false;
+    const videoProcessing = video.processing && typeof video.processing === "object" ? video.processing : null;
+    const showFpsBand = videoOperations.includes("enhance") && videoProcessing?.fpsPolicy === "user_select";
+    const fpsBandOptions = (() => {
+        const raw = Array.isArray(videoProcessing?.fpsOptions) ? videoProcessing.fpsOptions : [];
+        const fpsValues = raw.map(Number).filter((value) => Number.isFinite(value) && value > 0);
+        if (!fpsValues.length) return [...VIDEO_FPS_BAND_OPTIONS];
+        const reachable = new Set(fpsValues.map(fpsBandForFps));
+        return VIDEO_FPS_BAND_OPTIONS.filter((item) => reachable.has(item.value));
+    })();
     const imageSizes = asStringList(image.size?.values);
     const imageQualities = asStringList(image.quality?.values);
     const imageResolutions = asStringList(image.resolution?.values).filter((value) => value === "1k" || value === "2k" || value === "4k");
@@ -193,18 +203,14 @@ function PriceTierSelectorFields({
                                 onChange={(value) => commit({ videoGenerateAudio: value || "" })}
                             />
                         </Form.Item>
-                        {video.processing && video.defaultOperation !== "depth" ? (
+                        {showFpsBand ? (
                             <Form.Item label="帧率档" className="min-w-[140px] mb-0">
                                 <Select
                                     allowClear
                                     placeholder="不限"
                                     className="min-w-[140px]"
                                     value={draft.fpsBand || undefined}
-                                    options={[
-                                        { label: "≤30fps", value: "le30" },
-                                        { label: "≤60fps", value: "le60" },
-                                        { label: "≤120fps", value: "le120" },
-                                    ]}
+                                    options={fpsBandOptions}
                                     onChange={(value) => commit({ fpsBand: value || "" })}
                                 />
                             </Form.Item>

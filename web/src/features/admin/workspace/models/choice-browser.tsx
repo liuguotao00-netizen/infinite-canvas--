@@ -15,7 +15,7 @@ type BrowserChoice = {
     details: Array<{ label: string; value: ReactNode }>;
 };
 
-/** 受控选择器：搜索不会改选中值。影策 ChoiceBrowser 同构。 */
+/** 受控选择器：搜索不会改选中值。ChoiceBrowser： 同构。 */
 export function ChoiceBrowser({
     value,
     onChange,

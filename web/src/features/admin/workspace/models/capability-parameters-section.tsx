@@ -256,6 +256,13 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                                                     setPath(draft, ["video", "operations"], next);
                                                     const current = String(getPath(draft, ["video", "defaultOperation"], ""));
                                                     if (!next.includes(current)) setPath(draft, ["video", "defaultOperation"], next[0] || "");
+                                                    const nextIsDepthOnly = next.includes("depth") && !next.includes("enhance");
+                                                    if (nextIsDepthOnly && isPlainRecord(getPath(draft, ["video", "processing"], null))) {
+                                                        if (String(getPath(draft, ["video", "processing", "fpsPolicy"], "")) === "user_select") {
+                                                            setPath(draft, ["video", "processing", "fpsPolicy"], "keep_source");
+                                                        }
+                                                        setPath(draft, ["video", "processing", "fpsOptions"], undefined);
+                                                    }
                                                 })
                                             }
                                         >
@@ -285,6 +292,8 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                         const isDepthOnly = ops.includes("depth") && !ops.includes("enhance");
                         const maxSourceSeconds = isDepthOnly ? 600 : 180;
                         const fpsPolicy = String(getPath(config, ["video", "processing", "fpsPolicy"], ""));
+                        const rawMaxSourceSeconds = Number(getPath(config, ["video", "processing", "maxSourceSeconds"], 0));
+                        const maxSourceSecondsValue = Number.isFinite(rawMaxSourceSeconds) && rawMaxSourceSeconds > 0 ? rawMaxSourceSeconds : undefined;
                         return (
                             <Form.Item
                                 label="视频处理（增强/深度）"
@@ -321,11 +330,16 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                                     ) : null}
                                     {getPath(config, ["video", "processing"], null) ? (
                                         <InputNumber
-                                            min={0}
+                                            min={1}
                                             max={maxSourceSeconds}
                                             placeholder={`源时长上限（秒，最多 ${maxSourceSeconds}）`}
-                                            value={Number(getPath(config, ["video", "processing", "maxSourceSeconds"], 180)) || undefined}
-                                            onChange={(value) => patch((draft) => setPath(draft, ["video", "processing", "maxSourceSeconds"], Number(value) || 0))}
+                                            value={maxSourceSecondsValue}
+                                            onChange={(value) =>
+                                                patch((draft) => {
+                                                    const num = Number(value);
+                                                    setPath(draft, ["video", "processing", "maxSourceSeconds"], Number.isFinite(num) && num > 0 ? num : undefined);
+                                                })
+                                            }
                                         />
                                     ) : null}
                                 </Space>
@@ -389,13 +403,20 @@ export function CapabilityParametersSection(props: CapabilityParametersSectionPr
                         </Form.Item>
                     ) : null}
                     {getPath(config, ["video", "draft"], null) ? (
-                        <Form.Item label="草稿成片">
-                            <Typography.Text>
-                                预览 {String(getPath(config, ["video", "draft", "resolution"], ""))}，成片{" "}
-                                {Array.isArray(getPath(config, ["video", "draft", "finalResolutions"], []))
-                                    ? (getPath(config, ["video", "draft", "finalResolutions"], []) as string[]).join(" / ")
-                                    : ""}
-                            </Typography.Text>
+                        <Form.Item label="样片">
+                            <Space wrap size={6}>
+                                <Typography.Text>
+                                    预览 {String(getPath(config, ["video", "draft", "resolution"], ""))}，成片{" "}
+                                    {Array.isArray(getPath(config, ["video", "draft", "finalResolutions"], []))
+                                        ? (getPath(config, ["video", "draft", "finalResolutions"], []) as string[]).join(" / ")
+                                        : ""}
+                                </Typography.Text>
+                                {Boolean(getPath(config, ["video", "draft", "referenceOnly"], false)) ? (
+                                    <Tag color="cyan" className="!m-0">
+                                        支持仅参考素材生样片
+                                    </Tag>
+                                ) : null}
+                            </Space>
                         </Form.Item>
                     ) : null}
                         </div>
@@ -546,6 +567,17 @@ function VideoCapabilityPreviewBody({ config }: { config: CapabilityConfigRecord
     const durDefault = Number(getPath(config, ["video", "duration", "default"], 5));
     const genAudio = Boolean(getPath(config, ["video", "generateAudio", "supported"], false));
     const watermark = Boolean(getPath(config, ["video", "watermark", "supported"], false));
+    const rawDraft = getPath(config, ["video", "draft"], null);
+    const draft = isPlainRecord(rawDraft) ? rawDraft : null;
+    const draftResolution = draft ? String(draft.resolution || "").trim() : "";
+    const draftFinals = draft && Array.isArray(draft.finalResolutions) ? (draft.finalResolutions as unknown[]).map((item) => String(item || "").trim()).filter(Boolean) : [];
+    const draftReferenceOnly = Boolean(draft?.referenceOnly);
+    const hasDraft = Boolean(draftResolution || draftFinals.length);
+    const rawProcessing = getPath(config, ["video", "processing"], null);
+    const processing = isPlainRecord(rawProcessing) ? rawProcessing : null;
+    const fpsPolicy = processing ? String(processing.fpsPolicy || "").trim() : "";
+    const fpsOptions = processing && Array.isArray(processing.fpsOptions) ? (processing.fpsOptions as unknown[]).map(Number).filter((item) => Number.isFinite(item) && item > 0) : [];
+    const maxSourceSeconds = processing ? Number(processing.maxSourceSeconds || 0) : 0;
 
     return (
         <div className="space-y-3 text-xs">
@@ -591,6 +623,32 @@ function VideoCapabilityPreviewBody({ config }: { config: CapabilityConfigRecord
                     )}
                 </div>
             </div>
+            {hasDraft ? (
+                <div>
+                    <div className="mb-1 text-neutral-500 dark:text-neutral-400">样片</div>
+                    <div className="flex flex-wrap gap-1">
+                        {draftResolution ? <Tag color="purple">预览 {draftResolution}</Tag> : null}
+                        {draftFinals.length ? <Tag>成片 {draftFinals.join(" / ")}</Tag> : null}
+                        {draftReferenceOnly ? <Tag color="cyan">仅参考素材生样片</Tag> : null}
+                    </div>
+                </div>
+            ) : null}
+            {processing ? (
+                <div>
+                    <div className="mb-1 text-neutral-500 dark:text-neutral-400">视频处理</div>
+                    <div className="flex flex-wrap gap-1">
+                        {fpsPolicy ? (
+                            <Tag color="geekblue">
+                                {fpsPolicy === "user_select" ? "用户选择帧率" : fpsPolicy === "keep_source" ? "保持源帧率" : fpsPolicy}
+                            </Tag>
+                        ) : null}
+                        {fpsOptions.map((fps) => (
+                            <Tag key={fps}>{fps}fps</Tag>
+                        ))}
+                        {Number.isFinite(maxSourceSeconds) && maxSourceSeconds > 0 ? <Tag>源时长上限 {maxSourceSeconds}s</Tag> : null}
+                    </div>
+                </div>
+            ) : null}
             <div className="flex flex-wrap gap-3 text-neutral-600 dark:text-neutral-300">
                 <span>时长：{durSelection === "enum" ? `固定值（默认 ${durDefault}s）` : `范围（默认 ${durDefault}s）`}</span>
                 {genAudio ? <Tag color="green">支持声音</Tag> : null}

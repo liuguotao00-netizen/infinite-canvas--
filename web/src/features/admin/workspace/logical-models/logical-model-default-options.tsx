@@ -1,6 +1,7 @@
 import { Input, InputNumber, Select, Typography } from "antd";
 
 import type { CapabilitySpec } from "@/shared/api/logical-models";
+import { FPS_BAND_LABELS, THINKING_LABELS } from "@/shared/lib/video-fps";
 
 const OPTION_LABELS: Record<string, Record<string, string>> = {
     image: { size: "尺寸", quality: "质量", imageResolution: "分辨率", count: "张数", transparentBackground: "透明背景" },
@@ -8,6 +9,19 @@ const OPTION_LABELS: Record<string, Record<string, string>> = {
     audio: { audioVoice: "音色", audioFormat: "格式", audioSpeed: "语速" },
     text: { thinkingLevel: "思维模式" },
 };
+
+const BOOLEAN_OPTION_NAMES = new Set(["videoGenerateAudio", "videoWatermark", "transparentBackground"]);
+
+function optionValueLabel(name: string, item: unknown): string {
+    const text = String(item ?? "").trim();
+    if (name === "fpsBand" && text in FPS_BAND_LABELS) return FPS_BAND_LABELS[text as keyof typeof FPS_BAND_LABELS];
+    if (name === "thinkingLevel" && THINKING_LABELS[text]) return THINKING_LABELS[text];
+    if (typeof item === "boolean" || BOOLEAN_OPTION_NAMES.has(name)) {
+        if (item === true || text === "true") return "开启";
+        if (item === false || text === "false") return "关闭";
+    }
+    return text;
+}
 
 type Props = {
     spec?: CapabilitySpec;
@@ -37,7 +51,7 @@ export function LogicalModelDefaultOptionsEditor({ spec, value, onChange }: Prop
                                 allowClear
                                 className="w-full"
                                 value={current === undefined ? undefined : String(current)}
-                                options={constraint.values.map((item) => ({ value: String(item), label: String(item) }))}
+                                options={constraint.values.map((item) => ({ value: String(item), label: optionValueLabel(name, item) }))}
                                 onChange={(next) => {
                                     const draft = { ...(value || {}) };
                                     if (next === undefined) delete draft[name];

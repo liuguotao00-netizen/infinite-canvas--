@@ -141,7 +141,7 @@ export type VideoDurationForm = {
     default?: number;
 };
 
-/** 影策同构：时长模式切换时整包重写 duration，禁止只改 selection 留下半截字段。 */
+/** 时长模式切换时整包重写 duration，禁止只改 selection 留下半截字段。 */
 export function buildVideoDuration(selection: "range" | "enum", current?: Partial<VideoDurationForm>): VideoDurationForm {
     const fallbackDefault = Number(current?.default) > 0 ? Number(current?.default) : 5;
     if (selection === "enum") {

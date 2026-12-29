@@ -60,7 +60,7 @@ export function TextThinkingEditor({ value, disabled, onChange }: TextThinkingEd
                     }}
                 />
             </Field>
-            {preset ? <p className="text-xs text-foreground/45">{preset.label}：保存结构与影策合同一致，可按型号微调档位与协议映射。</p> : null}
+            {preset ? <p className="text-xs text-foreground/45">{preset.label}：可按型号微调档位与协议映射。</p> : null}
             {value ? (
                 <>
                     <Field label="思考模式">

@@ -13,7 +13,7 @@ vi.mock("@/shared/hooks/use-billing-quote", () => ({
 }));
 
 vi.mock("@/shared/components/workbench/model-picker", () => ({
-    ModelPicker: () => <div data-testid="mock-model-picker" />,
+    ModelPicker: ({ className }: { className?: string }) => <div data-testid="mock-model-picker" className={className} />,
 }));
 
 import { useVideoPageState } from "./use-video-page-state";
@@ -237,5 +237,100 @@ describe("WorkbenchPanel（视频工作台输入校验与未使用首尾帧清�
         } finally {
             useConfigStore.setState({ config: previousConfig });
         }
+    });
+
+    test("样片模式且模型支持 referenceOnly 时，有参考素材放行空提示词提交；ModelPicker 移除无效 canvas-compact-control", () => {
+        const previousConfig = useConfigStore.getState().config;
+        const previousPublicSettings = useConfigStore.getState().publicSettings;
+        const draftConfig: AiConfig = {
+            ...buildVideoConfig("draft"),
+            publicChannels: [
+                {
+                    id: "ch-video",
+                    name: "Seedance 2.5",
+                    models: ["seedance-pro"],
+                    modelCosts: [
+                        {
+                            model: "seedance-pro",
+                            capability: "video",
+                            capabilityConfig: {
+                                video: {
+                                    operations: ["image_to_video", "reference_to_video"],
+                                    defaultOperation: "reference_to_video",
+                                    resolutions: ["480p", "720p", "1080p"],
+                                    ratios: ["16:9"],
+                                    duration: { values: [5] },
+                                    references: { maxImages: 4, maxVideos: 1, maxAudios: 1 },
+                                    draft: {
+                                        resolution: "480p",
+                                        finalResolutions: ["720p", "1080p"],
+                                        referenceOnly: true,
+                                    },
+                                },
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
+        useConfigStore.setState({
+            config: draftConfig,
+            publicSettings: { modelChannel: { channels: draftConfig.publicChannels } } as never,
+        });
+        const wrapper = ({ children }: { children: ReactNode }) => <App>{children}</App>;
+        try {
+            const { result } = renderHook(() => useVideoPageState(), { wrapper });
+            // 无参考素材且无提示词 -> 不可生成
+            expect(result.current.canGenerate).toBe(false);
+            // 添加参考图后，样片 referenceOnly 放行空提示词
+            act(() => {
+                result.current.setReferences([firstFrame]);
+            });
+            expect(result.current.canGenerate).toBe(true);
+        } finally {
+            useConfigStore.setState({ config: previousConfig, publicSettings: previousPublicSettings });
+        }
+
+        render(
+            <App>
+                <WorkbenchPanel
+                    prompt=""
+                    references={[firstFrame]}
+                    firstFrame={null}
+                    lastFrame={null}
+                    videoReferences={[]}
+                    audioReferences={[]}
+                    config={draftConfig}
+                    model="seedance-pro"
+                    canGenerate={true}
+                    running={false}
+                    pendingCount={0}
+                    taskCount={1}
+                    onTaskCountChange={() => undefined}
+                    updateConfig={() => undefined}
+                    openConfigDialog={() => undefined}
+                    onPromptChange={() => undefined}
+                    onOpenPromptLibrary={() => undefined}
+                    onOpenAssetPicker={() => undefined}
+                    onOperationChange={() => undefined}
+                    onUploadReferences={() => undefined}
+                    onUploadFrame={() => undefined}
+                    onRemoveFrame={() => undefined}
+                    onRemoveReference={() => undefined}
+                    onMoveReference={() => undefined}
+                    onRemoveVideoReference={() => undefined}
+                    onMoveVideoReference={() => undefined}
+                    onRemoveAudioReference={() => undefined}
+                    onMoveAudioReference={() => undefined}
+                    onGenerate={() => undefined}
+                />
+            </App>,
+        );
+        expect(screen.getByTestId("mock-model-picker").className).not.toContain("canvas-compact-control");
+        expect(screen.getByPlaceholderText(/直接按参考素材生成样片/)).toBeInTheDocument();
+        // 开启样片模式时分辨率下拉锁定并明确提示为「480P 样片」
+        const draftResolutionTrigger = screen.getByRole("combobox", { name: "样片分辨率（已锁定）：480P 样片" });
+        expect(draftResolutionTrigger).toBeDisabled();
+        expect(screen.getByText("480P 样片")).toBeInTheDocument();
     });
 });
