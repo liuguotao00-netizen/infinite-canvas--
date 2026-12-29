@@ -251,11 +251,11 @@ func validateSchemaValue(schema map[string]any, value any, path string, issues *
 		switch value.(type) {
 		case map[string]any:
 			expectedType = "object"
-		case []any:
+		case []any, []string:
 			expectedType = "array"
 		case string:
 			expectedType = "string"
-		case float64, int, int64:
+		case float64, float32, int, int64, json.Number:
 			expectedType = "number"
 		case bool:
 			expectedType = "boolean"
@@ -266,14 +266,28 @@ func validateSchemaValue(schema map[string]any, value any, path string, issues *
 		validateObject(schema, typed, path, issues)
 	case []any:
 		validateArray(schema, typed, path, issues)
+	case []string:
+		items := make([]any, len(typed))
+		for i, s := range typed {
+			items[i] = s
+		}
+		validateArray(schema, items, path, issues)
 	case string:
 		validateString(schema, typed, path, issues)
 	case float64:
 		validateNumber(schema, typed, path, issues)
+	case float32:
+		validateNumber(schema, float64(typed), path, issues)
 	case int:
 		validateNumber(schema, float64(typed), path, issues)
 	case int64:
 		validateNumber(schema, float64(typed), path, issues)
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			validateNumber(schema, parsed, path, issues)
+		} else {
+			*issues = append(*issues, newIssue(pathOrRoot(path), "invalid_type", "number", "请提供有效数值"))
+		}
 	}
 }
 
@@ -414,8 +428,17 @@ func matchesType(expected string, value any) bool {
 		switch typed := value.(type) {
 		case float64:
 			return typed == math.Trunc(typed)
+		case float32:
+			f := float64(typed)
+			return f == math.Trunc(f)
 		case int, int64:
 			return true
+		case json.Number:
+			if _, err := typed.Int64(); err == nil {
+				return true
+			}
+			f, err := typed.Float64()
+			return err == nil && f == math.Trunc(f)
 		default:
 			return false
 		}

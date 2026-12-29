@@ -9,10 +9,13 @@ import (
 	"math"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/payment"
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	"mfncanvas/internal/modules/agent/application/tools"
 	"mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	"mfncanvas/internal/modules/agent/service"
+	"mfncanvas/internal/modules/agent/toolcatalog"
 	"mfncanvas/internal/platform/kernel"
 )
 
@@ -29,11 +32,25 @@ func (s *Service) StagePlatformCall(ctx context.Context, user string, d dto.Plat
 	if err := s.requireActiveAccount(ctx, user); err != nil {
 		return zero, err
 	}
+	toolPol, known := toolcatalog.PolicyFor(d.Name)
+	if !known {
+		return zero, kernel.BadRequest("未知工具")
+	}
+	supportsExternal := false
+	for _, env := range toolPol.Environments {
+		if env == "external" {
+			supportsExternal = true
+			break
+		}
+	}
+	if !supportsExternal {
+		return zero, kernel.BadRequest("该工具不支持外部平台调用")
+	}
 	if err := tools.ValidateArguments(d.Name, d.Args); err != nil {
 		return zero, kernel.BadRequest(err.Error())
 	}
 	run := platformRunKey(user, d.ProjectID, d.ConversationID, d.Execution)
-	snap, e := s.ports.Canvas.GetProject(ctx, user, d.ProjectID)
+	snap, e := s.ports.Workspace.Canvas.GetProject(ctx, user, d.ProjectID)
 	if e != nil {
 		return zero, e
 	}
@@ -76,30 +93,50 @@ func (s *Service) StagePlatformCall(ctx context.Context, user string, d dto.Plat
 			return zero, kernel.BadRequest("approval_deferred")
 		}
 	}
+	disabledSet := toolgate.DisabledSet(policy)
+	var batchTools []string
+	if d.Name == "apply_canvas_batch" {
+		if rej := toolgate.CheckBatchChildren(d.Args, disabledSet); rej != nil {
+			return zero, kernel.Forbidden(rej.Message)
+		}
+		batchTools = toolgate.ExtractBatchChildTools(d.Args)
+		for _, childTool := range batchTools {
+			if e := s.checkWorkDependencies(ctx, user, d.ProjectID, d.ConversationID, childTool, ""); e != nil {
+				return zero, e
+			}
+		}
+	}
 	if e := s.checkWorkDependencies(ctx, user, d.ProjectID, d.ConversationID, d.Name, stringValue(d.Args["nodeId"])); e != nil {
 		return zero, e
 	}
 	i := dto.ActionIntent{UserID: user, ProjectID: d.ProjectID, ConversationID: d.ConversationID, Runtime: "external", RunID: run, CallID: d.CallID, Tool: d.Name, Version: 1, Revision: snap.Revision, PolicyRevision: policy.Revision, InputHash: callKey, PermissionVersion: permission.Version}
-	var proposal *mediaProposal
+	var proposal *payment.MediaProposal
 	var card dto.ActionCard
-	var decision mediaAuthorizationDecision
+	var decision payment.AuthorizationDecision
 	if service.IsMediaTool(d.Name) {
-		proposal = &mediaProposal{
+		proposal = &payment.MediaProposal{
 			Args: d.Args, Selection: d.Selection, Turn: "external-" + run[:48],
 			Requested: d.Budget, MaxGenerationTasks: d.MaxGenerationTasks, MaxVideoSeconds: d.MaxVideoSeconds,
 		}
 	}
 	if proposal != nil {
 		// 建节点与报价合并为单张媒体审批卡；是否自动执行只由服务端唯一授权决策决定。
-		card, decision, e = s.preparePayment(ctx, i, *proposal, nil)
+		card, decision, e = s.paymentSvc.Prepare(ctx, i, *proposal, nil)
 		if e != nil {
-			var budgetErr *mediaBudgetError
+			var budgetErr *payment.BudgetError
 			if errors.As(e, &budgetErr) {
 				return zero, kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, budgetErr.Message)
 			}
+			var preflightErr *payment.PreflightError
+			if errors.As(e, &preflightErr) {
+				return zero, kernel.BadRequest(kernel.FirstNonEmpty(stringValue(preflightErr.Result["message"]), "媒体预检未通过"))
+			}
 		}
 	} else {
-		ec := &tools.ExecContext{Ctx: ctx, UserID: user, RunID: run, ProjectID: d.ProjectID, ConversationID: d.ConversationID, CallID: d.CallID, Selection: d.Selection}
+		ec := &tools.ExecContext{
+			Ctx: ctx, UserID: user, RunID: run, ProjectID: d.ProjectID, ConversationID: d.ConversationID,
+			CallID: d.CallID, Selection: d.Selection, DisabledTools: disabledSet,
+		}
 		ec.Preview = func(revision int64, ops []map[string]any, result map[string]any) error {
 			if revision != snap.Revision {
 				return kernel.BadRequest("画布已变化")
@@ -109,7 +146,7 @@ func (s *Service) StagePlatformCall(ctx context.Context, user string, d dto.Plat
 			}
 			renameTo := stringValue(result["renameTo"])
 			delete(result, "renameTo")
-			data, err := json.Marshal(frozenCanvas{Operations: ops, Result: result, RenameTo: renameTo})
+			data, err := json.Marshal(frozenCanvas{Operations: ops, Result: result, BatchTools: batchTools, RenameTo: renameTo})
 			if err != nil {
 				return err
 			}

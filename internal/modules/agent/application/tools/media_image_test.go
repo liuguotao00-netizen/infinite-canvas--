@@ -1,0 +1,247 @@
+package tools
+
+import (
+	"context"
+	"testing"
+
+	agentdto "mfncanvas/internal/modules/agent/dto"
+)
+
+type stubToolsCanvas struct {
+	project agentdto.CanvasProjectSnapshot
+	applies [][]map[string]any
+}
+
+func (s *stubToolsCanvas) GetProject(context.Context, string, string) (agentdto.CanvasProjectSnapshot, error) {
+	return s.project, nil
+}
+
+func (s *stubToolsCanvas) ApplyOperations(_ context.Context, _, _, mutationID string, _ int64, operations []map[string]any) (agentdto.CanvasApplyResult, error) {
+	s.applies = append(s.applies, operations)
+	s.project.Revision++
+	return agentdto.CanvasApplyResult{Revision: s.project.Revision, MutationID: mutationID}, nil
+}
+
+func (s *stubToolsCanvas) ApplyOperationsWithSnapshot(_ context.Context, _, _, mutationID string, _ int64, operations []map[string]any) (agentdto.CanvasSemanticSnapshotResult, error) {
+	s.applies = append(s.applies, operations)
+	s.project.Revision++
+	return agentdto.CanvasSemanticSnapshotResult{Revision: s.project.Revision, MutationID: mutationID}, nil
+}
+
+func (s *stubToolsCanvas) UndoSemanticSnapshot(context.Context, string, string, string, string, string, func(unit any) error) (agentdto.CanvasSemanticUndoResult, error) {
+	return agentdto.CanvasSemanticUndoResult{}, nil
+}
+
+func (s *stubToolsCanvas) RenameProject(context.Context, string, string, string) error { return nil }
+
+type stubToolsCatalog struct {
+	lastPreflightInput map[string]any
+	preflightResp      map[string]any
+}
+
+func (s *stubToolsCatalog) ResolveTextModel(context.Context, string, agentdto.ModelSelection, []string) (agentdto.ResolvedModelInfo, error) {
+	return agentdto.ResolvedModelInfo{}, nil
+}
+func (s *stubToolsCatalog) ListTextModels(context.Context, string) ([]agentdto.ResolvedModelInfo, error) {
+	return nil, nil
+}
+func (s *stubToolsCatalog) ListMediaModels(context.Context, string, string, string, string, []string) ([]map[string]any, error) {
+	return nil, nil
+}
+func (s *stubToolsCatalog) PreflightMedia(_ context.Context, _ string, input map[string]any) (map[string]any, error) {
+	s.lastPreflightInput = jsonCloneMap(input)
+	if s.preflightResp != nil {
+		return s.preflightResp, nil
+	}
+	return map[string]any{
+		"ok": true, "mode": input["mode"], "model": "video-model", "channelId": "ch-1",
+		"selection": map[string]any{"kind": "channel", "channelId": "ch-1", "modelKey": "video-model"},
+		"normalized": map[string]any{
+			"model": "video-model", "channelId": "ch-1",
+			"size": "", "quality": "", "vquality": stringValue(input["vquality"]), "count": 1,
+		},
+	}, nil
+}
+func (s *stubToolsCatalog) GenerationConfig(context.Context, string, agentdto.ModelSelection) (map[string]any, error) {
+	return nil, nil
+}
+
+type stubToolsMedia struct{}
+
+func (stubToolsMedia) QuoteMedia(context.Context, agentdto.MediaTaskRequest) (agentdto.MediaPrice, error) {
+	return agentdto.MediaPrice{}, nil
+}
+func (stubToolsMedia) CreateAndWaitTask(context.Context, agentdto.MediaTaskRequest, func(string)) (agentdto.MediaTaskResult, error) {
+	return agentdto.MediaTaskResult{}, nil
+}
+func (stubToolsMedia) AgentMediaTaskID(context.Context, string, string, string, string) (string, error) {
+	return "", nil
+}
+func (stubToolsMedia) GetTask(context.Context, string, string) (agentdto.MediaTaskResult, error) {
+	return agentdto.MediaTaskResult{}, nil
+}
+
+func TestExecuteMediaReuseNodeClearsVideoDraftAndTransientMetadata(t *testing.T) {
+	canvas := &stubToolsCanvas{
+		project: agentdto.CanvasProjectSnapshot{
+			ID: "proj-1", Revision: 3,
+			Nodes: []map[string]any{
+				{
+					"id": "vid-1", "type": "video", "title": "旧视频样片节点",
+					"position": map[string]any{"x": 0, "y": 0}, "width": 420.0, "height": 236.0,
+					"metadata": map[string]any{
+						"status":                  "error",
+						"content":                 "",
+						"taskId":                  "task-old",
+						"videoDraft":              true,
+						"videoDraftStage":         "draft_ready",
+						"videoDraftSourceTaskId":  "task-draft-src",
+						"videoDraftResolution":    "360p",
+						"videoDraftError":         "升级失败",
+						"videoDraftReferenceOnly": true,
+						"generationFailure":       map[string]any{"code": "failed"},
+						"deliveryReceipt":         map[string]any{"receiptKey": "rk-1"},
+						"taskBackend":             "workflow",
+						"taskStatus":              "failed",
+						"failedPromptFingerprint": "fp-old",
+					},
+				},
+			},
+			Connections: []map[string]any{},
+		},
+	}
+	catalog := &stubToolsCatalog{}
+	reg := NewRegistry(canvas, catalog, nil, stubToolsMedia{}, nil, nil, nil)
+
+	var previewOps []map[string]any
+	var preparedReq agentdto.MediaTaskRequest
+	ec := &ExecContext{
+		Ctx: context.Background(), RunID: "run-1", CallID: "call-1",
+		UserID: "u1", ProjectID: "proj-1", ConversationID: "c1",
+		Preview: func(_ int64, ops []map[string]any, _ map[string]any) error {
+			previewOps = ops
+			return nil
+		},
+		PreparePayment: func(req agentdto.MediaTaskRequest) error {
+			preparedReq = req
+			return nil
+		},
+	}
+	res, _, err := reg.executeMedia(ec, "generate_video", map[string]any{
+		"nodeId": "vid-1", "prompt": "重新生成正式视频", "sourceNodeIds": []any{}, "seconds": 5,
+	})
+	if err != nil || res["code"] != "waiting_approval" {
+		t.Fatalf("executeMedia reuse failed: res=%+v err=%v", res, err)
+	}
+	if preparedReq.NodeID != "vid-1" || len(previewOps) == 0 {
+		t.Fatalf("expected preview patch op for reused node, ops=%+v req=%+v", previewOps, preparedReq)
+	}
+	patchOp := previewOps[0]
+	if patchOp["type"] != "patch_node" {
+		t.Fatalf("expected patch_node, got %+v", patchOp)
+	}
+	patch, _ := patchOp["patch"].(map[string]any)
+	before, _ := patchOp["before"].(map[string]any)
+	expectedCleared := []string{
+		"videoDraft", "videoDraftStage", "videoDraftSourceTaskId",
+		"videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly",
+		"generationFailure", "deliveryReceipt", "taskBackend",
+		"taskStatus", "failedPromptFingerprint",
+	}
+	for _, key := range expectedCleared {
+		path := "metadata." + key
+		val, exists := patch[path]
+		if !exists || val != nil {
+			t.Fatalf("reuseNodeID patch 未将 %s 清为 nil: exists=%v val=%#v", path, exists, val)
+		}
+		if _, hasBefore := before[path]; !hasBefore || before[path] == nil {
+			t.Fatalf("reuseNodeID before 缺少 %s 原值: before=%#v", path, before[path])
+		}
+	}
+}
+
+func TestExecuteMediaForwardsPreflightOptionsVQualityAndVideoOperation(t *testing.T) {
+	t.Run("video forwards vquality and explicit videoOperation without hardcoding mode", func(t *testing.T) {
+		canvas := &stubToolsCanvas{
+			project: agentdto.CanvasProjectSnapshot{
+				ID: "proj-1", Revision: 1,
+				Nodes: []map[string]any{
+					{
+						"id": "img-1", "type": "image", "title": "参考图",
+						"position": map[string]any{"x": 0, "y": 0}, "width": 320.0, "height": 240.0,
+						"metadata": map[string]any{"content": "/api/resources/r1/file", "storageKey": "sk-1", "status": "success"},
+					},
+				},
+				Connections: []map[string]any{},
+			},
+		}
+		catalog := &stubToolsCatalog{}
+		reg := NewRegistry(canvas, catalog, nil, stubToolsMedia{}, nil, nil, nil)
+
+		var preparedReq agentdto.MediaTaskRequest
+		ec := &ExecContext{
+			Ctx: context.Background(), RunID: "run-2", CallID: "call-2",
+			UserID: "u1", ProjectID: "proj-1", ConversationID: "c1",
+			Preview:        func(int64, []map[string]any, map[string]any) error { return nil },
+			PreparePayment: func(req agentdto.MediaTaskRequest) error { preparedReq = req; return nil },
+		}
+		res, _, err := reg.executeMedia(ec, "generate_video", map[string]any{
+			"prompt": "参考图延展镜头", "sourceNodeIds": []any{"img-1"}, "seconds": 6,
+			"vquality": "1080p", "videoOperation": "reference_to_video",
+			"quality": "", "imageResolution": "   ",
+		})
+		if err != nil || res["code"] != "waiting_approval" {
+			t.Fatalf("executeMedia video failed: res=%+v err=%v", res, err)
+		}
+		if catalog.lastPreflightInput["vquality"] != "1080p" {
+			t.Fatalf("preflightInput 缺少 vquality: %+v", catalog.lastPreflightInput)
+		}
+		if catalog.lastPreflightInput["videoOperation"] != "reference_to_video" || catalog.lastPreflightInput["operation"] != "reference_to_video" {
+			t.Fatalf("preflightInput 缺少 videoOperation/operation: %+v", catalog.lastPreflightInput)
+		}
+		if _, exists := catalog.lastPreflightInput["quality"]; exists {
+			t.Fatalf("空串 quality 不应写入 preflightInput: %+v", catalog.lastPreflightInput)
+		}
+		if _, exists := catalog.lastPreflightInput["imageResolution"]; exists {
+			t.Fatalf("空白 imageResolution 不应写入 preflightInput: %+v", catalog.lastPreflightInput)
+		}
+		if preparedReq.Options["vquality"] != "1080p" {
+			t.Fatalf("taskReq.Options 缺少 vquality 透传: %+v", preparedReq.Options)
+		}
+		if preparedReq.Operation != "reference_to_video" {
+			t.Fatalf("taskReq.Operation 被错误硬编码，期望 reference_to_video，实际 %q", preparedReq.Operation)
+		}
+	})
+
+	t.Run("image forwards non-empty quality and imageResolution to preflight", func(t *testing.T) {
+		canvas := &stubToolsCanvas{
+			project: agentdto.CanvasProjectSnapshot{ID: "proj-1", Revision: 1, Nodes: []map[string]any{}, Connections: []map[string]any{}},
+		}
+		catalog := &stubToolsCatalog{}
+		reg := NewRegistry(canvas, catalog, nil, stubToolsMedia{}, nil, nil, nil)
+
+		var preparedReq agentdto.MediaTaskRequest
+		ec := &ExecContext{
+			Ctx: context.Background(), RunID: "run-3", CallID: "call-3",
+			UserID: "u1", ProjectID: "proj-1", ConversationID: "c1",
+			Preview:        func(int64, []map[string]any, map[string]any) error { return nil },
+			PreparePayment: func(req agentdto.MediaTaskRequest) error { preparedReq = req; return nil },
+		}
+		res, _, err := reg.executeMedia(ec, "generate_image", map[string]any{
+			"prompt": "高清建筑海报", "sourceNodeIds": []any{},
+			"quality": "high", "imageResolution": "2K", "vquality": "",
+		})
+		if err != nil || res["code"] != "waiting_approval" {
+			t.Fatalf("executeMedia image failed: res=%+v err=%v", res, err)
+		}
+		if catalog.lastPreflightInput["quality"] != "high" || catalog.lastPreflightInput["imageResolution"] != "2K" {
+			t.Fatalf("image preflightInput 缺少 quality/imageResolution: %+v", catalog.lastPreflightInput)
+		}
+		if _, exists := catalog.lastPreflightInput["vquality"]; exists {
+			t.Fatalf("空串 vquality 不应写入 preflightInput: %+v", catalog.lastPreflightInput)
+		}
+		if preparedReq.Operation != "image" || preparedReq.Options["quality"] != "high" || preparedReq.Options["imageResolution"] != "2K" {
+			t.Fatalf("image taskReq 字段错误: %+v", preparedReq)
+		}
+	})
+}

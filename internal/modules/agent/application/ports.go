@@ -11,26 +11,51 @@ import (
 	"mfncanvas/internal/platform/observability"
 )
 
-// Ports 是 Agent 编排依赖的外部能力集合；全部由 bootstrap/agentadapters 适配注入，
-// agent 模块不得直接导入 generation/canvas/channels/billing/users/settings 等业务模块。
-type Ports struct {
+// ExecutionPorts 聚合文本模型步、Token 估算、技能与运行策略端口。
+type ExecutionPorts struct {
 	ModelStep     agentdto.ModelStepPort
-	Canvas        agentdto.CanvasPort
-	Catalog       agentdto.CatalogPort
+	TokenCounter  agentservice.TokenCounter
 	Skills        agentdto.SkillPort
 	RuntimePolicy agentdto.RuntimePolicyPort
-	ToolPolicy    agentdto.ToolPolicyPort
-	UserGuard     agentdto.UserGuardPort
-	Usage         agentdto.TurnUsagePort
-	Media         agentdto.MediaTaskPort
-	Video         agentdto.VideoAnalysisPort
-	Processes     runtime.Runner
-	Bridge        BridgePort
-	TokenCounter  agentservice.TokenCounter
-	// RunnerHealth 由后台探活协程维护的内存原子健康检查；为 nil 时视为健康，返回错误时新建 Run 快速降级拒绝。
+}
+
+// WorkspacePorts 聚合画布读写、视频解码与图像准备端口。
+type WorkspacePorts struct {
+	Canvas       agentdto.CanvasPort
+	Video        agentdto.VideoAnalysisPort
+	ImagePrepare agentdto.ImagePreparePort
+}
+
+// MediaPorts 聚合模型目录、付费媒体任务与轮次用量端口。
+type MediaPorts struct {
+	Catalog          agentdto.CatalogPort
+	Media            agentdto.MediaTaskPort
+	ActiveTaskBudget agentdto.ActiveTaskBudgetPort
+	Usage            agentdto.TurnUsagePort
+}
+
+// GovernancePorts 聚合平台工具开关与账号活跃态守卫端口。
+type GovernancePorts struct {
+	ToolPolicy agentdto.ToolPolicyPort
+	UserGuard  agentdto.UserGuardPort
+}
+
+// RuntimePorts 聚合 Node 进程运行时、共享 Bridge 与 SSE 事件总线端口。
+type RuntimePorts struct {
+	Processes    runtime.Runner
+	Bridge       BridgePort
+	Broker       *EventBroker
 	RunnerHealth func() error
-	// Broker 是跨协作者共享的 SSE 唤醒总线；为空时 NewService 内部创建。
-	Broker *EventBroker
+}
+
+// Ports 是 Agent 编排依赖的外部能力集合（按领域分为 5 组，禁止平铺上帝结构体）。
+// 全部由 bootstrap/agentadapters 适配注入，agent 模块严禁直接导入其他业务模块。
+type Ports struct {
+	Execution  ExecutionPorts
+	Workspace  WorkspacePorts
+	Media      MediaPorts
+	Governance GovernancePorts
+	Runtime    RuntimePorts
 }
 
 type BridgeSession struct {
@@ -68,6 +93,7 @@ type Config struct {
 	RunRetention     time.Duration
 	RunTimeout       time.Duration
 	ToolTimeout      time.Duration
+	StuckIdleTimeout time.Duration
 	MaxStepsDefault  int
 	PromptAssetDir   string
 }
@@ -112,7 +138,7 @@ func normalizeConfig(cfg Config) Config {
 	return cfg
 }
 
-// Logger 统一携带 run_id/lease_owner 等字段；敏感信息脱敏由适配器/日志层完成。
+// runLogger 统一携带 run_id/lease_owner 等字段；敏感信息脱敏由适配器/日志层完成。
 func runLogger(base *slog.Logger, run *agentdto.AgentRun) *slog.Logger {
 	if base == nil {
 		base = slog.Default()

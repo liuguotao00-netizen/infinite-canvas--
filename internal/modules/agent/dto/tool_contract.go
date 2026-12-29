@@ -19,6 +19,7 @@ const (
 
 	ToolPendingWaitingApproval = "waiting_approval"
 	ToolPendingWaitingInput    = "waiting_input"
+	ToolPendingWaitingMedia    = "waiting_media"
 	ToolPendingNeedsReview     = "needs_review"
 	ToolPendingInterrupted     = "interrupted"
 

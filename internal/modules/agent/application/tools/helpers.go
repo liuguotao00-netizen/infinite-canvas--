@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -36,13 +37,22 @@ type ExecContext struct {
 	MaxGenerationTasks int
 	MaxVideoSeconds    int
 	SelectedNodeIDs    []string
-	ActiveSkills       []agentdto.SkillSelection
+	SkillPool          []agentdto.SkillCatalogEntry
 	MemoryMode         string
 	ProfileJSON        string
 	MediaBudget        *agentservice.MediaBudget
-	OnStateChange      func(map[string]any) error
-	OnTaskCreated      func(taskID string)
-	OnCanvasChanged    func(revision int64, baseRevision int64, mutationID string, nodeIDs []string, operations []map[string]any)
+	Model              agentdto.ResolvedModelInfo
+	PendingImageCount  int
+	ImageInspectCalls  int
+	ImageInspectCounts map[string]int
+	// DisabledTools 记录当前管理员禁用的工具集合，供 apply_canvas_batch 预扫防绕过。
+	DisabledTools map[string]bool
+	// ReadOnlyReuseOnly 为 true 时，媒体工具仅允许命中已有 loading/success 节点复用，未命中则直接返回冲突不落盘。
+	ReadOnlyReuseOnly      bool
+	OnStageInspectedImages func([]agentdto.StagedImageInspection)
+	OnStateChange          func(map[string]any) error
+	OnTaskCreated          func(taskID string)
+	OnCanvasChanged        func(revision int64, baseRevision int64, mutationID string, nodeIDs []string, operations []map[string]any)
 
 	// mutationSeq 为同一工具调用内的多次画布写入提供递增序号，避免复用幂等键导致后续写入被回执去重。
 	mutationSeq atomic.Int64
@@ -57,6 +67,7 @@ type executeDeps struct {
 	media   agentdto.MediaTaskPort
 	memory  agentdto.MemoryToolPort
 	video   VideoAnalyzer
+	prepare ImagePreparer
 }
 
 func errorResult(code, message string) map[string]any {
@@ -79,6 +90,52 @@ func stateConflictResult(message string, revision int64) map[string]any {
 		"retryable":      true,
 		"requiredAction": "reread_canvas",
 		"revision":       revision,
+	}
+}
+
+// classifyCanvasProjectError 将画布读取失败按上下文取消/超时、5xx 上游故障、403 无权访问与 404 不存在精确分类，
+// 避免把网络超时或服务端 5xx 误报为 canvas_not_found。
+func classifyCanvasProjectError(ctx context.Context, err error) map[string]any {
+	if (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || errors.Is(err, context.DeadlineExceeded) {
+		return map[string]any{
+			"ok": false, "code": "timeout", "message": "读取画布超时，请稍后重试",
+			"errorClass": "timeout", "retryable": true, "requiredAction": "retry",
+		}
+	}
+	if (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) || errors.Is(err, context.Canceled) {
+		return map[string]any{
+			"ok": false, "code": "cancelled", "message": "读取画布已取消",
+			"errorClass": "cancelled", "retryable": false, "requiredAction": "report_to_user",
+		}
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		msg := kernel.FirstNonEmpty(strings.TrimSpace(appErr.Message), strings.TrimSpace(appErr.Error()), "读取画布失败")
+		switch {
+		case appErr.Status >= 500:
+			return map[string]any{
+				"ok": false, "code": "canvas_unavailable", "message": msg,
+				"errorClass": "upstream_failure", "retryable": true, "requiredAction": "retry",
+			}
+		case appErr.Status == 403 || appErr.Status == 401:
+			return map[string]any{
+				"ok": false, "code": "canvas_forbidden", "message": msg,
+				"errorClass": "permission_violation", "retryable": false, "requiredAction": "report_to_user",
+			}
+		case appErr.Status == 404:
+			return map[string]any{
+				"ok": false, "code": "canvas_not_found", "message": msg,
+				"errorClass": "state_conflict", "retryable": false, "requiredAction": "report_to_user",
+			}
+		}
+	}
+	msg := "画布不存在或无权访问"
+	if err != nil && strings.TrimSpace(err.Error()) != "" {
+		msg = err.Error()
+	}
+	return map[string]any{
+		"ok": false, "code": "canvas_not_found", "message": msg,
+		"errorClass": "state_conflict", "retryable": false, "requiredAction": "report_to_user",
 	}
 }
 

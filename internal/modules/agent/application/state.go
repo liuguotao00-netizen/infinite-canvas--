@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/mediainspect"
+	"mfncanvas/internal/modules/agent/application/prompting"
+	"mfncanvas/internal/modules/agent/application/tools"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 )
 
@@ -17,23 +20,31 @@ type providerContinuityRecord struct {
 	ThoughtSignatures map[string]string `json:"thoughtSignatures,omitempty"`
 }
 
+type deliveredImageBatch = mediainspect.DeliveredBatch
+type promptSectionSpan = prompting.PromptSectionSpan
+type promptSection = prompting.PromptSection
+type messageSource = prompting.MessageSource
+
 // runState 是持久化在 agent_runs.state_json 的可恢复运行状态（非模型上下文权威）。
 type runState struct {
-	Prompt              string                     `json:"prompt,omitempty"`
-	References          []agentdto.Reference       `json:"references,omitempty"`
-	SelectedNodeIDs     []string                   `json:"selectedNodeIds,omitempty"`
-	SelectedSkills      []agentdto.SkillSelection  `json:"selectedSkills,omitempty"`
-	AgentState          map[string]any             `json:"agentState,omitempty"`
-	EnableVideoAnalysis bool                       `json:"enableVideoAnalysis,omitempty"`
-	MemoryMode          string                     `json:"memoryMode,omitempty"`
-	Step                int                        `json:"step,omitempty"`
-	InFlightStep        int                        `json:"inFlightStep,omitempty"`
-	Attempt             int                        `json:"attempt,omitempty"`
-	TriedRouteIDs       []string                   `json:"triedRouteIds,omitempty"`
-	RouteID             string                     `json:"routeId,omitempty"`
-	ThinkingLevel       string                     `json:"thinkingLevel,omitempty"`
-	UserThinkingLevel   string                     `json:"userThinkingLevel,omitempty"`
-	Model               agentdto.ResolvedModelInfo `json:"model,omitempty"`
+	Prompt              string                       `json:"prompt,omitempty"`
+	References          []agentdto.Reference         `json:"references,omitempty"`
+	SelectedNodeIDs     []string                     `json:"selectedNodeIds,omitempty"`
+	SkillPool           []agentdto.SkillCatalogEntry `json:"skillPool,omitempty"`
+	PinnedSkillIDs      []string                     `json:"pinnedSkillIds,omitempty"`
+	MentionedSkillIDs   []string                     `json:"mentionedSkillIds,omitempty"`
+	SkillHints          string                       `json:"skillHints,omitempty"`
+	AgentState          map[string]any               `json:"agentState,omitempty"`
+	EnableVideoAnalysis bool                         `json:"enableVideoAnalysis,omitempty"`
+	MemoryMode          string                       `json:"memoryMode,omitempty"`
+	Step                int                          `json:"step,omitempty"`
+	InFlightStep        int                          `json:"inFlightStep,omitempty"`
+	Attempt             int                          `json:"attempt,omitempty"`
+	TriedRouteIDs       []string                     `json:"triedRouteIds,omitempty"`
+	RouteID             string                       `json:"routeId,omitempty"`
+	ThinkingLevel       string                       `json:"thinkingLevel,omitempty"`
+	UserThinkingLevel   string                       `json:"userThinkingLevel,omitempty"`
+	Model               agentdto.ResolvedModelInfo   `json:"model,omitempty"`
 	// 与任务游标同事务保存是否越过单字符分隔符，恢复时仍屏蔽后续 JSON。
 	TextFence                bool                               `json:"textFence,omitempty"`
 	ReasoningFence           bool                               `json:"reasoningFence,omitempty"`
@@ -53,11 +64,14 @@ type runState struct {
 	WaitingCallID            string                             `json:"waitingCallId,omitempty"`
 	WaitingCallIDs           []string                           `json:"waitingCallIds,omitempty"`
 	ToolCorrections          map[string]agentdto.ToolCorrection `json:"toolCorrections,omitempty"`
-	// 连续含参数问题模型步计数：同批多个错误只计一次，重放不计数，完整有效批次清零，重启由 state_json 恢复不清零。
+	// 连续含参数问题模型步计数：同批多个错误只计一次，重放不计数，仅在写工具成功或曾错工具恢复后重置；
+	// TotalCorrectionSteps 跨整轮累计（绝不因穿插只读查询重置），防止换工具轮流报错无限绕过。
 	InvalidArgumentSteps        int                                `json:"invalidArgumentSteps,omitempty"`
+	TotalCorrectionSteps        int                                `json:"totalCorrectionSteps,omitempty"`
 	InvalidArgumentStep         int                                `json:"invalidArgumentStep,omitempty"`
 	InvalidArgumentRecorded     bool                               `json:"invalidArgumentRecorded,omitempty"`
 	StepHadInvalidArguments     bool                               `json:"stepHadInvalidArguments,omitempty"`
+	StepHadEffectiveProgress    bool                               `json:"stepHadEffectiveProgress,omitempty"`
 	ToolCorrectionExhausted     bool                               `json:"toolCorrectionExhausted,omitempty"`
 	ExposedToolNames            []string                           `json:"exposedToolNames,omitempty"`
 	PendingConsumeWaitingCallID string                             `json:"pendingConsumeWaitingCallId,omitempty"`
@@ -68,7 +82,12 @@ type runState struct {
 	// 内部来源边界只保存分类与字节长度，不复制提示原文，不进入模型请求/Pi 快照/统计日志。
 	SystemPromptSections []promptSectionSpan `json:"systemPromptSections,omitempty"`
 	UserPromptSections   []promptSectionSpan `json:"userPromptSections,omitempty"`
-	UpdatedAt            time.Time           `json:"updatedAt,omitempty"`
+	// KindPrepare 视觉看图状态：只保存账号 resource: 引用与回执元数据，绝不存 base64 像素数据。
+	PendingImageInspections []agentdto.StagedImageInspection `json:"pendingImageInspections,omitempty"`
+	DeliveredImageBatches   []deliveredImageBatch            `json:"deliveredImageBatches,omitempty"`
+	ImageInspectCalls       int                              `json:"imageInspectCalls,omitempty"`
+	ImageInspectCounts      map[string]int                   `json:"imageInspectCounts,omitempty"`
+	UpdatedAt               time.Time                        `json:"updatedAt,omitempty"`
 }
 
 // parseRunState 反序列化持久化的 runState；损坏 JSON 必须显式报错（fail-closed），
@@ -219,4 +238,69 @@ func collectActiveTaskIDs(state *runState, scalar string) []string {
 		}
 	}
 	return out
+}
+
+func mapFieldAny(object map[string]any, key string) map[string]any {
+	if object == nil {
+		return map[string]any{}
+	}
+	if value, ok := object[key].(map[string]any); ok && value != nil {
+		return value
+	}
+	return map[string]any{}
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}
+
+func parsePiAssistantContent(raw json.RawMessage) (string, string, []map[string]any) {
+	if len(raw) == 0 {
+		return "", "", nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, "", nil
+	}
+	var parts []map[string]any
+	if json.Unmarshal(raw, &parts) != nil {
+		return string(raw), "", nil
+	}
+	var textBuilder, thinkingBuilder strings.Builder
+	toolCalls := []map[string]any{}
+	for _, part := range parts {
+		switch stringValue(part["type"]) {
+		case "text":
+			textBuilder.WriteString(stringValue(part["text"]))
+		case "thinking":
+			thinkingBuilder.WriteString(stringValue(part["thinking"]))
+		case "toolCall":
+			args := part["arguments"]
+			if args == nil {
+				args = map[string]any{}
+			}
+			item := map[string]any{
+				"id": stringValue(part["id"]), "name": stringValue(part["name"]), "arguments": args,
+			}
+			if signature := stringValue(part["thoughtSignature"]); strings.TrimSpace(signature) != "" {
+				item["thoughtSignature"] = signature
+			}
+			toolCalls = append(toolCalls, item)
+		}
+	}
+	return textBuilder.String(), thinkingBuilder.String(), toolCalls
+}
+
+func openAIToolsFromSpecs(specs []tools.ToolSpec) []map[string]any {
+	result := make([]map[string]any, 0, len(specs))
+	for _, spec := range specs {
+		result = append(result, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name": spec.Name, "description": spec.Description, "parameters": spec.Parameters,
+			},
+		})
+	}
+	return result
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	agentwaiting "mfncanvas/internal/modules/agent/application/waiting"
 	"mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -153,8 +154,8 @@ func attachWaiting(out *dto.WorkSnapshot, waiting []agentmodel.WaitingCall, incl
 			continue
 		}
 		out.Waiting = &dto.WorkWaitingView{
-			ID: w.ID, Runtime: w.Runtime, Kind: waitingKind(&w), RunID: w.RunID, CallID: w.CallID, Tool: w.ToolName,
-			FormID: w.FormID, FormVersion: w.FormVersion, Status: w.Status,
+			ID: w.ID, Runtime: w.Runtime, Kind: agentwaiting.NormalizeKind(&w), RunID: w.RunID, CallID: w.CallID, Tool: w.ToolName,
+			FormID: w.FormID, FormVersion: w.FormVersion, TaskID: w.TaskID, BatchID: w.BatchID, Status: w.Status,
 			CanResume:   w.Status == dto.WaitingCallStatusReady || w.Status == dto.WaitingCallStatusResuming,
 			ResumeEpoch: w.ResumeEpoch, UpdatedAt: w.UpdatedAt,
 		}

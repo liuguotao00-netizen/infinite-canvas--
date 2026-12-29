@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/payment"
 	"mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	service "mfncanvas/internal/modules/agent/service"
@@ -84,7 +85,7 @@ func (s *Service) autoCanvas(ctx context.Context, c dto.ActionCard) (dto.ActionC
 	if i.Stage != "canvas" {
 		return c, kernel.BadRequest("付费操作必须走媒体授权通道")
 	}
-	return s.decideAction(ctx, i.UserID, dto.ActionDecision{ProjectID: i.ProjectID, ConversationID: i.ConversationID, Version: i.Version, Digest: i.Digest, ApprovalID: c.Approval.ID, Decision: "approved", Key: "auto-" + c.Approval.ID}, mediaAuthorizationAuto)
+	return s.decideAction(ctx, i.UserID, dto.ActionDecision{ProjectID: i.ProjectID, ConversationID: i.ConversationID, Version: i.Version, Digest: i.Digest, ApprovalID: c.Approval.ID, Decision: "approved", Key: "auto-" + c.Approval.ID}, payment.AuthorizationAuto)
 }
 
 // autoMedia 仅在会话开启 auto 且单次报价在预算护栏内时调用，仍走完整 DecideAction + 单事务建单。
@@ -93,5 +94,5 @@ func (s *Service) autoMedia(ctx context.Context, c dto.ActionCard) (dto.ActionCa
 	if i.Stage != "media" {
 		return c, kernel.BadRequest("非媒体操作")
 	}
-	return s.decideAction(ctx, i.UserID, dto.ActionDecision{ProjectID: i.ProjectID, ConversationID: i.ConversationID, Version: i.Version, Digest: i.Digest, ApprovalID: c.Approval.ID, Decision: "approved", Key: "auto-media-" + c.Approval.ID}, mediaAuthorizationAuto)
+	return s.decideAction(ctx, i.UserID, dto.ActionDecision{ProjectID: i.ProjectID, ConversationID: i.ConversationID, Version: i.Version, Digest: i.Digest, ApprovalID: c.Approval.ID, Decision: "approved", Key: "auto-media-" + c.Approval.ID}, payment.AuthorizationAuto)
 }

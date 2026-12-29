@@ -9,6 +9,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"mfncanvas/internal/modules/agent/application/mediainspect"
+	"mfncanvas/internal/modules/agent/application/memory"
+	"mfncanvas/internal/modules/agent/application/prompting"
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
@@ -108,7 +112,7 @@ func (s *Service) prepareModelStep(
 	if err := s.consumeResumeWaitingIfNeeded(ctx, fence, run, state, req.Messages); err != nil && !errors.Is(err, errNoop) {
 		return preparedModelStep{}, nil, err
 	}
-	if s.ports.ModelStep == nil {
+	if s.ports.Execution.ModelStep == nil {
 		return preparedModelStep{}, &agentdto.BridgeModelResponse{ErrorCode: "model_port_unavailable", Error: "模型执行端口未配置"}, nil
 	}
 	toolPolicy, policyErr := s.loadToolPolicy(ctx, runID, run.UserID, "model")
@@ -125,13 +129,14 @@ func (s *Service) prepareModelStep(
 	state.CompletedBatchActions = nil
 	if !resuming {
 		state.TextFence, state.ReasoningFence = false, false
-		// 上一完整有效批次（无参数问题）清零连续纠偏计数；含参数问题的批次保持计数由写入器递增。
-		if state.Step > 0 && !state.StepHadInvalidArguments {
+		// 仅在上一完整批次无参数问题且产生有效写/恢复进展时重置连续步计数，防止穿插只读查询无限绕过。
+		if state.Step > 0 && agentservice.ShouldResetConsecutiveInvalidArgumentSteps(state.StepHadInvalidArguments, state.StepHadEffectiveProgress) {
 			state.InvalidArgumentSteps = 0
 			state.InvalidArgumentRecorded = false
 			state.ToolCorrectionExhausted = false
 		}
 		state.StepHadInvalidArguments = false
+		state.StepHadEffectiveProgress = false
 		maxSteps := agentservice.EffectiveMaxSteps(run.MaxSteps, s.cfg.MaxStepsDefault)
 		if state.Step >= maxSteps {
 			return preparedModelStep{}, &agentdto.BridgeModelResponse{
@@ -152,7 +157,7 @@ func (s *Service) prepareModelStep(
 	}
 	selection := decodeModelSelection(run.ModelSelectionJSON)
 	if state.Model.RouteID == "" && state.Model.ModelKey == "" && state.Model.ChannelID == "" {
-		resolved, resolveErr := s.ports.Catalog.ResolveTextModel(ctx, run.UserID, selection, state.TriedRouteIDs)
+		resolved, resolveErr := s.ports.Media.Catalog.ResolveTextModel(ctx, run.UserID, selection, state.TriedRouteIDs)
 		if resolveErr != nil {
 			if !resuming {
 				state.Step = step - 1
@@ -200,13 +205,13 @@ func (s *Service) prepareModelStep(
 	}
 	// 每一模型步都按当前画布版本、最新 agentState 与会话工作记录重算系统提示与 Skill 路由；
 	// 不能沿用 Run 启动时的旧 phase/摘要/计划/引用，也不能把上一轮批准当作新授权。
-	project, projectErr := s.ports.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
+	project, projectErr := s.ports.Workspace.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
 	if projectErr != nil {
 		return preparedModelStep{}, &agentdto.BridgeModelResponse{ErrorCode: "canvas_not_found", Error: "画布不存在或无权访问", Retryable: false}, nil
 	}
-	systemSectionsForStep := s.systemPromptSections(ctx, run, state, project)
-	systemSpans := promptSectionSpans(systemSectionsForStep)
-	systemPrompt := strings.TrimSpace(joinPromptSections(systemSectionsForStep))
+	systemSectionsForStep := s.buildSystemPromptSections(ctx, run, state, project)
+	systemSpans := prompting.PromptSectionSpans(systemSectionsForStep)
+	systemPrompt := strings.TrimSpace(prompting.JoinPromptSections(systemSectionsForStep))
 	currentModel := state.Model
 	userThinking := state.UserThinkingLevel
 	thinking := state.ThinkingLevel
@@ -217,12 +222,13 @@ func (s *Service) prepareModelStep(
 		st.PendingPiMessageEndID = ""
 		if !resuming {
 			st.TextFence, st.ReasoningFence = false, false
-			if st.Step > 0 && !st.StepHadInvalidArguments {
+			if st.Step > 0 && agentservice.ShouldResetConsecutiveInvalidArgumentSteps(st.StepHadInvalidArguments, st.StepHadEffectiveProgress) {
 				st.InvalidArgumentSteps = 0
 				st.InvalidArgumentRecorded = false
 				st.ToolCorrectionExhausted = false
 			}
 			st.StepHadInvalidArguments = false
+			st.StepHadEffectiveProgress = false
 			st.Step = step
 			st.InFlightStep = step
 			st.Attempt = 1
@@ -242,14 +248,16 @@ func (s *Service) prepareModelStep(
 	state = latestStepState
 
 	historyReceipts := s.toolReceiptsForRun(ctx, runID)
-	convertedMessages, messageSources := convertPiMessagesSourced(req.Messages, state)
+	convertedMessages, messageSources := prompting.ConvertPiMessagesSourced(req.Messages, state.UserPromptSections)
 	repairedMessages, sourceMap := agentservice.RepairToolHistoryWithSourceMap(convertedMessages, historyReceipts)
 	canonicalMessages := attachProviderContinuity(repairedMessages, state)
 	canonicalSources := remapMessageSources(messageSources, sourceMap, len(canonicalMessages))
+	canonicalMessages, canonicalSources = injectInspectedImagesWithSources(canonicalMessages, canonicalSources, state, state.Model.MaxImages)
 	if runCtx, runCtxErr := s.getRunContext(ctx, runID); runCtxErr != nil {
 		return preparedModelStep{}, &agentdto.BridgeModelResponse{ErrorCode: "run_context_unavailable", Error: "读取记忆上下文失败，请稍后重试"}, nil
 	} else if runCtx != nil {
-		canonicalMessages, canonicalSources = insertRunContextMessagesSourced(canonicalMessages, canonicalSources, s.runContextMessages(runCtx))
+		ctxMsgs := memory.BuildRunContextMessages(runCtx.MemoryMode, runCtx.MemoryJSON, runCtx.WorkRecallJSON, runCtx.ProfileJSON)
+		canonicalMessages, canonicalSources = prompting.InsertRunContextMessagesSourced(canonicalMessages, canonicalSources, ctxMsgs)
 	}
 	if facts, e := s.workPrompt(ctx, run); e != nil {
 		return preparedModelStep{}, nil, e
@@ -270,10 +278,10 @@ func (s *Service) prepareModelStep(
 		consumedHideRead = true
 	}
 	// 记录本轮实际暴露给模型的工具名，参数错误回执只允许携带这些工具的参数契约。
-	exposedSchemas := exposedToolSchemas(tools)
-	exposedToolNames := openAIToolNames(tools)
-	// 视觉能力不支持时不得默默丢图后声称已读图。
-	if !state.Model.SupportsImages && piMessagesContainImages(req.Messages) {
+	exposedSchemas := toolgate.ExposedToolSchemas(tools)
+	exposedToolNames := toolgate.OpenAIToolNames(tools)
+	// 视觉能力不支持时不得默默丢图后声称已读图（涵盖原始用户附图与 canvas_inspect_image 交付图）。
+	if !state.Model.SupportsImages && (piMessagesContainImages(req.Messages) || mediainspect.CanonicalMessagesContainImages(canonicalMessages)) {
 		visionErrMsg := "当前文本模型不支持图片输入，请切换支持视觉的模型或仅使用文本/节点元数据"
 		latest, err := s.mutateStateFenced(ctx, fence, nil, func(st *runState) {
 			if consumedHideRead {
@@ -335,10 +343,10 @@ func (s *Service) commitModelStepSuccess(
 ) (agentdto.BridgeModelResponse, error) {
 	runID := fence.RunID
 	step := prep.step
-	var plan modelToolBatchPlan
+	var plan toolgate.BatchPlan
 	if len(result.ToolCalls) > 0 {
 		// 先在执行前完成整步结构检查：无效/重复 ID、无效工具名、批次或整体参数超限时整步拒绝，零工具副作用。
-		plan = planModelToolBatch(result.ToolCalls, prep.toolDecisions)
+		plan = toolgate.PlanModelToolBatch(result.ToolCalls, toToolgateDecisions(prep.toolDecisions))
 		if plan.Structural != nil {
 			latest, err := s.mutateStateFenced(ctx, fence, nil, func(st *runState) {
 				st.LastErrorCode = plan.Structural.Code
@@ -356,7 +364,7 @@ func (s *Service) commitModelStepSuccess(
 				return agentdto.BridgeModelResponse{}, err
 			}
 			state = latest
-			s.publishModelExecutionOutcome(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, step, attempt, estimate, trustedEstimate, result)
+			s.publishModelExecutionOutcome(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, step, attempt, state.Model, estimate, trustedEstimate, result)
 			return agentdto.BridgeModelResponse{
 				ErrorCode: plan.Structural.Code, Error: plan.Structural.Message, Retryable: false,
 				TaskID: result.TaskID, TaskFacts: result.TaskFacts, Billing: result.Billing,
@@ -392,7 +400,7 @@ func (s *Service) commitModelStepSuccess(
 				return agentdto.BridgeModelResponse{}, err
 			}
 			state = latest
-			s.publishModelExecutionOutcome(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, step, attempt, estimate, trustedEstimate, result)
+			s.publishModelExecutionOutcome(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, step, attempt, state.Model, estimate, trustedEstimate, result)
 			return agentdto.BridgeModelResponse{
 				ErrorCode: "tool_arguments_correction_exhausted", Error: toolCorrectionExhaustedMessage, Retryable: false,
 				TaskID: result.TaskID, TaskFacts: result.TaskFacts, Billing: result.Billing,
@@ -404,7 +412,7 @@ func (s *Service) commitModelStepSuccess(
 	var nextFinalText string
 	hasFinal := marked && len(result.ToolCalls) == 0 && result.Text != ""
 	if hasFinal {
-		nextSuggestions = s.replySuggestions(ctx, run, state, tail, prep.tools)
+		nextSuggestions = s.extractStepSuggestions(ctx, run, state, tail, prep.tools)
 		nextFinalText = result.Text
 	}
 	finalModel := state.Model
@@ -449,6 +457,8 @@ func (s *Service) commitModelStepSuccess(
 		st.LastErrorCode = ""
 		st.LastErrorMessage = ""
 		st.TriedRouteIDs = nil
+		st.DeliveredImageBatches = mediainspect.ArchivePendingImageInspections(st.DeliveredImageBatches, st.PendingImageInspections, step)
+		st.PendingImageInspections = nil
 		recordProviderContinuity(st, step, result)
 		if len(result.TaskFacts) > 0 || len(result.Billing) > 0 {
 			if err := emit(agentdto.EventTaskFacts, map[string]any{
@@ -463,7 +473,7 @@ func (s *Service) commitModelStepSuccess(
 		return agentdto.BridgeModelResponse{}, txErr
 	}
 	state = latest
-	s.publishModelExecutionOutcome(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, step, attempt, estimate, trustedEstimate, result)
+	s.publishModelExecutionOutcome(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, step, attempt, state.Model, estimate, trustedEstimate, result)
 	return agentdto.BridgeModelResponse{
 		Text: result.Text, Reasoning: result.Reasoning,
 		ToolCalls: convertToolCallsWithPlan(result.ToolCalls, plan), ResponseItems: result.ResponseItems,
@@ -472,7 +482,7 @@ func (s *Service) commitModelStepSuccess(
 	}, nil
 }
 
-// handleModelStepFailure 处理单次模型步失败：不可重试或达上限时收敛终态，否则记录已试路由、按需降级 thinking、发 model_retry 并执行指数退避。
+// handleModelStepFailure 处理单次模型步失败：不可重试或达上限时收敛终态，否则记录已试路由、按根因决定降级 thinking 与放宽输出预算、发 model_retry 并执行指数退避。
 func (s *Service) handleModelStepFailure(
 	ctx context.Context,
 	fence agentdto.RunLeaseFence,
@@ -482,7 +492,7 @@ func (s *Service) handleModelStepFailure(
 	streamAttempt *modelStreamAttempt,
 	state *runState,
 	result agentdto.ModelStepResult,
-) (*runState, bool, string, *agentdto.BridgeModelResponse, error) {
+) (*runState, bool, bool, string, *agentdto.BridgeModelResponse, error) {
 	runID := fence.RunID
 	budgetStop := isBudgetStopCode(result.ErrorCode)
 	budgetStopMsg := kernel.FirstNonEmpty(result.Error, result.ErrorCode)
@@ -505,13 +515,17 @@ func (s *Service) handleModelStepFailure(
 			st.InFlightStep = 0
 		})
 		if err != nil {
-			return state, false, "", nil, err
+			return state, false, false, "", nil, err
 		}
 		state = latest
-		if _, err := s.appendPureUsageEvent(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, agentservice.NewModelInputInvalidated(step, attempt, "submission_failed")); errors.Is(err, ErrStaleLease) {
-			return state, false, "", nil, err
+		if budgetStop {
+			// 步中预算耗尽时同步收敛所有同 Run 待审批媒体卡，避免残留无限等待卡（P2-14）。
+			_ = s.markRunBudgetStopped(ctx, fence, result.ErrorCode, budgetStopMsg)
 		}
-		return state, false, "", &agentdto.BridgeModelResponse{
+		if _, err := s.appendPureUsageEvent(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, agentservice.NewModelInputInvalidated(step, attempt, "submission_failed")); errors.Is(err, ErrStaleLease) {
+			return state, false, false, "", nil, err
+		}
+		return state, false, false, "", &agentdto.BridgeModelResponse{
 			ErrorCode: errCode, Error: result.Error,
 			Retryable: retryable, TaskID: result.TaskID, TaskFacts: result.TaskFacts, Billing: result.Billing,
 			ThinkingLevel: thinkingLevel, RouteID: state.Model.RouteID,
@@ -521,19 +535,20 @@ func (s *Service) handleModelStepFailure(
 	// 记录已试逻辑路由，下一次尝试可切换同逻辑模型备用线路。
 	failedRouteID := state.Model.RouteID
 	nextThinking := state.UserThinkingLevel
-	overrideOffNext := false
-	if agentservice.ThinkingFallbackError(result.ErrorCode, result.Error) && thinkingLevel != "off" {
+	retryPolicy := agentservice.ClassifyModelRetryPolicy(result.ErrorCode, result.Error, thinkingLevel)
+	overrideOffNext := retryPolicy.DowngradeThinking
+	boostOutputNext := retryPolicy.BoostOutputBudget
+	if overrideOffNext {
 		nextThinking = "off"
-		overrideOffNext = true
 		latest, err := s.emitFencedStateEvent(ctx, fence, agentdto.EventThinkingAdjusted, agentdto.ThinkingAdjustedPayload{
-			From: thinkingLevel, To: "off", Reason: kernel.FirstNonEmpty(result.ErrorCode, "empty_output_or_timeout"), Attempt: attempt,
+			From: thinkingLevel, To: "off", Reason: kernel.FirstNonEmpty(retryPolicy.Reason, result.ErrorCode, "empty_output_or_timeout"), Attempt: attempt,
 		}, nil, func(st *runState) {
 			if failedRouteID != "" && !containsString(st.TriedRouteIDs, failedRouteID) {
 				st.TriedRouteIDs = append(st.TriedRouteIDs, failedRouteID)
 			}
 		})
 		if err != nil {
-			return state, false, failedRouteID, nil, err
+			return state, false, false, failedRouteID, nil, err
 		}
 		state = latest
 	}
@@ -549,7 +564,7 @@ func (s *Service) handleModelStepFailure(
 		st.PendingPiMessageEndID = ""
 		if err := emit(agentdto.EventModelRetry, agentdto.ModelRetryPayload{
 			Attempt: attempt, Step: step, MessageID: retryMessageID, ErrorCode: result.ErrorCode, Message: result.Error,
-			RouteID: failedRouteID, ThinkingLevel: nextThinking,
+			RouteID: failedRouteID, ThinkingLevel: nextThinking, BoostOutputBudget: boostOutputNext,
 			DiscardTextRunes: discardTextRunes, DiscardReasoningRunes: discardReasoningRunes,
 		}); err != nil {
 			return nil, err
@@ -557,7 +572,7 @@ func (s *Service) handleModelStepFailure(
 		return nil, nil
 	})
 	if err != nil {
-		return state, overrideOffNext, failedRouteID, nil, err
+		return state, overrideOffNext, boostOutputNext, failedRouteID, nil, err
 	}
 	state = latestRetryState
 	// 指数退避：200ms / 400ms。
@@ -566,8 +581,8 @@ func (s *Service) handleModelStepFailure(
 	select {
 	case <-ctx.Done():
 		backoffTimer.Stop()
-		return state, overrideOffNext, failedRouteID, &agentdto.BridgeModelResponse{ErrorCode: "aborted", Error: ctx.Err().Error()}, nil
+		return state, overrideOffNext, boostOutputNext, failedRouteID, &agentdto.BridgeModelResponse{ErrorCode: "aborted", Error: ctx.Err().Error()}, nil
 	case <-backoffTimer.C:
 	}
-	return state, overrideOffNext, failedRouteID, nil, nil
+	return state, overrideOffNext, boostOutputNext, failedRouteID, nil, nil
 }

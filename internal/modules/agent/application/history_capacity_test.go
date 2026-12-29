@@ -29,7 +29,7 @@ func capacitySnapshot(rev, padBytes int) string {
 
 func TestSessionSnapshotHistoryCapacityEvictsOldestAndKeepsLatestRevision(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
-	ports.RuntimePolicy = fakeRuntimePolicy{info: agentdto.RuntimePolicyInfo{AgentHistoryMB: 1}}
+	ports.Execution.RuntimePolicy = fakeRuntimePolicy{info: agentdto.RuntimePolicyInfo{AgentHistoryMB: 1}}
 	_, svc := newTestService(t, ports)
 	svc.closed.Store(true)
 	ctx := context.Background()
@@ -83,7 +83,7 @@ func TestSessionSnapshotHistoryCapacityEvictsOldestAndKeepsLatestRevision(t *tes
 
 	// 运行时策略读取失败必须显式失败，不得静默按无限制保存。
 	portsPolicyErr, _, _, _, _, _ := newTestPorts()
-	portsPolicyErr.RuntimePolicy = fakeRuntimePolicy{err: errors.New("settings unavailable")}
+	portsPolicyErr.Execution.RuntimePolicy = fakeRuntimePolicy{err: errors.New("settings unavailable")}
 	_, svcPolicyErr := newTestService(t, portsPolicyErr)
 	svcPolicyErr.closed.Store(true)
 	insertActiveRun(t, svcPolicyErr, nil)
@@ -129,14 +129,14 @@ process.stdout.write(JSON.stringify({ type: "settled", aborted: false }) + "\n")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ports, _, _, _, _, _ := newTestPorts()
-			ports.RuntimePolicy = tc.policy
-			ports.Bridge = &testBridgePort{}
+			ports.Execution.RuntimePolicy = tc.policy
+			ports.Runtime.Bridge = &testBridgePort{}
 			script := writeFakeNodeScript(t, tc.script)
 			manager := runtime.NewManager(runtime.Config{
 				NodeBinary: "node", RuntimeScript: script, MaxProcesses: 1, QueueTimeout: time.Second,
 				NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 			})
-			ports.Processes = manager
+			ports.Runtime.Processes = manager
 			_, svc := newTestService(t, ports)
 			ctx := context.Background()
 			created, err := svc.CreateRun(ctx, "u1", agentdto.CreateRunRequest{

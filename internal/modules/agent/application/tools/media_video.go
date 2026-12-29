@@ -61,9 +61,9 @@ func videoSpecOptions(metadata map[string]any) map[string]any {
 	return options
 }
 
-// SubmitApproved 只接受从服务端冻结记录恢复的请求，禁止再次解析默认模型。
+// SubmitApproved 只接受从服务端冻结记录恢复的请求，禁止再次解析默认模型；免单模式（Price.IsFree()）合法放行 0 积分建单。
 func (r *Registry) SubmitApproved(execCtx *ExecContext, name string, taskReq agentdto.MediaTaskRequest) (map[string]any, bool, error) {
-	if taskReq.Price == nil || taskReq.Price.Amount <= 0 || taskReq.UserID != execCtx.UserID || taskReq.ProjectID != execCtx.ProjectID {
+	if taskReq.Price == nil || taskReq.Price.Amount < 0 || (taskReq.Price.Amount == 0 && !taskReq.Price.IsFree()) || taskReq.UserID != execCtx.UserID || taskReq.ProjectID != execCtx.ProjectID {
 		return nil, false, fmt.Errorf("授权归属或报价错误")
 	}
 	return r.submitPrepared(execCtx, name, taskReq, map[string]any{"id": taskReq.NodeID, "type": taskReq.Mode, "metadata": map[string]any{}}, nil, nil, taskReq.NodeID, taskReq.Prompt, taskReq.Mode, taskReq.VideoSeconds)

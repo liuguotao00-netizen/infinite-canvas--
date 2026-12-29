@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/modules/agent/application/prompting"
 	"net/http"
 	"strings"
 	"testing"
@@ -166,7 +167,7 @@ func TestAutoCanvasWriteEmitsUndoReceiptAndTerminalRunUndoPreservesChatAndViewpo
 		ExpectedSnapshotHash: receipt.ExpectedSnapshotHash,
 	})
 	var appErr *kernel.AppError
-	if !errors.As(conflictErr, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != reasonCanvasSnapshotConflict {
+	if !errors.As(conflictErr, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != kernel.ReasonCanvasSnapshotConflict {
 		t.Fatalf("expected 409 canvas_snapshot_conflict on drifted replay, got %#v", conflictErr)
 	}
 }
@@ -223,7 +224,7 @@ func TestUndoCanvasStepRejectsConflictNonLatestNotUndoableAndLegacyDecideUndo(t 
 	canvas.mu.Lock()
 	canvas.project.Nodes[0]["title"] = "用户手工改了源节点"
 	canvas.mu.Unlock()
-	if _, err := svc.UndoCanvasStep(ctx, "u1", testRunID, agentdto.UndoCanvasStepRequest{StepID: rec2.StepID, ExpectedSnapshotHash: rec2.ExpectedSnapshotHash}); !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != reasonCanvasSnapshotConflict {
+	if _, err := svc.UndoCanvasStep(ctx, "u1", testRunID, agentdto.UndoCanvasStepRequest{StepID: rec2.StepID, ExpectedSnapshotHash: rec2.ExpectedSnapshotHash}); !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != kernel.ReasonCanvasSnapshotConflict {
 		t.Fatalf("manual edit conflict expected 409 canvas_snapshot_conflict, got %#v", err)
 	}
 	if p, _ := canvas.GetProject(ctx, "u1", "p1"); p.Nodes[0]["title"] != "用户手工改了源节点" {
@@ -324,8 +325,8 @@ func TestAgentToolsEnforceCanvasCapConnectionsCharacterVariantAndPromptSummary(t
 	// 3. systemPromptSections 注入 canvascap.BuiltinRegistry().PromptSummary()（含版本与指纹）。
 	run, _, _ := svc.store.GetRun(ctx, testRunID)
 	proj, _ := canvas.GetProject(ctx, "u1", "p1")
-	sections := svc.systemPromptSections(ctx, run, &runState{Prompt: "继续"}, proj)
-	fullPrompt := joinPromptSections(sections)
+	sections := svc.buildSystemPromptSections(ctx, run, &runState{Prompt: "继续"}, proj)
+	fullPrompt := prompting.JoinPromptSections(sections)
 	if !strings.Contains(fullPrompt, canvascap.SetVersion) || !strings.Contains(fullPrompt, canvascap.BuiltinRegistry().Hash()) {
 		t.Fatalf("system prompt 缺少 canvascap 能力摘要版本或指纹: hash=%s", canvascap.BuiltinRegistry().Hash())
 	}

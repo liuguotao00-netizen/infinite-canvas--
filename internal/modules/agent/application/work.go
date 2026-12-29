@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mfncanvas/internal/modules/agent/application/payment"
 	"mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -36,7 +37,7 @@ func (s *Service) conversationWork(ctx context.Context, user string, d dto.WorkR
 	if d.Project == "" || d.Conversation == "" || user == "" {
 		return empty, kernel.BadRequest("缺少会话范围")
 	}
-	p, e := s.ports.Canvas.GetProject(ctx, user, d.Project)
+	p, e := s.ports.Workspace.Canvas.GetProject(ctx, user, d.Project)
 	if e != nil {
 		return empty, e
 	}
@@ -378,10 +379,10 @@ func saveCheckpoint(ctx context.Context, store *repository.Store, user, project,
 
 // refreshProjectCheckpoint 在业务状态变更后刷新持久检查点；失败不影响主业务，由下次读取重算。
 func (s *Service) refreshProjectCheckpoint(ctx context.Context, user, project, conversation string) {
-	if s.ports.Canvas == nil || user == "" || project == "" || conversation == "" {
+	if s.ports.Workspace.Canvas == nil || user == "" || project == "" || conversation == "" {
 		return
 	}
-	p, err := s.ports.Canvas.GetProject(ctx, user, project)
+	p, err := s.ports.Workspace.Canvas.GetProject(ctx, user, project)
 	if err != nil || p.ID != project {
 		return
 	}
@@ -414,22 +415,22 @@ func buildWorkFacts(p dto.CanvasProjectSnapshot, cards []dto.ActionCard) *dto.Wo
 	}
 	for _, c := range cards {
 		var cmd frozenCanvas
-		var payment paymentCommand
+		var pay payment.Command
 		var result map[string]any
 		if json.Unmarshal([]byte(c.Intent.Command), &cmd) != nil {
 			continue
 		}
 		node := stringValue(cmd.Result["nodeId"])
 		if c.Intent.Stage == "media" {
-			if json.Unmarshal([]byte(c.Intent.Command), &payment) != nil {
+			if json.Unmarshal([]byte(c.Intent.Command), &pay) != nil {
 				continue
 			}
-			node = payment.Request.NodeID
+			node = pay.Request.NodeID
 		}
 		_ = json.Unmarshal([]byte(c.Attempt.Receipt), &result)
 		task := stringValue(result["taskId"])
 		meta, _ := nodes[node]["metadata"].(map[string]any)
-		if task == "" && payment.Request.ClientTaskID != "" && meta["clientTaskId"] == payment.Request.ClientTaskID {
+		if task == "" && pay.Request.ClientTaskID != "" && meta["clientTaskId"] == pay.Request.ClientTaskID {
 			task = stringValue(meta["taskId"])
 		}
 		current := nodes[node] != nil && (task == "" || meta["taskId"] == task)
@@ -481,16 +482,16 @@ func (s *Service) freezeStep(ctx context.Context, i dto.ActionIntent, now time.T
 		}
 		service.ProjectWork(&out, cards, now)
 		var cmd frozenCanvas
-		var payment paymentCommand
+		var pay payment.Command
 		if e = json.Unmarshal([]byte(i.Command), &cmd); e != nil {
 			return dto.ActionCard{}, e
 		}
 		target := stringValue(cmd.Result["nodeId"])
 		if i.Stage == "media" {
-			if e = json.Unmarshal([]byte(i.Command), &payment); e != nil {
+			if e = json.Unmarshal([]byte(i.Command), &pay); e != nil {
 				return dto.ActionCard{}, e
 			}
-			target = payment.Request.NodeID
+			target = pay.Request.NodeID
 		}
 		for _, step := range out.Steps {
 			if step.Tool != i.Tool || step.Stage != i.Stage || step.State == "completed" || step.Node != "" && target != step.Node {

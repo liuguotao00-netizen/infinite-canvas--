@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"mfncanvas/internal/modules/agent/application/payment"
 	"testing"
 	"time"
 
@@ -31,9 +32,9 @@ func rejectPendingCard(t *testing.T, svc *Service, callID string) {
 	}
 }
 
-func decodePaymentCommand(t *testing.T, card agentdto.ActionCard) paymentCommand {
+func decodePaymentCommand(t *testing.T, card agentdto.ActionCard) payment.Command {
 	t.Helper()
-	var cmd paymentCommand
+	var cmd payment.Command
 	if err := json.Unmarshal([]byte(card.Intent.Command), &cmd); err != nil {
 		t.Fatalf("decode payment command: %v", err)
 	}
@@ -81,7 +82,7 @@ func TestMediaAuthorizationUsesReservedHoldForBudgetAndFreezesPriceFields(t *tes
 		}
 		card := findActionCard(t, svc, "reserved-ok")
 		cmd := decodePaymentCommand(t, card)
-		if card.Approval.Source != mediaAuthorizationAuto || cmd.Authorization.Source != mediaAuthorizationAuto ||
+		if card.Approval.Source != payment.AuthorizationAuto || cmd.Authorization.Source != payment.AuthorizationAuto ||
 			cmd.Authorization.MaxCreditsMicrocredits != 100_000_000 || cmd.Authorization.LeaseOwner == "" || cmd.Authorization.LeaseEpoch == 0 {
 			t.Fatalf("自动授权来源/租约/预算未冻结: %+v / %+v", card.Approval, cmd.Authorization)
 		}
@@ -93,7 +94,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 		t.Helper()
 		ports, _, _, _, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		setMediaPermission(t, svc, "auto")
 		return ports, media, usage, svc
@@ -107,7 +108,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 
 	t.Run("default request_approval permission never auto-pays even with default positive budget", func(t *testing.T) {
 		ports, _, _, _, media, _ := newTestPorts()
-		ports.Usage = &fakeTurnUsage{}
+		ports.Media.Usage = &fakeTurnUsage{}
 		_, svc := newTestService(t, ports)
 		media.quoteAmount = 120_000
 		// 新会话默认 request_approval + 默认 200 积分上限：必须进入人工审批，不因正预算自动扣费。
@@ -116,7 +117,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 			t.Fatalf("默认审批模式不得自动付款: card=%+v requests=%d err=%v", card, len(media.requests), err)
 		}
 		cmd := decodePaymentCommand(t, card)
-		if cmd.Authorization.Source != mediaAuthorizationManual || cmd.Authorization.MaxCreditsMicrocredits != 500_000 || cmd.Budget != 0.5 {
+		if cmd.Authorization.Source != payment.AuthorizationManual || cmd.Authorization.MaxCreditsMicrocredits != 500_000 || cmd.Budget != 0.5 {
 			t.Fatalf("默认审批模式收紧预算冻结异常: %+v budget=%v", cmd.Authorization, cmd.Budget)
 		}
 		budget, found, err := repository.New(svc.store.DB()).GetTurnBudget(context.Background(), cmd.Authorization.BudgetScopeKey)
@@ -132,7 +133,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 			ProjectID: "p1", ConversationID: "c1", ApprovalID: card.Approval.ID,
 			Version: card.Intent.Version, Digest: card.Intent.Digest, Key: "approve-small", Decision: "approved",
 		})
-		if err != nil || done.Approval.Source != mediaAuthorizationManual || done.Attempt.State != "completed" || len(media.requests) != 1 {
+		if err != nil || done.Approval.Source != payment.AuthorizationManual || done.Attempt.State != "completed" || len(media.requests) != 1 {
 			t.Fatalf("人工确认失败: %+v requests=%d err=%v", done, len(media.requests), err)
 		}
 		next, err := svc.StagePlatformCall(context.Background(), "u1", call("exec-small", "small-2", 0.5))
@@ -148,7 +149,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 			t.Fatalf("超默认 200 积分上限的首笔高值必须人工审批: card=%+v requests=%d err=%v", card, len(media.requests), err)
 		}
 		cmd := decodePaymentCommand(t, card)
-		if cmd.Authorization.Source != mediaAuthorizationManual || cmd.Budget != 200 || cmd.Authorization.MaxCreditsMicrocredits != agentbudget.DefaultMaxCreditsMicrocredits {
+		if cmd.Authorization.Source != payment.AuthorizationManual || cmd.Budget != 200 || cmd.Authorization.MaxCreditsMicrocredits != agentbudget.DefaultMaxCreditsMicrocredits {
 			t.Fatalf("自报 1000 必须按服务端 200 上限截断: %+v budget=%v", cmd.Authorization, cmd.Budget)
 		}
 	})
@@ -183,7 +184,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 			t.Fatalf("显式确认正预算后应可自动执行: card=%+v requests=%d err=%v", card, len(media.requests), err)
 		}
 		cmd := decodePaymentCommand(t, card)
-		if cmd.Authorization.Source != mediaAuthorizationAuto || cmd.Budget != 0.5 || cmd.Authorization.MaxCreditsMicrocredits != 500_000 {
+		if cmd.Authorization.Source != payment.AuthorizationAuto || cmd.Budget != 0.5 || cmd.Authorization.MaxCreditsMicrocredits != 500_000 {
 			t.Fatalf("显式确认后自动授权/收紧额度错误: %+v budget=%v", cmd.Authorization, cmd.Budget)
 		}
 		budget, found, err := repository.New(svc.store.DB()).GetTurnBudget(context.Background(), cmd.Authorization.BudgetScopeKey)
@@ -208,7 +209,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 			t.Fatalf("请求 0 不应抹掉正上限，自动预算内应完成: %+v requests=%d err=%v", zeroCard, len(media.requests), err)
 		}
 		zeroCmd := decodePaymentCommand(t, zeroCard)
-		if zeroCmd.Authorization.MaxCreditsMicrocredits != 100_000_000 || zeroCmd.Authorization.Source != mediaAuthorizationAuto {
+		if zeroCmd.Authorization.MaxCreditsMicrocredits != 100_000_000 || zeroCmd.Authorization.Source != payment.AuthorizationAuto {
 			t.Fatalf("请求 0 后授权预算被改写: %+v", zeroCmd.Authorization)
 		}
 		// 收紧到 20 积分后需重新确认；拒绝后回升请求仍不能超过 20。
@@ -328,7 +329,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 		if err != nil || overConfirmed.Approval.State != "pending" || len(media.requests) != 0 {
 			t.Fatalf("超出已确认预算的外部请求必须触发人工确认: %+v requests=%d err=%v", overConfirmed, len(media.requests), err)
 		}
-		if overCmd := decodePaymentCommand(t, overConfirmed); overCmd.Authorization.MaxCreditsMicrocredits != 2_000_000 || overCmd.Authorization.Source != mediaAuthorizationManual {
+		if overCmd := decodePaymentCommand(t, overConfirmed); overCmd.Authorization.MaxCreditsMicrocredits != 2_000_000 || overCmd.Authorization.Source != payment.AuthorizationManual {
 			t.Fatalf("超限确认卡未按服务端确认上限冻结: %+v", overCmd.Authorization)
 		}
 		rejectPendingCard(t, svc, "perm-over")
@@ -337,7 +338,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 		if err != nil || next.Attempt.State != "completed" || len(media.requests) != 1 {
 			t.Fatalf("显式确认预算后外部请求应在确认额度内自动执行: %+v requests=%d err=%v", next, len(media.requests), err)
 		}
-		if nextCmd := decodePaymentCommand(t, next); nextCmd.Authorization.MaxCreditsMicrocredits != 2_000_000 || nextCmd.Authorization.Source != mediaAuthorizationAuto {
+		if nextCmd := decodePaymentCommand(t, next); nextCmd.Authorization.MaxCreditsMicrocredits != 2_000_000 || nextCmd.Authorization.Source != payment.AuthorizationAuto {
 			t.Fatalf("确认预算后外部请求未按服务端确认上限冻结: %+v", nextCmd.Authorization)
 		}
 	})
@@ -366,7 +367,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 			t.Fatalf("切回 request_approval 后外部请求必须进入人工审批: %+v requests=%d err=%v", next, len(media.requests), err)
 		}
 		cmd := decodePaymentCommand(t, next)
-		if cmd.Authorization.Source != mediaAuthorizationManual || cmd.Authorization.MaxCreditsMicrocredits != 1_000_000 {
+		if cmd.Authorization.Source != payment.AuthorizationManual || cmd.Authorization.MaxCreditsMicrocredits != 1_000_000 {
 			t.Fatalf("审批模式下授权冻结异常: %+v", cmd.Authorization)
 		}
 	})
@@ -396,7 +397,7 @@ func TestExternalBudgetServerSignedHardening(t *testing.T) {
 	t.Run("budget version change invalidates frozen approval", func(t *testing.T) {
 		ports, _, _, _, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		setMediaPermissionBudget(t, svc, "request_approval", 100_000_000)
 		card, err := svc.StagePlatformCall(context.Background(), "u1", call("exec-v", "version-check", 100))
@@ -423,7 +424,7 @@ func TestExternalTaskAndVideoLimitsComeFromConfirmedSessionPermission(t *testing
 		t.Helper()
 		ports, _, _, _, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		setMediaPermission(t, svc, "auto")
 		return media, usage, svc
@@ -447,7 +448,7 @@ func TestExternalTaskAndVideoLimitsComeFromConfirmedSessionPermission(t *testing
 			t.Fatalf("任务/视频上限设为 0 表示不限制，应在积分上限内自动执行: card=%+v requests=%d err=%v", unlimited, len(media.requests), err)
 		}
 		unlimitedCmd := decodePaymentCommand(t, unlimited)
-		if unlimitedCmd.Authorization.Source != mediaAuthorizationAuto || unlimitedCmd.Authorization.MaxGenerationTasks != 0 || unlimitedCmd.Authorization.MaxVideoSeconds != 0 {
+		if unlimitedCmd.Authorization.Source != payment.AuthorizationAuto || unlimitedCmd.Authorization.MaxGenerationTasks != 0 || unlimitedCmd.Authorization.MaxVideoSeconds != 0 {
 			t.Fatalf("不限制语义下任务/视频上限应为 0: %+v", unlimitedCmd.Authorization)
 		}
 		// 2. 在用户不限制下外部主动收紧为正数（tasks=3, secs=12）：记录收紧上限且不因“未确认”强拦；
@@ -493,7 +494,7 @@ func TestExternalTaskAndVideoLimitsComeFromConfirmedSessionPermission(t *testing
 			t.Fatalf("请求不超过用户确认上限时应自动执行: next=%+v requests=%d err=%v", next, len(media.requests), err)
 		}
 		nextCmd := decodePaymentCommand(t, next)
-		if nextCmd.Authorization.Source != mediaAuthorizationAuto || nextCmd.Authorization.MaxGenerationTasks != 3 || nextCmd.Authorization.MaxVideoSeconds != 12 {
+		if nextCmd.Authorization.Source != payment.AuthorizationAuto || nextCmd.Authorization.MaxGenerationTasks != 3 || nextCmd.Authorization.MaxVideoSeconds != 12 {
 			t.Fatalf("确认上限后自动授权上限异常: %+v", nextCmd.Authorization)
 		}
 	})
@@ -583,7 +584,7 @@ func TestExternalTaskAndVideoLimitsComeFromConfirmedSessionPermission(t *testing
 		if err != nil || overLimit.Approval.State != "pending" || len(media.requests) != 0 {
 			t.Fatalf("超确认任务/视频上限的外部请求必须触发人工确认: %+v requests=%d err=%v", overLimit, len(media.requests), err)
 		}
-		if overCmd := decodePaymentCommand(t, overLimit); overCmd.Authorization.MaxGenerationTasks != 4 || overCmd.Authorization.MaxVideoSeconds != 20 || overCmd.Authorization.Source != mediaAuthorizationManual {
+		if overCmd := decodePaymentCommand(t, overLimit); overCmd.Authorization.MaxGenerationTasks != 4 || overCmd.Authorization.MaxVideoSeconds != 20 || overCmd.Authorization.Source != payment.AuthorizationManual {
 			t.Fatalf("超限确认卡未按服务端确认值冻结: %+v", overCmd.Authorization)
 		}
 		rejectPendingCard(t, svc, "sync-over")
@@ -591,7 +592,7 @@ func TestExternalTaskAndVideoLimitsComeFromConfirmedSessionPermission(t *testing
 		if err != nil || next.Attempt.State != "completed" || len(media.requests) != 1 {
 			t.Fatalf("用户显式确认任务/视频上限后外部请求应在确认上限内自动执行: %+v requests=%d err=%v", next, len(media.requests), err)
 		}
-		if nextCmd := decodePaymentCommand(t, next); nextCmd.Authorization.MaxGenerationTasks != 4 || nextCmd.Authorization.MaxVideoSeconds != 20 || nextCmd.Authorization.Source != mediaAuthorizationAuto {
+		if nextCmd := decodePaymentCommand(t, next); nextCmd.Authorization.MaxGenerationTasks != 4 || nextCmd.Authorization.MaxVideoSeconds != 20 || nextCmd.Authorization.Source != payment.AuthorizationAuto {
 			t.Fatalf("确认后的任务/视频上限未按服务端值冻结: %+v", nextCmd.Authorization)
 		}
 	})
@@ -782,7 +783,7 @@ func TestBudgetExhaustionStopsModelStepsAndConvergesWaits(t *testing.T) {
 	t.Run("credit budget exhausted stops next model step and converges pending approval", func(t *testing.T) {
 		ports, modelStep, _, canvas, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, func(run *agentdto.AgentRun) { run.MaxCredits = 1 })
 		addImageNode(canvas)
@@ -810,7 +811,7 @@ func TestBudgetExhaustionStopsModelStepsAndConvergesWaits(t *testing.T) {
 	t.Run("manual approval over cap is rejected, converged and stops model step", func(t *testing.T) {
 		ports, modelStep, _, canvas, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, func(run *agentdto.AgentRun) { run.MaxCredits = 1 })
 		addImageNode(canvas)
@@ -893,7 +894,7 @@ func TestBudgetExhaustionStopsModelStepsAndConvergesWaits(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				ports, modelStep, _, canvas, media, _ := newTestPorts()
 				usage := &fakeTurnUsage{}
-				ports.Usage = usage
+				ports.Media.Usage = usage
 				_, svc := newTestService(t, ports)
 				insertActiveRun(t, svc, tc.mutate)
 				addImageNode(canvas)
@@ -987,7 +988,7 @@ func TestCreateRunPersistsBudgetMetadataAndPermissionBinding(t *testing.T) {
 		t.Fatalf("missing approval card: %+v", rows)
 	}
 	cmd := decodePaymentCommand(t, rows[0])
-	if cmd.Authorization.MaxCreditsMicrocredits != 50_000_000 || cmd.Authorization.Source != mediaAuthorizationManual {
+	if cmd.Authorization.MaxCreditsMicrocredits != 50_000_000 || cmd.Authorization.Source != payment.AuthorizationManual {
 		t.Fatalf("权限变化后人工审批未保留正数硬上限或错误自动授权: %+v", cmd.Authorization)
 	}
 }

@@ -20,10 +20,10 @@ const accountDisabledCode = string(kernel.ReasonAccountDisabled)
 // accountActive 复核账号是否仍存在且未停用；UserGuard 未注入（仅隔离单元测试）按活跃处理，
 // 生产装配由 bootstrap 注入用户状态端口，查询失败必须显式返回。
 func (s *Service) accountActive(ctx context.Context, userID string) (bool, error) {
-	if s.ports.UserGuard == nil {
+	if s.ports.Governance.UserGuard == nil {
 		return true, nil
 	}
-	return s.ports.UserGuard.IsUserActive(ctx, strings.TrimSpace(userID))
+	return s.ports.Governance.UserGuard.IsUserActive(ctx, strings.TrimSpace(userID))
 }
 
 func accountDisabledError() *kernel.AppError {
@@ -117,5 +117,5 @@ func cancelRunnerSession(runner runtime.Runner, runID string) {
 }
 
 func (s *Service) stopRunProcess(runID string) {
-	cancelRunnerSession(s.ports.Processes, runID)
+	cancelRunnerSession(s.ports.Runtime.Processes, runID)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -293,22 +294,28 @@ func (m *Manager) Start(ctx context.Context, req Request) (*Process, error) {
 	cmd.Dir = dir.Work
 	cmd.Env = whitelistEnv(dir)
 	cmd.SysProcAttr = processGroupAttr()
+	if err := requestCtx.Err(); err != nil {
+		return nil, err
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, err
-	}
-	if err := requestCtx.Err(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 		atomic.AddInt64(&m.errors, 1)
 		return nil, fmt.Errorf("启动 Node 运行时失败: %w", err)
 	}
@@ -334,7 +341,11 @@ func (m *Manager) Start(ctx context.Context, req Request) (*Process, error) {
 
 	go func() {
 		// 先并发启动 stdout/stderr 消费者，确保所有输出读至 EOF 后再调用 cmd.Wait()，防止管道关闭截断末行 NDJSON。
-		var ioWG sync.WaitGroup
+		var (
+			ioWG      sync.WaitGroup
+			stdoutErr error
+			stderrErr error
+		)
 		ioWG.Add(2)
 		go func() {
 			defer ioWG.Done()
@@ -350,16 +361,33 @@ func (m *Manager) Start(ctx context.Context, req Request) (*Process, error) {
 				case <-requestCtx.Done():
 				}
 			})
-			if readErr != nil && requestCtx.Err() == nil {
-				m.logger.Warn("agent runtime stdout read failed", "run_id", runID, "err", readErr)
+			if readErr != nil {
+				stdoutErr = readErr
+				if requestCtx.Err() == nil {
+					m.logger.Warn("agent runtime stdout read failed", "run_id", runID, "err", readErr)
+				}
 			}
 		}()
 		go func() {
 			defer ioWG.Done()
-			scanner := bufio.NewScanner(stderr)
-			scanner.Buffer(make([]byte, 32*1024), 256*1024)
-			for scanner.Scan() {
-				m.logger.Warn("agent runtime stderr", "run_id", runID, "node_pid", proc.pid, "line", truncateLine(scanner.Text()))
+			// 使用 bufio.Reader 单行截断 64KB 并排空至 EOF，永不因单行超长停读而阻塞子进程 stderr 写端。
+			reader := bufio.NewReaderSize(stderr, 32*1024)
+			for {
+				raw, oversized, readErr := readBoundedLine(reader, maxStderrLineBytes)
+				if readErr != nil && !errors.Is(readErr, io.EOF) {
+					stderrErr = readErr
+					if requestCtx.Err() == nil {
+						m.logger.Warn("agent runtime stderr read failed", "run_id", runID, "node_pid", proc.pid, "err", readErr)
+					}
+					return
+				}
+				text := strings.TrimSpace(string(raw))
+				if text != "" || oversized {
+					m.logger.Warn("agent runtime stderr", "run_id", runID, "node_pid", proc.pid, "truncated", oversized, "line", truncateLine(text))
+				}
+				if errors.Is(readErr, io.EOF) {
+					return
+				}
 			}
 		}()
 		ioDone := make(chan struct{})
@@ -454,11 +482,18 @@ func (m *Manager) Start(ctx context.Context, req Request) (*Process, error) {
 			m.logger.Warn("agent runtime stdin write failed", "run_id", runID, "err", stdinErr)
 		}
 		if requestCtx.Err() == nil {
-			if waitErr != nil {
+			switch {
+			case waitErr != nil:
 				proc.err = fmt.Errorf("Node 运行时异常退出: %w", waitErr)
 				atomic.AddInt64(&m.errors, 1)
-			} else if stdinErr != nil {
+			case stdinErr != nil:
 				proc.err = stdinErr
+				atomic.AddInt64(&m.errors, 1)
+			case stdoutErr != nil:
+				proc.err = fmt.Errorf("读取 Node 运行时 stdout 失败: %w", stdoutErr)
+				atomic.AddInt64(&m.errors, 1)
+			case stderrErr != nil:
+				proc.err = fmt.Errorf("读取 Node 运行时 stderr 失败: %w", stderrErr)
 				atomic.AddInt64(&m.errors, 1)
 			}
 		}

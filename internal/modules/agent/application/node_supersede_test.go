@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"mfncanvas/internal/modules/agent/application/payment"
 	"testing"
 	"time"
 
@@ -227,12 +228,12 @@ func TestPersistDeliverySettlesUnconfirmedWhenOwnershipChangedAndUpstreamTermina
 	if err != nil || len(loaded) != 1 {
 		t.Fatalf("load action card failed: %v", err)
 	}
-	if err := svc.persistDelivery(ctx, loaded[0], map[string]any{
+	if err := svc.paymentSvc.PersistDelivery(ctx, loaded[0], map[string]any{
 		"ok":             false,
 		"code":           "ownership_changed",
 		"upstreamStatus": "failed",
 		"taskId":         "task-429-failed",
-	}, paymentCommand{}); err != nil {
+	}, payment.Command{}); err != nil {
 		t.Fatalf("persistDelivery failed: %v", err)
 	}
 	after, _ := svc.store.ActionCards(ctx, "u1", "p1", "c1", card.Approval.ID)

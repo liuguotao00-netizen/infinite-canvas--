@@ -21,8 +21,8 @@ func (s *Service) QueryPlatformTool(ctx context.Context, user string, d dto.Plat
 	}
 	name := strings.TrimSpace(d.Name)
 	policy, known := toolcatalog.PolicyFor(name)
-	if !known || !policy.ReadOnly {
-		return nil, kernel.BadRequest("该工具不是只读查询工具")
+	if !known || (!policy.ReadOnly && !policy.Prepare) {
+		return nil, kernel.BadRequest("该工具不是只读查询或准备类工具")
 	}
 	supportsCodex := false
 	for _, env := range policy.Environments {
@@ -40,10 +40,10 @@ func (s *Service) QueryPlatformTool(ctx context.Context, user string, d dto.Plat
 	if err := tools.ValidateArguments(name, d.Args); err != nil {
 		return nil, kernel.BadRequest(err.Error())
 	}
-	if s.ports.Canvas == nil {
+	if s.ports.Workspace.Canvas == nil {
 		return nil, kernel.BadRequest("画布能力未配置")
 	}
-	snap, err := s.ports.Canvas.GetProject(ctx, user, d.ProjectID)
+	snap, err := s.ports.Workspace.Canvas.GetProject(ctx, user, d.ProjectID)
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,23 @@ import (
 // MaxToolCorrectionAttempts 是同一 Run 与同一工具的有界自动纠正上限。
 const MaxToolCorrectionAttempts = 3
 
+// MaxTotalToolCorrectionSteps 是单次 Run 累计含参数错误步数的硬上限（跨工具累计，不因穿插只读查询重置）。
+const MaxTotalToolCorrectionSteps = 6
+
+// ShouldResetConsecutiveInvalidArgumentSteps 判断新模型步是否应重置连续含参数错误计数：
+// 仅当上一批无任何参数错误且至少有写工具成功或有曾报错工具成功恢复时才重置，
+// 防止模型在两次参数报错之间穿插只读查询（如 get_canvas_summary）无限绕过纠偏上限。
+func ShouldResetConsecutiveInvalidArgumentSteps(prevStepHadInvalidArgs, prevStepHadEffectiveProgress bool) bool {
+	return !prevStepHadInvalidArgs && prevStepHadEffectiveProgress
+}
+
+// IsToolCorrectionBudgetExhausted 统一判定单工具连续失败、连续参数报错步或整轮累计纠偏是否已达上限。
+func IsToolCorrectionBudgetExhausted(toolAttempt, consecutiveInvalidSteps, totalCorrectionSteps int) bool {
+	return toolAttempt > MaxToolCorrectionAttempts ||
+		consecutiveInvalidSteps > MaxToolCorrectionAttempts ||
+		totalCorrectionSteps > MaxTotalToolCorrectionSteps
+}
+
 // 单步原生工具调用与参数的硬上限；超限无法可靠执行或配对时整步拒绝。
 const (
 	MaxToolCallsPerStep        = 32
@@ -261,7 +278,7 @@ func classifyErrorCode(code, message, explicit string, result map[string]any) st
 		return agentdto.ErrorClassStateConflict
 	case strings.Contains(code, "generation_failed") || strings.Contains(code, "upstream") || strings.Contains(code, "canvas_write") || strings.Contains(code, "canvas_read"):
 		return agentdto.ErrorClassUpstreamFailure
-	case code == "unsupported_tool" || strings.Contains(lower, "model_not_configured") || strings.Contains(lower, "not_configured") || strings.Contains(lower, "disabled") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "skill_not_active") || strings.Contains(lower, "vision_not_supported"):
+	case code == "unsupported_tool" || strings.Contains(lower, "model_not_configured") || strings.Contains(lower, "not_configured") || strings.Contains(lower, "disabled") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "skill_not_available") || strings.Contains(lower, "vision_not_supported"):
 		return agentdto.ErrorClassAdmissionFailure
 	case strings.Contains(code, "invalid") || strings.Contains(code, "unsupported") || strings.Contains(code, "preflight") || code == "tool_error":
 		return agentdto.ErrorClassInvalidArguments

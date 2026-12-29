@@ -15,7 +15,21 @@ const (
 	WaitingCallStatusResumed   = "resumed"
 	WaitingCallStatusCancelled = "cancelled"
 	WaitingCallStatusExpired   = "expired"
+
+	// WaitingCallKind 显式区分四类阻塞等待，禁止用工具名或表单前缀猜测等待语义。
+	WaitingCallKindForm       = "form"
+	WaitingCallKindApproval   = "approval"
+	WaitingCallKindMedia      = "media"
+	WaitingCallKindMediaBatch = "media_batch"
 )
+
+// WaitingResumeEnvelope 是等待调用恢复注入 Pi 会话的纯 DTO 载荷，彻底解耦 waiting 子包对 runtime 的依赖。
+type WaitingResumeEnvelope struct {
+	CallID     string         `json:"callId"`
+	CustomType string         `json:"customType"`
+	Content    string         `json:"content"`
+	Details    map[string]any `json:"details,omitempty"`
+}
 
 // WorkResumePayload 是等待调用恢复时携带的真实用户结果；不含任何授权或完成声明。
 type WorkResumePayload struct {
@@ -64,6 +78,8 @@ type WorkWaitingView struct {
 	Tool        string             `json:"tool"`
 	FormID      string             `json:"formId"`
 	FormVersion int64              `json:"formVersion"`
+	TaskID      string             `json:"taskId,omitempty"`
+	BatchID     string             `json:"batchId,omitempty"`
 	Status      string             `json:"status"`
 	CanResume   bool               `json:"canResume"`
 	ResumeEpoch int64              `json:"resumeEpoch,omitempty"`

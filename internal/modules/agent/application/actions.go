@@ -10,7 +10,10 @@ import (
 
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/payment"
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	"mfncanvas/internal/modules/agent/application/tools"
+	"mfncanvas/internal/modules/agent/application/waiting"
 	"mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -22,6 +25,8 @@ import (
 type frozenCanvas struct {
 	Operations []map[string]any `json:"operations"`
 	Result     map[string]any   `json:"result"`
+	// BatchTools 在冻结 apply_canvas_batch 时持久化全部子工具名，确保审批批准执行前可复核禁用策略（P1-5）。
+	BatchTools []string `json:"batchTools,omitempty"`
 	// RenameTo 只在实际执行成功后由统一提交路径应用，避免审批预览阶段修改项目标题。
 	RenameTo   string `json:"renameTo,omitempty"`
 	LeaseOwner string `json:"leaseOwner,omitempty"`
@@ -33,13 +38,13 @@ func (s *Service) ListActions(ctx context.Context, user, project, conversation s
 	if project == "" || conversation == "" {
 		return nil, kernel.BadRequest("缺少项目或会话")
 	}
-	if access, ok := s.ports.Canvas.(dto.CanvasAccessPort); ok {
+	if access, ok := s.ports.Workspace.Canvas.(dto.CanvasAccessPort); ok {
 		if err := access.CheckProjectAccess(ctx, user, project); err != nil {
 			return nil, err
 		}
 		return s.store.ActionCards(ctx, user, project, conversation, "")
 	}
-	p, err := s.ports.Canvas.GetProject(ctx, user, project)
+	p, err := s.ports.Workspace.Canvas.GetProject(ctx, user, project)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +63,7 @@ func (s *Service) recordApprovalDecisionMetric(actor, decision string) {
 
 // DecideAction 在登录用户入口消费一次决定；用户入口只能产生人工来源授权。
 func (s *Service) DecideAction(ctx context.Context, user string, d dto.ActionDecision) (dto.ActionCard, error) {
-	return s.decideAction(ctx, user, d, mediaAuthorizationManual)
+	return s.decideAction(ctx, user, d, payment.AuthorizationManual)
 }
 
 // decideAction 区分人工与自动来源；自动来源只能由服务端授权决策调用，客户端幂等键前缀不决定来源。
@@ -92,7 +97,7 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 			s.refreshProjectCheckpoint(ctx2, user, i.ProjectID, i.ConversationID)
 		}
 	}()
-	p, err := s.ports.Canvas.GetProject(ctx, user, i.ProjectID)
+	p, err := s.ports.Workspace.Canvas.GetProject(ctx, user, i.ProjectID)
 	if err != nil {
 		return zero, err
 	}
@@ -145,10 +150,10 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 			}
 			return loaded, e
 		}
-		if c.Attempt.State != "claimed" && c.Attempt.State != "unconfirmed" {
+		if c.Attempt.State != "claimed" && c.Attempt.State != dto.AttemptStateRunning && c.Attempt.State != "unconfirmed" {
 			return zero, kernel.BadRequest("尚无已提交的任务")
 		}
-		var cmd paymentCommand
+		var cmd payment.Command
 		if json.Unmarshal([]byte(i.Command), &cmd) != nil {
 			return zero, kernel.BadRequest("命令损坏")
 		}
@@ -157,12 +162,12 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 		if e != nil {
 			return zero, e
 		}
-		if e = s.persistDelivery(ctx, c, result, cmd); e != nil {
+		if e = s.paymentSvc.PersistDelivery(ctx, c, result, cmd); e != nil {
 			return zero, e
 		}
 		loaded, e := load()
-		if e == nil {
-			executed, outcome, delivery := deliveryApprovalOutcome(&loaded)
+		if e == nil && loaded.Attempt.State != dto.AttemptStateRunning {
+			executed, outcome, delivery := waiting.DeliveryApprovalOutcome(&loaded)
 			s.finishApprovalWaiting(ctx, &loaded, "approved", executed, outcome, delivery)
 		}
 		return loaded, e
@@ -184,7 +189,7 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	}
 	now := time.Now().UTC()
 	state := d.Decision
-	var payment paymentCommand
+	var payCmd payment.Command
 	var command frozenCanvas
 	if !now.Before(c.Approval.ExpiresAt) {
 		state = "expired"
@@ -196,9 +201,19 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 		if access.Mode == "read_only" || access.Version != i.PermissionVersion || policy.Revision != i.PolicyRevision {
 			state = "invalidated"
 		}
+		disabledSet := map[string]bool{}
 		for _, name := range policy.DisabledTools {
+			disabledSet[name] = true
 			if name == i.Tool {
 				state = "invalidated"
+			}
+		}
+		if state == "approved" && i.Tool == "apply_canvas_batch" {
+			for _, child := range toolgate.ExtractFrozenBatchChildTools(i.Command) {
+				if disabledSet[child] {
+					state = "invalidated"
+					break
+				}
 			}
 		}
 		if i.Runtime == "api" {
@@ -214,15 +229,16 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 		if state == "approved" {
 			switch i.Stage {
 			case "media":
-				payment, err = s.verifyPayment(ctx, c, p)
-				if err != nil {
-					var appErr *kernel.AppError
-					if errors.As(err, &appErr) && appErr.Reason == kernel.ReasonAgentBudgetExceeded {
-						// 预算/硬上限已耗尽：收敛待审批卡与等待，不留下无限等待卡，也不继续收费模型步。
-						s.convergeRejectedPendingApproval(ctx, c, string(appErr.Reason), appErr.Message, now)
-						return zero, err
+				if i.Tool != "generate_media_batch" {
+					payCmd, err = s.paymentSvc.Verify(ctx, c, p)
+					if err != nil {
+						var appErr *kernel.AppError
+						if errors.As(err, &appErr) && appErr.Reason == kernel.ReasonAgentBudgetExceeded {
+							s.convergeRejectedPendingApproval(ctx, c, string(appErr.Reason), appErr.Message, now)
+							return zero, err
+						}
+						state = "invalidated"
 					}
-					state = "invalidated"
 				}
 			case "canvas":
 				if json.Unmarshal([]byte(i.Command), &command) != nil || len(command.Operations) == 0 {
@@ -309,15 +325,40 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	}()
 	s.recordApprovalDecisionMetric(actor, "approved")
 	if i.Stage == "media" {
-		if e := s.executePayment(ctx, c, payment, p.Revision); e != nil {
+		if i.Tool == "generate_media_batch" {
+			if s.mediaBatch == nil {
+				return zero, kernel.NewAppError(503, "批量媒体服务未就绪")
+			}
+			batch, found, getErr := s.store.GetMediaBatchByApproval(ctx, c.Approval.ID)
+			if getErr != nil || !found || batch == nil {
+				return zero, kernel.NotFound("批量媒体记录不存在")
+			}
+			if _, actErr := s.activateMediaBatch(ctx, batch.ID); actErr != nil {
+				return zero, actErr
+			}
+			// 先 ClaimAction（ready → claimed）再 FinishAction（claimed → running），确保状态机合法推进且不静默失败。
+			if claimedBatchAttempt, claimErr := s.store.ClaimAction(ctx, c, time.Now().UTC()); claimErr != nil {
+				return zero, claimErr
+			} else if claimedBatchAttempt {
+				if finErr := s.store.FinishAction(ctx, c.Attempt.ID, dto.AttemptStateRunning, `{"batchId":"`+batch.ID+`","inProgress":true}`); finErr != nil {
+					s.logger.Warn("mark batch approval attempt running failed", "batch_id", batch.ID, "attempt_id", c.Attempt.ID, "err", finErr)
+				}
+			}
+			if promErr := s.promoteApprovalToMediaWait(ctx, c, dto.WaitingCallKindMediaBatch, "", batch.ID, 6*time.Hour); promErr != nil {
+				s.logger.Warn("promote batch waiting failed", "batch_id", batch.ID, "err", promErr)
+			}
+			s.mediaBatch.Runner().Start(batch.ID)
+			return load()
+		}
+		if e := s.paymentSvc.Execute(ctx, c, payCmd, p.Revision); e != nil {
 			if latest, readErr := load(); readErr == nil {
 				if latest.Attempt.State == "ready" {
 					// 建单事务回滚后授权未消费：收敛为失效，避免恢复 worker 反复重放同一失败授权。
 					s.invalidateFailedApprovedAction(ctx, latest, e.Error())
 					return zero, e
 				}
-				if latest.Attempt.State != "ready" {
-					executed, outcome, delivery := deliveryApprovalOutcome(&latest)
+				if latest.Attempt.State != "ready" && latest.Attempt.State != dto.AttemptStateRunning {
+					executed, outcome, delivery := waiting.DeliveryApprovalOutcome(&latest)
 					delivery["message"] = kernel.FirstNonEmpty(e.Error(), stringValue(delivery["message"]))
 					delivery["errorClass"] = dto.ErrorClassUnknown
 					s.finishApprovalWaiting(ctx, &latest, "approved", executed, outcome, delivery)
@@ -327,7 +368,17 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 		}
 		latest, e := load()
 		if e == nil {
-			executed, outcome, delivery := deliveryApprovalOutcome(&latest)
+			if latest.Attempt.State == dto.AttemptStateRunning && latest.Intent.Runtime == "api" {
+				// API Run 异步媒体已提交在途：晋升 waiting_call 为 kind="media" 并切入 waiting_media，由零轮询观察池等待终态后再唤醒 Pi。
+				var receiptMap map[string]any
+				_ = json.Unmarshal([]byte(latest.Attempt.Receipt), &receiptMap)
+				taskID := stringValue(receiptMap["taskId"])
+				if promErr := s.promoteApprovalToMediaWait(ctx, latest, dto.WaitingCallKindMedia, taskID, "", 60*time.Minute); promErr != nil {
+					s.logger.Warn("promote media waiting failed", "approval_id", latest.Approval.ID, "task_id", taskID, "err", promErr)
+				}
+				return latest, nil
+			}
+			executed, outcome, delivery := waiting.DeliveryApprovalOutcome(&latest)
 			s.finishApprovalWaiting(ctx, &latest, "approved", executed, outcome, delivery)
 		}
 		return latest, e
@@ -345,7 +396,7 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 	if !claimedAttempt {
 		return load()
 	}
-	snapRes, applyErr := s.ports.Canvas.ApplyOperationsWithSnapshot(ctx, user, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
+	snapRes, applyErr := s.ports.Workspace.Canvas.ApplyOperationsWithSnapshot(ctx, user, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
 	status := "completed"
 	var raw []byte
 	var result map[string]any
@@ -358,11 +409,11 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 		result = cloneObjectMap(command.Result)
 		projectTitle := ""
 		if command.RenameTo != "" {
-			if renameErr := s.ports.Canvas.RenameProject(ctx, user, i.ProjectID, command.RenameTo); renameErr == nil {
+			if renameErr := s.ports.Workspace.Canvas.RenameProject(ctx, user, i.ProjectID, command.RenameTo); renameErr == nil {
 				projectTitle = command.RenameTo
 				result["projectTitle"] = command.RenameTo
 				// 标题属于语义字段，重命名成功后重算最新快照哈希以保证撤销 CAS 哈希准确命中。
-				if fresh, freshErr := s.ports.Canvas.GetProject(ctx, user, i.ProjectID); freshErr == nil {
+				if fresh, freshErr := s.ports.Workspace.Canvas.GetProject(ctx, user, i.ProjectID); freshErr == nil {
 					if h := snapshotHashOfProject(fresh); canvascap.IsValidSnapshotHash(h) {
 						snapRes.AfterSnapshotHash = h
 					}
@@ -442,7 +493,7 @@ func waitingIDForCard(ctx context.Context, s *Service, card dto.ActionCard) stri
 }
 
 // stageCanvas 冻结预览并（在需要审批时）登记待审批动作与等待调用；严格使用不可变 RunLeaseFence 过 CAS。
-func (s *Service) stageCanvas(ctx context.Context, fence dto.RunLeaseFence, run *dto.AgentRun, callID, name string, policy int64, revision int64, ops []map[string]any, result map[string]any, permissionVersion int64) (dto.ActionCard, *agentmodel.WaitingCall, bool, error) {
+func (s *Service) stageCanvas(ctx context.Context, fence dto.RunLeaseFence, run *dto.AgentRun, callID, name string, policy int64, revision int64, ops []map[string]any, result map[string]any, permissionVersion int64, batchTools []string) (dto.ActionCard, *agentmodel.WaitingCall, bool, error) {
 	if !fence.Valid() {
 		return dto.ActionCard{}, nil, false, ErrStaleLease
 	}
@@ -452,7 +503,7 @@ func (s *Service) stageCanvas(ctx context.Context, fence dto.RunLeaseFence, run 
 	renameTo := stringValue(result["renameTo"])
 	delete(result, "renameTo")
 	raw, err := json.Marshal(frozenCanvas{
-		Operations: ops, Result: result, RenameTo: renameTo,
+		Operations: ops, Result: result, BatchTools: batchTools, RenameTo: renameTo,
 		LeaseOwner: fence.LeaseOwner, LeaseEpoch: fence.LeaseEpoch,
 	})
 	if err != nil {

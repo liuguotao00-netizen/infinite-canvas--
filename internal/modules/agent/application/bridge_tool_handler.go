@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"mfncanvas/internal/modules/agent/application/payment"
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	"mfncanvas/internal/modules/agent/application/tools"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
@@ -65,20 +67,19 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	if s.registry == nil {
 		return agentdto.BridgeToolResponse{}, errors.New("工具注册表未初始化")
 	}
-	if s.ports.Canvas == nil {
+	if s.ports.Workspace.Canvas == nil {
 		return agentdto.BridgeToolResponse{}, errors.New("画布能力未配置")
 	}
-	accessSnapshot, accessErr := s.ports.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
+	accessSnapshot, accessErr := s.ports.Workspace.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
 	if accessErr != nil {
 		resultLabel = "rejected"
-		result := agentservice.ToolErrorResult("canvas_not_found", "画布不存在或无权访问", agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
-		return toolResponseFromResult(result, false), nil
+		return toolResponseFromResult(classifyCanvasAccessError(ctx, accessErr), false), nil
 	}
 	if accessSnapshot.ID != run.ProjectID || run.UserID == "" || run.ProjectID == "" {
 		result := agentservice.ToolErrorResult("canvas_not_found", "画布不存在或无权访问", agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
 		return toolResponseFromResult(result, false), nil
 	}
-	canonical, supplied, malformed, malformedKind := bridgeRequestCanonical(req.Arguments, req.ArgumentsError, req.ArgumentsDigest)
+	canonical, supplied, malformed, malformedKind := toolgate.BridgeRequestCanonical(req.Arguments, req.ArgumentsError, req.ArgumentsDigest)
 	existing, found, lookupErr := s.store.GetToolCall(ctx, runID, callID)
 	if lookupErr != nil {
 		return agentdto.BridgeToolResponse{}, lookupErr
@@ -122,7 +123,8 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
 	}
 	allowedDefinitions, decisions := evaluateTools(toolRuntimeContext(state), policy)
-	exposed := exposedSchemasForRun(state, allowedDefinitions)
+	exposed := toolgate.ExposedSchemasForRun(state.ExposedToolNames, allowedDefinitions)
+	disabledSet := toolgate.DisabledSet(policy)
 	decision, knownTool := decisions[name]
 	if !knownTool {
 		result := agentservice.ToolErrorResult("unsupported_tool", "模型返回了不允许的工具 "+name, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
@@ -174,6 +176,17 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 			return toolResponseFromResult(actual, false), nil
 		}
 	}
+	if name == "apply_canvas_batch" {
+		if rej := toolgate.CheckBatchChildren(supplied, disabledSet); rej != nil {
+			return s.finishToolFailureResult(ctx, fence, callID, name, rej.ToResult(name, callID), nil)
+		}
+		for _, childTool := range toolgate.ExtractBatchChildTools(supplied) {
+			if e := s.checkWorkDependencies(ctx, run.UserID, run.ProjectID, run.ConversationID, childTool, ""); e != nil {
+				result := agentservice.ToolErrorResult("step_blocked", e.Error(), agentdto.ErrorClassStateConflict, agentdto.RequiredActionReview)
+				return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
+			}
+		}
+	}
 	if agentservice.IsWriteTool(name) {
 		if e := s.checkWorkDependencies(ctx, run.UserID, run.ProjectID, run.ConversationID, name, stringValue(supplied["nodeId"])); e != nil {
 			result := agentservice.ToolErrorResult("step_blocked", e.Error(), agentdto.ErrorClassStateConflict, agentdto.RequiredActionReview)
@@ -182,11 +195,15 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	}
 	args := supplied
 	if malformed {
-		result := parameterReceipt(name, callID, malformedArgumentsIssue(malformedKind), exposed)
+		result := toolgate.ParameterReceipt(name, callID, toolgate.MalformedArgumentsIssue(malformedKind), exposed)
+		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
+	}
+	if len(req.Arguments) > agentservice.MaxToolArgumentBytes {
+		result := toolgate.ParameterReceipt(name, callID, toolgate.MalformedArgumentsIssue("too_long"), exposed)
 		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
 	}
 	if validationErr := tools.ValidateArgumentsAt(name, args, ""); validationErr != nil {
-		result := validateToolResultReceipt(name, callID, validationErr, exposed)
+		result := toolgate.ValidateToolResultReceipt(name, callID, validationErr.Result("invalid_arguments"), exposed)
 		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
 	}
 	toolCtx, cancelTool := s.toolExecutionContext(ctx)
@@ -194,7 +211,7 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	execCtx := &tools.ExecContext{
 		Ctx: toolCtx, UserID: run.UserID, RunID: runID, ConversationID: run.ConversationID, ProjectID: run.ProjectID,
 		CallID: callID, Selection: decodeModelSelection(run.ModelSelectionJSON),
-		AgentState: state.AgentState, ActiveSkills: state.SelectedSkills,
+		AgentState: state.AgentState, SkillPool: state.SkillPool,
 		AgentTurnID: run.AgentTurnID, MaxCredits: run.MaxCredits, MaxSteps: run.MaxSteps,
 		MaxGenerationTasks: run.MaxGenerationTasks, MaxVideoSeconds: run.MaxVideoSeconds,
 		SelectedNodeIDs: state.SelectedNodeIDs,
@@ -203,6 +220,15 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 			MaxTasks: run.MaxGenerationTasks, MaxVideoSeconds: run.MaxVideoSeconds,
 			UsedTasks: state.GeneratedMediaTasks, UsedVideoSecs: state.GeneratedVideoSecs,
 		},
+		Model:              state.Model,
+		PendingImageCount:  len(state.PendingImageInspections),
+		ImageInspectCalls:  state.ImageInspectCalls,
+		ImageInspectCounts: state.ImageInspectCounts,
+		DisabledTools:      disabledSet,
+	}
+	var stagedImages []agentdto.StagedImageInspection
+	execCtx.OnStageInspectedImages = func(items []agentdto.StagedImageInspection) {
+		stagedImages = append(stagedImages, items...)
 	}
 	profileJSON := ""
 	if runCtx, runCtxErr := s.getRunContext(ctx, runID); runCtxErr == nil && runCtx != nil {
@@ -256,16 +282,27 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	if name == "memory_update" {
 		return s.handleMemoryUpdateTool(ctx, fence, run, callID, args, execCtx.MemoryMode, profileJSON, state, s.readCacheForRun(runID))
 	}
+	if name == "generate_media_batch" {
+		return s.executeMediaBatchTool(ctx, fence, run, callID, args, permission, policy.Revision)
+	}
+	if name == "media_batch_control" {
+		return s.executeMediaBatchControlTool(ctx, fence, run, callID, args)
+	}
 	var staged *dtoActionCardAlias
-	var proposal *mediaProposal
+	var proposal *payment.MediaProposal
 	if agentservice.IsMediaTool(name) {
-		proposal = &mediaProposal{Args: args, Selection: execCtx.Selection, Turn: execCtx.AgentTurnID}
+		proposal = &payment.MediaProposal{Args: args, Selection: execCtx.Selection, Turn: execCtx.AgentTurnID}
 	}
 	var waitApproval bool
 	var stagedWaiting *agentmodel.WaitingCall
-	if agentservice.IsWriteTool(name) {
+	// 严禁为媒体工具绑定 stageCanvas，防止 alreadyBound 竞态穿透普通审批写入永久 loading 僵尸节点（P1-4）。
+	if agentservice.IsWriteTool(name) && !agentservice.IsMediaTool(name) {
+		var batchTools []string
+		if name == "apply_canvas_batch" {
+			batchTools = toolgate.ExtractBatchChildTools(args)
+		}
 		execCtx.Preview = func(revision int64, ops []map[string]any, details map[string]any) error {
-			card, waiting, needApproval, e := s.stageCanvas(ctx, fence, run, callID, name, policy.Revision, revision, ops, details, permission.Version)
+			card, waiting, needApproval, e := s.stageCanvas(ctx, fence, run, callID, name, policy.Revision, revision, ops, details, permission.Version, batchTools)
 			if e == nil {
 				staged = &card
 				waitApproval = needApproval
@@ -284,6 +321,9 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	readCache := s.readCacheForRun(runID)
 	cacheArgs := map[string]any{"revision": accessSnapshot.Revision, "policy": policy.Revision, "user": run.UserID, "project": run.ProjectID, "arguments": args}
 	cacheable := agentservice.CanvasReadCacheable(name) && accessSnapshot.Revision > 0
+	if agentservice.IsPrepareTool(name) && accessSnapshot.Revision > 0 {
+		execCtx.ReadSnapshot = &accessSnapshot
+	}
 	if cacheable {
 		execCtx.ReadSnapshot = &accessSnapshot
 		if cached, ok := readCache.Replay(name, cacheArgs); ok {
@@ -299,8 +339,11 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 			for _, node := range accessSnapshot.Nodes {
 				if stringValue(node["id"]) == stringValue(args["nodeId"]) {
 					meta, _ := node["metadata"].(map[string]any)
-					alreadyBound = meta["status"] == "loading" || meta["status"] == "success"
+					alreadyBound = meta["status"] == "loading" || (meta["status"] == "success" && (stringValue(meta["content"]) != "" || stringValue(meta["assetId"]) != ""))
 				}
+			}
+			if alreadyBound {
+				execCtx.ReadOnlyReuseOnly = true
 			}
 		}
 		switch {
@@ -433,7 +476,7 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		return agentdto.BridgeToolResponse{}, ErrStaleLease
 	}
 	extra := map[string]any{}
-	if agentStateChanged || hideReadTools {
+	if agentStateChanged || hideReadTools || len(stagedImages) > 0 {
 		// 仅向事务内最新 runState 增量合并本次工具实际改动的字段，严禁整包覆盖并发写入的状态字段。
 		extra["__mutate_state"] = func(st *runState) {
 			if agentStateChanged {
@@ -441,6 +484,18 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 			}
 			if hideReadTools {
 				st.HideReadToolsForNextStep = true
+			}
+			if len(stagedImages) > 0 {
+				st.PendingImageInspections = append(st.PendingImageInspections, stagedImages...)
+				st.ImageInspectCalls += len(stagedImages)
+				if st.ImageInspectCounts == nil {
+					st.ImageInspectCounts = map[string]int{}
+				}
+				for _, item := range stagedImages {
+					if item.NodeID != "" {
+						st.ImageInspectCounts[item.NodeID]++
+					}
+				}
 			}
 		}
 	}
@@ -480,7 +535,7 @@ func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLe
 	name := strings.TrimSpace(req.Name)
 	callID := strings.TrimSpace(req.CallID)
 	if callID == "" {
-		return toolResponseFromResult(argsParseErrorResult(name, "缺少 callId"), false), nil
+		return toolResponseFromResult(toolgate.ArgsParseErrorResult(name, "缺少 callId"), false), nil
 	}
 	if !agentservice.IsAllowedTool(name) {
 		result := agentservice.ToolErrorResult("unsupported_tool", "模型返回了不允许的工具 "+name, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
@@ -501,15 +556,18 @@ func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLe
 		_ = s.cancelRunForDisabledAccount(ctx, run.ID)
 		return accountDisabledToolResponse(), nil
 	}
-	if s.ports.Canvas == nil {
+	if s.ports.Workspace.Canvas == nil {
 		return agentdto.BridgeToolResponse{}, errors.New("画布能力未配置")
 	}
-	accessSnapshot, accessErr := s.ports.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
-	if accessErr != nil || accessSnapshot.ID != run.ProjectID || run.UserID == "" || run.ProjectID == "" {
+	accessSnapshot, accessErr := s.ports.Workspace.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
+	if accessErr != nil {
+		return toolResponseFromResult(classifyCanvasAccessError(ctx, accessErr), false), nil
+	}
+	if accessSnapshot.ID != run.ProjectID || run.UserID == "" || run.ProjectID == "" {
 		result := agentservice.ToolErrorResult("canvas_not_found", "画布不存在或无权访问", agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
 		return toolResponseFromResult(result, false), nil
 	}
-	canonical, supplied, malformed, malformedKind := bridgeRequestCanonical(req.Arguments, req.ArgumentsError, req.ArgumentsDigest)
+	canonical, supplied, malformed, malformedKind := toolgate.BridgeRequestCanonical(req.Arguments, req.ArgumentsError, req.ArgumentsDigest)
 	existing, found, lookupErr := s.store.GetToolCall(ctx, runID, callID)
 	if lookupErr != nil {
 		return agentdto.BridgeToolResponse{}, lookupErr
@@ -589,14 +647,16 @@ func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLe
 			return toolResponseFromResult(actual, false), nil
 		}
 	}
-	exposed := exposedSchemasForRun(state, allowedDefinitions)
+	exposed := toolgate.ExposedSchemasForRun(state.ExposedToolNames, allowedDefinitions)
 	var result map[string]any
 	switch {
 	case malformed:
-		result = parameterReceipt(name, callID, malformedArgumentsIssue(malformedKind), exposed)
+		result = toolgate.ParameterReceipt(name, callID, toolgate.MalformedArgumentsIssue(malformedKind), exposed)
+	case len(req.Arguments) > agentservice.MaxToolArgumentBytes:
+		result = toolgate.ParameterReceipt(name, callID, toolgate.MalformedArgumentsIssue("too_long"), exposed)
 	default:
 		if validationErr := tools.ValidateArgumentsAt(name, supplied, ""); validationErr != nil {
-			result = validateToolResultReceipt(name, callID, validationErr, exposed)
+			result = toolgate.ValidateToolResultReceipt(name, callID, validationErr.Result("invalid_arguments"), exposed)
 		} else {
 			code := strings.TrimSpace(req.Code)
 			if code == "" {
@@ -624,7 +684,7 @@ func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLe
 				}
 				result["issues"] = issues
 			}
-			attachExposedToolContract(result, name, exposed)
+			toolgate.AttachExposedToolContract(result, name, exposed)
 		}
 	}
 	agentservice.ApplyToolErrorContract(result)

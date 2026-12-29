@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/payment"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	"mfncanvas/internal/platform/kernel"
@@ -55,7 +56,7 @@ func SupersedeMediaForNodeInTx(ctx context.Context, unit any, scope NodeSupersed
 	reason := "用户已手动提交同节点生成任务，Agent 待审批已让位"
 	waitingIDs := make([]string, 0, 1)
 	for _, card := range cards {
-		var cmd paymentCommand
+		var cmd payment.Command
 		if json.Unmarshal([]byte(card.Intent.Command), &cmd) != nil {
 			continue
 		}
@@ -72,7 +73,7 @@ func SupersedeMediaForNodeInTx(ctx context.Context, unit any, scope NodeSupersed
 				fromStates = []string{"approved"}
 			case "claimed":
 				return nil, kernel.NewBusinessError("node_agent_busy", "该节点有 Agent 正在提交或核对生成任务，请等待原任务结果，勿重复提交")
-			case "unconfirmed":
+			case "unconfirmed", agentdto.AttemptStateRunning:
 				if settledState, ok := resolveTerminalAttemptStateInTx(ctx, txDB, userID, card.Attempt.Receipt, scope.TaskStatusInTx); ok {
 					if markErr := tx.MarkObserved(ctx, card.Attempt.ID, settledState, card.Attempt.Receipt); markErr != nil {
 						return nil, markErr

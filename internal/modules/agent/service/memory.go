@@ -314,6 +314,7 @@ func NormalizeUserEntries(inputs []agentdto.MemoryEntryInput, existing []agentdt
 	if nextSeq < 0 {
 		nextSeq = 0
 	}
+	seenIDs := make(map[string]bool, len(inputs))
 	seenFingerprints := make(map[string]bool, len(inputs))
 	entries := make([]agentdto.AgentMemoryEntry, 0, len(inputs))
 	changes := make([]MemoryChange, 0)
@@ -325,12 +326,18 @@ func NormalizeUserEntries(inputs []agentdto.MemoryEntryInput, existing []agentdt
 		if err != nil {
 			return MemoryApplyResult{}, err
 		}
+		id := strings.TrimSpace(input.ID)
+		if id != "" {
+			if seenIDs[id] {
+				return MemoryApplyResult{}, fmt.Errorf("存在重复记忆条目 ID：%s", id)
+			}
+			seenIDs[id] = true
+		}
 		fp := MemoryFingerprint(text)
 		if seenFingerprints[fp] {
 			return MemoryApplyResult{}, fmt.Errorf(MemoryDuplicateTextErrorFormat, text)
 		}
 		seenFingerprints[fp] = true
-		id := strings.TrimSpace(input.ID)
 		entry, existed := byID[id]
 		if id == "" || !existed {
 			nextSeq++

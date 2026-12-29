@@ -1,6 +1,6 @@
 // Package memory 实现 Agent 长期记忆、分层偏好与历史工作回忆的应用用例。
-// 该子包只依赖 dto、领域 service、repository 与平台错误/可观测能力，
-// 不得导入父级 application、tools、handler 或 runtime，避免反向耦合。
+// 该子包只依赖 dto、model、领域 service 与本包窄 Store 接口，
+// 禁止导入父级 application、repository、gorm、handler 或 runtime，避免反向耦合。
 package memory
 
 import (
@@ -15,23 +15,29 @@ import (
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
-	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/observability"
 )
 
+// Service 提供长期记忆、分层偏好与历史工作回忆用例。
 type Service struct {
-	store   *repository.Store
-	logger  *slog.Logger
-	metrics *observability.Metrics
+	store        Store
+	canvasAccess agentdto.CanvasAccessPort
+	logger       *slog.Logger
+	metrics      *observability.Metrics
 }
 
-func New(store *repository.Store, logger *slog.Logger, metrics *observability.Metrics) *Service {
+// New 构造 memory.Service；可选传入窄 CanvasAccessPort 用于画布级偏好归属校验。
+func New(store Store, logger *slog.Logger, metrics *observability.Metrics, canvasAccess ...agentdto.CanvasAccessPort) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{store: store, logger: logger, metrics: metrics}
+	var access agentdto.CanvasAccessPort
+	if len(canvasAccess) > 0 {
+		access = canvasAccess[0]
+	}
+	return &Service{store: store, canvasAccess: access, logger: logger, metrics: metrics}
 }
 
 func (s *Service) record(action, result string) {
@@ -53,7 +59,48 @@ func conflict(message string) error {
 
 func nowUTC() time.Time { return time.Now().UTC() }
 
-func (s *Service) ensureDocument(ctx context.Context, tx *repository.Store, userID string) (*agentmodel.AgentMemoryDocument, error) {
+func normalizeDocumentDefaults(userID string, doc *agentmodel.AgentMemoryDocument) *agentmodel.AgentMemoryDocument {
+	if doc == nil {
+		return &agentmodel.AgentMemoryDocument{
+			UserID:      userID,
+			EntriesJSON: "[]",
+			Revision:    1,
+			Mode:        agentdto.AgentMemoryModeAuto,
+			Capacity:    agentservice.MemoryDefaultCapacity,
+		}
+	}
+	copied := *doc
+	if copied.Revision <= 0 {
+		copied.Revision = 1
+	}
+	if copied.Capacity <= 0 {
+		copied.Capacity = agentservice.MemoryDefaultCapacity
+	}
+	copied.Mode = agentservice.NormalizeMemoryMode(copied.Mode)
+	if strings.TrimSpace(copied.EntriesJSON) == "" {
+		copied.EntriesJSON = "[]"
+	}
+	return &copied
+}
+
+// readDocument 无锁读取用户记忆文档；不存在时返回默认内存快照而不触发写锁或建行。
+func (s *Service) readDocument(ctx context.Context, userID string) (*agentmodel.AgentMemoryDocument, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, kernel.Unauthorized("未登录或权限不足")
+	}
+	doc, found, err := s.store.GetMemoryDocument(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || doc == nil {
+		return normalizeDocumentDefaults(userID, nil), nil
+	}
+	return normalizeDocumentDefaults(userID, doc), nil
+}
+
+// ensureDocument 在写事务内确保记忆文档存在并加 FOR UPDATE 行锁。
+func (s *Service) ensureDocument(ctx context.Context, tx Store, userID string) (*agentmodel.AgentMemoryDocument, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, kernel.Unauthorized("未登录或权限不足")
@@ -69,17 +116,7 @@ func (s *Service) ensureDocument(ctx context.Context, tx *repository.Store, user
 	if !found || doc == nil {
 		return nil, errors.New("记忆文档创建失败")
 	}
-	if doc.Revision <= 0 {
-		doc.Revision = 1
-	}
-	if doc.Capacity <= 0 {
-		doc.Capacity = agentservice.MemoryDefaultCapacity
-	}
-	doc.Mode = agentservice.NormalizeMemoryMode(doc.Mode)
-	if strings.TrimSpace(doc.EntriesJSON) == "" {
-		doc.EntriesJSON = "[]"
-	}
-	return doc, nil
+	return normalizeDocumentDefaults(userID, doc), nil
 }
 
 func parseMemoryEntries(raw string) ([]agentdto.AgentMemoryEntry, error) {
@@ -155,7 +192,7 @@ func decodeChanges(raw string) []agentdto.MemoryChangeView {
 	return changes
 }
 
-func (s *Service) documentView(ctx context.Context, tx *repository.Store, doc *agentmodel.AgentMemoryDocument) (agentdto.MemoryDocumentView, error) {
+func (s *Service) documentView(ctx context.Context, reader Store, doc *agentmodel.AgentMemoryDocument) (agentdto.MemoryDocumentView, error) {
 	if doc == nil {
 		return agentdto.MemoryDocumentView{}, nil
 	}
@@ -163,7 +200,7 @@ func (s *Service) documentView(ctx context.Context, tx *repository.Store, doc *a
 	if err != nil {
 		return agentdto.MemoryDocumentView{}, err
 	}
-	pending, err := tx.CountPendingMemoryRevisions(ctx, doc.UserID)
+	pending, err := reader.CountPendingMemoryRevisions(ctx, doc.UserID)
 	if err != nil {
 		return agentdto.MemoryDocumentView{}, err
 	}
@@ -174,28 +211,42 @@ func (s *Service) documentView(ctx context.Context, tx *repository.Store, doc *a
 	}, nil
 }
 
+// Document 无锁读取用户长期记忆视图；未建行时返回默认空文档视图，不触发写锁。
 func (s *Service) Document(ctx context.Context, userID string) (agentdto.MemoryDocumentView, error) {
-	var view agentdto.MemoryDocumentView
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
-		doc, err := s.ensureDocument(ctx, tx, userID)
-		if err != nil {
-			return err
-		}
-		view, err = s.documentView(ctx, tx, doc)
-		return err
-	})
+	doc, err := s.readDocument(ctx, userID)
 	if err != nil {
 		return agentdto.MemoryDocumentView{}, err
 	}
-	return view, nil
+	return s.documentView(ctx, s.store, doc)
 }
 
+// validateUniqueUserEntryIDs 校验用户输入条目中不得出现重复的非空 ID。
+func validateUniqueUserEntryIDs(inputs []agentdto.MemoryEntryInput) error {
+	seenIDs := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		id := strings.TrimSpace(input.ID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seenIDs[id]; dup {
+			return kernel.BadRequest("存在重复记忆条目 ID：" + id)
+		}
+		seenIDs[id] = struct{}{}
+	}
+	return nil
+}
+
+// SaveEntries 保存用户在设置页提交的完整长期记忆列表，按 expectedRevision 乐观锁校验。
 func (s *Service) SaveEntries(ctx context.Context, userID string, expectedRevision int64, inputs []agentdto.MemoryEntryInput) (agentdto.MemoryDocumentView, error) {
 	if expectedRevision < 1 {
 		return agentdto.MemoryDocumentView{}, kernel.BadRequest("expectedRevision 无效")
 	}
+	if err := validateUniqueUserEntryIDs(inputs); err != nil {
+		s.record("user_edit", "error")
+		return agentdto.MemoryDocumentView{}, err
+	}
 	var view agentdto.MemoryDocumentView
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+	err := s.store.Transaction(ctx, func(tx Store) error {
 		doc, err := s.ensureDocument(ctx, tx, userID)
 		if err != nil {
 			return err
@@ -247,13 +298,14 @@ func (s *Service) SaveEntries(ctx context.Context, userID string, expectedRevisi
 	return view, nil
 }
 
+// UpdateMode 切换长期记忆模式（auto / review / off）。
 func (s *Service) UpdateMode(ctx context.Context, userID, mode string) (agentdto.MemoryDocumentView, error) {
 	if !agentservice.ValidMemoryMode(mode) {
 		return agentdto.MemoryDocumentView{}, kernel.BadRequest("记忆模式无效")
 	}
 	mode = agentservice.NormalizeMemoryMode(mode)
 	var view agentdto.MemoryDocumentView
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+	err := s.store.Transaction(ctx, func(tx Store) error {
 		doc, err := s.ensureDocument(ctx, tx, userID)
 		if err != nil {
 			return err

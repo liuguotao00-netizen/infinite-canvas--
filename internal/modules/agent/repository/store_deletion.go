@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/platform/database"
 )
@@ -50,29 +52,91 @@ func normalizeScopeIDs(ids []string) []string {
 }
 
 // HasUnresolvedPaymentTx 判断指定账号/画布/会话范围内是否存在未决收费执行依据：
-// stage=media 的意图且尝试处于 ready（已批准待执行）、claimed（执行中）或 unconfirmed（结果待核对）。
-// 等待审批（waiting）尚未产生扣费，可随会话取消清理；completed/failed/closed/undone 已终态，任务与账单事实保留在原业务模块。
+//   - 删除会话（conversationID != ""）：仅拦截未确认提交的 ready/claimed/unconfirmed 尝试与仍含 pending/submitting 条目的活跃批次；
+//     对已提交并拿到真实 taskId 的 running 态任务及全部已 submitted 的批次放行删除会话（已提交任务继续静默回写画布并正常结算）。
+//   - 删除整个画布（conversationID == ""）：同时拦截 running 态尝试与含 submitted 条目的活跃批次，防止在途任务失去画布回写目标。
+//   - 等待审批（waiting）尚未产生扣费，可随会话取消清理；completed/failed/closed/undone 已终态，任务与账单事实保留在原业务模块。
 func HasUnresolvedPaymentTx(ctx context.Context, tx *gorm.DB, userID string, projectIDs []string, conversationID string) (bool, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return false, errors.New("userID 不能为空")
 	}
+	conversationID = strings.TrimSpace(conversationID)
+	isConversationDelete := conversationID != ""
+	blockedAttemptStates := []string{
+		agentdto.AttemptStateReady,
+		agentdto.AttemptStateClaimed,
+		agentdto.AttemptStateRunning,
+		agentdto.AttemptStateUnconfirmed,
+	}
+	if isConversationDelete {
+		blockedAttemptStates = []string{
+			agentdto.AttemptStateReady,
+			agentdto.AttemptStateClaimed,
+			agentdto.AttemptStateUnconfirmed,
+		}
+	}
 	query := tx.WithContext(ctx).
 		Model(&agentmodel.ActionIntent{}).
 		Joins("JOIN agent_execution_attempts ON agent_execution_attempts.intent_id = agent_action_intents.id").
 		Where("agent_action_intents.user_id = ? AND agent_action_intents.stage = ?", userID, "media").
-		Where("agent_execution_attempts.state IN ?", []string{"ready", "claimed", "unconfirmed"})
+		Where("agent_execution_attempts.state IN ?", blockedAttemptStates)
 	if ids := normalizeScopeIDs(projectIDs); len(ids) > 0 {
 		query = query.Where("agent_action_intents.project_id IN ?", ids)
 	}
-	if conversationID = strings.TrimSpace(conversationID); conversationID != "" {
+	if isConversationDelete {
 		query = query.Where("agent_action_intents.conversation_id = ?", conversationID)
 	}
 	var count int64
 	if err := query.Distinct("agent_action_intents.id").Count(&count).Error; err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if count > 0 {
+		return true, nil
+	}
+	batchQuery := tx.WithContext(ctx).
+		Model(&agentmodel.MediaBatch{}).
+		Where("user_id = ? AND phase IN ?", userID, []string{agentdto.MediaBatchPhaseCanary, agentdto.MediaBatchPhaseRunning})
+	if ids := normalizeScopeIDs(projectIDs); len(ids) > 0 {
+		batchQuery = batchQuery.Where("project_id IN ?", ids)
+	}
+	if isConversationDelete {
+		batchQuery = batchQuery.Where("conversation_id = ?", conversationID)
+	}
+	var batches []agentmodel.MediaBatch
+	if err := batchQuery.Select("id", "items_json").Find(&batches).Error; err != nil {
+		return false, err
+	}
+	for i := range batches {
+		if mediaBatchHasBlockingItems(batches[i].ItemsJSON, isConversationDelete) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func mediaBatchHasBlockingItems(itemsJSON string, conversationOnly bool) bool {
+	if strings.TrimSpace(itemsJSON) == "" {
+		return true
+	}
+	var items []struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(itemsJSON), &items); err != nil {
+		// 无法解析条目快照时保守拦截，避免漏放未停稳提交项。
+		return true
+	}
+	for _, item := range items {
+		switch item.Status {
+		case agentdto.MediaBatchItemPending, agentdto.MediaBatchItemSubmitting:
+			return true
+		case agentdto.MediaBatchItemSubmitted:
+			if !conversationOnly {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Store) HasUnresolvedPayment(ctx context.Context, userID string, projectIDs []string, conversationID string) (bool, error) {
@@ -85,7 +149,7 @@ var ErrConversationDeleted = errors.New("agent conversation is deleted or deleti
 // ErrConversationDeletionInProgress 表示同一会话正在并发删除中。
 var ErrConversationDeletionInProgress = errors.New("agent conversation deletion in progress")
 
-const conversationDeletionClaimStaleAfter = 10 * time.Minute
+const conversationDeletionLeaseTTL = 30 * time.Second
 
 func lockConversationScopeTx(tx *gorm.DB, userID, projectID, conversationID string) error {
 	return database.AdvisoryXactLock(tx, "agent-conv-scope", userID+":"+projectID+":"+conversationID)
@@ -161,17 +225,28 @@ func findConversationDeletionTx(ctx context.Context, tx *gorm.DB, userID, projec
 	return row, true, nil
 }
 
-// ClaimConversationDeletion 在取消活跃 Run 前事务内校验无未决支付并落 deleting 墓碑：
+// ClaimConversationDeletion 在取消活跃 Run 前事务内校验无未决支付并落 deleting 墓碑 + 30s 删除租约：
 //   - 若墓碑已处于 deleted，直接返回 alreadyDeleted=true（幂等）；
-//   - 若墓碑处于未超期的 deleting，返回 ErrConversationDeletionInProgress；
-//   - 若存在未决收费尝试，返回 ErrPaymentUnresolved 且不落墓碑、不改任何数据；
-//   - 成功落 deleting 墓碑后，所有后续同 conversation_id 的新写入将被直接拒绝，绝不允许复用。
+//   - 若墓碑处于未过期租约持有中，返回 ErrConversationDeletionInProgress；
+//   - 若前次删除崩溃或已释放租约（claim_owner="" 或 claim_expires_at<=now），同用户可立即接管续删；
+//   - 成功落 deleting 墓碑后，所有非删除写路径仍永久 409 拒绝复用。
 func (s *Store) ClaimConversationDeletion(ctx context.Context, userID, projectID, conversationID string) (bool, error) {
+	return s.ClaimConversationDeletionWithLease(ctx, userID, projectID, conversationID, uuid.NewString(), conversationDeletionLeaseTTL)
+}
+
+func (s *Store) ClaimConversationDeletionWithLease(ctx context.Context, userID, projectID, conversationID, claimOwner string, leaseTTL time.Duration) (bool, error) {
 	userID = strings.TrimSpace(userID)
 	projectID = strings.TrimSpace(projectID)
 	conversationID = strings.TrimSpace(conversationID)
 	if userID == "" || projectID == "" || conversationID == "" {
 		return false, errors.New("会话删除范围不能为空")
+	}
+	claimOwner = strings.TrimSpace(claimOwner)
+	if claimOwner == "" {
+		claimOwner = uuid.NewString()
+	}
+	if leaseTTL <= 0 {
+		leaseTTL = conversationDeletionLeaseTTL
 	}
 	alreadyDeleted := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -179,6 +254,7 @@ func (s *Store) ClaimConversationDeletion(ctx context.Context, userID, projectID
 			return err
 		}
 		now := time.Now().UTC()
+		leaseExp := now.Add(leaseTTL)
 		existing, found, err := findConversationDeletionTx(ctx, tx, userID, projectID, conversationID, true)
 		if err != nil {
 			return err
@@ -189,10 +265,10 @@ func (s *Store) ClaimConversationDeletion(ctx context.Context, userID, projectID
 				alreadyDeleted = true
 				return nil
 			case agentmodel.ConversationDeletionStateDeleting:
-				if existing.UpdatedAt.IsZero() || now.Sub(existing.UpdatedAt) < conversationDeletionClaimStaleAfter {
+				if strings.TrimSpace(existing.ClaimOwner) != "" && existing.ClaimExpiresAt != nil && now.Before(*existing.ClaimExpiresAt) {
 					return ErrConversationDeletionInProgress
 				}
-				// 超过接管时限的 deleting 墓碑视为失联残留，先复核未决支付后继续收尾。
+				// 租约已释放或过期，复核未决支付后立即允许接管续删。
 			default:
 				return errors.New("无效的会话删除状态")
 			}
@@ -207,7 +283,7 @@ func (s *Store) ClaimConversationDeletion(ctx context.Context, userID, projectID
 		if found {
 			res := tx.WithContext(ctx).Model(&agentmodel.ConversationDeletion{}).
 				Where("id = ? AND state = ?", existing.ID, agentmodel.ConversationDeletionStateDeleting).
-				Updates(map[string]any{"updated_at": now})
+				Updates(map[string]any{"claim_owner": claimOwner, "claim_expires_at": leaseExp, "updated_at": now})
 			if res.Error != nil {
 				return res.Error
 			}
@@ -218,7 +294,8 @@ func (s *Store) ClaimConversationDeletion(ctx context.Context, userID, projectID
 		}
 		record := &agentmodel.ConversationDeletion{
 			ID: uuid.NewString(), UserID: userID, ProjectID: projectID, ConversationID: conversationID,
-			State: agentmodel.ConversationDeletionStateDeleting, CreatedAt: now, UpdatedAt: now,
+			State: agentmodel.ConversationDeletionStateDeleting, ClaimOwner: claimOwner, ClaimExpiresAt: &leaseExp,
+			CreatedAt: now, UpdatedAt: now,
 		}
 		res := tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(record)
 		if res.Error != nil {
@@ -240,7 +317,7 @@ func (s *Store) ClaimConversationDeletion(ctx context.Context, userID, projectID
 	return alreadyDeleted, err
 }
 
-// ReleaseConversationDeletionClaim 在最终清理前出现异常时撤销 deleting 墓碑以允许重试；永不删除 deleted 墓碑。
+// ReleaseConversationDeletionClaim 在最终清理前出现异常时仅释放租约（保留 deleting 墓碑防复用，允许同用户立即重试删除）；永不删除 deleted 墓碑。
 func (s *Store) ReleaseConversationDeletionClaim(ctx context.Context, userID, projectID, conversationID string) error {
 	userID = strings.TrimSpace(userID)
 	projectID = strings.TrimSpace(projectID)
@@ -248,10 +325,10 @@ func (s *Store) ReleaseConversationDeletionClaim(ctx context.Context, userID, pr
 	if userID == "" || projectID == "" || conversationID == "" {
 		return nil
 	}
-	return s.db.WithContext(ctx).
+	return s.db.WithContext(ctx).Model(&agentmodel.ConversationDeletion{}).
 		Where("user_id = ? AND project_id = ? AND conversation_id = ? AND state = ?",
 			userID, projectID, conversationID, agentmodel.ConversationDeletionStateDeleting).
-		Delete(&agentmodel.ConversationDeletion{}).Error
+		Updates(map[string]any{"claim_owner": "", "claim_expires_at": nil, "updated_at": time.Now().UTC()}).Error
 }
 
 // FinalizeConversationDeletion 在事务内复核未决支付后物理清理会话数据，并将墓碑永久置为 deleted 防复用。
@@ -282,7 +359,10 @@ func (s *Store) FinalizeConversationDeletion(ctx context.Context, userID, projec
 		}
 		now := time.Now().UTC()
 		if unresolved {
-			if err := tx.WithContext(ctx).Where("id = ? AND state = ?", row.ID, agentmodel.ConversationDeletionStateDeleting).Delete(&agentmodel.ConversationDeletion{}).Error; err != nil {
+			// 仅释放删除租约允许后续重试，保留 deleting 墓碑彻底杜绝会话被复用。
+			if err := tx.WithContext(ctx).Model(&agentmodel.ConversationDeletion{}).
+				Where("id = ? AND state = ?", row.ID, agentmodel.ConversationDeletionStateDeleting).
+				Updates(map[string]any{"claim_owner": "", "claim_expires_at": nil, "updated_at": now}).Error; err != nil {
 				return err
 			}
 			outcome = "unresolved"
@@ -294,7 +374,7 @@ func (s *Store) FinalizeConversationDeletion(ctx context.Context, userID, projec
 		}
 		res := tx.WithContext(ctx).Model(&agentmodel.ConversationDeletion{}).
 			Where("id = ? AND state = ?", row.ID, agentmodel.ConversationDeletionStateDeleting).
-			Updates(map[string]any{"state": agentmodel.ConversationDeletionStateDeleted, "updated_at": now})
+			Updates(map[string]any{"state": agentmodel.ConversationDeletionStateDeleted, "claim_owner": "", "claim_expires_at": nil, "updated_at": now})
 		if res.Error != nil {
 			return res.Error
 		}
@@ -395,6 +475,7 @@ func deleteConversationScopeTx(ctx context.Context, tx *gorm.DB, userID, project
 	}
 	for _, model := range []any{
 		&agentmodel.WaitingCall{},
+		&agentmodel.MediaBatch{},
 		&agentmodel.ConversationWork{},
 		&agentmodel.ProjectCheckpoint{},
 		&agentmodel.SessionPermission{},

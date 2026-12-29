@@ -1,0 +1,36 @@
+{
+  "name": "image_text_detect",
+  "description": "准备对指定画布图片节点进行图内文字识别的结构化输入（不修改画布、不扣生成费）。校验节点归属与图片资源就绪后返回规范化资源引用与输出字段契约；需结合视觉看图工具（canvas_inspect_image）读取真实画面，不得仅凭本工具返回猜测画面文字。",
+  "domain": "prepare",
+  "risk": "prepare",
+  "policy": {
+    "readOnly": false,
+    "write": false,
+    "billing": false,
+    "alwaysApprove": false,
+    "undoable": false,
+    "prepare": true,
+    "vision": false,
+    "cacheScope": "",
+    "scope": "canvas",
+    "environments": [
+      "api",
+      "external"
+    ]
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "nodeId"
+    ],
+    "properties": {
+      "nodeId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80,
+        "description": "目标图片或全景图节点 ID。"
+      }
+    }
+  }
+}

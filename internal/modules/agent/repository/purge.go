@@ -96,6 +96,9 @@ func DeleteProjectsDataTx(ctx context.Context, tx *gorm.DB, userID string, proje
 		if err := tx.WithContext(ctx).Where("user_id = ? AND project_id IN ?", userID, batch).Delete(&agentmodel.WaitingCall{}).Error; err != nil {
 			return err
 		}
+		if err := tx.WithContext(ctx).Where("user_id = ? AND project_id IN ?", userID, batch).Delete(&agentmodel.MediaBatch{}).Error; err != nil {
+			return err
+		}
 		if err := tx.WithContext(ctx).Where("user_id = ? AND project_id IN ?", userID, batch).Delete(&agentmodel.ConversationWork{}).Error; err != nil {
 			return err
 		}
@@ -161,6 +164,9 @@ func DeleteUserDataTx(ctx context.Context, tx *gorm.DB, userID string) error {
 		}
 	}
 	if err := tx.WithContext(ctx).Where("user_id = ?", userID).Delete(&agentmodel.WaitingCall{}).Error; err != nil {
+		return err
+	}
+	if err := tx.WithContext(ctx).Where("user_id = ?", userID).Delete(&agentmodel.MediaBatch{}).Error; err != nil {
 		return err
 	}
 	if err := tx.WithContext(ctx).Where("user_id = ?", userID).Delete(&agentmodel.ConversationWork{}).Error; err != nil {

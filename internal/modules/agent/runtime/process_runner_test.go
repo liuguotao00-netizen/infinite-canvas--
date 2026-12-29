@@ -562,3 +562,68 @@ func TestProcessRunnerRejectsUnserializableRequest(t *testing.T) {
 		t.Fatalf("expected 0 active processes, got %d", manager.ActiveCount())
 	}
 }
+
+func TestReadNDJSONOversizedLineContinuesDraining(t *testing.T) {
+	input := strings.Join([]string{
+		`{"type":"ready"}`,
+		`{"type":"pi_event","data":"` + strings.Repeat("x", 4096) + `"}`,
+		`{"type":"settled","aborted":false}`,
+	}, "\n") + "\n"
+
+	var lines []NDJSONLine
+	if err := readNDJSONWithLimit(strings.NewReader(input), 1024, func(line NDJSONLine) {
+		lines = append(lines, line)
+	}); err != nil {
+		t.Fatalf("readNDJSONWithLimit returned error: %v", err)
+	}
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines (ready, protocol_error, settled), got %d: %+v", len(lines), lines)
+	}
+	if lines[0].Type != "ready" {
+		t.Fatalf("line 0 = %+v, want ready", lines[0])
+	}
+	if lines[1].Type != "protocol_error" || !strings.Contains(lines[1].Message, "exceeds limit") {
+		t.Fatalf("line 1 = %+v, want oversized protocol_error", lines[1])
+	}
+	if lines[2].Type != "settled" {
+		t.Fatalf("line 2 = %+v, want settled", lines[2])
+	}
+}
+
+func TestProcessRunnerHugeStderrDrainedWithoutDeadlock(t *testing.T) {
+	// 子进程向 stderr 写入超过 512KB 无换行大行后再写 stdout 并退出，验证 64KB 截断排空永不死锁。
+	script := writeFakeNode(t, `
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+process.stderr.write("E".repeat(512 * 1024) + "\nsecond-line\n");
+process.stdout.write(JSON.stringify({ type: "ready" }) + "\n");
+process.stdout.write(JSON.stringify({ type: "settled", aborted: false }) + "\n");
+`)
+	manager := newTestManager(script, 2, 2*time.Second)
+	defer manager.Shutdown()
+
+	proc, err := manager.Start(context.Background(), Request{
+		RunID:       "run-huge-stderr",
+		BridgeURL:   "http://127.0.0.1:1",
+		BearerToken: "t",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []NDJSONLine
+	for line := range proc.Events() {
+		lines = append(lines, line)
+	}
+	if err := proc.Wait(); err != nil {
+		t.Fatalf("wait failed: %v", err)
+	}
+	if len(lines) != 2 || lines[0].Type != "ready" || lines[1].Type != "settled" {
+		t.Fatalf("unexpected lines: %+v", lines)
+	}
+}
+
+func TestKillProcessGroupNilSafe(t *testing.T) {
+	if err := killProcessGroup(nil); err != nil {
+		t.Fatalf("killProcessGroup(nil) = %v, want nil", err)
+	}
+}

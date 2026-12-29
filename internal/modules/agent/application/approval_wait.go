@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/payment"
+	agentwaiting "mfncanvas/internal/modules/agent/application/waiting"
 	"mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -17,26 +19,6 @@ import (
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/canvascap"
 )
-
-// WaitingCall 复用同一张等待表：present_choices 等待是表单，其它工具等待是审批。
-// 阶段由 waitingCallId + formId + formVersion 唯一标识；审批换报价推进阶段时复用原等待 ID 并 CAS 校验旧阶段。
-func waitingCallIsApproval(w *agentmodel.WaitingCall) bool {
-	return w != nil && strings.TrimSpace(w.ToolName) != "present_choices"
-}
-
-func waitingRunStatus(w *agentmodel.WaitingCall) string {
-	if waitingCallIsApproval(w) {
-		return dto.RunStatusWaitingApproval
-	}
-	return dto.RunStatusWaitingInput
-}
-
-func waitingKind(w *agentmodel.WaitingCall) string {
-	if waitingCallIsApproval(w) {
-		return "approval"
-	}
-	return "form"
-}
 
 // createOrMoveApprovalWaitingTx 在审批动作落库的同一事务内登记/推进等待阶段；旧阶段不匹配时无操作。
 func (s *Service) createOrMoveApprovalWaitingTx(ctx context.Context, tx *repository.Store, card *dto.ActionCard, now time.Time) (*agentmodel.WaitingCall, bool, error) {
@@ -77,7 +59,7 @@ func (s *Service) createOrMoveApprovalWaitingTx(ctx context.Context, tx *reposit
 	}
 	w := &agentmodel.WaitingCall{
 		ID: uuid.NewString(), UserID: intent.UserID, ProjectID: intent.ProjectID, ConversationID: intent.ConversationID,
-		Runtime: intent.Runtime, RunID: intent.RunID, CallID: intent.CallID, ToolName: intent.Tool,
+		Runtime: intent.Runtime, Kind: dto.WaitingCallKindApproval, RunID: intent.RunID, CallID: intent.CallID, ToolName: intent.Tool,
 		FormID: card.Approval.ID, FormVersion: intent.Version, Status: dto.WaitingCallStatusWaiting,
 		ArgumentsJSON: intent.Command, ExpiresAt: card.Approval.ExpiresAt, CreatedAt: now, UpdatedAt: now,
 	}
@@ -147,8 +129,9 @@ func (s *Service) finishApprovalWaiting(ctx context.Context, card *dto.ActionCar
 		}
 	}
 	rejected := decision == "rejected" || decision == "expired" || decision == "invalidated" || decision == "cancelled"
+	kind := agentwaiting.NormalizeKind(waiting)
 	payload := dto.WorkResumePayload{
-		WaitingCallID: waiting.ID, CallID: waiting.CallID, Tool: waiting.ToolName, Kind: "approval",
+		WaitingCallID: waiting.ID, CallID: waiting.CallID, Tool: waiting.ToolName, Kind: kind,
 		FormID: waiting.FormID, FormVersion: waiting.FormVersion, Rejected: rejected, Reason: reason,
 		Approval: buildApprovalResumePayload(card, decision, executed, outcome, reason, result),
 	}
@@ -202,7 +185,7 @@ func buildApprovalResumePayload(card *dto.ActionCard, decision string, executed 
 		payload.NodeID = intentNodeID(card)
 	}
 	if payload.ClientTaskID == "" && card.Intent.Stage == "media" {
-		var cmd paymentCommand
+		var cmd payment.Command
 		if json.Unmarshal([]byte(card.Intent.Command), &cmd) == nil {
 			payload.ClientTaskID = cmd.Request.ClientTaskID
 			if payload.NodeID == "" {
@@ -389,7 +372,7 @@ func (s *Service) attachAPIWaitingToRunTx(ctx context.Context, tx *repository.St
 }
 
 func isWaitingStatus(status string) bool {
-	return status == dto.RunStatusWaitingInput || status == dto.RunStatusWaitingApproval
+	return service.IsWaitingStatus(status)
 }
 
 // observeCanvasAction 在审批执行后失联时核对原动作键：已应用直接读回结果；未应用则仅在目标字段基线
@@ -410,16 +393,16 @@ func (s *Service) observeCanvasAction(ctx context.Context, card *dto.ActionCard,
 	if err := service.ValidateCanvasOperations(command.Operations, p.Nodes, p.Connections); err != nil {
 		return nil, kernel.BadRequest(err.Error())
 	}
-	snapRes, err := s.ports.Canvas.ApplyOperationsWithSnapshot(ctx, i.UserID, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
+	snapRes, err := s.ports.Workspace.Canvas.ApplyOperationsWithSnapshot(ctx, i.UserID, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
 	if err != nil {
 		return nil, err
 	}
 	result := cloneObjectMap(command.Result)
 	result["state"] = "completed"
 	if command.RenameTo != "" {
-		if renameErr := s.ports.Canvas.RenameProject(ctx, i.UserID, i.ProjectID, command.RenameTo); renameErr == nil {
+		if renameErr := s.ports.Workspace.Canvas.RenameProject(ctx, i.UserID, i.ProjectID, command.RenameTo); renameErr == nil {
 			result["projectTitle"] = command.RenameTo
-			if fresh, freshErr := s.ports.Canvas.GetProject(ctx, i.UserID, i.ProjectID); freshErr == nil {
+			if fresh, freshErr := s.ports.Workspace.Canvas.GetProject(ctx, i.UserID, i.ProjectID); freshErr == nil {
 				if h := snapshotHashOfProject(fresh); canvascap.IsValidSnapshotHash(h) {
 					snapRes.AfterSnapshotHash = h
 				}
@@ -539,42 +522,6 @@ func (s *Service) persistCanvasObservation(ctx context.Context, card *dto.Action
 		}
 		return nil
 	})
-}
-
-// deliveryApprovalOutcome 按真实持久化回执生成审批恢复结果：
-// 已真实建单并返回 taskId 的进行中任务标记 executed=true/outcome=running，而不是误报未确认或失败。
-func deliveryApprovalOutcome(card *dto.ActionCard) (bool, string, map[string]any) {
-	delivery := map[string]any{}
-	if card != nil && card.Attempt.Receipt != "" {
-		_ = json.Unmarshal([]byte(card.Attempt.Receipt), &delivery)
-	}
-	if len(delivery) == 0 {
-		state := ""
-		if card != nil {
-			state = card.Attempt.State
-		}
-		delivery["state"] = state
-	}
-	state := ""
-	if card != nil {
-		state = card.Attempt.State
-	}
-	outcome := state
-	executed := state == "completed"
-	if inProgress, _ := delivery["inProgress"].(bool); inProgress {
-		outcome = "running"
-		executed = true
-		if _, exists := delivery["message"]; !exists {
-			delivery["message"] = "生成任务已提交，正在运行"
-		}
-	}
-	if status, _ := delivery["status"].(string); status == "loading" && outcome == "unconfirmed" {
-		if taskID := stringValue(delivery["taskId"]); taskID != "" {
-			outcome = "running"
-			executed = true
-		}
-	}
-	return executed, outcome, delivery
 }
 
 var errNoop = errors.New("noop")

@@ -1,0 +1,71 @@
+{
+  "name": "image_annotation_render",
+  "description": "在服务端为指定画布图片节点按归一化坐标（0..1）生成红白高对比度标注覆层 PNG 临时资源（不修改画布、不扣生成费），供后续图片编辑或视觉对照引用。",
+  "domain": "prepare",
+  "risk": "prepare",
+  "policy": {
+    "readOnly": false,
+    "write": false,
+    "billing": false,
+    "alwaysApprove": false,
+    "undoable": false,
+    "prepare": true,
+    "vision": false,
+    "cacheScope": "",
+    "scope": "canvas",
+    "environments": [
+      "api"
+    ]
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "nodeId",
+      "annotations"
+    ],
+    "properties": {
+      "nodeId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80,
+        "description": "目标图片或全景图节点 ID。"
+      },
+      "annotations": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 30,
+        "description": "1 到 30 个归一化坐标标注点。",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "x",
+            "y"
+          ],
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "description": "标注说明文字。"
+            },
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "横向归一化坐标（0 到 1）。"
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "纵向归一化坐标（0 到 1）。"
+            }
+          }
+        }
+      }
+    }
+  }
+}

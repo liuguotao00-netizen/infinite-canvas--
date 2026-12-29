@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	agentwaiting "mfncanvas/internal/modules/agent/application/waiting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -55,8 +56,8 @@ func waitingCallEventPayload(w *agentmodel.WaitingCall) agentdto.WaitingCallPayl
 		return agentdto.WaitingCallPayload{}
 	}
 	return agentdto.WaitingCallPayload{
-		WaitingCallID: w.ID, Runtime: w.Runtime, Kind: waitingKind(w), CallID: w.CallID, Tool: w.ToolName,
-		FormID: w.FormID, FormVersion: w.FormVersion, Status: w.Status,
+		WaitingCallID: w.ID, Runtime: w.Runtime, Kind: agentwaiting.NormalizeKind(w), CallID: w.CallID, Tool: w.ToolName,
+		FormID: w.FormID, FormVersion: w.FormVersion, TaskID: w.TaskID, BatchID: w.BatchID, Status: w.Status,
 	}
 }
 
@@ -72,24 +73,29 @@ func (s *Service) registerWaitingInTx(ctx context.Context, tx *repository.Store,
 	if err != nil {
 		return nil, err
 	}
+	kind := agentwaiting.NormalizeKind(w)
 	if pendingCode == "" {
-		if waitingCallIsApproval(w) {
+		switch kind {
+		case agentdto.WaitingCallKindApproval:
 			pendingCode = agentdto.ToolPendingWaitingApproval
-		} else {
+		case agentdto.WaitingCallKindMedia, agentdto.WaitingCallKindMediaBatch:
+			pendingCode = agentdto.ToolPendingWaitingMedia
+		default:
 			pendingCode = agentdto.ToolPendingWaitingInput
 		}
 	}
 	if result == nil {
 		result = pendingToolResult(pendingCode, summary, map[string]any{
 			"waitingCallId": w.ID, "formId": w.FormID, "formVersion": w.FormVersion,
-			"approvalId": w.FormID, "kind": waitingKind(w),
+			"approvalId": w.FormID, "taskId": w.TaskID, "batchId": w.BatchID, "kind": kind,
 		})
 	}
 	payload := agentdto.ToolPendingPayload{
 		CallID: callID, Name: name, Code: pendingCode, Summary: summary,
-		WaitingCallID: w.ID, FormID: w.FormID, FormVersion: w.FormVersion, Kind: waitingKind(w),
+		WaitingCallID: w.ID, FormID: w.FormID, FormVersion: w.FormVersion,
+		TaskID: w.TaskID, BatchID: w.BatchID, Kind: kind,
 	}
-	if waitingCallIsApproval(w) {
+	if kind == agentdto.WaitingCallKindApproval {
 		payload.ApprovalID = w.FormID
 		payload.IntentID = stringValue(result["intentId"])
 	}
@@ -126,7 +132,7 @@ func (s *Service) finalizeWaitingToolCallTx(ctx context.Context, tx *repository.
 	name := kernel.FirstNonEmpty(waiting.ToolName, call.ToolName)
 	var result map[string]any
 	var class agentservice.ToolClassification
-	if !waitingCallIsApproval(waiting) {
+	if agentwaiting.NormalizeKind(waiting) == agentdto.WaitingCallKindForm {
 		// 表单等待：工具本身已在等待前完成展示，答案/拒绝是真实结果投影。
 		answers := payload.Answers
 		if payload.Rejected {

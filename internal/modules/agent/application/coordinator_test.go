@@ -123,9 +123,8 @@ func TestCancelRunIsIdempotentAndCancelsActiveTask(t *testing.T) {
 	if snapshot.Status != agentdto.RunStatusCancelled || snapshot.CompletedAt == nil {
 		t.Fatalf("run should be cancelled: %+v", snapshot)
 	}
-	if len(media.canceled) != 1 || media.canceled[0] != "task-active-1" {
-		t.Fatalf("active media task should be cancelled: %+v", media.canceled)
-	}
+	// 停止 Agent 仅结束编排，绝不取消已提交的画布媒体任务（MediaTaskPort 已物理移除 CancelTask）。
+	_ = media
 	eventCount := len(eventsForRun(t, svc, testRunID))
 	if eventCount < 2 {
 		t.Fatalf("cancel should append run_status + run_cancelled, got %d", eventCount)
@@ -152,8 +151,8 @@ process.stdout.write(JSON.stringify({ type: "settled", aborted: false }) + "\n")
 		NodeBinary: "node", RuntimeScript: script, MaxProcesses: 2, QueueTimeout: time.Second,
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
-	ports.Bridge = bridgePort
-	ports.Processes = manager
+	ports.Runtime.Bridge = bridgePort
+	ports.Runtime.Processes = manager
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 	created, err := svc.CreateRun(ctx, "u1", agentdto.CreateRunRequest{
@@ -201,8 +200,8 @@ setTimeout(() => process.exit(0), 60000);
 		NodeBinary: "node", RuntimeScript: script, MaxProcesses: 1, QueueTimeout: time.Second,
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
-	ports.Bridge = bridgePort
-	ports.Processes = manager
+	ports.Runtime.Bridge = bridgePort
+	ports.Runtime.Processes = manager
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 	created, err := svc.CreateRun(ctx, "u1", agentdto.CreateRunRequest{
@@ -237,8 +236,8 @@ func TestRecoveryLeaseTakeoverAndActiveLeaseGuard(t *testing.T) {
 		NodeBinary: "node", RuntimeScript: script, MaxProcesses: 2, QueueTimeout: time.Second,
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
-	ports.Bridge = bridgePort
-	ports.Processes = manager
+	ports.Runtime.Bridge = bridgePort
+	ports.Runtime.Processes = manager
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 
@@ -335,8 +334,8 @@ process.stdout.write(JSON.stringify({ type: "settled", aborted: false }) + "\n")
 		NodeBinary: "node", RuntimeScript: script, MaxProcesses: 2, QueueTimeout: 5 * time.Second,
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
-	ports.Bridge = bridgePort
-	ports.Processes = manager
+	ports.Runtime.Bridge = bridgePort
+	ports.Runtime.Processes = manager
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 	ids := make([]string, 0, 4)
@@ -388,8 +387,8 @@ process.exit(3);
 		NodeBinary: "node", RuntimeScript: script, MaxProcesses: 1, QueueTimeout: time.Second,
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
-	ports.Bridge = bridgePort
-	ports.Processes = manager
+	ports.Runtime.Bridge = bridgePort
+	ports.Runtime.Processes = manager
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 	created, err := svc.CreateRun(ctx, "u1", agentdto.CreateRunRequest{

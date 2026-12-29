@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	ErrStaleLease = errors.New("agent run lease is stale or lost")
+	ErrStaleLease = agentdto.ErrStaleLease
 	ErrRunClosed  = errors.New("agent run is terminal")
 )
 

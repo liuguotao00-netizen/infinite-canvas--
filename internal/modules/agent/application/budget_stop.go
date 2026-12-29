@@ -43,14 +43,16 @@ func (s *Service) runBudgetStop(ctx context.Context, run *dto.AgentRun, state *r
 	}
 	heldMicro := int64(0)
 	usageVerified := false
-	if usage, ok := s.verifiedTurnUsage(ctx, run.UserID, run.AgentTurnID); ok {
-		usageVerified = true
-		heldMicro = usage.HeldCreditsMicrocredits
-		if usage.MediaTasks > usedTasks {
-			usedTasks = usage.MediaTasks
-		}
-		if usage.VideoSeconds > usedSeconds {
-			usedSeconds = usage.VideoSeconds
+	if s.paymentSvc != nil {
+		if usage, ok := s.paymentSvc.VerifiedTurnUsage(ctx, run.UserID, run.AgentTurnID); ok {
+			usageVerified = true
+			heldMicro = usage.HeldCreditsMicrocredits
+			if usage.MediaTasks > usedTasks {
+				usedTasks = usage.MediaTasks
+			}
+			if usage.VideoSeconds > usedSeconds {
+				usedSeconds = usage.VideoSeconds
+			}
 		}
 	}
 	if run.MaxCredits > 0 && usageVerified {

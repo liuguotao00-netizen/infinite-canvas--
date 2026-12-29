@@ -18,8 +18,8 @@ type VideoAnalyzer interface {
 	AnalyzeVideo(ctx context.Context, req agentdto.MediaAnalyzeRequest) (map[string]any, error)
 }
 
-func NewRegistry(canvas agentdto.CanvasPort, catalog agentdto.CatalogPort, skills agentdto.SkillPort, media agentdto.MediaTaskPort, memory agentdto.MemoryToolPort, video VideoAnalyzer) *Registry {
-	return &Registry{deps: executeDeps{canvas: canvas, catalog: catalog, skills: skills, media: media, memory: memory, video: video}}
+func NewRegistry(canvas agentdto.CanvasPort, catalog agentdto.CatalogPort, skills agentdto.SkillPort, media agentdto.MediaTaskPort, memory agentdto.MemoryToolPort, video VideoAnalyzer, prepare ImagePreparer) *Registry {
+	return &Registry{deps: executeDeps{canvas: canvas, catalog: catalog, skills: skills, media: media, memory: memory, video: video, prepare: prepare}}
 }
 
 // Execute 校验白名单/参数并分发到域实现。返回值 terminate 表示应结束当前 Run（present_choices）。
@@ -41,6 +41,8 @@ func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]an
 	switch name {
 	case "set_agent_state":
 		return r.setAgentState(execCtx, args)
+	case "skill_search":
+		return r.skillSearch(execCtx, args)
 	case "read_skill_file":
 		return r.readSkillFile(ctx, execCtx, args)
 	case "memory_search":
@@ -52,6 +54,8 @@ func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]an
 		"get_generation_config", "list_models", "preflight_media",
 		"get_generation_task", "get_media_task_status", "analyze_video":
 		return r.executeQuery(ctx, execCtx, name, args)
+	case "canvas_inspect_image", "image_text_detect", "image_annotation_render":
+		return r.executePrepare(ctx, execCtx, name, args)
 	case "create_primary_script_node", "create_text_node", "update_text_node", "update_node",
 		"delete_node", "create_connection", "delete_connection", "create_group", "arrange_nodes":
 		return r.executeCanvasWrite(ctx, execCtx, name, args)

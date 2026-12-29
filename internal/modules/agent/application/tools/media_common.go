@@ -202,7 +202,8 @@ func mediaRefFromNode(node map[string]any) agentdto.MediaRefInfo {
 }
 
 func nonDataContent(value string) string {
-	if strings.HasPrefix(value, "data:") || strings.HasPrefix(value, "blob:") {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "blob:") {
 		return ""
 	}
 	return value
@@ -376,11 +377,15 @@ func extractMediaFields(result map[string]any, text string) map[string]any {
 		}
 	}
 	if len(fields) == 0 && strings.TrimSpace(text) != "" {
-		fields["content"] = strings.TrimSpace(text)
+		if safeContent := nonDataContent(strings.TrimSpace(text)); safeContent != "" {
+			fields["content"] = safeContent
+		}
 	}
 	if _, hasContent := fields["content"]; !hasContent {
 		if url, _ := fields["url"].(string); url != "" {
-			fields["content"] = url
+			if safeContent := nonDataContent(url); safeContent != "" {
+				fields["content"] = safeContent
+			}
 		}
 	}
 	delete(fields, "url")
@@ -388,10 +393,9 @@ func extractMediaFields(result map[string]any, text string) map[string]any {
 }
 
 func copyMediaItem(out, item map[string]any) {
-	content := kernel.FirstNonBlankRaw(stringValue(item["dataUrl"]), stringValue(item["content"]), stringValue(item["url"]))
-	if content != "" && !strings.HasPrefix(content, "data:") {
-		out["content"] = content
-	} else if content != "" {
+	// 严禁将 data: base64 内联数据写回画布节点，防止画布 JSON 膨胀。
+	content := nonDataContent(kernel.FirstNonBlankRaw(stringValue(item["content"]), stringValue(item["url"]), stringValue(item["dataUrl"])))
+	if content != "" {
 		out["content"] = content
 	}
 	for _, key := range []string{"storageKey", "mimeType", "assetId", "durationMs", "bytes"} {
@@ -404,11 +408,6 @@ func copyMediaItem(out, item map[string]any) {
 	}
 	if height, ok := directFloat(item["height"]); ok && height > 0 {
 		out["naturalHeight"] = int(height)
-	}
-	if content == "" {
-		if storageKey := stringValue(item["storageKey"]); storageKey != "" {
-			out["storageKey"] = storageKey
-		}
 	}
 }
 

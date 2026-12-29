@@ -14,8 +14,15 @@ func newTestPorts() (Ports, *fakeModelStep, *fakeCatalog, *fakeCanvas, *fakeMedi
 	catalog := &fakeCatalog{}
 	canvas := newFakeCanvas()
 	media := &fakeMedia{}
-	skills := &fakeSkills{files: map[string]string{"skill-1:ref.md": "skill-file-content"}}
-	return Ports{ModelStep: modelStep, Catalog: catalog, Canvas: canvas, Media: media, Video: &fakeVideoAnalysis{}, Skills: skills, Usage: &fakeTurnUsage{}}, modelStep, catalog, canvas, media, skills
+	skills := &fakeSkills{files: map[string]string{
+		"skill-1:SKILL.md": "# 测试 Skill 主手册",
+		"skill-1:ref.md":   "skill-file-content",
+	}}
+	return Ports{
+		Execution: ExecutionPorts{ModelStep: modelStep, Skills: skills},
+		Workspace: WorkspacePorts{Canvas: canvas, Video: &fakeVideoAnalysis{}},
+		Media:     MediaPorts{Catalog: catalog, Media: media, Usage: &fakeTurnUsage{}},
+	}, modelStep, catalog, canvas, media, skills
 }
 
 func TestHandleModelRetryThinkingFallbackAndRouteSwitch(t *testing.T) {
@@ -371,7 +378,13 @@ func TestHandleToolAutoGenerateOffAndReadOnlySkillFile(t *testing.T) {
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
 		state, _ := parseRunState(run.StateJSON)
-		state.SelectedSkills = []agentdto.SkillSelection{{ID: "skill-1", Source: "system", Name: "测试 Skill"}}
+		state.SkillPool = []agentdto.SkillCatalogEntry{{
+			ID:          "skill-1",
+			Source:      "system",
+			Name:        "分镜设计技能",
+			Description: "用于制作电影感分镜与镜头拆解",
+			FilePaths:   []string{"ref.md"},
+		}}
 		run.StateJSON = encodeRunState(state)
 	})
 	ctx := context.Background()
@@ -381,6 +394,20 @@ func TestHandleToolAutoGenerateOffAndReadOnlySkillFile(t *testing.T) {
 	})
 	if err != nil || resp.Details["code"] != "waiting_approval" || canvas.applyCount() != 0 || len(media.requests) != 0 {
 		t.Fatalf("付费媒体生成必须先申请确认: %+v", resp)
+	}
+	searchResp, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+		ProtocolVersion: 1, RunID: testRunID, CallID: "skill-search", Name: "skill_search",
+		Arguments: json.RawMessage(`{"query":"分镜"}`),
+	})
+	if err != nil || searchResp.Details["ok"] != true || searchResp.Details["total"] != float64(1) {
+		t.Fatalf("skill_search failed: %+v err=%v", searchResp.Details, err)
+	}
+	defaultDocResp, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+		ProtocolVersion: 1, RunID: testRunID, CallID: "skill-main", Name: "read_skill_file",
+		Arguments: json.RawMessage(`{"skillId":"skill-1"}`),
+	})
+	if err != nil || defaultDocResp.Details["ok"] != true || defaultDocResp.Details["path"] != "SKILL.md" || defaultDocResp.Details["content"] != "# 测试 Skill 主手册" {
+		t.Fatalf("read_skill_file default SKILL.md failed: %+v err=%v", defaultDocResp.Details, err)
 	}
 	skillResp, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
 		ProtocolVersion: 1, RunID: testRunID, CallID: "skill-file", Name: "read_skill_file",
@@ -393,8 +420,8 @@ func TestHandleToolAutoGenerateOffAndReadOnlySkillFile(t *testing.T) {
 		ProtocolVersion: 1, RunID: testRunID, CallID: "skill-file-2", Name: "read_skill_file",
 		Arguments: json.RawMessage(`{"skillId":"other","path":"ref.md"}`),
 	})
-	if err != nil || notActive.Details["code"] != "skill_not_active" {
-		t.Fatalf("inactive skill file should be rejected: %+v err=%v", notActive.Details, err)
+	if err != nil || notActive.Details["code"] != "skill_not_available" {
+		t.Fatalf("unavailable skill file should be rejected: %+v err=%v", notActive.Details, err)
 	}
 }
 

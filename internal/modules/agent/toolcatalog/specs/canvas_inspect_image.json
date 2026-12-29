@@ -1,0 +1,54 @@
+{
+  "name": "canvas_inspect_image",
+  "description": "真正读取并查看画布上 1 到 16 个图片或全景图节点的真实画面像素，把真实图片随本批结果附送给当前视觉模型（仅存资源引用，不改画布、不扣生成费）。不要凭节点标题或提示词猜测画面；需要看图判断构图、角色外观、画风、细节或图内文字时先调用本工具。",
+  "domain": "prepare",
+  "risk": "prepare",
+  "conditions": [
+    "vision_model_required"
+  ],
+  "policy": {
+    "readOnly": false,
+    "write": false,
+    "billing": false,
+    "alwaysApprove": false,
+    "undoable": false,
+    "prepare": true,
+    "vision": true,
+    "cacheScope": "",
+    "scope": "canvas",
+    "environments": [
+      "api"
+    ]
+  },
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "nodeIds",
+      "purpose"
+    ],
+    "properties": {
+      "nodeIds": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 16,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": "要真实查看画面的图片或全景图节点 ID 列表（1–16 个，去重，需与当前画布一致）。"
+      },
+      "purpose": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500,
+        "description": "本次看图要核查的具体视觉目标，例如主体外观、构图光线、风格细节或图内文字。"
+      },
+      "refresh": {
+        "type": "boolean",
+        "description": "是否强制重新查看已看过的图片节点。"
+      }
+    }
+  }
+}

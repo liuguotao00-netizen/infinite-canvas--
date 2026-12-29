@@ -1,15 +1,21 @@
-package application
+// Package mediainspect 提供零数据库依赖的视频分段观察与画布图片视觉准备能力。
+// 本包仅通过 agent/dto 窄端口与外部交互，严禁依赖 application 根包或数据库层。
+package mediainspect
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+
+	"mfncanvas/internal/platform/kernel"
 )
 
 const (
@@ -31,25 +37,25 @@ const (
 	videoAnalysisMaxReviewBatches = 8
 )
 
-// videoRange 是请求/观察/未覆盖/复查使用的毫秒区间 [startMs, endMs)。
-type videoRange struct {
+// VideoRange 是请求/观察/未覆盖/复查使用的毫秒区间 [startMs, endMs)。
+type VideoRange struct {
 	StartMs int64 `json:"startMs"`
 	EndMs   int64 `json:"endMs"`
 }
 
-// mergeVideoRanges 合并重叠或相接的区间，保证输出按起点有序且无重叠。
-func mergeVideoRanges(input []videoRange) []videoRange {
+// MergeVideoRanges 合并重叠或相接的区间，保证输出按起点有序且无重叠。
+func MergeVideoRanges(input []VideoRange) []VideoRange {
 	if len(input) == 0 {
-		return []videoRange{}
+		return []VideoRange{}
 	}
-	items := make([]videoRange, 0, len(input))
+	items := make([]VideoRange, 0, len(input))
 	for _, item := range input {
 		if item.EndMs > item.StartMs {
 			items = append(items, item)
 		}
 	}
 	if len(items) == 0 {
-		return []videoRange{}
+		return []VideoRange{}
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].StartMs != items[j].StartMs {
@@ -57,7 +63,7 @@ func mergeVideoRanges(input []videoRange) []videoRange {
 		}
 		return items[i].EndMs < items[j].EndMs
 	})
-	merged := []videoRange{items[0]}
+	merged := []VideoRange{items[0]}
 	for _, item := range items[1:] {
 		last := &merged[len(merged)-1]
 		if item.StartMs <= last.EndMs {
@@ -71,14 +77,14 @@ func mergeVideoRanges(input []videoRange) []videoRange {
 	return merged
 }
 
-// subtractVideoRange 计算请求区间内尚未观察到的补集，结果已合并。
-func subtractVideoRange(base videoRange, covered []videoRange) []videoRange {
+// SubtractVideoRange 计算请求区间内尚未观察到的补集，结果已合并。
+func SubtractVideoRange(base VideoRange, covered []VideoRange) []VideoRange {
 	if base.EndMs <= base.StartMs {
-		return []videoRange{}
+		return []VideoRange{}
 	}
-	missing := make([]videoRange, 0)
+	missing := make([]VideoRange, 0)
 	cursor := base.StartMs
-	for _, item := range mergeVideoRanges(covered) {
+	for _, item := range MergeVideoRanges(covered) {
 		start, end := item.StartMs, item.EndMs
 		if end <= cursor {
 			continue
@@ -87,7 +93,7 @@ func subtractVideoRange(base videoRange, covered []videoRange) []videoRange {
 			break
 		}
 		if start > cursor {
-			missing = append(missing, videoRange{StartMs: cursor, EndMs: minInt64(start, base.EndMs)})
+			missing = append(missing, VideoRange{StartMs: cursor, EndMs: minInt64(start, base.EndMs)})
 		}
 		if end > cursor {
 			cursor = end
@@ -98,31 +104,31 @@ func subtractVideoRange(base videoRange, covered []videoRange) []videoRange {
 		}
 	}
 	if cursor < base.EndMs {
-		missing = append(missing, videoRange{StartMs: cursor, EndMs: base.EndMs})
+		missing = append(missing, VideoRange{StartMs: cursor, EndMs: base.EndMs})
 	}
 	return missing
 }
 
-// splitVideoRange 按最大跨度切分区间（用于合并后的复查区间不超过取帧窗口上限）。
-func splitVideoRange(r videoRange, maxSpan int64) []videoRange {
+// SplitVideoRange 按最大跨度切分区间（用于合并后的复查区间不超过取帧窗口上限）。
+func SplitVideoRange(r VideoRange, maxSpan int64) []VideoRange {
 	if r.EndMs <= r.StartMs {
 		return nil
 	}
 	if maxSpan <= 0 || r.EndMs-r.StartMs <= maxSpan {
-		return []videoRange{r}
+		return []VideoRange{r}
 	}
-	out := make([]videoRange, 0, (r.EndMs-r.StartMs+maxSpan-1)/maxSpan)
+	out := make([]VideoRange, 0, (r.EndMs-r.StartMs+maxSpan-1)/maxSpan)
 	for start := r.StartMs; start < r.EndMs; start += maxSpan {
 		end := start + maxSpan
 		if end > r.EndMs {
 			end = r.EndMs
 		}
-		out = append(out, videoRange{StartMs: start, EndMs: end})
+		out = append(out, VideoRange{StartMs: start, EndMs: end})
 	}
 	return out
 }
 
-func clampVideoRange(input videoRange, base videoRange) videoRange {
+func clampVideoRange(input VideoRange, base VideoRange) VideoRange {
 	if input.StartMs < base.StartMs {
 		input.StartMs = base.StartMs
 	}
@@ -174,20 +180,26 @@ func (b *videoPendingBatch) duplicateCount() int {
 
 // videoBatchAccumulator 按画面摘要去重并累积批次；达到模型图片上限遇到新画面时切批，
 // 重复静帧只保留一张代表图并扩展时间映射，继续覆盖后续时间。
+// 首批 coverStart 显式对齐 windowStart，避免首帧晚于窗口起点时将窗口头部误判为未覆盖区间。
 type videoBatchAccumulator struct {
-	maxFrames  int
-	frames     []*videoBatchFrame
-	byDigest   map[string]*videoBatchFrame
-	started    bool
-	coverStart int64
-	coverEnd   int64
+	maxFrames   int
+	windowStart int64
+	frames      []*videoBatchFrame
+	byDigest    map[string]*videoBatchFrame
+	started     bool
+	coverStart  int64
+	coverEnd    int64
 }
 
-func newVideoBatchAccumulator(maxFrames int) *videoBatchAccumulator {
+func newVideoBatchAccumulator(maxFrames int, windowStart int64) *videoBatchAccumulator {
 	if maxFrames <= 0 {
 		maxFrames = 1
 	}
-	return &videoBatchAccumulator{maxFrames: maxFrames, byDigest: map[string]*videoBatchFrame{}}
+	return &videoBatchAccumulator{
+		maxFrames:   maxFrames,
+		windowStart: windowStart,
+		byDigest:    map[string]*videoBatchFrame{},
+	}
 }
 
 func (a *videoBatchAccumulator) appendFrame(timestampMs int64, jpeg []byte, digest string) {
@@ -208,7 +220,11 @@ func (a *videoBatchAccumulator) add(timestampMs int64, jpeg []byte, digest strin
 	}
 	if !a.started {
 		a.started = true
-		a.coverStart = timestampMs
+		// 首批覆盖起点严格对齐当前窗口起点，避免窗口首帧时间戳略晚于 windowStart 造成假性未覆盖空洞。
+		a.coverStart = a.windowStart
+		if timestampMs < a.coverStart {
+			a.coverStart = timestampMs
+		}
 		a.coverEnd = timestampMs
 	}
 	if existing := a.byDigest[digest]; existing != nil {
@@ -251,7 +267,7 @@ func (a *videoBatchAccumulator) finish(windowEnd int64) *videoPendingBatch {
 // 顶层及其他字段（包括伪装成工具调用的键）一律忽略，不进入任何工具派发。
 type parsedVideoObservation struct {
 	Text           string
-	Reviews        []videoRange
+	Reviews        []VideoRange
 	IgnoredReviews int
 }
 
@@ -289,7 +305,7 @@ func parseVideoObservation(raw string, coverStart, coverEnd int64, allowReviews 
 			continue
 		}
 		accepted++
-		result.Reviews = append(result.Reviews, videoRange{StartMs: start, EndMs: end})
+		result.Reviews = append(result.Reviews, VideoRange{StartMs: start, EndMs: end})
 	}
 	return result
 }
@@ -372,4 +388,141 @@ func formatVideoTimestamps(timestamps []int64) string {
 
 func formatVideoObservationText(startMs, endMs int64, text string) string {
 	return fmt.Sprintf("[%dms–%dms] %s", startMs, endMs, strings.TrimSpace(text))
+}
+
+func clampAllVideoRanges(ranges []VideoRange, base VideoRange) []VideoRange {
+	out := make([]VideoRange, 0, len(ranges))
+	for _, item := range ranges {
+		clamped := clampVideoRange(item, base)
+		if clamped.EndMs > clamped.StartMs {
+			out = append(out, clamped)
+		}
+	}
+	return out
+}
+
+func videoAnalysisFailure(code, message string, requested *VideoRange) map[string]any {
+	result := map[string]any{
+		"ok": false, "code": code, "message": message,
+		"errorClass": videoFailureErrorClass(code), "retryable": false, "requiredAction": "report_to_user",
+		"partial": false, "stoppedReason": code, "observedRanges": []VideoRange{},
+	}
+	if requested != nil && requested.EndMs > requested.StartMs {
+		result["requestedRange"] = *requested
+		result["uncoveredRanges"] = []VideoRange{*requested}
+	} else {
+		result["uncoveredRanges"] = []VideoRange{}
+	}
+	return result
+}
+
+func videoAnalysisPortError(err error) (string, string) {
+	if err == nil {
+		return "video_analysis_failed", "视频分析准备失败"
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		code := string(appErr.Reason)
+		if code == "" {
+			code = "video_analysis_failed"
+		}
+		message := strings.TrimSpace(appErr.Error())
+		if message == "" {
+			message = "视频分析准备失败"
+		}
+		return code, sanitizeVideoAnalysisText(message)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return videoStopTimeout, videoStopMessage(videoStopTimeout)
+	}
+	return "video_analysis_failed", "视频分析准备失败"
+}
+
+func videoContextStopReason(ctx context.Context, err error) string {
+	if ctx != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return videoStopTimeout
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return videoStopCancelled
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return videoStopTimeout
+	}
+	if errors.Is(err, context.Canceled) {
+		return videoStopCancelled
+	}
+	return ""
+}
+
+func videoStopMessage(stopReason string) string {
+	switch stopReason {
+	case videoStopBudgetExhausted:
+		return "本轮 Agent 积分预算已用尽"
+	case videoStopBudgetUnverified:
+		return "无法核实本轮预算占用"
+	case videoStopUpstreamFailed:
+		return "视觉模型调用失败"
+	case videoStopFrameFailed:
+		return "视频取帧失败"
+	case videoStopIncomplete:
+		return "视频分析未完整覆盖请求区间"
+	case videoStopCancelled:
+		return "视频分析已取消"
+	case videoStopTimeout:
+		return "视频分析超时"
+	default:
+		return "视频分析已完成"
+	}
+}
+
+func videoStopErrorClass(stopReason string) string {
+	switch stopReason {
+	case videoStopBudgetExhausted, videoStopBudgetUnverified:
+		return "admission_failure"
+	case videoStopUpstreamFailed, videoStopFrameFailed, videoStopIncomplete:
+		return "upstream_failure"
+	case videoStopCancelled, videoStopTimeout:
+		return "timeout"
+	default:
+		return "admission_failure"
+	}
+}
+
+func videoFailureErrorClass(code string) string {
+	switch code {
+	case videoStopCancelled, videoStopTimeout:
+		return "timeout"
+	case videoStopUpstreamFailed, videoStopFrameFailed, videoStopIncomplete, string(kernel.ReasonCanvasVideoExtractionFailed):
+		return "upstream_failure"
+	default:
+		return "admission_failure"
+	}
+}
+
+func sanitizeVideoAnalysisError(err error) string {
+	if err == nil {
+		return videoStopMessage(videoStopUpstreamFailed)
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil && strings.TrimSpace(appErr.Error()) != "" {
+		return sanitizeVideoAnalysisText(appErr.Error())
+	}
+	if message := sanitizeVideoAnalysisText(err.Error()); message != "" {
+		return message
+	}
+	return videoStopMessage(videoStopUpstreamFailed)
+}
+
+func sanitizeVideoAnalysisText(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) > 300 {
+		text = string(runes[:300])
+	}
+	return text
 }

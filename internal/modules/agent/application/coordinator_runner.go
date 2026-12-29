@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -103,8 +104,8 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 	cancelSession := func() {
 		leaseLost.Store(true)
 		closeBridge()
-		if s.ports.Processes != nil {
-			if proc, exists := s.ports.Processes.ActiveSession(runID); exists && proc != nil {
+		if s.ports.Runtime.Processes != nil {
+			if proc, exists := s.ports.Runtime.Processes.ActiveSession(runID); exists && proc != nil {
 				proc.Cancel()
 			}
 		}
@@ -128,8 +129,8 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 					cancelSession()
 					return
 				}
-				if s.ports.Bridge != nil {
-					if bridgeErr := s.ports.Bridge.RenewRunSession(hbCtx, runID); bridgeErr != nil {
+				if s.ports.Runtime.Bridge != nil {
+					if bridgeErr := s.ports.Runtime.Bridge.RenewRunSession(hbCtx, runID); bridgeErr != nil {
 						s.logger.Warn("renew agent bridge session failed", "run_id", runID, "err", bridgeErr)
 					}
 				}
@@ -239,12 +240,12 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 			}
 		}
 	}
-	if s.ports.Processes == nil || s.ports.Bridge == nil {
+	if s.ports.Runtime.Processes == nil || s.ports.Runtime.Bridge == nil {
 		_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "runtime_unavailable", "Agent 运行时未配置")
 		s.releaseLease(runID, claimed.LeaseEpoch)
 		return
 	}
-	bridgeSession, err := s.ports.Bridge.Open(runCtx, fence, s, cancelSession)
+	bridgeSession, err := s.ports.Runtime.Bridge.Open(runCtx, fence, s, cancelSession)
 	if err != nil {
 		_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "bridge_start_failed", err.Error())
 		s.releaseLease(runID, claimed.LeaseEpoch)
@@ -260,7 +261,7 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 		return
 	}
 
-	project, err := s.ports.Canvas.GetProject(runCtx, run.UserID, run.ProjectID)
+	project, err := s.ports.Workspace.Canvas.GetProject(runCtx, run.UserID, run.ProjectID)
 	if err != nil {
 		_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "canvas_not_found", "画布不存在或无权访问")
 		s.releaseLease(runID, claimed.LeaseEpoch)
@@ -279,12 +280,12 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 		s.releaseLease(runID, claimed.LeaseEpoch)
 		return
 	}
-	systemPromptSections := s.systemPromptSections(runCtx, run, state, project)
-	systemPrompt := joinPromptSections(systemPromptSections)
-	userPromptSections := buildUserPromptSections(run, state, project.Title)
-	userPrompt := joinPromptSections(userPromptSections)
-	systemSpans := promptSectionSpans(systemPromptSections)
-	userSpans := promptSectionSpans(userPromptSections)
+	systemPromptSections := s.buildSystemPromptSections(runCtx, run, state, project)
+	systemPrompt := prompting.JoinPromptSections(systemPromptSections)
+	userPromptSections := s.promptBuilder.BuildUserPromptSections(state.Prompt, state.References)
+	userPrompt := prompting.JoinPromptSections(userPromptSections)
+	systemSpans := prompting.PromptSectionSpans(systemPromptSections)
+	userSpans := prompting.PromptSectionSpans(userPromptSections)
 	var resumeRequest *runtime.ResumeRequest
 	if resumeWaiting != nil {
 		// 恢复原等待调用：只注入真实答案/拒绝结果与稳定阶段标识，不重跑原用户提示，不清空会话历史。
@@ -318,7 +319,7 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 	}
 	model := state.Model
 	modelID := kernel.FirstNonEmpty(model.ModelKey, model.LogicalModelID, model.DisplayName, "canvas-bridge-model")
-	proc, err := s.ports.Processes.StartSession(runCtx, runtime.Request{
+	proc, err := s.ports.Runtime.Processes.StartSession(runCtx, runtime.Request{
 		ProtocolVersion: agentdto.BridgeProtocolVersion, RunID: runID,
 		ConversationID: run.ConversationID, ProjectID: run.ProjectID,
 		BridgeURL: bridgeSession.URL, BearerToken: bridgeSession.Token,
@@ -415,11 +416,13 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 		s.recordRunMetric("failed")
 		return
 	}
-	// 若期间被用户取消或会话已被删除，进程退出后直接返回。
+	// 若期间被用户取消、会话已被删除或已通过等待态释放租约挂起（waiting_input/waiting_approval/waiting_media），
+	// 进程退出后直接按正常挂起/终态返回，绝不再次调用 completeRun 触发 ErrStaleLease。
 	checkCtx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
 	current, found, loadErr := s.store.GetRun(checkCtx, runID)
 	checkCancel()
-	if loadErr == nil && (!found || (current != nil && agentservice.IsTerminalStatus(current.Status))) {
+	if loadErr == nil && (!found || (current != nil && (agentservice.IsTerminalStatus(current.Status) ||
+		(agentservice.IsWaitingStatus(current.Status) && strings.TrimSpace(current.LeaseOwner) == "")))) {
 		return
 	}
 	if settled && runtimeErrorCode == "" && runtimeErrorMessage == "" {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/payment"
 	"mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	"mfncanvas/internal/platform/kernel"
@@ -27,7 +28,7 @@ func (s *Service) decisionCheck(ctx context.Context, source string, c dto.Action
 		}
 		binding, hasBinding := dto.DecodeMediaAuthorizationBinding(intent.Command)
 		now := time.Now().UTC()
-		if intent.Stage == "media" && !hasBinding {
+		if intent.Stage == "media" && intent.Tool != "generate_media_batch" && !hasBinding {
 			return errDecisionInvalidated
 		}
 		if intent.Runtime == "api" {
@@ -58,7 +59,7 @@ func (s *Service) decisionCheck(ctx context.Context, source string, c dto.Action
 					return errDecisionInvalidated
 				}
 			}
-			if source == mediaAuthorizationAuto {
+			if source == payment.AuthorizationAuto {
 				if intent.Stage == "canvas" {
 					var canvasCmd frozenCanvas
 					if json.Unmarshal([]byte(intent.Command), &canvasCmd) != nil ||
@@ -83,8 +84,9 @@ func (s *Service) decisionCheck(ctx context.Context, source string, c dto.Action
 				}
 				parked := run.Status == dto.RunStatusWaitingApproval || run.Status == dto.RunStatusWaitingInput
 				activeLeaseValid := run.LeaseOwner != "" && run.LeaseEpoch > 0 && run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt)
-				if hasBinding {
-					activeLeaseValid = activeLeaseValid && binding.LeaseOwner != "" && binding.LeaseEpoch > 0 &&
+				// 重报价新卡（binding.LeaseOwner == ""）在有效等待指针且 Run 非终态下允许批准（P1-3）。
+				if hasBinding && binding.LeaseOwner != "" {
+					activeLeaseValid = activeLeaseValid && binding.LeaseEpoch > 0 &&
 						run.LeaseOwner == binding.LeaseOwner && run.LeaseEpoch == binding.LeaseEpoch
 				}
 				if !parked && !activeLeaseValid {

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/mediainspect"
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
@@ -76,6 +78,7 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 
 	maxCreditsMicro, _ := agentbudget.CreditsToMicrocredits(run.MaxCredits)
 	overrideOffNext := false
+	boostOutputNext := false
 	var lastResult agentdto.ModelStepResult
 	startAttempt := state.Attempt
 	if startAttempt < 1 {
@@ -88,11 +91,13 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 		}
 		downgradeThinking := overrideOffNext
 		overrideOffNext = false
+		boostOutputBudget := boostOutputNext
+		boostOutputNext = false
 		thinkingLevel := state.UserThinkingLevel
 		// 每次尝试都按当前模型能力校验 thinking 档位（路由切换后能力可能变化）。
 		thinkingLevel = agentservice.ResolveThinkingLevel(thinkingLevel, state.Model.ThinkingDefault, state.Model.ThinkingLevels, state.Model.SupportsThinking)
-		if attempt > 1 && prep.selection.LogicalModelID != "" && s.ports.Catalog != nil {
-			resolved, resolveErr := s.ports.Catalog.ResolveTextModel(ctx, run.UserID, prep.selection, state.TriedRouteIDs)
+		if attempt > 1 && prep.selection.LogicalModelID != "" && s.ports.Media.Catalog != nil {
+			resolved, resolveErr := s.ports.Media.Catalog.ResolveTextModel(ctx, run.UserID, prep.selection, state.TriedRouteIDs)
 			if resolveErr == nil && resolved.RouteID != "" && resolved.RouteID != state.Model.RouteID {
 				previousRoute := state.Model.RouteID
 				thinkingLevel = agentservice.ResolveThinkingLevel(state.UserThinkingLevel, resolved.ThinkingDefault, resolved.ThinkingLevels, resolved.SupportsThinking)
@@ -142,8 +147,22 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 		// 每次切换路由后重新计算上下文窗口预算，先缩短可重查旧回执，再保留最近的完整用户轮次。
 		messages := prep.canonicalMessages
 		messageSources := prep.canonicalSources
+		if !state.Model.SupportsImages && mediainspect.CanonicalMessagesContainImages(messages) {
+			return agentdto.BridgeModelResponse{
+				ErrorCode: "vision_not_supported",
+				Error:     "切换后的文本模型路由不支持图片输入，无法携带画布图片继续执行",
+				Retryable: false, ThinkingLevel: thinkingLevel, RouteID: state.Model.RouteID,
+			}, nil
+		}
 		counter := s.tokenCounterForRun(runID, state.Model.RouteID+"|"+state.Model.ModelKey)
-		window, reserve := int(state.Model.ContextWindow), int(state.Model.MaxTokens)
+		// 优先使用逻辑模型多路线安全交集预算，避免主线切备线后上下文超限。
+		window, reserve := int(state.Model.SafeContextWindow), int(state.Model.SafeMaxTokens)
+		if window <= 0 {
+			window = int(state.Model.ContextWindow)
+		}
+		if reserve <= 0 {
+			reserve = int(state.Model.MaxTokens)
+		}
 		fixedTokens := agentservice.EstimateFixedContextTokens(counter, prep.systemPrompt, prep.tools, req.ToolChoice, req.ResponseFormat)
 		trimmed, keptIndexes, ok := agentservice.TrimContextWindowMapped(messages, fixedTokens, window, reserve, counter)
 		if !ok {
@@ -152,7 +171,7 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 		messages = trimmed
 		messageSources = remapMessageSources(messageSources, keptIndexes, len(messages))
 		trustedEstimate := true
-		estimate := estimateModelInputUsage(prep.systemSections, messages, messageSources, prep.tools, req.ToolChoice, req.ResponseFormat, counter)
+		estimate := prompting.EstimateModelInputUsage(prep.systemSections, messages, messageSources, prep.tools, req.ToolChoice, req.ResponseFormat, counter)
 		if estimate.Available {
 			if _, err := s.appendPureUsageEvent(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, agentservice.NewModelInputAvailable(step, attempt, agentdto.ContextUsageSourceGatewayEstimate, estimate.Tokens, estimate.Breakdown, 0, 0, 0)); errors.Is(err, ErrStaleLease) {
 				return agentdto.BridgeModelResponse{}, err
@@ -185,6 +204,7 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 			MaxCreditsMicrocredits: maxCreditsMicro,
 			Model:                  state.Model,
 			ThinkingLevel:          thinkingLevel,
+			BoostOutputBudget:      boostOutputBudget,
 			SystemPrompt:           prep.systemPrompt,
 			Messages:               messages,
 			Tools:                  prep.tools,
@@ -195,7 +215,7 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 				"agentRouteId": state.Model.RouteID,
 			},
 		}
-		result, stepErr := s.ports.ModelStep.ExecuteTextStep(stepCtx, input, onDelta)
+		result, stepErr := s.ports.Execution.ModelStep.ExecuteTextStep(stepCtx, input, onDelta)
 		cancelStep()
 		staleMu.Lock()
 		capturedStaleErr := staleErr
@@ -246,12 +266,13 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 			return s.commitModelStepSuccess(ctx, fence, prep, run, state, attempt, thinkingLevel, estimate, trustedEstimate, streamAttempt, result, marked, tail)
 		}
 
-		nextState, nextOverrideOff, failedRouteID, finalResp, failErr := s.handleModelStepFailure(ctx, fence, step, attempt, thinkingLevel, streamAttempt, state, result)
+		nextState, nextOverrideOff, nextBoostOutput, failedRouteID, finalResp, failErr := s.handleModelStepFailure(ctx, fence, step, attempt, thinkingLevel, streamAttempt, state, result)
 		if failErr != nil {
 			return agentdto.BridgeModelResponse{}, failErr
 		}
 		state = nextState
 		overrideOffNext = nextOverrideOff
+		boostOutputNext = nextBoostOutput
 		previousAttemptRoute = failedRouteID
 		if finalResp != nil {
 			return *finalResp, nil

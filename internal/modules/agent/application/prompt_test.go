@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/platform/kernel"
 )
@@ -15,7 +16,7 @@ func TestSkillPromptEmbeddedRoutingAndSelection(t *testing.T) {
 	run := &agentdto.AgentRun{ID: "r1", UserID: "u1"}
 
 	state := &runState{Prompt: "帮我写一个宣传片剧本", AgentState: map[string]any{"phase": "intake"}}
-	prompt := svc.buildSkillPrompt(t.Context(), run, state, project)
+	prompt := prompting.JoinPromptSections(svc.buildSystemPromptSections(t.Context(), run, state, project))
 	if !strings.Contains(prompt, "画布创作 Agent 公共执行手册") {
 		t.Fatal("缺少嵌入的 CORE Skill")
 	}
@@ -23,13 +24,25 @@ func TestSkillPromptEmbeddedRoutingAndSelection(t *testing.T) {
 		t.Fatalf("内置 Skill 意图路由缺失: %s", kernel.TruncateRunes(prompt, 200))
 	}
 
-	ports.Skills.(*fakeSkills).skills = []agentdto.SkillContent{{ID: "skill-1", Name: "用户 Skill", Source: "system", Content: "自定义 Skill 内容"}}
-	state.SelectedSkills = []agentdto.SkillSelection{{ID: "skill-1", Source: "system"}}
-	selectedPrompt := svc.buildSkillPrompt(t.Context(), run, state, project)
-	if !strings.Contains(selectedPrompt, "自定义 Skill 内容") {
-		t.Fatal("用户所选 Skill 内容未注入")
+	pool, err := prompting.BuildFrozenSkillPool([]agentdto.SkillCatalogEntry{{
+		ID:          "skill-1",
+		Name:        "商业分镜",
+		Description: "商业广告分镜方法论",
+		Source:      "system",
+	}}, "请按 @[skill:skill-1] 拆分镜头", nil)
+	if err != nil {
+		t.Fatalf("构建冻结技能池失败: %v", err)
+	}
+	state.SkillPool = pool.Entries
+	state.SkillHints = pool.Hints
+	selectedPrompt := prompting.JoinPromptSections(svc.buildSystemPromptSections(t.Context(), run, state, project))
+	if !strings.Contains(selectedPrompt, "【技能提示】") || !strings.Contains(selectedPrompt, "商业分镜 [skill-1]") {
+		t.Fatalf("轻量技能索引提示未注入: %s", selectedPrompt)
+	}
+	if !strings.Contains(selectedPrompt, "【技能懒加载规则】") || !strings.Contains(selectedPrompt, "skill_search") {
+		t.Fatalf("技能懒加载引导规则缺失: %s", selectedPrompt)
 	}
 	if strings.Contains(selectedPrompt, "总创作流程 Skill") {
-		t.Fatal("使用所选 Skill 时不应加载内置创作流程路由")
+		t.Fatal("存在显式技能提示时不应加载内置创作流程路由")
 	}
 }

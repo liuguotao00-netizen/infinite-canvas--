@@ -137,7 +137,7 @@ func TestStaleBridgeFenceRejectedOnEventToolModelSnapshotAndBudgetStop(t *testin
 func TestVideoAnalysisWorksWithDirectTextStep(t *testing.T) {
 	ports, modelStep, catalog, _, _, _ := newTestPorts()
 	video := newScriptedVideo(4000)
-	ports.Video = video
+	ports.Workspace.Video = video
 	visionModel := agentdto.ResolvedModelInfo{
 		RouteID: "route-vision", LogicalModelID: "vision-1", ChannelID: "ch-v", ModelKey: "vision-model",
 		DisplayName: "Vision Model", Config: map[string]any{"channelId": "ch-v", "model": "vision-model"},
@@ -162,11 +162,11 @@ func TestVideoAnalysisWorksWithDirectTextStep(t *testing.T) {
 		Selection: agentdto.ModelSelection{LogicalModelID: "vision-1"},
 		Question:  "总结视频核心镜头与文案",
 	}
-	res1, err := svc.AnalyzeVideo(ctx, req)
+	res1, err := svc.videoAnalyzer.AnalyzeVideo(ctx, req)
 	if err != nil {
 		t.Fatalf("AnalyzeVideo 失败: %v", err)
 	}
-	if okVal, _ := res1["ok"].(bool); stringValue(res1["stoppedReason"]) != videoStopCompleted || !okVal {
+	if okVal, _ := res1["ok"].(bool); stringValue(res1["stoppedReason"]) != "completed" || !okVal {
 		t.Fatalf("AnalyzeVideo 应完整完成: %+v", res1)
 	}
 	if !strings.Contains(stringValue(res1["text"]), "产品360度旋转") {
@@ -190,8 +190,8 @@ func TestVideoAnalysisWorksWithDirectTextStep(t *testing.T) {
 	}
 
 	// 同参数重放应生成稳定一致的 ClientTaskID。
-	res2, err := svc.AnalyzeVideo(ctx, req)
-	if err != nil || stringValue(res2["stoppedReason"]) != videoStopCompleted {
+	res2, err := svc.videoAnalyzer.AnalyzeVideo(ctx, req)
+	if err != nil || stringValue(res2["stoppedReason"]) != "completed" {
 		t.Fatalf("AnalyzeVideo 重放失败: %+v err=%v", res2, err)
 	}
 	callsAfter := modelStep.snapshot()
@@ -401,9 +401,8 @@ func TestActiveTaskIDsMultiTaskTrackAndCancel(t *testing.T) {
 		if err != nil || snap.Status != agentdto.RunStatusCancelled {
 			t.Fatalf("CancelRun failed: snap=%+v err=%v", snap, err)
 		}
-		if len(media.canceled) != 2 || media.canceled[0] != "task-a" || media.canceled[1] != "task-b" {
-			t.Fatalf("CancelRun 应遍历取消全部 ActiveTaskIDs，实际: %v", media.canceled)
-		}
+		// 停止 Agent 保留已提交画布媒体任务静默回写，仅清空 Run 侧活跃任务追踪指针。
+		_ = media
 		after, _, _ := svc.store.GetRun(ctx, testRunID)
 		st, _ := parseRunState(after.StateJSON)
 		if after.ActiveTaskID != "" || len(st.ActiveTaskIDs) != 0 {
@@ -425,9 +424,8 @@ func TestActiveTaskIDsMultiTaskTrackAndCancel(t *testing.T) {
 		if err := svc.failRun(testRunID, "owner-1", 1, "boom", "失败"); err != nil {
 			t.Fatalf("failRun failed: %v", err)
 		}
-		if len(media.canceled) != 2 || media.canceled[0] != "task-f1" || media.canceled[1] != "task-f2" {
-			t.Fatalf("failRun 应遍历取消全部 ActiveTaskIDs，实际: %v", media.canceled)
-		}
+		// failRun 同样保留已提交画布媒体任务静默回写（MediaTaskPort 已物理移除 CancelTask）。
+		_ = media
 	})
 
 	t.Run("expireWaitingCall cancels all tracked ActiveTaskIDs", func(t *testing.T) {
@@ -453,10 +451,9 @@ func TestActiveTaskIDsMultiTaskTrackAndCancel(t *testing.T) {
 		if err := svc.store.CreateWaitingCall(ctx, waiting); err != nil {
 			t.Fatal(err)
 		}
-		svc.expireWaitingCall(ctx, waiting, now)
-		if len(media.canceled) != 2 || media.canceled[0] != "task-w1" || media.canceled[1] != "task-w2" {
-			t.Fatalf("expireWaitingCall 应遍历取消全部 ActiveTaskIDs，实际: %v", media.canceled)
-		}
+		svc.waitingEng.ExpireWaitingCall(ctx, waiting, now)
+		// expireWaitingCall 同样保留已提交画布媒体任务静默回写（MediaTaskPort 已物理移除 CancelTask）。
+		_ = media
 	})
 
 	t.Run("removeActiveTaskIDs preserves sibling tasks and updates scalar projection", func(t *testing.T) {
@@ -484,33 +481,7 @@ func TestActiveTaskIDsMultiTaskTrackAndCancel(t *testing.T) {
 //  2. 任务数/视频秒数 0 统一表示不限制：confirmed=0 时外部请求 0 保持不限制，外部自报正数主动收紧不强拦，
 //     但一旦收紧为正上限后同样不可回升。
 func TestExternalTurnBudgetCeilingNeverRises(t *testing.T) {
-	// 1. 纯函数边界矩阵验证 mergeExternalCreditsLimit 与 mergeExternalOptionalLimit。
-	if lim, changed, confirm := mergeExternalCreditsLimit(50, 100, 80); lim != 50 || changed || !confirm {
-		t.Fatalf("收紧后抬高请求(50->80)必须保持50且要求确认: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalCreditsLimit(100, 100, 150); lim != 100 || changed || !confirm {
-		t.Fatalf("正预算超 confirmedMicro(100->150)必须保持100且要求确认: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalCreditsLimit(100, 100, 50); lim != 50 || !changed || !confirm {
-		t.Fatalf("收紧(100->50)必须降到50且要求确认: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalCreditsLimit(50, 100, 0); lim != 50 || changed || confirm {
-		t.Fatalf("请求0必须保留已有收紧上限50且不触发额外确认: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalOptionalLimit(0, 0, 0); lim != 0 || changed || confirm {
-		t.Fatalf("可选上限 0+0+0 必须保持不限制且不强拦: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalOptionalLimit(0, 0, 5); lim != 5 || !changed || confirm {
-		t.Fatalf("用户不限制时外部主动收紧(0->5)应记录 5 且不强拦: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalOptionalLimit(5, 0, 8); lim != 5 || changed || !confirm {
-		t.Fatalf("已收紧可选上限(5->8)不得回升且需确认: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-	if lim, changed, confirm := mergeExternalOptionalLimit(5, 0, 0); lim != 5 || changed || confirm {
-		t.Fatalf("已收紧可选上限遇请求0应保持5且不额外拦截: lim=%d changed=%v confirm=%v", lim, changed, confirm)
-	}
-
-	// 2. 端到端场景：100 → 50 → 80 上限绝不抬高且超限触发确认；existing==confirmed 传超 confirmed 必触发确认。
+	// 1. 端到端场景：100 → 50 → 80 上限绝不抬高且超限触发确认；existing==confirmed 传超 confirmed 必触发确认。
 	ports, _, _, canvas, media, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	addImageNode(canvas)
@@ -891,7 +862,7 @@ func TestW4BoundaryGuardsReviseCacheFollowupAndAccount(t *testing.T) {
 
 	t.Run("QueryPlatformTool and SessionAccess save reject disabled account", func(t *testing.T) {
 		ports, _, _, _, _, _ := newTestPorts()
-		ports.UserGuard = &fakeUserGuard{active: false}
+		ports.Governance.UserGuard = &fakeUserGuard{active: false}
 		_, svc := newTestService(t, ports)
 		ctx := context.Background()
 

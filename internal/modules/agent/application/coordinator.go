@@ -12,8 +12,13 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/mediabatch"
+	"mfncanvas/internal/modules/agent/application/mediainspect"
 	"mfncanvas/internal/modules/agent/application/memory"
+	"mfncanvas/internal/modules/agent/application/payment"
+	"mfncanvas/internal/modules/agent/application/prompting"
 	"mfncanvas/internal/modules/agent/application/tools"
+	"mfncanvas/internal/modules/agent/application/waiting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -24,15 +29,22 @@ import (
 
 // Service 是 Agent 编排应用服务：独占事务、租约 fence、幂等、事件写入+广播与恢复流程。
 type Service struct {
-	store    *repository.Store
-	ports    Ports
-	cfg      Config
-	logger   *slog.Logger
-	metrics  *observability.Metrics
-	broker   *EventBroker
-	registry *tools.Registry
-	memory   *memory.Service
-	counter  agentservice.TokenCounter
+	store         *repository.Store
+	ports         Ports
+	cfg           Config
+	logger        *slog.Logger
+	metrics       *observability.Metrics
+	broker        *EventBroker
+	registry      *tools.Registry
+	memory        *memory.Service
+	paymentSvc    *payment.Service
+	waitingEng    *waiting.Engine
+	mediaWaiters  *waiting.MediaWaiterPool
+	mediaBatch    *mediabatch.Service
+	videoAnalyzer *mediainspect.VideoAnalyzer
+	imagePreparer *mediainspect.ImagePreparer
+	promptBuilder *prompting.Builder
+	counter       agentservice.TokenCounter
 
 	rootCtx     context.Context
 	rootCancel  context.CancelFunc
@@ -64,27 +76,146 @@ func NewService(db *gorm.DB, ports Ports, cfg Config, logger *slog.Logger, metri
 	cfg = normalizeConfig(cfg)
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	store := repository.New(db)
-	memoryService := memory.New(store, logger, metrics)
-	counter := ports.TokenCounter
+	var canvasAccess agentdto.CanvasAccessPort
+	if access, ok := ports.Workspace.Canvas.(agentdto.CanvasAccessPort); ok {
+		canvasAccess = access
+	}
+	memoryService := memory.New(memoryStoreAdapter{Store: store}, logger, metrics, canvasAccess)
+	counter := ports.Execution.TokenCounter
 	if counter == nil {
 		counter = agentservice.HeuristicTokenCounter{}
 	}
-	broker := ports.Broker
+	broker := ports.Runtime.Broker
 	if broker == nil {
 		broker = NewEventBroker()
 	}
+	videoAnalyzer := &mediainspect.VideoAnalyzer{
+		Canvas:    ports.Workspace.Canvas,
+		Catalog:   ports.Media.Catalog,
+		Video:     ports.Workspace.Video,
+		ModelStep: ports.Execution.ModelStep,
+		Usage:     ports.Media.Usage,
+	}
+	imagePreparer := &mediainspect.ImagePreparer{
+		Canvas:  ports.Workspace.Canvas,
+		Prepare: ports.Workspace.ImagePrepare,
+	}
+	promptBuilder := &prompting.Builder{
+		PromptAssetDir: cfg.PromptAssetDir,
+		SkillFS:        builtinSkillsFS,
+	}
 	svc := &Service{
 		store: store, ports: ports, cfg: cfg, logger: logger, metrics: metrics,
-		broker: broker,
-		memory: memoryService, counter: counter,
+		broker: broker, memory: memoryService, counter: counter,
+		videoAnalyzer: videoAnalyzer, imagePreparer: imagePreparer, promptBuilder: promptBuilder,
 		rootCtx: rootCtx, rootCancel: rootCancel,
 		sessions:          make(map[string]*runSession),
 		pendingReschedule: make(map[string]bool),
 		replaySem:         make(chan struct{}, 4),
 		replayingIntents:  make(map[string]struct{}),
 	}
-	svc.registry = tools.NewRegistry(ports.Canvas, ports.Catalog, ports.Skills, ports.Media, memoryService, svc)
+	// 独立注入零 DB 的 videoAnalyzer / imagePreparer，彻底斩断 Service <-> tools.Registry 循环依赖。
+	svc.registry = tools.NewRegistry(ports.Workspace.Canvas, ports.Media.Catalog, ports.Execution.Skills, ports.Media.Media, memoryService, videoAnalyzer, imagePreparer)
+	svc.waitingEng = waiting.NewEngine(waiting.EngineDeps{
+		Store:  waitingStoreAdapter{Store: store},
+		Logger: logger,
+		Hooks: waiting.RunLifecycleHooks{
+			OnPublishRun: broker.Publish,
+			OnRunExpired: func(ctx context.Context, runID string, _ *agentmodel.WaitingCall) {
+				if svc.mediaBatch != nil {
+					if err := svc.mediaBatch.Runner().CloseAfterStop(ctx, runID); err != nil {
+						logger.Warn("close media batch after waiting expiry failed", "run_id", runID, "err", err)
+					}
+				}
+			},
+			OnScanError: func() { svc.recordRecovery("scan_error") },
+		},
+		DefaultMediaTTL: 60 * time.Minute,
+	})
+	svc.mediaWaiters = waiting.NewMediaWaiterPool(
+		func(ctx context.Context, card agentdto.ActionCard, taskID string) (bool, error) {
+			return svc.observeRunningMediaCard(ctx, card, taskID)
+		},
+		waiting.MediaWaiterOptions{
+			Logger: logger,
+			OnPermanentFailure: func(ctx context.Context, card agentdto.ActionCard, taskID string, err error) {
+				failObservedMediaCard(ctx, svc, card, taskID, err)
+			},
+		},
+	)
+	svc.mediaBatch = mediabatch.New(mediabatch.Deps{
+		Store:            store,
+		Canvas:           ports.Workspace.Canvas,
+		Media:            ports.Media.Media,
+		ActiveTaskBudget: ports.Media.ActiveTaskBudget,
+		Logger:           logger,
+		LeaseOwner:       cfg.InstanceID,
+		LeaseTTL:         cfg.LeaseTTL,
+		Hooks: mediabatch.Hooks{
+			SubmitItem: svc.submitMediaBatchItem,
+			ReconcileSubmittingItem: func(ctx context.Context, batch *agentmodel.MediaBatch, item *mediabatch.BatchItem) (string, string, string, bool, bool, error) {
+				return reconcileSubmittingBatchItem(ctx, svc, batch, item)
+			},
+			ObserveItem:  svc.observeMediaBatchItem,
+			EmitProgress: svc.emitMediaBatchProgress,
+			FinishBatchApproval: func(ctx context.Context, batch *agentmodel.MediaBatch, items []mediabatch.BatchItem) {
+				finishMediaBatchApproval(ctx, svc, batch, items)
+			},
+			WakeRun: svc.wakeRunAfterMediaBatch,
+		},
+	})
+	svc.paymentSvc = payment.New(payment.Deps{
+		Store:    paymentStoreAdapter{Store: store},
+		Canvas:   ports.Workspace.Canvas,
+		Media:    ports.Media.Media,
+		Usage:    ports.Media.Usage,
+		Executor: servicePaymentExecutor{svc: svc},
+		Logger:   logger,
+		Hooks: payment.Hooks{
+			RequireActiveAccount: svc.requireActiveAccount,
+			LoadToolPolicy: func(ctx context.Context, runID, userID, scene string) (agentdto.ToolPolicy, error) {
+				return svc.loadToolPolicy(ctx, runID, userID, scene)
+			},
+			FreezeStep: svc.freezeStep,
+			ParseRunMediaCounts: func(stateJSON string) (int, int, error) {
+				st, err := parseRunState(stateJSON)
+				if err != nil {
+					return 0, 0, err
+				}
+				return st.GeneratedMediaTasks, st.GeneratedVideoSecs, nil
+			},
+			OnWaitingStagePending: func(ctx context.Context, runID string, next *agentdto.ActionCard, now time.Time) {
+				if next != nil {
+					svc.updateWaitingStagePending(ctx, runID, next, now)
+				}
+			},
+			OnMediaMutationNotUndoable: svc.recordMediaMutationNotUndoable,
+			OnRefreshCheckpoint: func(ctx context.Context, userID, projectID, conversationID string) {
+				_, _ = svc.conversationWork(ctx, userID, agentdto.WorkRequest{Project: projectID, Conversation: conversationID}, "read", nil)
+			},
+			ReviseBatch: svc.reviseMediaBatchAction,
+		},
+	})
 	return svc
+}
+
+// Memory 返回长期记忆独立子服务，供 handler 直接注入（零薄转发）。
+func (s *Service) Memory() *memory.Service { return s.memory }
+
+// VideoAnalyzer 返回零 DB 视频分析独立子服务，供外部集成测试与工具直连。
+func (s *Service) VideoAnalyzer() *mediainspect.VideoAnalyzer { return s.videoAnalyzer }
+
+// NotifyTaskDone 接收来自 generation 终态提交后的零轮询推送，O(1) 即时唤醒单张观察池与批量并发调度器。
+func (s *Service) NotifyTaskDone(taskID string) {
+	if s == nil {
+		return
+	}
+	if s.mediaWaiters != nil {
+		s.mediaWaiters.NotifyTaskDone(taskID)
+	}
+	if s.mediaBatch != nil {
+		s.mediaBatch.Runner().NotifyTaskDone(taskID)
+	}
 }
 
 func (s *Service) Broker() *EventBroker { return s.broker }
@@ -221,9 +352,15 @@ func (s *Service) Close(timeout time.Duration) {
 		bridgeMinBudget = time.Second
 	}
 
+	if s.mediaWaiters != nil {
+		s.mediaWaiters.Close()
+	}
+	if s.mediaBatch != nil {
+		s.mediaBatch.Runner().Close()
+	}
 	s.rootCancel()
-	if s.ports.Processes != nil {
-		s.ports.Processes.Shutdown()
+	if s.ports.Runtime.Processes != nil {
+		s.ports.Runtime.Processes.Shutdown()
 	}
 
 	// 在关闭共享 Bridge 前先等待活跃运行与重放协程完成在途收尾（租约释放/状态落盘）。
@@ -246,7 +383,7 @@ func (s *Service) Close(timeout time.Duration) {
 		s.logger.Warn("agent service close timed out waiting for running sessions", "wait_budget", waitBudget.String())
 	}
 
-	if closer, ok := s.ports.Bridge.(BridgeCloser); ok && closer != nil {
+	if closer, ok := s.ports.Runtime.Bridge.(BridgeCloser); ok && closer != nil {
 		bridgeBudget := max(bridgeMinBudget, time.Until(deadline))
 		closeCtx, cancel := context.WithTimeout(context.Background(), bridgeBudget)
 		if err := closer.Close(closeCtx); err != nil {
@@ -260,7 +397,7 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 	if err := agentservice.NormalizeCreateRequest(&req); err != nil {
 		return nil, kernel.BadRequest(err.Error())
 	}
-	if s.ports.Canvas == nil || s.ports.Catalog == nil {
+	if s.ports.Workspace.Canvas == nil || s.ports.Media.Catalog == nil {
 		return nil, kernel.NewAppError(503, "Agent 运行能力尚未就绪")
 	}
 	selection := normalizeSelection(req)
@@ -284,13 +421,13 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 	if err := s.requireActiveAccount(ctx, userID); err != nil {
 		return nil, err
 	}
-	if s.ports.RunnerHealth != nil {
-		if err := s.ports.RunnerHealth(); err != nil {
+	if s.ports.Runtime.RunnerHealth != nil {
+		if err := s.ports.Runtime.RunnerHealth(); err != nil {
 			return nil, err
 		}
 	}
 
-	project, err := s.ports.Canvas.GetProject(ctx, userID, req.ProjectID)
+	project, err := s.ports.Workspace.Canvas.GetProject(ctx, userID, req.ProjectID)
 	if err != nil {
 		return nil, kernel.NotFound("画布不存在或无权访问")
 	}
@@ -300,7 +437,7 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 		return nil, appErr
 	}
 
-	resolvedModel, err := s.ports.Catalog.ResolveTextModel(ctx, userID, selection, nil)
+	resolvedModel, err := s.ports.Media.Catalog.ResolveTextModel(ctx, userID, selection, nil)
 	if err != nil {
 		return nil, kernel.BadRequest("文本模型不可用：" + err.Error())
 	}
@@ -326,18 +463,32 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 		s.logger.Error("restore agent conversation state failed", "user_id", userID, "project_id", req.ProjectID, "conversation_id", req.ConversationID, "err", err)
 		return nil, kernel.NewAppError(500, "读取会话状态失败")
 	}
+	var skillPool prompting.FrozenSkillPool
+	if s.ports.Execution.Skills != nil {
+		availableSkills, skillErr := s.ports.Execution.Skills.ListAvailableSkills(ctx, userID)
+		if skillErr != nil {
+			s.logger.Error("list available agent skills failed", "user_id", userID, "err", skillErr)
+			return nil, kernel.NewAppError(500, "读取可用技能目录失败")
+		}
+		skillPool, skillErr = prompting.BuildFrozenSkillPool(availableSkills, req.Prompt, req.PinnedSkillIDs)
+		if skillErr != nil {
+			return nil, skillErr
+		}
+	} else if len(req.PinnedSkillIDs) > 0 || len(prompting.ExtractPromptSkillMentions(req.Prompt)) > 0 {
+		return nil, kernel.BadRequest("技能服务未启用，无法固定或点名技能")
+	}
 	state := &runState{
 		Prompt: req.Prompt, References: req.References,
 		SelectedNodeIDs:     uniqueNonEmpty(req.SelectedNodeIDs),
-		SelectedSkills:      req.SelectedSkillIDs,
+		SkillPool:           skillPool.Entries,
+		PinnedSkillIDs:      skillPool.PinnedIDs,
+		MentionedSkillIDs:   skillPool.MentionedIDs,
+		SkillHints:          skillPool.Hints,
 		AgentState:          restoredState,
 		EnableVideoAnalysis: req.EnableVideoAnalysis,
 		MemoryMode:          runContextData.MemoryMode,
 		ThinkingLevel:       thinkingLevel, UserThinkingLevel: thinkingLevel,
 		Model: resolvedModel, RouteID: resolvedModel.RouteID,
-	}
-	if state.SelectedSkills == nil {
-		state.SelectedSkills = []agentdto.SkillSelection{}
 	}
 	now := time.Now().UTC()
 	budgetExpiresAt := now.Add(s.cfg.RunTimeout)
@@ -357,7 +508,7 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 	}
 	// 建 Run、持久化冻结上下文与首条 run_status 事件合并为同一事务，彻底避免无事件孤儿 Run。
 	createErr := s.store.Transaction(ctx, func(tx *repository.Store) error {
-		if guard, ok := s.ports.Canvas.(agentdto.CanvasRunGuardPort); ok {
+		if guard, ok := s.ports.Workspace.Canvas.(agentdto.CanvasRunGuardPort); ok {
 			if err := guard.LockRunStart(ctx, tx.DB(), userID, req.ProjectID); err != nil {
 				return err
 			}

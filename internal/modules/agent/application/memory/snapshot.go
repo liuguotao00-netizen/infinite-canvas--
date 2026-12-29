@@ -12,6 +12,7 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
+// RunContextData 是单次 Run 冻结的长期记忆、偏好与历史工作回忆快照。
 type RunContextData struct {
 	MemoryMode     string
 	MemoryJSON     string
@@ -23,6 +24,7 @@ type historyState struct {
 	FinalText string `json:"finalText"`
 }
 
+// BuildRunContext 无锁构建本轮 Run 的冻结记忆与偏好快照，不触发写锁或建行。
 func (s *Service) BuildRunContext(ctx context.Context, userID, canvasID, prompt, runID string) (RunContextData, error) {
 	profileView, err := s.Profile(ctx, userID, canvasID)
 	if err != nil {
@@ -54,6 +56,53 @@ func (s *Service) BuildRunContext(ctx context.Context, userID, canvasID, prompt,
 	s.record("snapshot", "ok")
 	s.logger.Info("agent run context snapshot built", "user_id", userID, "run_id", runID, "memory_mode", mode, "memory_revision", docView.Revision)
 	return data, nil
+}
+
+// BuildRunContextMessages 将冻结快照格式化为带来源说明的临时数据消息；
+// 对 profileJSON 去重提取合并文本，避免同时序列化 Layers 与 Text 导致偏好内容被双拼。
+func BuildRunContextMessages(memoryMode, memoryJSON, workJSON, profileJSON string) []agentservice.RunContextMessage {
+	messages := make([]agentservice.RunContextMessage, 0, 3)
+	if profileContent := compactProfileSnapshotForPrompt(profileJSON); profileContent != "" {
+		messages = append(messages, agentservice.RunContextMessage{
+			Source:  "agent_profile",
+			Content: agentservice.ProfileContextHeader + "\n" + profileContent,
+		})
+	}
+	mode := agentservice.NormalizeMemoryMode(memoryMode)
+	if mode != agentdto.AgentMemoryModeOff {
+		if text := strings.TrimSpace(memoryJSON); text != "" {
+			messages = append(messages, agentservice.RunContextMessage{
+				Source:  "agent_memory_doc",
+				Content: agentservice.MemoryContextHeader + "\n" + text,
+			})
+		}
+		if text := strings.TrimSpace(workJSON); text != "" {
+			messages = append(messages, agentservice.RunContextMessage{
+				Source:  "agent_history_work",
+				Content: agentservice.HistoryContextHeader + "\n" + text,
+			})
+		}
+	}
+	return messages
+}
+
+// compactProfileSnapshotForPrompt 从 ProfileSnapshotPayload 提取去重后的单一文本视图，不双拼 Layers。
+func compactProfileSnapshotForPrompt(profileJSON string) string {
+	trimmed := strings.TrimSpace(profileJSON)
+	if trimmed == "" {
+		return ""
+	}
+	payload, err := decodeProfileSnapshot(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	if text := strings.TrimSpace(payload.Text); text != "" {
+		return text
+	}
+	if len(payload.Layers) > 0 {
+		return agentservice.MergeProfileLayers(payload.Layers)
+	}
+	return ""
 }
 
 func (s *Service) historyWorkRecall(ctx context.Context, userID, excludeRunID, query string, limit int) ([]agentservice.HistoryWorkItem, error) {
@@ -119,14 +168,11 @@ func historySearchTerms(query string) []string {
 	if query == "" {
 		return nil
 	}
-	fields := strings.Fields(query)
-	if len(fields) > 6 {
-		fields = fields[:6]
-	}
-	return fields
+	return strings.Fields(query)
 }
 
-// SearchMemory 实现 dto.MemoryToolPort：检索当前长期记忆与已完成会话摘要。
+// SearchMemory 实现 dto.MemoryToolPort：无锁检索当前长期记忆与已完成会话摘要。
+// 关键词在截断前严格校验最多 6 词，超出直接返回 400。
 func (s *Service) SearchMemory(ctx context.Context, toolCtx agentdto.MemoryToolContext, query string, limit int) (map[string]any, error) {
 	if agentservice.NormalizeMemoryMode(toolCtx.MemoryMode) == agentdto.AgentMemoryModeOff && strings.TrimSpace(toolCtx.MemoryMode) != "" {
 		return nil, kernel.BadRequest(agentservice.MemoryDisabledError)
@@ -136,12 +182,12 @@ func (s *Service) SearchMemory(ctx context.Context, toolCtx agentdto.MemoryToolC
 		return nil, kernel.BadRequest("query 最多 100 字")
 	}
 	terms := historySearchTerms(query)
+	if len(terms) > 6 {
+		return nil, kernel.BadRequest("query 最多包含 6 个关键词")
+	}
 	if len(terms) == 0 && query != "" {
 		// 单个长中文词按原词继续查询，不拆词。
 		terms = []string{strings.ToLower(query)}
-	}
-	if len(terms) > 6 {
-		return nil, kernel.BadRequest("query 最多包含 6 个关键词")
 	}
 	if limit == 0 {
 		limit = 3

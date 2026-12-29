@@ -10,15 +10,25 @@ import (
 	"time"
 )
 
-// RecoveryCards 只选取已提交的媒体尝试和过期申请。扫描按上次观察时间排序，避免重复卡长期占用队首。
+// RecoveryCards 精准选取四类待恢复卡片（不碰有活跃 WaitingCall 的过期 pending 审批，杜绝与 expireDueWaitingCalls 抢跑）：
+//  1. attempt=ready 且 approval=approved（已批准崩溃重放）；
+//  2. attempt IN (claimed, unconfirmed) 且超 15s（提交边界未知核对）；
+//  3. attempt=running 且超 5s（异步媒体进行中，重启后快速续接 Waiter 或静默回写）；
+//  4. attempt=waiting 且 approval=pending 已过期且无活跃 WaitingCall（仅收尾孤立过期审批）。
 func (s *Store) RecoveryCards(ctx context.Context, now time.Time) ([]dto.ActionCard, error) {
 	db := s.db.WithContext(ctx)
 	var attempts []agentmodel.ExecutionAttempt
 	approved := db.Model(&agentmodel.Approval{}).Select("intent_id").Where("state=?", "approved")
-	expired := db.Model(&agentmodel.Approval{}).Select("intent_id").Where("state=? AND expires_at<=?", "pending", now)
-	if err := db.Where("(state IN ? AND updated_at<?) OR (state=? AND intent_id IN (?)) OR (state=? AND intent_id IN (?))",
-		[]string{"claimed", "unconfirmed"}, now.Add(-30*time.Second), "ready", approved, "waiting", expired).
-		Order("updated_at ASC").Limit(40).Find(&attempts).Error; err != nil {
+	activeWaits := db.Model(&agentmodel.WaitingCall{}).Select("form_id").Where("runtime=? AND status=?", "api", dto.WaitingCallStatusWaiting)
+	orphanExpired := db.Model(&agentmodel.Approval{}).Select("intent_id").
+		Where("state=? AND expires_at<=? AND id NOT IN (?)", "pending", now, activeWaits)
+	if err := db.Where(
+		"(state IN ? AND updated_at<?) OR (state=? AND updated_at<?) OR (state=? AND intent_id IN (?)) OR (state=? AND intent_id IN (?))",
+		[]string{dto.AttemptStateClaimed, dto.AttemptStateUnconfirmed}, now.Add(-15*time.Second),
+		dto.AttemptStateRunning, now.Add(-5*time.Second),
+		dto.AttemptStateReady, approved,
+		dto.AttemptStateWaiting, orphanExpired,
+	).Order("updated_at ASC").Limit(40).Find(&attempts).Error; err != nil {
 		return nil, err
 	}
 	if len(attempts) == 0 {
@@ -219,7 +229,7 @@ func (s *Store) decideActionWithSource(ctx context.Context, user string, d dto.A
 func (s *Store) ExpirePendingApprovalTx(ctx context.Context, approvalID, intentID, reason string, now time.Time) (bool, error) {
 	db := s.db.WithContext(ctx)
 	r := db.Model(&agentmodel.Approval{}).Where("id=? AND intent_id=? AND state=? AND expires_at<=?", approvalID, intentID, "pending", now).
-		Updates(map[string]any{"state": "expired", "decided_at": now, "reason": reason})
+		Updates(map[string]any{"state": "expired", "decided_at": now, "actor": "system", "reason": reason})
 	if r.Error != nil {
 		return false, r.Error
 	}
@@ -387,9 +397,13 @@ func (s *Store) ConsumePayment(ctx context.Context, unit any, c dto.ActionCard) 
 				return kernel.NewBusinessError(kernel.ReasonConflict, "授权已失效：等待指针或授权版本不匹配")
 			}
 			parked := run.Status == dto.RunStatusWaitingApproval || run.Status == dto.RunStatusWaitingInput
-			activeLeaseValid := binding.LeaseOwner != "" && binding.LeaseEpoch > 0 &&
-				run.LeaseOwner == binding.LeaseOwner && run.LeaseEpoch == binding.LeaseEpoch &&
+			activeLeaseValid := run.LeaseOwner != "" && run.LeaseEpoch > 0 &&
 				run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt)
+			// 重报价新卡（binding.LeaseOwner == ""）在有效等待指针且 Run 非终态下允许消费，对齐 decision_guard.go（P1-3）。
+			if hasBinding && binding.LeaseOwner != "" {
+				activeLeaseValid = activeLeaseValid && binding.LeaseEpoch > 0 &&
+					run.LeaseOwner == binding.LeaseOwner && run.LeaseEpoch == binding.LeaseEpoch
+			}
 			if !parked && !activeLeaseValid {
 				return kernel.NewBusinessError(kernel.ReasonConflict, "授权已失效：Run 租约已丢失或过期")
 			}
@@ -448,7 +462,7 @@ func isActiveRunStatus(status string) bool {
 }
 
 func (s *Store) MarkObserved(ctx context.Context, id, state, raw string) error {
-	r := s.db.WithContext(ctx).Model(&agentmodel.ExecutionAttempt{}).Where("id=? AND state IN ?", id, []string{"claimed", "unconfirmed"}).Updates(map[string]any{"state": state, "receipt": raw, "updated_at": time.Now().UTC()})
+	r := s.db.WithContext(ctx).Model(&agentmodel.ExecutionAttempt{}).Where("id=? AND state IN ?", id, []string{dto.AttemptStateClaimed, dto.AttemptStateRunning, dto.AttemptStateUnconfirmed}).Updates(map[string]any{"state": state, "receipt": raw, "updated_at": time.Now().UTC()})
 	if r.Error != nil {
 		return r.Error
 	}
@@ -464,18 +478,8 @@ func (s *Store) ClaimAction(ctx context.Context, c dto.ActionCard, now time.Time
 	return r.RowsAffected == 1, r.Error
 }
 
-func (s *Store) CommitMediaCount(ctx context.Context, id, previous, next string) error {
-	r := s.db.WithContext(ctx).Model(&agentmodel.AgentRun{}).Where("id=? AND state_json=?", id, previous).Update("state_json", next)
-	if r.Error != nil {
-		return r.Error
-	}
-	if r.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
 func (s *Store) FinishAction(ctx context.Context, id, state, receipt string) error {
-	r := s.db.WithContext(ctx).Model(&agentmodel.ExecutionAttempt{}).Where("id=? AND state IN ?", id, []string{"claimed", "unconfirmed"}).Updates(map[string]any{"state": state, "receipt": receipt, "updated_at": time.Now().UTC()})
+	r := s.db.WithContext(ctx).Model(&agentmodel.ExecutionAttempt{}).Where("id=? AND state IN ?", id, []string{dto.AttemptStateClaimed, dto.AttemptStateRunning, dto.AttemptStateUnconfirmed}).Updates(map[string]any{"state": state, "receipt": receipt, "updated_at": time.Now().UTC()})
 	if r.Error != nil {
 		return r.Error
 	}
@@ -492,7 +496,7 @@ func (s *Store) ClaimActionFollowup(ctx context.Context, intentID, owner string,
 	err := s.Transaction(ctx, func(tx *Store) error {
 		db := tx.db.WithContext(ctx)
 		approved := db.Model(&agentmodel.Approval{}).Select("intent_id").Where("intent_id=? AND state=?", intentID, "approved")
-		activeAttempt := db.Model(&agentmodel.ExecutionAttempt{}).Select("intent_id").Where("intent_id=? AND state IN ?", intentID, []string{"ready", "claimed", "unconfirmed"})
+		activeAttempt := db.Model(&agentmodel.ExecutionAttempt{}).Select("intent_id").Where("intent_id=? AND state IN ?", intentID, []string{dto.AttemptStateReady, dto.AttemptStateClaimed, dto.AttemptStateRunning, dto.AttemptStateUnconfirmed})
 		var current agentmodel.ActionIntent
 		if err := db.Where("id=? AND id IN (?) AND id IN (?)", intentID, approved, activeAttempt).Take(&current).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {

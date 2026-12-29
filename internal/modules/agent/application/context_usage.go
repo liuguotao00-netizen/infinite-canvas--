@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 )
@@ -23,21 +24,34 @@ func remapMessageSources(sources []messageSource, mapping []int, outLen int) []m
 		if sourceIndex >= 0 && sourceIndex < len(sources) {
 			out[index] = sources[sourceIndex]
 		} else {
-			out[index] = defaultConversationSource()
+			out[index] = prompting.DefaultConversationSource()
 		}
 	}
 	return out
 }
 
 func promptSectionsFromSpans(text string, spans []promptSectionSpan) []promptSection {
-	return splitPromptSections(text, spans)
+	return prompting.SplitPromptSections(text, spans)
 }
 
 // publishModelExecutionOutcome 使用同一尝试的执行事实与供应商实报校准总量：
 // 有实报时来源升级为 provider_input 并按比例校准分类；无实报时保留网关初估并补齐可确认预算。
-func (s *Service) publishModelExecutionOutcome(ctx context.Context, runID, owner string, epoch int64, step, attempt int, estimate agentservice.ContextUsageEstimate, trusted bool, result agentdto.ModelStepResult) {
+// 多路线逻辑模型若已显式配置安全窗口交集，则收紧预算上界；未显式配置窗口时不以假默认值误算占用率。
+func (s *Service) publishModelExecutionOutcome(ctx context.Context, runID, owner string, epoch int64, step, attempt int, model agentdto.ResolvedModelInfo, estimate agentservice.ContextUsageEstimate, trusted bool, result agentdto.ModelStepResult) {
 	window := int64(result.ContextWindow)
 	maxOutput := int64(result.MaxOutputTokens)
+	if model.ContextWindowConfigured && model.SafeContextWindow > 0 {
+		safeWin := int64(model.SafeContextWindow)
+		if window <= 0 || safeWin < window {
+			window = safeWin
+		}
+	}
+	if model.SafeMaxTokens > 0 {
+		safeOut := int64(model.SafeMaxTokens)
+		if maxOutput <= 0 || safeOut < maxOutput {
+			maxOutput = safeOut
+		}
+	}
 	budget, hasBudget := agentservice.ComputeContextInputBudget(window, maxOutput)
 	if !hasBudget {
 		budget = 0

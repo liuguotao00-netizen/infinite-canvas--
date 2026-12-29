@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mfncanvas/internal/modules/agent/application/mediainspect"
 	"strings"
 	"sync"
 	"testing"
@@ -120,13 +121,22 @@ func configureVisionCatalog(catalog *fakeCatalog, maxImages int) {
 func newVideoAnalysisService(t *testing.T, video agentdto.VideoAnalysisPort, configure func(*fakeCatalog)) (*Service, *fakeModelStep, *fakeCatalog, *fakeTurnUsage, *fakeCanvas, *fakeMedia) {
 	t.Helper()
 	ports, modelStep, catalog, canvas, media, _ := newTestPorts()
-	ports.Video = video
+	ports.Workspace.Video = video
 	usage := &fakeTurnUsage{}
-	ports.Usage = usage
+	ports.Media.Usage = usage
 	if configure != nil {
 		configure(catalog)
 	}
-	return &Service{ports: ports}, modelStep, catalog, usage, canvas, media
+	return &Service{
+		ports: ports,
+		videoAnalyzer: &mediainspect.VideoAnalyzer{
+			Canvas:    ports.Workspace.Canvas,
+			Catalog:   ports.Media.Catalog,
+			Video:     ports.Workspace.Video,
+			ModelStep: modelStep,
+			Usage:     ports.Media.Usage,
+		},
+	}, modelStep, catalog, usage, canvas, media
 }
 
 func videoAnalysisRequest() agentdto.MediaAnalyzeRequest {
@@ -202,11 +212,11 @@ func TestVideoAnalysisCoversTailAfter48FramesAcrossBatches(t *testing.T) {
 		return agentdto.ModelStepResult{Text: videoModelJSON(text), TaskID: "task-vision"}, nil
 	}
 	req := videoAnalysisRequest()
-	result, err := svc.AnalyzeVideo(context.Background(), req)
+	result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), req)
 	if err != nil {
 		t.Fatalf("analyze failed: %v", err)
 	}
-	if result["ok"] != true || result["partial"] != false || result["stoppedReason"] != videoStopCompleted {
+	if result["ok"] != true || result["partial"] != false || result["stoppedReason"] != "completed" {
 		t.Fatalf("全片覆盖结果异常: %+v", result)
 	}
 	if frames, _ := result["frames"].(int); frames != 60 {
@@ -219,9 +229,9 @@ func TestVideoAnalysisCoversTailAfter48FramesAcrossBatches(t *testing.T) {
 	if !strings.Contains(stringValue(result["text"]), "尾部独有内容已观察") {
 		t.Fatalf("第 48 帧后的尾部内容未被观察: %s", stringValue(result["text"]))
 	}
-	observed, _ := result["observedRanges"].([]videoRange)
-	uncovered, _ := result["uncoveredRanges"].([]videoRange)
-	if len(observed) != 1 || observed[0] != (videoRange{StartMs: 0, EndMs: 60000}) || len(uncovered) != 0 {
+	observed, _ := result["observedRanges"].([]mediainspect.VideoRange)
+	uncovered, _ := result["uncoveredRanges"].([]mediainspect.VideoRange)
+	if len(observed) != 1 || observed[0] != (mediainspect.VideoRange{StartMs: 0, EndMs: 60000}) || len(uncovered) != 0 {
 		t.Fatalf("覆盖区间错误: observed=%+v uncovered=%+v", observed, uncovered)
 	}
 	for _, call := range calls {
@@ -262,11 +272,11 @@ func TestVideoAnalysisRepeatStaticFramesDeduplicateWithTimeline(t *testing.T) {
 		}
 		return agentdto.ModelStepResult{Text: videoModelJSON("静帧画面"), TaskID: "task-static"}, nil
 	}
-	result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+	result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["ok"] != true || result["partial"] != false || result["stoppedReason"] != videoStopCompleted {
+	if result["ok"] != true || result["partial"] != false || result["stoppedReason"] != "completed" {
 		t.Fatalf("静帧结果异常: %+v", result)
 	}
 	if frames, _ := result["frames"].(int); frames != 3 {
@@ -278,8 +288,8 @@ func TestVideoAnalysisRepeatStaticFramesDeduplicateWithTimeline(t *testing.T) {
 	if calls, _ := result["modelCalls"].(int); calls != 3 {
 		t.Fatalf("重复静帧不应增加模型调用: %v", result["modelCalls"])
 	}
-	observed, _ := result["observedRanges"].([]videoRange)
-	if len(observed) != 1 || observed[0] != (videoRange{StartMs: 0, EndMs: 10000}) {
+	observed, _ := result["observedRanges"].([]mediainspect.VideoRange)
+	if len(observed) != 1 || observed[0] != (mediainspect.VideoRange{StartMs: 0, EndMs: 10000}) {
 		t.Fatalf("静帧覆盖区间不完整: %+v", observed)
 	}
 	_ = modelStep
@@ -298,7 +308,7 @@ func TestVideoAnalysisShortRangeUsesOriginalFrames(t *testing.T) {
 	}
 	req := videoAnalysisRequest()
 	req.StartMs, req.EndMs = 1000, 1200
-	result, err := svc.AnalyzeVideo(context.Background(), req)
+	result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,9 +319,9 @@ func TestVideoAnalysisShortRangeUsesOriginalFrames(t *testing.T) {
 	if len(windows) != 1 || !windows[0].Original || windows[0].StartMs != 1000 || windows[0].EndMs != 1200 {
 		t.Fatalf("短区间必须使用 original 取帧: %+v", windows)
 	}
-	observed, _ := result["observedRanges"].([]videoRange)
-	requested, _ := result["requestedRange"].(videoRange)
-	if requested != (videoRange{StartMs: 1000, EndMs: 1200}) || len(observed) != 1 || observed[0] != requested {
+	observed, _ := result["observedRanges"].([]mediainspect.VideoRange)
+	requested, _ := result["requestedRange"].(mediainspect.VideoRange)
+	if requested != (mediainspect.VideoRange{StartMs: 1000, EndMs: 1200}) || len(observed) != 1 || observed[0] != requested {
 		t.Fatalf("短区间请求/观察区间错误: requested=%+v observed=%+v", requested, observed)
 	}
 }
@@ -351,11 +361,11 @@ func TestVideoAnalysisMergesReviewsAndLimitsReReview(t *testing.T) {
 		}
 		return agentdto.ModelStepResult{Text: videoModelJSON(fmt.Sprintf("主观察 %d", mainCalls)), TaskID: "task-main"}, nil
 	}
-	result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+	result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["ok"] != true || result["partial"] != false || result["stoppedReason"] != videoStopCompleted {
+	if result["ok"] != true || result["partial"] != false || result["stoppedReason"] != "completed" {
 		t.Fatalf("复查结果异常: %+v", result)
 	}
 	if ignored, _ := result["ignoredReviews"].(int); ignored < 3 {
@@ -408,11 +418,11 @@ func TestVideoAnalysisReviewRangeAndBatchLimits(t *testing.T) {
 			map[string]any{"startMs": start + 1000, "endMs": start + 1200},
 		), TaskID: "task-main"}, nil
 	}
-	result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+	result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["ok"] != true || result["stoppedReason"] != videoStopCompleted {
+	if result["ok"] != true || result["stoppedReason"] != "completed" {
 		t.Fatalf("主观察结果异常: %+v", result)
 	}
 	reviews, _ := result["reviews"].([]map[string]any)
@@ -428,7 +438,7 @@ func TestVideoAnalysisReviewRangeAndBatchLimits(t *testing.T) {
 			skipped++
 		}
 	}
-	if reviewed != videoAnalysisMaxReviewRanges || reviewCalls != videoAnalysisMaxReviewRanges || skipped != 6 {
+	if reviewed != 4 || reviewCalls != 4 || skipped != 6 {
 		t.Fatalf("有限复查上限错误: reviewed=%d reviewCalls=%d skipped=%d", reviewed, reviewCalls, skipped)
 	}
 }
@@ -447,19 +457,19 @@ func TestVideoAnalysisTailFailuresReturnPartialAndCoverage(t *testing.T) {
 			}
 			return agentdto.ModelStepResult{Text: videoModelJSON(fmt.Sprintf("观察 %d", calls)), TaskID: fmt.Sprintf("task-%d", calls)}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != videoStopUpstreamFailed {
+		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != "upstream_failed" {
 			t.Fatalf("尾段上游失败结果异常: %+v", result)
 		}
-		observed, _ := result["observedRanges"].([]videoRange)
-		uncovered, _ := result["uncoveredRanges"].([]videoRange)
-		if len(observed) != 1 || observed[0] != (videoRange{StartMs: 0, EndMs: 8000}) {
+		observed, _ := result["observedRanges"].([]mediainspect.VideoRange)
+		uncovered, _ := result["uncoveredRanges"].([]mediainspect.VideoRange)
+		if len(observed) != 1 || observed[0] != (mediainspect.VideoRange{StartMs: 0, EndMs: 8000}) {
 			t.Fatalf("尾段失败前观察区间错误: %+v", observed)
 		}
-		if len(uncovered) != 1 || uncovered[0] != (videoRange{StartMs: 8000, EndMs: 12000}) {
+		if len(uncovered) != 1 || uncovered[0] != (mediainspect.VideoRange{StartMs: 8000, EndMs: 12000}) {
 			t.Fatalf("尾段未覆盖区间错误: %+v", uncovered)
 		}
 		if !strings.Contains(stringValue(result["text"]), "观察 1") || strings.Contains(stringValue(result["text"]), "观察 3") {
@@ -485,15 +495,15 @@ func TestVideoAnalysisTailFailuresReturnPartialAndCoverage(t *testing.T) {
 		modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
 			return agentdto.ModelStepResult{Text: videoModelJSON("观察"), TaskID: "task"}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != videoStopFrameFailed {
+		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != "frame_extraction_failed" {
 			t.Fatalf("尾段取帧失败结果异常: %+v", result)
 		}
-		uncovered, _ := result["uncoveredRanges"].([]videoRange)
-		if len(uncovered) != 1 || uncovered[0] != (videoRange{StartMs: 8000, EndMs: 12000}) {
+		uncovered, _ := result["uncoveredRanges"].([]mediainspect.VideoRange)
+		if len(uncovered) != 1 || uncovered[0] != (mediainspect.VideoRange{StartMs: 8000, EndMs: 12000}) {
 			t.Fatalf("取帧失败未覆盖区间错误: %+v", uncovered)
 		}
 		_, _, ended := video.snapshot()
@@ -517,15 +527,15 @@ func TestVideoAnalysisTailFailuresReturnPartialAndCoverage(t *testing.T) {
 		modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
 			return agentdto.ModelStepResult{Text: videoModelJSON("观察"), TaskID: "task"}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != false || result["code"] != videoStopIncomplete || result["stoppedReason"] != videoStopIncomplete {
+		if result["ok"] != false || result["code"] != "incomplete" || result["stoppedReason"] != "incomplete" {
 			t.Fatalf("无进展游标必须停止且不假成功: %+v", result)
 		}
-		uncovered, _ := result["uncoveredRanges"].([]videoRange)
-		if len(uncovered) != 1 || uncovered[0] != (videoRange{StartMs: 0, EndMs: 8000}) {
+		uncovered, _ := result["uncoveredRanges"].([]mediainspect.VideoRange)
+		if len(uncovered) != 1 || uncovered[0] != (mediainspect.VideoRange{StartMs: 0, EndMs: 8000}) {
 			t.Fatalf("无进展游标未覆盖区间错误: %+v", uncovered)
 		}
 		_, _, ended := video.snapshot()
@@ -548,20 +558,20 @@ func TestVideoAnalysisBudgetExhaustionStopsWithPartialResult(t *testing.T) {
 			usage.set(agentdto.TurnUsage{HeldCreditsMicrocredits: 200_000_000})
 			return agentdto.ModelStepResult{Text: videoModelJSON("首批观察"), TaskID: "task-1"}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != videoStopBudgetExhausted {
+		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != "budget_exhausted" {
 			t.Fatalf("预算耗尽结果异常: %+v", result)
 		}
 		if calls, _ := result["modelCalls"].(int); calls != 1 {
 			t.Fatalf("预算耗尽后不得继续调用模型: %d", calls)
 		}
-		observed, _ := result["observedRanges"].([]videoRange)
-		uncovered, _ := result["uncoveredRanges"].([]videoRange)
-		if len(observed) != 1 || observed[0] != (videoRange{StartMs: 0, EndMs: 4000}) ||
-			len(uncovered) != 1 || uncovered[0] != (videoRange{StartMs: 4000, EndMs: 12000}) {
+		observed, _ := result["observedRanges"].([]mediainspect.VideoRange)
+		uncovered, _ := result["uncoveredRanges"].([]mediainspect.VideoRange)
+		if len(observed) != 1 || observed[0] != (mediainspect.VideoRange{StartMs: 0, EndMs: 4000}) ||
+			len(uncovered) != 1 || uncovered[0] != (mediainspect.VideoRange{StartMs: 4000, EndMs: 12000}) {
 			t.Fatalf("预算耗尽区间错误: observed=%+v uncovered=%+v", observed, uncovered)
 		}
 	})
@@ -581,11 +591,11 @@ func TestVideoAnalysisBudgetExhaustionStopsWithPartialResult(t *testing.T) {
 			}
 			return agentdto.ModelStepResult{Text: videoModelJSON("首批观察"), TaskID: "task-1"}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != videoStopBudgetExhausted {
+		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != "budget_exhausted" {
 			t.Fatalf("模型步预算拒绝结果异常: %+v", result)
 		}
 		if len(media.requests) != 0 {
@@ -603,11 +613,11 @@ func TestVideoAnalysisBudgetExhaustionStopsWithPartialResult(t *testing.T) {
 			t.Fatal("无法核实预算时不得发起模型步")
 			return agentdto.ModelStepResult{}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != false || result["code"] != videoStopBudgetUnverified {
+		if result["ok"] != false || result["code"] != "budget_unavailable" {
 			t.Fatalf("无法核实预算必须显式失败: %+v", result)
 		}
 		if len(modelStep.snapshot()) != 0 {
@@ -627,7 +637,7 @@ func TestVideoAnalysisVisionCapabilityIsValidated(t *testing.T) {
 				return info, nil
 			}
 		})
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -647,7 +657,7 @@ func TestVideoAnalysisVisionCapabilityIsValidated(t *testing.T) {
 		})
 		req := videoAnalysisRequest()
 		req.Selection = agentdto.ModelSelection{}
-		result, err := svc.AnalyzeVideo(context.Background(), req)
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -676,7 +686,7 @@ func TestVideoAnalysisVisionCapabilityIsValidated(t *testing.T) {
 		}
 		req := videoAnalysisRequest()
 		req.Selection = agentdto.ModelSelection{}
-		result, err := svc.AnalyzeVideo(context.Background(), req)
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), req)
 		if err != nil || result["ok"] != true {
 			t.Fatalf("视觉模型自动选择失败: %+v err=%v", result, err)
 		}
@@ -698,15 +708,15 @@ func TestVideoAnalysisCancellationAndTimeoutReleaseSession(t *testing.T) {
 			cancel()
 			return agentdto.ModelStepResult{Text: videoModelJSON("取消前观察"), TaskID: "task-cancel"}, nil
 		}
-		result, err := svc.AnalyzeVideo(ctx, videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(ctx, videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != videoStopCancelled {
+		if result["ok"] != true || result["partial"] != true || result["stoppedReason"] != "cancelled" {
 			t.Fatalf("取消结果异常: %+v", result)
 		}
-		observed, _ := result["observedRanges"].([]videoRange)
-		if len(observed) != 1 || observed[0] != (videoRange{StartMs: 0, EndMs: 4000}) {
+		observed, _ := result["observedRanges"].([]mediainspect.VideoRange)
+		if len(observed) != 1 || observed[0] != (mediainspect.VideoRange{StartMs: 0, EndMs: 4000}) {
 			t.Fatalf("取消前观察区间丢失: %+v", observed)
 		}
 		_, _, ended := video.snapshot()
@@ -723,11 +733,11 @@ func TestVideoAnalysisCancellationAndTimeoutReleaseSession(t *testing.T) {
 		svc, modelStep, _, _, _, _ := newVideoAnalysisService(t, video, func(catalog *fakeCatalog) {
 			configureVisionCatalog(catalog, 8)
 		})
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != false || result["code"] != videoStopCancelled {
+		if result["ok"] != false || result["code"] != "cancelled" {
 			t.Fatalf("取帧取消结果异常: %+v", result)
 		}
 		if len(modelStep.snapshot()) != 0 {
@@ -750,11 +760,11 @@ func TestVideoAnalysisCancellationAndTimeoutReleaseSession(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 		defer cancel()
-		result, err := svc.AnalyzeVideo(ctx, videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(ctx, videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result["ok"] != false || result["code"] != videoStopTimeout || result["stoppedReason"] != videoStopTimeout {
+		if result["ok"] != false || result["code"] != "timeout" || result["stoppedReason"] != "timeout" {
 			t.Fatalf("超时结果异常: %+v", result)
 		}
 		if len(modelStep.snapshot()) != 0 {
@@ -779,7 +789,7 @@ func TestVideoAnalysisStorageKeyOnlyAndSourceValidation(t *testing.T) {
 		modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
 			return agentdto.ModelStepResult{Text: videoModelJSON("仅 storageKey 视频观察"), TaskID: "task-sk"}, nil
 		}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil || result["ok"] != true {
 			t.Fatalf("仅 storageKey 视频分析失败: %+v err=%v", result, err)
 		}
@@ -797,7 +807,7 @@ func TestVideoAnalysisStorageKeyOnlyAndSourceValidation(t *testing.T) {
 		canvas.project.Nodes = []map[string]any{{
 			"id": "v1", "type": "video", "metadata": map[string]any{"content": "blob:temporary-preview"},
 		}}
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -816,7 +826,7 @@ func TestVideoAnalysisStorageKeyOnlyAndSourceValidation(t *testing.T) {
 		svc, modelStep, _, _, _, _ := newVideoAnalysisService(t, video, func(catalog *fakeCatalog) {
 			configureVisionCatalog(catalog, 8)
 		})
-		result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+		result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -848,7 +858,7 @@ func TestVideoAnalysisReplayAndConcurrencyDoNotResubmitModelSteps(t *testing.T) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := svc.AnalyzeVideo(context.Background(), req)
+			result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), req)
 			if err != nil || result["ok"] != true {
 				t.Errorf("并发分析失败: result=%+v err=%v", result, err)
 			}
@@ -864,7 +874,7 @@ func TestVideoAnalysisReplayAndConcurrencyDoNotResubmitModelSteps(t *testing.T) 
 	}
 	// 模拟进程重启/重复调用：同一 Run/Call 重放仍使用同一批次身份。
 	modelCallsBefore := len(modelStep.snapshot())
-	second, err := svc.AnalyzeVideo(context.Background(), req)
+	second, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), req)
 	if err != nil || second["ok"] != true {
 		t.Fatalf("重启重放失败: %+v err=%v", second, err)
 	}
@@ -895,7 +905,7 @@ func TestVideoAnalysisResultShapeMatchesFrontendFields(t *testing.T) {
 	modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
 		return agentdto.ModelStepResult{Text: videoModelJSON("画面描述"), TaskID: "task-shape"}, nil
 	}
-	result, err := svc.AnalyzeVideo(context.Background(), videoAnalysisRequest())
+	result, err := svc.videoAnalyzer.AnalyzeVideo(context.Background(), videoAnalysisRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +930,7 @@ func TestVideoAnalysisResultShapeMatchesFrontendFields(t *testing.T) {
 	if requested["startMs"] != float64(0) || requested["endMs"] != float64(4000) {
 		t.Fatalf("请求区间字段错误: %+v", requested)
 	}
-	if decoded["partial"] != false || decoded["stoppedReason"] != videoStopCompleted || decoded["text"] == "" {
+	if decoded["partial"] != false || decoded["stoppedReason"] != "completed" || decoded["text"] == "" {
 		t.Fatalf("前端展示字段错误: %+v", decoded)
 	}
 }

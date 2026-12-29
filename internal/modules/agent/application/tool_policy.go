@@ -48,12 +48,8 @@ func toolRuntimeContext(state *runState) toolcatalog.RuntimeContext {
 	}
 	ctx.EnableVideoAnalysis = state.EnableVideoAnalysis
 	ctx.MemoryEnabled = strings.TrimSpace(state.MemoryMode) != agentdto.AgentMemoryModeOff
-	for _, skill := range state.SelectedSkills {
-		if skill.Source == "system" {
-			ctx.HasSystemSkill = true
-			break
-		}
-	}
+	ctx.SupportsVision = state.Model.SupportsImages && state.Model.MaxImages > 0
+	ctx.HasAvailableSkills = len(state.SkillPool) > 0
 	return ctx
 }
 
@@ -134,10 +130,10 @@ func toolConditionLabelText(conditions []toolcatalog.Condition) string {
 }
 
 func (s *Service) loadToolPolicy(ctx context.Context, runID, userID, boundary string) (agentdto.ToolPolicy, error) {
-	if s.ports.ToolPolicy == nil {
+	if s.ports.Governance.ToolPolicy == nil {
 		return defaultToolPolicy(), nil
 	}
-	policy, err := s.ports.ToolPolicy.ReadToolPolicy(ctx)
+	policy, err := s.ports.Governance.ToolPolicy.ReadToolPolicy(ctx)
 	if err != nil {
 		s.metricsIncToolPolicyReadFailure(boundary)
 		s.logger.Error("agent tool policy read failed", "run_id", runID, "user_id", userID, "boundary", boundary, "err", err)
@@ -204,10 +200,10 @@ func (s *Service) UpdateAdminToolPolicy(ctx context.Context, actorID string, exp
 		normalized = append(normalized, name)
 	}
 	sort.Strings(normalized)
-	if s.ports.ToolPolicy == nil {
+	if s.ports.Governance.ToolPolicy == nil {
 		return agentdto.AdminToolPolicyView{}, errors.New("工具策略端口未配置")
 	}
-	saved, err := s.ports.ToolPolicy.SaveToolPolicy(ctx, actorID, expectedRevision, normalized)
+	saved, err := s.ports.Governance.ToolPolicy.SaveToolPolicy(ctx, actorID, expectedRevision, normalized)
 	if err != nil {
 		var appErr *kernel.AppError
 		if errors.As(err, &appErr) && appErr.Status == 409 {

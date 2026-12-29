@@ -10,7 +10,7 @@ import (
 
 func TestAgentEffectiveConfigReachesTask(t *testing.T) {
 	_, _, catalog, canvas, media, _ := newTestPorts()
-	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil)
+	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil, nil)
 	audio := false
 	ctx := &tools.ExecContext{Ctx: context.Background(), UserID: "u", RunID: "r", ProjectID: "p", CallID: "config",
 		Selection: agentdto.ModelSelection{Media: map[string]agentdto.MediaPreference{"video": {LogicalModelID: "selected", Size: "9:16", Vquality: "1080p", Seconds: 5, GenerateAudio: &audio}}}}
@@ -32,7 +32,7 @@ func TestAgentEffectiveConfigReachesTask(t *testing.T) {
 
 func TestAgentDirectMediaWriteStampsDeliveryReceipt(t *testing.T) {
 	_, _, catalog, canvas, media, _ := newTestPorts()
-	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil)
+	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil, nil)
 	canvas.project.Nodes = nil
 	ctx := &tools.ExecContext{Ctx: context.Background(), UserID: "u", RunID: "r", ProjectID: "p", CallID: "receipt"}
 	out, _, err := registry.Execute(ctx, "generate_image", map[string]any{"prompt": "交付回执", "sourceNodeIds": []any{}})
@@ -63,7 +63,7 @@ func TestAgentDirectMediaWriteStampsDeliveryReceipt(t *testing.T) {
 
 func TestMediaConcurrentClaimAndRepair(t *testing.T) {
 	_, _, catalog, canvas, media, _ := newTestPorts()
-	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil)
+	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil, nil)
 	canvas.project.Nodes = []map[string]any{{"id": "n", "type": "image", "metadata": map[string]any{"status": "idle"}}}
 	exec := func(id string, onCreate func(string)) map[string]any {
 		ctx := &tools.ExecContext{Ctx: context.Background(), UserID: "u", RunID: "r", ProjectID: "p", CallID: id, OnTaskCreated: onCreate}
@@ -108,7 +108,7 @@ func TestMediaConcurrentClaimAndRepair(t *testing.T) {
 
 func TestDeliveredMediaKeepsReceiptAndRecoverableResultWhenTargetBlocked(t *testing.T) {
 	_, _, catalog, canvas, media, _ := newTestPorts()
-	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil)
+	registry := tools.NewRegistry(canvas, catalog, nil, media, nil, nil, nil)
 	attempt := "agent-attempt"
 	media.requests = append(media.requests, agentdto.MediaTaskRequest{UserID: "u", ProjectID: "p", NodeID: "n1", ClientTaskID: attempt})
 	execCtx := &tools.ExecContext{Ctx: context.Background(), UserID: "u", RunID: "r", ProjectID: "p", CallID: "delivered"}

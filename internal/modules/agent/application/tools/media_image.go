@@ -3,12 +3,60 @@ package tools
 import (
 	"crypto/sha256"
 	"fmt"
+	"sort"
 	"strings"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 )
+
+// isReuseMediaTransientMetadataKey 识别除核心必清字段外其余需要随旧运行态一并清除的节点瞬态键（与画布运行态瞬态键保持一致）。
+func isReuseMediaTransientMetadataKey(key string) bool {
+	switch key {
+	case "fileUploadProgress", "startedAt", "fileUpload",
+		"taskStatus", "taskError", "taskErrorCode", "taskProgress",
+		"taskStage", "taskMediaStage", "taskCanRecoverMedia", "taskProvider",
+		"taskStartedAt", "taskCompletedAt", "taskDurationMs", "taskOfficialStatus",
+		"taskReceiptRecorded", "taskCreatedAt", "taskClientOperationId",
+		"retryOf", "attemptGroupId", "error",
+		"generationErrorCode", "generationOutputCount", "generationEffectKeys",
+		"failedPromptFingerprint", "resourceReloadAvailable", "agentGenerationContinuation",
+		"outputIndex", "videoDraftProviderTaskId", "videoDraftRouteId":
+		return true
+	default:
+		return false
+	}
+}
+
+// reuseMediaNodeClearKeys 返回复用媒体节点时待清空的全部 metadata 键（核心必清清单 + 节点上残留的运行态瞬态键）。
+func reuseMediaNodeClearKeys(existingMeta map[string]any) []string {
+	baseKeys := [...]string{
+		"taskId", "errorDetails", "assetId", "storageKey", "mimeType",
+		"naturalWidth", "naturalHeight", "bytes", "durationMs", "progress",
+		"taskFacts", "billing", "taskUpdatedAt",
+		"videoDraft", "videoDraftStage", "videoDraftSourceTaskId",
+		"videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly",
+		"generationFailure", "deliveryReceipt", "taskBackend",
+	}
+	keys := make([]string, 0, len(baseKeys)+8)
+	seen := make(map[string]struct{}, len(baseKeys)+8)
+	for _, key := range baseKeys {
+		keys = append(keys, key)
+		seen[key] = struct{}{}
+	}
+	var extra []string
+	for key := range existingMeta {
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		if isReuseMediaTransientMetadataKey(key) {
+			extra = append(extra, key)
+		}
+	}
+	sort.Strings(extra)
+	return append(keys, extra...)
+}
 
 // imageSpecOptions 提取图像节点生成合同中的专属参数项。
 func imageSpecOptions(metadata map[string]any) map[string]any {
@@ -70,7 +118,7 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 
 	project, err := r.deps.canvas.GetProject(execCtx.Ctx, execCtx.UserID, execCtx.ProjectID)
 	if err != nil {
-		return map[string]any{"ok": false, "code": "canvas_not_found", "message": err.Error()}, false, nil
+		return classifyCanvasProjectError(execCtx.Ctx, err), false, nil
 	}
 	reuseNodeID := stringArg(args, "nodeId")
 	var reusableNode map[string]any
@@ -135,6 +183,9 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 			sourceIDs = uniqueStrings(sourceIDs)
 		}
 	}
+	if execCtx.ReadOnlyReuseOnly {
+		return stateConflictResult("只读复用模式未命中可复用媒体节点，未执行新建或重新提交", project.Revision), false, nil
+	}
 	sourceTypes := make([]string, 0, len(sourceIDs))
 	imageRefs := []agentdto.MediaRefInfo{}
 	videoRefs := []agentdto.MediaRefInfo{}
@@ -156,8 +207,20 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 			audioRefs = append(audioRefs, ref)
 		}
 	}
-	if name == "edit_image" && len(imageRefs) == 0 {
-		return map[string]any{"ok": false, "code": "invalid_arguments", "message": "edit_image 至少需要一个真实图片节点作为来源"}, false, nil
+	if name == "edit_image" {
+		if len(imageRefs) == 0 {
+			return map[string]any{"ok": false, "code": "invalid_arguments", "message": "edit_image 至少需要一个真实图片节点作为来源"}, false, nil
+		}
+		hasValidImageSource := false
+		for _, ref := range imageRefs {
+			if strings.TrimSpace(ref.StorageKey) != "" || strings.TrimSpace(ref.URL) != "" {
+				hasValidImageSource = true
+				break
+			}
+		}
+		if !hasValidImageSource {
+			return map[string]any{"ok": false, "code": "invalid_arguments", "message": "edit_image 来源图片节点缺少有效的存储资源键或可访问图片地址"}, false, nil
+		}
 	}
 
 	// 预检参数与模型；generate_* 内部强制检查。
@@ -174,6 +237,16 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	for _, key := range []string{"size", "count", "seconds", "generateAudio", "voice", "instructions"} {
 		if value, exists := args[key]; exists {
 			preflightInput[key] = value
+		}
+	}
+	for _, key := range []string{"quality", "imageResolution", "vquality", "videoOperation"} {
+		if value := stringArg(args, key); value != "" {
+			preflightInput[key] = value
+		}
+	}
+	if mode == "video" {
+		if videoOp := stringArg(args, "videoOperation"); videoOp != "" {
+			preflightInput["operation"] = videoOp
 		}
 	}
 	if name == "edit_image" {
@@ -266,8 +339,15 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 			}
 		}
 	}
-	if value := stringArg(args, "size"); value != "" {
-		metadata["size"] = value
+	for _, key := range []string{"size", "quality", "imageResolution"} {
+		if value := stringArg(args, key); value != "" {
+			metadata[key] = value
+		}
+	}
+	if mode == "video" {
+		if value := stringArg(args, "vquality"); value != "" {
+			metadata["vquality"] = value
+		}
 	}
 	switch mode {
 	case "image":
@@ -303,8 +383,14 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 			if node == nil {
 				return writeOutcome{}, fmt.Errorf("找不到节点 %s", nodeID)
 			}
-			// 每次 CAS 冲突重读后重新检查占用，禁止把并发任务当作自己的节点继续提交。
+			// 每次 CAS 冲突重读后重新检查占用与锁定状态，禁止覆盖已锁定节点或把并发任务当作自己的节点继续提交。
 			current := metadataOf(node)
+			if locked, _ := current["locked"].(bool); locked {
+				return writeOutcome{result: map[string]any{
+					"ok": false, "code": "node_locked", "submitted": false, "retryable": false, "requiredAction": "report_to_user",
+					"nodeId": reuseNodeID, "message": "节点已锁定，请先解锁后再生成",
+				}}, nil
+			}
 			if nodeTypeOf(node) != targetType || stringValue(current["status"]) == "loading" || stringValue(current["status"]) == "success" || stringValue(current["clientTaskId"]) != stringValue(metadataOf(reusableNode)["clientTaskId"]) || stringValue(current["taskId"]) != stringValue(metadataOf(reusableNode)["taskId"]) {
 				return writeOutcome{result: stateConflictResult("媒体节点归属已变化，未重复提交", snapshot.Revision)}, nil
 			}
@@ -324,7 +410,8 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 				}
 				patch[path] = value
 			}
-			for _, key := range []string{"taskId", "errorDetails", "assetId", "storageKey", "mimeType", "naturalWidth", "naturalHeight", "bytes", "durationMs", "progress", "taskFacts", "billing", "taskUpdatedAt"} {
+			clearKeys := reuseMediaNodeClearKeys(existingMeta)
+			for _, key := range clearKeys {
 				if _, exists := metadata[key]; exists {
 					continue
 				}
@@ -344,7 +431,10 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 				before["title"] = nodeTitleOf(node)
 			}
 			createdMetadata := metadataOf(createdNode)
-			for _, key := range []string{"taskId", "errorDetails", "assetId", "storageKey", "mimeType", "naturalWidth", "naturalHeight", "bytes", "durationMs", "progress", "taskFacts", "billing", "taskUpdatedAt"} {
+			for _, key := range clearKeys {
+				if _, exists := metadata[key]; exists {
+					continue
+				}
 				delete(createdMetadata, key)
 			}
 			for key, value := range metadata {
@@ -415,8 +505,11 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	}
 	// 2) 提交生成任务并等待终态。
 	options := map[string]any{}
-	for _, key := range []string{"size", "quality", "imageResolution", "count", "seconds", "generateAudio", "voice", "instructions", "videoOperation"} {
+	for _, key := range []string{"size", "quality", "imageResolution", "vquality", "count", "seconds", "generateAudio", "voice", "instructions", "videoOperation"} {
 		if value, exists := args[key]; exists {
+			if str, isStr := value.(string); isStr && strings.TrimSpace(str) == "" {
+				continue
+			}
 			options[key] = value
 		}
 	}
@@ -431,9 +524,15 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 		options["seconds"] = seconds
 		options["videoSeconds"] = seconds
 	}
+	operation := mode
+	if mode == "video" {
+		if videoOp := kernel.FirstNonBlankRaw(stringArg(args, "videoOperation"), stringValue(options["videoOperation"])); videoOp != "" {
+			operation = videoOp
+		}
+	}
 	taskReq := agentdto.MediaTaskRequest{
 		UserID: execCtx.UserID, RunID: execCtx.RunID, ProjectID: execCtx.ProjectID, NodeID: nodeID,
-		TaskType: taskType, Operation: mode, Mode: mode, Prompt: prompt, Selection: selection,
+		TaskType: taskType, Operation: operation, Mode: mode, Prompt: prompt, Selection: selection,
 		Options: options, ReferenceImages: imageRefs, ReferenceVideos: videoRefs, ReferenceAudios: audioRefs,
 		IdempotencyKey: "agent:" + execCtx.RunID + ":tool:" + execCtx.CallID + ":media",
 		ClientTaskID:   attemptID, SourceID: execCtx.ProjectID,

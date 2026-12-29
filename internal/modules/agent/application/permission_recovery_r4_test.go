@@ -30,7 +30,7 @@ func (g *countingUserGuard) IsUserActive(_ context.Context, _ string) (bool, err
 func TestSessionAccessUsesLightweightCheckProjectAccessAndDistinguishesDBErrorFromConflict(t *testing.T) {
 	ports, _, _, baseCanvas, _, _ := newTestPorts()
 	accessCanvas := &accessCheckingFakeCanvas{fakeCanvas: baseCanvas}
-	ports.Canvas = accessCanvas
+	ports.Workspace.Canvas = accessCanvas
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 
@@ -83,7 +83,7 @@ func TestSessionAccessUsesLightweightCheckProjectAccessAndDistinguishesDBErrorFr
 func TestRecoveryScanCachesAccountActivePerUserInSinglePass(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	guard := &countingUserGuard{active: true}
-	ports.UserGuard = guard
+	ports.Governance.UserGuard = guard
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 

@@ -24,8 +24,8 @@ var errAgentHistoryPolicy = errors.New("agent history policy unavailable")
 
 func (s *Service) agentHistoryMaxBytes(ctx context.Context) (int64, error) {
 	mb := defaultAgentHistoryMB
-	if s.ports.RuntimePolicy != nil {
-		info, err := s.ports.RuntimePolicy.ReadRuntimePolicy(ctx)
+	if s.ports.Execution.RuntimePolicy != nil {
+		info, err := s.ports.Execution.RuntimePolicy.ReadRuntimePolicy(ctx)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %v", errAgentHistoryPolicy, err)
 		}

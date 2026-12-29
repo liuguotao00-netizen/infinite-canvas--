@@ -1,4 +1,4 @@
-package application
+package mediainspect
 
 import (
 	"context"
@@ -27,6 +27,16 @@ const (
 	videoStopTimeout          = "timeout"
 )
 
+// VideoAnalyzer 是 analyze_video 工具的零 DB 业务用例实现，仅依赖 5 个窄端口。
+// 满足 tools.VideoAnalyzer 接口。
+type VideoAnalyzer struct {
+	Canvas    agentdto.CanvasPort
+	Catalog   agentdto.CatalogPort
+	Video     agentdto.VideoAnalysisPort
+	ModelStep agentdto.ModelStepPort
+	Usage     agentdto.TurnUsagePort
+}
+
 type videoObservation struct {
 	BatchIndex      int
 	StartMs         int64
@@ -38,16 +48,16 @@ type videoObservation struct {
 
 // videoAnalysisRun 持有单次 analyze_video 调用的编排状态；全部状态在一次调用内有效，不跨工具调用复用。
 type videoAnalysisRun struct {
-	service        *Service
+	analyzer       *VideoAnalyzer
 	req            agentdto.MediaAnalyzeRequest
 	model          agentdto.ResolvedModelInfo
 	session        agentdto.VideoAnalysisSession
 	maxBatchFrames int
 
 	observations    []videoObservation
-	observed        []videoRange
+	observed        []VideoRange
 	texts           []string
-	rawReviews      []videoRange
+	rawReviews      []VideoRange
 	reviewResults   []map[string]any
 	modelCalls      int
 	mainCalls       int
@@ -60,37 +70,40 @@ type videoAnalysisRun struct {
 // AnalyzeVideo 是 analyze_video 工具的完整业务用例：解析画布来源、选择并校验视觉模型、
 // 按模型图片上限与轮次预算分批覆盖全片、去重并保留时间映射、合并合法 reviews 做有限复查，
 // 返回请求区间/实际观察区间/未覆盖区间/部分结果与停止原因。不创建媒体生成任务或累计生成秒数。
-func (s *Service) AnalyzeVideo(ctx context.Context, req agentdto.MediaAnalyzeRequest) (map[string]any, error) {
-	if s.ports.Canvas == nil {
+func (a *VideoAnalyzer) AnalyzeVideo(ctx context.Context, req agentdto.MediaAnalyzeRequest) (map[string]any, error) {
+	if a == nil || a.Canvas == nil {
 		return videoAnalysisFailure("canvas_not_found", "画布不存在或无权访问", nil), nil
 	}
-	project, err := s.ports.Canvas.GetProject(ctx, req.UserID, req.ProjectID)
+	project, err := a.Canvas.GetProject(ctx, req.UserID, req.ProjectID)
 	if err != nil {
-		return videoAnalysisFailure("canvas_not_found", "画布不存在或无权访问", nil), nil
+		return classifyVideoCanvasError(ctx, err), nil
 	}
-	node := findVideoAnalysisNode(project.Nodes, req.NodeID)
+	node := findNodeByID(project.Nodes, req.NodeID)
 	if node == nil {
 		return videoAnalysisFailure("node_not_found", "找不到节点 "+req.NodeID, nil), nil
 	}
-	if stringValue(node["type"]) != "video" {
+	if strVal(node["type"]) != "video" {
 		return videoAnalysisFailure("invalid_node_type", "analyze_video 只能分析视频节点", nil), nil
 	}
 	metadata := mapFieldAny(node, "metadata")
 	source := agentdto.VideoAnalysisSource{
-		StorageKey: stringValue(metadata["storageKey"]),
-		URL:        nonTemporaryVideoContent(stringValue(metadata["content"])),
+		StorageKey: strVal(metadata["storageKey"]),
+		URL:        nonTemporaryVideoContent(strVal(metadata["content"])),
 	}
 	if source.StorageKey == "" && source.URL == "" {
 		return videoAnalysisFailure("video_source_missing", "视频节点没有可分析的视频内容", nil), nil
 	}
-	if s.ports.Video == nil {
+	if a.Video == nil {
 		return videoAnalysisFailure("video_analysis_unavailable", "视频分析解码能力未就绪", nil), nil
 	}
-	model, failureCode, failureMessage := s.selectVideoVisionModel(ctx, req)
+	if a.ModelStep == nil {
+		return videoAnalysisFailure("video_analysis_unavailable", "视觉模型执行能力未就绪", nil), nil
+	}
+	model, failureCode, failureMessage := a.selectVideoVisionModel(ctx, req)
 	if failureCode != "" {
 		return videoAnalysisFailure(failureCode, failureMessage, nil), nil
 	}
-	session, err := s.ports.Video.Start(ctx, req.UserID, source)
+	session, err := a.Video.Start(ctx, req.UserID, source)
 	if err != nil {
 		if stop := videoContextStopReason(ctx, err); stop != "" {
 			return videoAnalysisFailure(stop, videoStopMessage(stop), nil), nil
@@ -99,7 +112,7 @@ func (s *Service) AnalyzeVideo(ctx context.Context, req agentdto.MediaAnalyzeReq
 		return videoAnalysisFailure(code, message, nil), nil
 	}
 	// 会话在返回前一定结束，释放临时目录/解码进程；取消、超时和异常同样经过 defer。
-	defer s.ports.Video.End(req.UserID, session.ID)
+	defer a.Video.End(req.UserID, session.ID)
 
 	duration := session.DurationMs
 	start := int64(req.StartMs)
@@ -113,7 +126,7 @@ func (s *Service) AnalyzeVideo(ctx context.Context, req agentdto.MediaAnalyzeReq
 	if duration <= 0 || start >= end {
 		return videoAnalysisFailure("invalid_range", "所选视频区间不在有效范围内", nil), nil
 	}
-	requested := videoRange{StartMs: start, EndMs: end}
+	requested := VideoRange{StartMs: start, EndMs: end}
 	maxFrames := model.MaxImages
 	if maxFrames <= 0 {
 		maxFrames = 1
@@ -122,23 +135,53 @@ func (s *Service) AnalyzeVideo(ctx context.Context, req agentdto.MediaAnalyzeReq
 		maxFrames = videoAnalysisMaxBatchFramesCap
 	}
 	run := &videoAnalysisRun{
-		service: s, req: req, model: model, session: session, maxBatchFrames: maxFrames,
+		analyzer: a, req: req, model: model, session: session, maxBatchFrames: maxFrames,
 		reviewResults: []map[string]any{},
 	}
 	stopReason, stopMessage := run.runMain(ctx, requested)
 	if stopReason == videoStopCompleted {
-		run.runReviews(ctx, requested)
+		if reviewStop, reviewMsg := run.runReviews(ctx, requested); reviewStop != "" {
+			stopReason = reviewStop
+			stopMessage = reviewMsg
+		}
 	}
 	return run.result(requested, stopReason, stopMessage), nil
 }
 
-func findVideoAnalysisNode(nodes []map[string]any, id string) map[string]any {
-	for _, node := range nodes {
-		if stringValue(node["id"]) == id {
-			return node
+func classifyVideoCanvasError(ctx context.Context, err error) map[string]any {
+	if stop := videoContextStopReason(ctx, err); stop != "" {
+		res := videoAnalysisFailure(stop, videoStopMessage(stop), nil)
+		if stop == videoStopTimeout {
+			res["retryable"] = true
+			res["requiredAction"] = "retry"
+		}
+		return res
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		msg := kernel.FirstNonEmpty(strings.TrimSpace(appErr.Message), strings.TrimSpace(appErr.Error()), "读取画布失败")
+		switch {
+		case appErr.Status >= 500:
+			res := videoAnalysisFailure("canvas_unavailable", msg, nil)
+			res["errorClass"] = "upstream_failure"
+			res["retryable"] = true
+			res["requiredAction"] = "retry"
+			return res
+		case appErr.Status == 401 || appErr.Status == 403:
+			res := videoAnalysisFailure("canvas_not_found", msg, nil)
+			res["errorClass"] = "permission_violation"
+			return res
+		case appErr.Status == 404:
+			res := videoAnalysisFailure("canvas_not_found", msg, nil)
+			res["errorClass"] = "state_conflict"
+			return res
 		}
 	}
-	return nil
+	res := videoAnalysisFailure("canvas_unavailable", "读取画布失败，请稍后重试", nil)
+	res["errorClass"] = "upstream_failure"
+	res["retryable"] = true
+	res["requiredAction"] = "retry"
+	return res
 }
 
 func nonTemporaryVideoContent(content string) string {
@@ -150,8 +193,8 @@ func nonTemporaryVideoContent(content string) string {
 
 // selectVideoVisionModel 使用 Run 已选文本模型并校验图片能力；未指定时从服务端目录选首个可用视觉模型。
 // 已选模型不支持图片时明确返回 vision_not_supported，绝不静默丢图或换模型后声称已分析。
-func (s *Service) selectVideoVisionModel(ctx context.Context, req agentdto.MediaAnalyzeRequest) (agentdto.ResolvedModelInfo, string, string) {
-	if s.ports.Catalog == nil {
+func (a *VideoAnalyzer) selectVideoVisionModel(ctx context.Context, req agentdto.MediaAnalyzeRequest) (agentdto.ResolvedModelInfo, string, string) {
+	if a.Catalog == nil {
 		return agentdto.ResolvedModelInfo{}, "vision_model_unavailable", "模型目录能力未配置"
 	}
 	selection := req.Selection
@@ -162,7 +205,7 @@ func (s *Service) selectVideoVisionModel(ctx context.Context, req agentdto.Media
 		if strings.TrimSpace(selection.ModelKey) == "" {
 			selection.ModelKey = strings.TrimSpace(selection.TextModel)
 		}
-		resolved, err := s.ports.Catalog.ResolveTextModel(ctx, req.UserID, selection, nil)
+		resolved, err := a.Catalog.ResolveTextModel(ctx, req.UserID, selection, nil)
 		if err != nil {
 			return agentdto.ResolvedModelInfo{}, "vision_model_unavailable", "当前文本模型不可用：" + err.Error()
 		}
@@ -171,7 +214,7 @@ func (s *Service) selectVideoVisionModel(ctx context.Context, req agentdto.Media
 		}
 		return resolved, "", ""
 	}
-	models, err := s.ports.Catalog.ListTextModels(ctx, req.UserID)
+	models, err := a.Catalog.ListTextModels(ctx, req.UserID)
 	if err != nil {
 		return agentdto.ResolvedModelInfo{}, "vision_model_unavailable", "读取模型目录失败：" + err.Error()
 	}
@@ -183,9 +226,9 @@ func (s *Service) selectVideoVisionModel(ctx context.Context, req agentdto.Media
 	return agentdto.ResolvedModelInfo{}, "vision_model_unavailable", "尚未配置支持图片输入的文本模型"
 }
 
-// videoAnalysisBudgetStop 在每批模型步前按同一轮次的已占用积分检查必填正数预算上限；
+// budgetStop 在每批模型步前按同一轮次的已占用积分检查必填正数预算上限；
 // 当属于 Agent 轮次（AgentTurnID 非空）时，本轮积分上限必须严格 > 0，且用量无法核实或上限已满时停止并保留已有观察。
-func (s *Service) videoAnalysisBudgetStop(ctx context.Context, req agentdto.MediaAnalyzeRequest) (string, string) {
+func (a *VideoAnalyzer) budgetStop(ctx context.Context, req agentdto.MediaAnalyzeRequest) (string, string) {
 	if strings.TrimSpace(req.AgentTurnID) == "" {
 		return "", ""
 	}
@@ -196,10 +239,10 @@ func (s *Service) videoAnalysisBudgetStop(ctx context.Context, req agentdto.Medi
 	if err != nil || maxMicro <= 0 {
 		return videoStopBudgetUnverified, "本轮预算无效"
 	}
-	if s.ports.Usage == nil {
+	if a.Usage == nil {
 		return videoStopBudgetUnverified, "无法核实本轮预算占用"
 	}
-	usage, err := s.ports.Usage.TurnUsage(ctx, req.UserID, req.AgentTurnID)
+	usage, err := a.Usage.TurnUsage(ctx, req.UserID, req.AgentTurnID)
 	if err != nil {
 		return videoStopBudgetUnverified, "无法核实本轮预算占用"
 	}
@@ -212,8 +255,8 @@ func (s *Service) videoAnalysisBudgetStop(ctx context.Context, req agentdto.Medi
 	return "", ""
 }
 
-func (r *videoAnalysisRun) runMain(ctx context.Context, requested videoRange) (string, string) {
-	if stop, message := r.service.videoAnalysisBudgetStop(ctx, r.req); stop != "" {
+func (r *videoAnalysisRun) runMain(ctx context.Context, requested VideoRange) (string, string) {
+	if stop, message := r.analyzer.budgetStop(ctx, r.req); stop != "" {
 		return stop, message
 	}
 	return r.runSegment(ctx, requested.StartMs, requested.EndMs, r.req.Detailed, false, func(startMs, endMs int64, text string, frames, duplicates int) {
@@ -221,7 +264,7 @@ func (r *videoAnalysisRun) runMain(ctx context.Context, requested videoRange) (s
 			BatchIndex: len(r.observations) + 1, StartMs: startMs, EndMs: endMs, Text: text,
 			Frames: frames, DuplicateFrames: duplicates,
 		})
-		r.observed = append(r.observed, videoRange{StartMs: startMs, EndMs: endMs})
+		r.observed = append(r.observed, VideoRange{StartMs: startMs, EndMs: endMs})
 		r.texts = append(r.texts, formatVideoObservationText(startMs, endMs, text))
 		r.totalFrames += frames
 		r.duplicateFrames += duplicates
@@ -246,7 +289,7 @@ func (r *videoAnalysisRun) runSegment(
 		if windowEnd > segEnd {
 			windowEnd = segEnd
 		}
-		accumulator := newVideoBatchAccumulator(r.maxBatchFrames)
+		accumulator := newVideoBatchAccumulator(r.maxBatchFrames, windowStart)
 		cursor := windowStart
 		var previousFrameUs *int64
 		framesInWindow := 0
@@ -254,7 +297,7 @@ func (r *videoAnalysisRun) runSegment(
 			if stop := videoContextStopReason(ctx, nil); stop != "" {
 				return stop, videoStopMessage(stop)
 			}
-			batch, err := r.service.ports.Video.Frames(ctx, r.req.UserID, r.session.ID, agentdto.VideoFrameWindow{
+			batch, err := r.analyzer.Video.Frames(ctx, r.req.UserID, r.session.ID, agentdto.VideoFrameWindow{
 				StartMs: cursor, EndMs: windowEnd, Detailed: detailed, Original: useOriginal,
 				PreviousFrameUs: previousFrameUs,
 			})
@@ -319,7 +362,10 @@ func (r *videoAnalysisRun) submitBatch(
 func (r *videoAnalysisRun) callModel(
 	ctx context.Context, pending *videoPendingBatch, detailed, review bool,
 ) (text string, stopReason string, stopMessage string) {
-	if stop, message := r.service.videoAnalysisBudgetStop(ctx, r.req); stop != "" {
+	if r.analyzer.ModelStep == nil {
+		return "", videoStopUpstreamFailed, "视觉模型执行能力未就绪"
+	}
+	if stop, message := r.analyzer.budgetStop(ctx, r.req); stop != "" {
 		return "", stop, message
 	}
 	if stop := videoContextStopReason(ctx, nil); stop != "" {
@@ -363,7 +409,7 @@ func (r *videoAnalysisRun) callModel(
 			"videoAnalysisStartMs": pending.startMs, "videoAnalysisEndMs": pending.endMs,
 		},
 	}
-	result, err := r.service.ports.ModelStep.ExecuteTextStep(ctx, input, nil)
+	result, err := r.analyzer.ModelStep.ExecuteTextStep(ctx, input, nil)
 	if err != nil {
 		if stop := videoContextStopReason(ctx, err); stop != "" {
 			return "", stop, videoStopMessage(stop)
@@ -424,26 +470,32 @@ func (r *videoAnalysisRun) batchClientTaskID(batchIndex int, startMs, endMs int6
 	return "va-" + hex.EncodeToString(sum[:16])
 }
 
-// runReviews 合并所有合法 reviews（重叠或相接合并），每个区间最多复查一次且复查结果不递归触发新复查，
-// 受复查区间数、复查批次与轮次预算共同限制；复查失败保留已观察结果与复查状态。
-func (r *videoAnalysisRun) runReviews(ctx context.Context, requested videoRange) {
+// runReviews 合并所有合法 reviews（重叠或相接合并），每个区间最多复查一次且复查结果不递归触发新复查。
+// 遇到 context.Canceled / context.DeadlineExceeded 立即 break 并返回对应停止原因，同步到顶层 stoppedReason。
+func (r *videoAnalysisRun) runReviews(ctx context.Context, requested VideoRange) (string, string) {
 	if len(r.rawReviews) == 0 {
-		return
+		return "", ""
 	}
-	targets := make([]videoRange, 0, len(r.rawReviews))
-	for _, merged := range mergeVideoRanges(r.rawReviews) {
+	targets := make([]VideoRange, 0, len(r.rawReviews))
+	for _, merged := range MergeVideoRanges(r.rawReviews) {
 		clamped := clampVideoRange(merged, requested)
 		if clamped.EndMs <= clamped.StartMs {
 			continue
 		}
-		for _, part := range splitVideoRange(clamped, videoAnalysisWindowMs) {
+		for _, part := range SplitVideoRange(clamped, videoAnalysisWindowMs) {
 			if part.EndMs > part.StartMs {
 				targets = append(targets, part)
 			}
 		}
 	}
 	budgetStopped := false
+	var abortReason, abortMessage string
 	for index, target := range targets {
+		if stop := videoContextStopReason(ctx, nil); stop != "" {
+			abortReason = stop
+			abortMessage = videoStopMessage(stop)
+			break
+		}
 		entry := map[string]any{"startMs": target.StartMs, "endMs": target.EndMs}
 		if budgetStopped {
 			entry["status"] = "skipped_budget"
@@ -463,6 +515,19 @@ func (r *videoAnalysisRun) runReviews(ctx context.Context, requested videoRange)
 		case videoStopCompleted:
 			entry["status"] = "reviewed"
 			entry["text"] = strings.Join(texts, "\n")
+		case videoStopCancelled, videoStopTimeout:
+			entry["status"] = stop
+			if len(texts) > 0 {
+				entry["status"] = "partial"
+				entry["text"] = strings.Join(texts, "\n")
+			}
+			if message != "" {
+				entry["message"] = message
+			}
+			r.reviewResults = append(r.reviewResults, entry)
+			abortReason = stop
+			abortMessage = kernel.FirstNonEmpty(message, videoStopMessage(stop))
+			return abortReason, abortMessage
 		case videoStopBudgetExhausted, videoStopBudgetUnverified:
 			budgetStopped = true
 			entry["status"] = "skipped_budget"
@@ -485,14 +550,15 @@ func (r *videoAnalysisRun) runReviews(ctx context.Context, requested videoRange)
 		}
 		r.reviewResults = append(r.reviewResults, entry)
 	}
+	return abortReason, abortMessage
 }
 
-func (r *videoAnalysisRun) result(requested videoRange, stopReason, stopMessage string) map[string]any {
+func (r *videoAnalysisRun) result(requested VideoRange, stopReason, stopMessage string) map[string]any {
 	if stopReason == "" {
 		stopReason = videoStopCompleted
 	}
-	observed := mergeVideoRanges(clampAllVideoRanges(r.observed, requested))
-	uncovered := subtractVideoRange(requested, observed)
+	observed := MergeVideoRanges(clampAllVideoRanges(r.observed, requested))
+	uncovered := SubtractVideoRange(requested, observed)
 	partial := len(uncovered) > 0
 	observations := make([]map[string]any, 0, len(r.observations))
 	for _, item := range r.observations {
@@ -529,142 +595,4 @@ func (r *videoAnalysisRun) result(requested videoRange, stopReason, stopMessage 
 		result["requiredAction"] = "report_to_user"
 	}
 	return result
-}
-
-func clampAllVideoRanges(ranges []videoRange, base videoRange) []videoRange {
-	out := make([]videoRange, 0, len(ranges))
-	for _, item := range ranges {
-		clamped := clampVideoRange(item, base)
-		if clamped.EndMs > clamped.StartMs {
-			out = append(out, clamped)
-		}
-	}
-	return out
-}
-
-func videoAnalysisFailure(code, message string, requested *videoRange) map[string]any {
-	result := map[string]any{
-		"ok": false, "code": code, "message": message,
-		"errorClass": videoFailureErrorClass(code), "retryable": false, "requiredAction": "report_to_user",
-		"partial": false, "stoppedReason": code, "observedRanges": []videoRange{},
-	}
-	if requested != nil && requested.EndMs > requested.StartMs {
-		result["requestedRange"] = *requested
-		result["uncoveredRanges"] = []videoRange{*requested}
-	} else {
-		result["uncoveredRanges"] = []videoRange{}
-	}
-	return result
-}
-
-func videoAnalysisPortError(err error) (string, string) {
-	if err == nil {
-		return "video_analysis_failed", "视频分析准备失败"
-	}
-	var appErr *kernel.AppError
-	if errors.As(err, &appErr) && appErr != nil {
-		code := string(appErr.Reason)
-		if code == "" {
-			code = "video_analysis_failed"
-		}
-		message := strings.TrimSpace(appErr.Error())
-		if message == "" {
-			message = "视频分析准备失败"
-		}
-		return code, sanitizeVideoAnalysisText(message)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return videoStopTimeout, videoStopMessage(videoStopTimeout)
-	}
-	return "video_analysis_failed", "视频分析准备失败"
-}
-
-// videoContextStopReason 只根据标准上下文错误或 ctx 状态分类取消/超时，不吞掉其他业务错误。
-func videoContextStopReason(ctx context.Context, err error) string {
-	if ctx != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return videoStopTimeout
-		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return videoStopCancelled
-		}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return videoStopTimeout
-	}
-	if errors.Is(err, context.Canceled) {
-		return videoStopCancelled
-	}
-	return ""
-}
-
-func videoStopMessage(stopReason string) string {
-	switch stopReason {
-	case videoStopBudgetExhausted:
-		return "本轮 Agent 积分预算已用尽"
-	case videoStopBudgetUnverified:
-		return "无法核实本轮预算占用"
-	case videoStopUpstreamFailed:
-		return "视觉模型调用失败"
-	case videoStopFrameFailed:
-		return "视频取帧失败"
-	case videoStopIncomplete:
-		return "视频分析未完整覆盖请求区间"
-	case videoStopCancelled:
-		return "视频分析已取消"
-	case videoStopTimeout:
-		return "视频分析超时"
-	default:
-		return "视频分析已完成"
-	}
-}
-
-func videoStopErrorClass(stopReason string) string {
-	switch stopReason {
-	case videoStopBudgetExhausted, videoStopBudgetUnverified:
-		return "admission_failure"
-	case videoStopUpstreamFailed, videoStopFrameFailed, videoStopIncomplete:
-		return "upstream_failure"
-	case videoStopCancelled, videoStopTimeout:
-		return "timeout"
-	default:
-		return "admission_failure"
-	}
-}
-
-func videoFailureErrorClass(code string) string {
-	switch code {
-	case videoStopCancelled, videoStopTimeout:
-		return "timeout"
-	case videoStopUpstreamFailed, videoStopFrameFailed, videoStopIncomplete, string(kernel.ReasonCanvasVideoExtractionFailed):
-		return "upstream_failure"
-	default:
-		return "admission_failure"
-	}
-}
-
-func sanitizeVideoAnalysisError(err error) string {
-	if err == nil {
-		return videoStopMessage(videoStopUpstreamFailed)
-	}
-	var appErr *kernel.AppError
-	if errors.As(err, &appErr) && appErr != nil && strings.TrimSpace(appErr.Error()) != "" {
-		return sanitizeVideoAnalysisText(appErr.Error())
-	}
-	if message := sanitizeVideoAnalysisText(err.Error()); message != "" {
-		return message
-	}
-	return videoStopMessage(videoStopUpstreamFailed)
-}
-
-func sanitizeVideoAnalysisText(text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-	runes := []rune(text)
-	if len(runes) > 300 {
-		text = string(runes[:300])
-	}
-	return text
 }

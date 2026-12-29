@@ -221,15 +221,26 @@ func (s *Service) applyCorrectionInState(state *runState, runID, toolName, callI
 	step := state.Step
 	existing, has := state.ToolCorrections[toolName]
 	if class.Status == agentdto.ToolStatusCompleted {
-		if has && existing.Status != "resolved" {
+		if agentservice.IsWriteTool(toolName) || agentservice.IsMediaTool(toolName) {
+			state.StepHadEffectiveProgress = true
+		}
+		if has && existing.Status != "resolved" && existing.Attempt > 0 {
+			recoveredAfter := existing.Attempt
+			groupId = existing.GroupID
 			existing.Status = "resolved"
-			// 修正成功后该工具重新开始连续纠偏计数，避免历史上的失败次数永久耗尽后续批次。
+			// 修正成功后该工具重新开始连续纠偏计数，并向回执输出 recovered 语义供观测。
 			existing.Attempt = 0
 			existing.LastStep = 0
 			state.ToolCorrections[toolName] = existing
+			state.StepHadEffectiveProgress = true
+			result["correctionStatus"] = "recovered"
+			result["groupId"] = groupId
+			result["attempt"] = recoveredAfter
+			result["recoveredAfterAttempt"] = recoveredAfter
 			if s.metrics != nil && s.metrics.AgentToolCorrections != nil {
 				s.metrics.AgentToolCorrections.WithLabelValues("resolved").Inc()
 			}
+			return groupId, recoveredAfter, existing.MaxAttempts, "recovered"
 		}
 		return "", 0, 0, ""
 	}
@@ -247,17 +258,18 @@ func (s *Service) applyCorrectionInState(state *runState, runID, toolName, callI
 	}
 	existing.LastStep = step
 	existing.LastCallID = callID
-	// 连续含参数问题的模型步按批计数：同一批多个工具/多个调用只计一次。
+	// 连续含参数问题的模型步与整轮累计纠偏步均按批计数：同一批多个工具/多个调用只计一次。
 	if !state.InvalidArgumentRecorded || state.InvalidArgumentStep != step {
 		state.InvalidArgumentRecorded = true
 		state.InvalidArgumentStep = step
 		state.InvalidArgumentSteps++
+		state.TotalCorrectionSteps++
 	}
 	state.StepHadInvalidArguments = true
 	groupId = existing.GroupID
 	attempt = existing.Attempt
 	maxAttempts = existing.MaxAttempts
-	exhausted := attempt > maxAttempts || state.InvalidArgumentSteps > maxAttempts
+	exhausted := agentservice.IsToolCorrectionBudgetExhausted(attempt, state.InvalidArgumentSteps, state.TotalCorrectionSteps)
 	if exhausted || state.ToolCorrectionExhausted {
 		status = "exhausted"
 		state.ToolCorrectionExhausted = true
@@ -322,6 +334,7 @@ func applyCorrectionMetaToCompleted(payload *agentdto.ToolCompletedPayload, meta
 	payload.GroupID = meta.GroupID
 	payload.Attempt = meta.Attempt
 	payload.MaxAttempts = meta.MaxAttempts
+	payload.CorrectionStatus = meta.Status
 }
 
 func buildToolFailedPayload(callID, name string, class agentservice.ToolClassification, result map[string]any, correction *toolCorrectionMeta) agentdto.ToolFailedPayload {
@@ -520,7 +533,7 @@ func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, ep
 			}
 			if class.Status == agentdto.ToolStatusFailed || class.Status == agentdto.ToolStatusCompleted {
 				groupID, attempt, maxAttempts, status := s.applyCorrectionInState(state, runID, name, callID, class, result)
-				if class.Status == agentdto.ToolStatusFailed && groupID != "" {
+				if groupID != "" {
 					meta = &toolCorrectionMeta{GroupID: groupID, Attempt: attempt, MaxAttempts: maxAttempts, Status: status}
 				}
 			}

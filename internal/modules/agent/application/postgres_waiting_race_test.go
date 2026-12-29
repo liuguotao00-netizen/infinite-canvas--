@@ -172,10 +172,10 @@ func TestPostgresWaitingExpireAndAnswerRace(t *testing.T) {
 		if round == 0 {
 			// 确定性顺序：先回答成功，再迟到的过期处理不得覆盖 ready。
 			_, answerErr = svc1.ConversationWork(ctx, "u1", answer, "answer")
-			svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+			svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 		} else if round == 1 {
 			// 确定性顺序：先过期取消，再迟到的回答必须冲突。
-			svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+			svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 			_, answerErr = svc1.ConversationWork(ctx, "u1", answer, "answer")
 		} else {
 			start := make(chan struct{})
@@ -188,7 +188,7 @@ func TestPostgresWaitingExpireAndAnswerRace(t *testing.T) {
 			}()
 			go func() {
 				<-start
-				svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+				svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 				close(expireDone)
 			}()
 			close(start)
@@ -214,7 +214,7 @@ func TestPostgresWaitingExpireAndAnswerRace(t *testing.T) {
 				t.Fatalf("回答成功后 Run 应转 queued 并保持等待指针: run=%+v", run)
 			}
 			// 过期落后者不得取消已 ready 的运行或覆盖等待状态。
-			svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+			svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 			reloadedWaiting, _, _ := svc1.store.GetWaitingCallByID(ctx, work.Waiting.ID)
 			reloadedRun, _, _ := svc1.store.GetRun(ctx, runID)
 			if reloadedWaiting.Status != agentdto.WaitingCallStatusReady || reloadedRun.Status == agentdto.RunStatusCancelled {
@@ -311,10 +311,10 @@ func TestPostgresCodexWaitingAnswerExpireAndResumeRace(t *testing.T) {
 		if round == 0 {
 			// 确定性顺序：先回答成功，再迟到的过期处理不得覆盖 ready。
 			_, answerErr = svc1.ConversationWork(ctx, "u1", answer, "answer")
-			svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+			svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 		} else if round == 1 {
 			// 确定性顺序：先过期关闭，再迟到的回答必须冲突。
-			svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+			svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 			_, answerErr = svc1.ConversationWork(ctx, "u1", answer, "answer")
 		} else {
 			start := make(chan struct{})
@@ -327,7 +327,7 @@ func TestPostgresCodexWaitingAnswerExpireAndResumeRace(t *testing.T) {
 			}()
 			go func() {
 				<-start
-				svc2.expireWaitingCall(ctx, waitingSnapshot, expireNow)
+				svc2.waitingEng.ExpireWaitingCall(ctx, waitingSnapshot, expireNow)
 				close(expireDone)
 			}()
 			close(start)

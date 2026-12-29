@@ -38,17 +38,31 @@ func TestCatalogConditionsAreStructured(t *testing.T) {
 		t.Fatalf("analyze_video 条件元数据错误: %+v", details)
 	}
 	skillFile, _ := Lookup("read_skill_file")
-	if !reflect.DeepEqual(skillFile.Conditions, []ConditionKey{ConditionSystemSkill}) {
+	if !reflect.DeepEqual(skillFile.Conditions, []ConditionKey{ConditionSkillPoolAvailable}) {
 		t.Fatalf("read_skill_file 条件错误: %+v", skillFile.Conditions)
+	}
+	skillSearch, _ := Lookup("skill_search")
+	if !reflect.DeepEqual(skillSearch.Conditions, []ConditionKey{ConditionSkillPoolAvailable}) {
+		t.Fatalf("skill_search 条件错误: %+v", skillSearch.Conditions)
 	}
 	if _, ok := ConditionByKey("unknown_condition"); ok {
 		t.Fatal("未知条件不应存在")
 	}
+	inspect, _ := Lookup("canvas_inspect_image")
+	if !reflect.DeepEqual(inspect.Conditions, []ConditionKey{ConditionVisionModel}) {
+		t.Fatalf("canvas_inspect_image 条件错误: %+v", inspect.Conditions)
+	}
+	if inspect.Available(RuntimeContext{}) || !inspect.Available(RuntimeContext{SupportsVision: true}) {
+		t.Fatal("视觉模型条件判定错误")
+	}
 	if analyze.Available(RuntimeContext{}) || !analyze.Available(RuntimeContext{EnableVideoAnalysis: true}) {
 		t.Fatal("视频分析条件判定错误")
 	}
-	if skillFile.Available(RuntimeContext{}) || !skillFile.Available(RuntimeContext{HasSystemSkill: true}) {
-		t.Fatal("系统技能条件判定错误")
+	if skillFile.Available(RuntimeContext{}) || !skillFile.Available(RuntimeContext{HasAvailableSkills: true}) {
+		t.Fatal("技能池条件判定错误")
+	}
+	if skillSearch.Available(RuntimeContext{}) || !skillSearch.Available(RuntimeContext{HasAvailableSkills: true}) {
+		t.Fatal("skill_search 技能池条件判定错误")
 	}
 }
 
@@ -61,9 +75,20 @@ func TestEveryToolDeclaresExecutionPolicy(t *testing.T) {
 		if policy.ReadOnly && policy.Write {
 			t.Fatalf("工具 %s 不能同时标记只读与写入: %+v", name, policy)
 		}
-		if definition, _ := Lookup(name); definition.Domain != "control" && policy.ReadOnly == policy.Write {
+		definition, _ := Lookup(name)
+		if definition.Domain == "prepare" {
+			if !policy.Prepare || policy.ReadOnly || policy.Write || policy.Billing || policy.AlwaysApprove || policy.Undoable {
+				t.Fatalf("准备类工具 %s 策略不符合 KindPrepare 约束: %+v", name, policy)
+			}
+			continue
+		}
+		if definition.Domain != "control" && policy.ReadOnly == policy.Write {
 			t.Fatalf("工具 %s 读写类别必须二选一: %+v", name, policy)
 		}
+	}
+	inspectPolicy, _ := PolicyFor("canvas_inspect_image")
+	if !inspectPolicy.Prepare || !inspectPolicy.Vision || inspectPolicy.Write || inspectPolicy.Billing {
+		t.Fatalf("canvas_inspect_image 策略应为准备+视觉且非写非计费: %+v", inspectPolicy)
 	}
 	media, _ := PolicyFor("generate_image")
 	if !media.Billing || !media.AlwaysApprove || media.Undoable {

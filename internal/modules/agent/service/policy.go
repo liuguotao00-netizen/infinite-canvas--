@@ -21,6 +21,18 @@ func IsReadOnlyTool(name string) bool {
 	return ok && policy.ReadOnly
 }
 
+// IsPrepareTool 表示 KindPrepare 准备类工具：不修改画布也不扣生成费，仅产出临时视觉观察、文字识别准备或标注覆层。
+func IsPrepareTool(name string) bool {
+	policy, ok := toolcatalog.PolicyFor(name)
+	return ok && policy.Prepare
+}
+
+// IsVisionTool 表示向模型交付真实画布图片画面的视觉准备工具。
+func IsVisionTool(name string) bool {
+	policy, ok := toolcatalog.PolicyFor(name)
+	return ok && policy.Vision
+}
+
 // IsMediaTool 表示提交收费媒体任务的工具。
 func IsMediaTool(name string) bool {
 	policy, ok := toolcatalog.PolicyFor(name)

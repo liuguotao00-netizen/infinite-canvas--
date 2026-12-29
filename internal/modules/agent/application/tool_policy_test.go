@@ -162,7 +162,7 @@ func TestHandleModelFiltersToolsAndDisabledToolCallsStayPaired(t *testing.T) {
 	ports, modelStep, _, canvas, _, _ := newTestPorts()
 	policy := &fakeToolPolicyPort{}
 	policy.setPolicyTagged(3, "get_node")
-	ports.ToolPolicy = policy
+	ports.Governance.ToolPolicy = policy
 	ctx := context.Background()
 
 	modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
@@ -227,15 +227,15 @@ func TestHandleModelFiltersToolsAndDisabledToolCallsStayPaired(t *testing.T) {
 	if canvas.applyCount() != 0 {
 		t.Fatalf("rejected tools must not mutate canvas, apply=%d", canvas.applyCount())
 	}
-	if len(ports.Video.(*fakeVideoAnalysis).starts) != 0 || len(modelStep.snapshot()) != modelCallsBeforeTools {
-		t.Fatalf("condition-unmet analyze_video must not execute: starts=%v modelCalls=%d", ports.Video.(*fakeVideoAnalysis).starts, len(modelStep.snapshot())-modelCallsBeforeTools)
+	if len(ports.Workspace.Video.(*fakeVideoAnalysis).starts) != 0 || len(modelStep.snapshot()) != modelCallsBeforeTools {
+		t.Fatalf("condition-unmet analyze_video must not execute: starts=%v modelCalls=%d", ports.Workspace.Video.(*fakeVideoAnalysis).starts, len(modelStep.snapshot())-modelCallsBeforeTools)
 	}
 }
 
 func TestDynamicPolicyChangesAcrossBoundariesAndReenable(t *testing.T) {
 	ports, modelStep, _, _, _, _ := newTestPorts()
 	policy := &fakeToolPolicyPort{policy: agentdto.ToolPolicy{Revision: 1, DisabledTools: []string{}}}
-	ports.ToolPolicy = policy
+	ports.Governance.ToolPolicy = policy
 	ctx := context.Background()
 	var upstreamTools []string
 	modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
@@ -306,7 +306,7 @@ func TestDynamicPolicyChangesAcrossBoundariesAndReenable(t *testing.T) {
 func TestPolicyReadFailureFailsClosedAndRecordsObservability(t *testing.T) {
 	ports, modelStep, _, canvas, _, _ := newTestPorts()
 	policy := &fakeToolPolicyPort{readErr: errors.New("settings db down")}
-	ports.ToolPolicy = policy
+	ports.Governance.ToolPolicy = policy
 	metrics := observability.NewMetrics()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -353,7 +353,7 @@ func TestPolicyReadFailureFailsClosedAndRecordsObservability(t *testing.T) {
 func TestAllToolsDisabledStillAllowsTextOnlyResponse(t *testing.T) {
 	ports, modelStep, _, _, _, _ := newTestPorts()
 	disabled := toolcatalog.Names()
-	ports.ToolPolicy = &fakeToolPolicyPort{policy: agentdto.ToolPolicy{Revision: 2, DisabledTools: disabled}}
+	ports.Governance.ToolPolicy = &fakeToolPolicyPort{policy: agentdto.ToolPolicy{Revision: 2, DisabledTools: disabled}}
 	modelStep.execute = func(input agentdto.ModelStepInput, _ func(string, string)) (agentdto.ModelStepResult, error) {
 		if len(input.Tools) != 0 {
 			t.Fatalf("all tools disabled must send no tools, got %v", toolNamesFromOpenAI(input.Tools))
@@ -371,21 +371,24 @@ func TestAllToolsDisabledStillAllowsTextOnlyResponse(t *testing.T) {
 	}
 }
 
-func TestToolRuntimeContextReflectsSelectedSystemSkill(t *testing.T) {
-	ctx := toolRuntimeContext(&runState{EnableVideoAnalysis: false, SelectedSkills: []agentdto.SkillSelection{{Source: "user"}, {Source: "system"}}})
-	if !ctx.HasSystemSkill || ctx.EnableVideoAnalysis {
+func TestToolRuntimeContextReflectsSkillPoolAvailability(t *testing.T) {
+	ctx := toolRuntimeContext(&runState{
+		EnableVideoAnalysis: false,
+		SkillPool:           []agentdto.SkillCatalogEntry{{ID: "s1", Source: "user", Name: "个人技能"}},
+	})
+	if !ctx.HasAvailableSkills || ctx.EnableVideoAnalysis {
 		t.Fatalf("runtime context wrong: %+v", ctx)
 	}
 	_, decisions := evaluateTools(ctx, agentdto.ToolPolicy{Revision: 1, DisabledTools: []string{}})
-	if !decisions["read_skill_file"].Allowed || decisions["analyze_video"].Allowed {
-		t.Fatalf("conditional decisions wrong: read_skill_file=%+v analyze_video=%+v", decisions["read_skill_file"], decisions["analyze_video"])
+	if !decisions["read_skill_file"].Allowed || !decisions["skill_search"].Allowed || decisions["analyze_video"].Allowed {
+		t.Fatalf("conditional decisions wrong: read_skill_file=%+v skill_search=%+v analyze_video=%+v", decisions["read_skill_file"], decisions["skill_search"], decisions["analyze_video"])
 	}
 }
 
 func TestCompletedToolReplaySurvivesLaterDisable(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	policy := &fakeToolPolicyPort{policy: agentdto.ToolPolicy{Revision: 1, DisabledTools: []string{}}}
-	ports.ToolPolicy = policy
+	ports.Governance.ToolPolicy = policy
 	_, svc := newPolicyTestService(t, ports, nil, nil)
 	insertActiveRun(t, svc, nil)
 	ctx := context.Background()
@@ -410,7 +413,7 @@ func TestCompletedToolReplaySurvivesLaterDisable(t *testing.T) {
 func TestAdminToolPolicyViewUpdateValidationAndConflictMetrics(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	policy := &fakeToolPolicyPort{policy: agentdto.ToolPolicy{Revision: 2, DisabledTools: []string{"get_node"}}}
-	ports.ToolPolicy = policy
+	ports.Governance.ToolPolicy = policy
 	metrics := observability.NewMetrics()
 	_, svc := newPolicyTestService(t, ports, metrics, nil)
 	ctx := context.Background()
@@ -432,8 +435,11 @@ func TestAdminToolPolicyViewUpdateValidationAndConflictMetrics(t *testing.T) {
 	if len(byName["analyze_video"].Conditions) != 1 || byName["analyze_video"].Conditions[0].Key != string(toolcatalog.ConditionVideoAnalysis) {
 		t.Fatalf("analyze_video condition missing: %+v", byName["analyze_video"].Conditions)
 	}
-	if len(byName["read_skill_file"].Conditions) != 1 || byName["read_skill_file"].Conditions[0].Key != string(toolcatalog.ConditionSystemSkill) {
+	if len(byName["read_skill_file"].Conditions) != 1 || byName["read_skill_file"].Conditions[0].Key != string(toolcatalog.ConditionSkillPoolAvailable) {
 		t.Fatalf("read_skill_file condition missing: %+v", byName["read_skill_file"].Conditions)
+	}
+	if len(byName["skill_search"].Conditions) != 1 || byName["skill_search"].Conditions[0].Key != string(toolcatalog.ConditionSkillPoolAvailable) {
+		t.Fatalf("skill_search condition missing: %+v", byName["skill_search"].Conditions)
 	}
 
 	if _, err := svc.UpdateAdminToolPolicy(ctx, "admin-1", 2, []string{"unknown_tool"}); err == nil {

@@ -156,16 +156,18 @@ func (s *Store) TrimMemoryRevisions(ctx context.Context, userID string, keep int
 	if keep <= 0 {
 		keep = 100
 	}
+	uid := strings.TrimSpace(userID)
 	var ids []string
 	if err := s.db.WithContext(ctx).Model(&agentmodel.AgentMemoryRevision{}).
-		Where("user_id = ?", strings.TrimSpace(userID)).
+		Where("user_id = ? AND status <> ?", uid, agentdto.AgentMemoryRevisionPending).
 		Order("created_at DESC").Order("id DESC").Limit(keep).Pluck("id", &ids).Error; err != nil {
 		return err
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	return s.db.WithContext(ctx).Where("user_id = ? AND id NOT IN ?", strings.TrimSpace(userID), ids).
+	return s.db.WithContext(ctx).
+		Where("user_id = ? AND status <> ? AND id NOT IN ?", uid, agentdto.AgentMemoryRevisionPending, ids).
 		Delete(&agentmodel.AgentMemoryRevision{}).Error
 }
 

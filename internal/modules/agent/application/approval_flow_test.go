@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	agentwaiting "mfncanvas/internal/modules/agent/application/waiting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 )
@@ -31,7 +32,7 @@ func TestApprovalWaitingCallCreatedAndRejectionReported(t *testing.T) {
 	}
 	card := cards[0]
 	waiting, found, err := svc.store.GetWaitingCallByApproval(ctx, card.Approval.ID)
-	if err != nil || !found || waiting == nil || waiting.Status != agentdto.WaitingCallStatusWaiting || !waitingCallIsApproval(waiting) {
+	if err != nil || !found || waiting == nil || waiting.Status != agentdto.WaitingCallStatusWaiting || agentwaiting.NormalizeKind(waiting) != agentdto.WaitingCallKindApproval {
 		t.Fatalf("approval waiting call missing: %+v found=%v err=%v", waiting, found, err)
 	}
 	// 模拟 API Run 暂停在等待审批；拒绝结果写入后由恢复 worker 唤醒，画布零写入。
@@ -429,7 +430,7 @@ func TestApprovedMediaRunningReturnsPromptlyAndReportsRunningOutcome(t *testing.
 	if err != nil || time.Since(started) > 2*time.Second {
 		t.Fatalf("running media approval should return promptly: %+v err=%v elapsed=%s", decided, err, time.Since(started))
 	}
-	if decided.Approval.State != "approved" || decided.Attempt.State != "unconfirmed" || len(media.requests) != 1 {
+	if decided.Approval.State != "approved" || decided.Attempt.State != agentdto.AttemptStateRunning || len(media.requests) != 1 {
 		t.Fatalf("running media decision state wrong: %+v requests=%d", decided, len(media.requests))
 	}
 	waiting, found, err := svc.store.GetWaitingCallByApproval(ctx, card.Approval.ID)
@@ -440,7 +441,7 @@ func TestApprovedMediaRunningReturnsPromptlyAndReportsRunningOutcome(t *testing.
 	if err := json.Unmarshal([]byte(waiting.ResumeJSON), &payload); err != nil || payload.Approval == nil {
 		t.Fatalf("running media payload invalid: %+v raw=%s err=%v", payload, waiting.ResumeJSON, err)
 	}
-	if !payload.Approval.Executed || payload.Approval.Outcome != "running" || payload.Approval.Result["taskId"] != "task-running-1" || payload.Approval.Result["inProgress"] != true {
+	if payload.Approval.Executed || payload.Approval.Outcome != "running" || payload.Approval.Result["taskId"] != "task-running-1" || payload.Approval.Result["inProgress"] != true {
 		t.Fatalf("running media payload wrong: %+v", payload.Approval)
 	}
 	if payload.Rejected || payload.Reason != "生成任务已提交，正在运行" {

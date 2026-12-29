@@ -2,9 +2,13 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/mediabatch"
+	"mfncanvas/internal/modules/agent/application/payment"
+	"mfncanvas/internal/modules/agent/application/stuckguard"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 )
 
@@ -49,8 +53,12 @@ func (s *Service) scanActiveRuns(ctx context.Context) {
 	}
 	s.refreshActiveRunMetrics(ctx)
 	checkActive := s.newAccountActiveCache(ctx)
-	s.observePendingDeliveriesWithCheck(ctx, time.Now().UTC(), checkActive)
+	// 严格按序：① 唯一过期收口（经 waitingEng.ExpireDueWaitingCalls）+ 活跃等待补投递 → ② 观察在途/已批准媒体交付 → ③ 恢复活跃批量并发媒体 → ④ 抢占活跃 Run 租约。
 	s.reconcileWaitingAfterAnswer(ctx)
+	s.observePendingDeliveriesWithCheck(ctx, time.Now().UTC(), checkActive)
+	if s.mediaBatch != nil {
+		s.mediaBatch.Runner().RecoverActiveBatches(ctx)
+	}
 	runs, err := s.store.ListActiveRuns(ctx, 200)
 	if err != nil {
 		s.recordRecovery("scan_error")
@@ -79,8 +87,27 @@ func (s *Service) scanActiveRuns(ctx context.Context) {
 			continue
 		}
 		now := time.Now().UTC()
-		// 有效租约不抢占；过期/空租约才进入抢占（ClaimRunLease 内部条件更新保证单赢家）。
+		// 有效租约不抢占，但经独立 stuckguard 子包检查是否陷入“无在途子任务且长时间无实质进展”的静默卡死态。
 		if run.LeaseOwner != "" && run.LeaseEpoch > 0 && run.LeaseExpiresAt != nil && run.LeaseExpiresAt.After(now) {
+			if st, parseErr := parseRunState(run.StateJSON); parseErr == nil {
+				stuckguard.CheckAndTerminate(ctx, stuckguard.CheckInput{
+					Run:                 run,
+					StateUpdatedAt:      st.UpdatedAt,
+					Step:                st.Step,
+					HasActiveTasks:      len(st.ActiveTaskIDs) > 0,
+					Now:                 now,
+					Timeout:             s.cfg.StuckIdleTimeout,
+					Logger:              s.logger,
+					LatestEventTime:     s.store.LatestEventTime,
+					HasPending:          s.store.HasPending,
+					HasActiveMediaBatch: s.store.HasActiveMediaBatchForRun,
+					TerminateRun:        s.failRun,
+					OnTerminated: func(runID string) {
+						cancelRunnerSession(s.ports.Runtime.Processes, runID)
+						s.recordRecovery("stuck_idle_terminated")
+					},
+				})
+			}
 			continue
 		}
 		// 无当前等待指针却存在活跃等待行的历史/损坏状态：只诊断，不猜测、不抢占。
@@ -133,12 +160,32 @@ func (s *Service) observePendingDeliveriesWithCheck(ctx context.Context, now tim
 			continue
 		}
 		if c.Approval.State == "pending" {
+			// 仅关闭无活跃 WaitingCall 的孤立过期审批（写 actor="system"，绝不唤醒 Run 重跑 LLM）。
 			check, cancel := context.WithTimeout(ctx, 3*time.Second)
-			d := agentdto.ActionDecision{ApprovalID: c.Approval.ID, ProjectID: i.ProjectID, ConversationID: i.ConversationID, Version: i.Version, Digest: i.Digest, Decision: "observe"}
-			e = s.store.DecideAction(check, i.UserID, d, "expired", now)
+			_, e = s.store.ExpirePendingApprovalTx(check, c.Approval.ID, i.ID, "审批已过期", now)
 			cancel()
-			if e == nil {
-				s.finishApprovalWaiting(ctx, &c, "expired", false, "expired", map[string]any{"message": "审批已过期"})
+		} else if c.Attempt.State == agentdto.AttemptStateRunning {
+			// 批量媒体批次由 mediaBatch.Runner().RecoverActiveBatches 统一续接；
+			// 若批次已终态 done 而尝试仍滞留 running（崩溃窗口），在此幂等补收敛 ActionAttempt 彻底防止画布删除被拦。
+			if i.Tool == "generate_media_batch" {
+				if batch, found, getErr := s.store.GetMediaBatchByApproval(ctx, c.Approval.ID); getErr == nil && found && batch != nil && batch.Phase == agentdto.MediaBatchPhaseDone {
+					items, _ := mediabatch.DecodeItems(batch.ItemsJSON)
+					check, cancel := context.WithTimeout(ctx, 5*time.Second)
+					finishMediaBatchApproval(check, s, batch, items)
+					cancel()
+				}
+				continue
+			}
+			// 重启后从 Attempt.Receipt 解析真实 taskId 挂回零轮询观察池（若 Run 已取消则仅做静默画布回写）。
+			taskID := extractRunningTaskID(c)
+			if s.mediaWaiters != nil && taskID != "" {
+				if s.mediaWaiters.Watch(c, taskID) {
+					s.mediaWaiters.NotifyTaskDone(taskID)
+				}
+			} else {
+				check, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_, e = s.observeRunningMediaCard(check, c, taskID)
+				cancel()
 			}
 		} else if c.Approval.State == "approved" && c.Attempt.State == "ready" {
 			// 已过期的 approved+ready 仅需快速关单并唤醒 waiting，绝不会发起耗时外部调用，同步处理即可。
@@ -225,6 +272,28 @@ func (s *Service) dispatchApprovedReplay(card agentdto.ActionCard) {
 		s.replayingMu.Unlock()
 	}
 }
+
+// extractRunningTaskID 从持久化 Attempt.Receipt 提取真实上游 taskId，缺失时兜底命令中的 ClientTaskID。
+func extractRunningTaskID(card agentdto.ActionCard) string {
+	if raw := strings.TrimSpace(card.Attempt.Receipt); raw != "" {
+		var receipt map[string]any
+		if json.Unmarshal([]byte(raw), &receipt) == nil {
+			if taskID := stringValue(receipt["taskId"]); taskID != "" {
+				return taskID
+			}
+		}
+	}
+	if raw := strings.TrimSpace(card.Intent.Command); raw != "" {
+		var cmd payment.Command
+		if json.Unmarshal([]byte(raw), &cmd) == nil {
+			if taskID := strings.TrimSpace(cmd.Request.ClientTaskID); taskID != "" {
+				return taskID
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Service) refreshActiveRunMetrics(ctx context.Context) {
 	if s.metrics == nil || s.metrics.AgentRunsActive == nil {
 		return

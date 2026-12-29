@@ -17,7 +17,9 @@ type ConversationDeletion struct {
 	ProjectID      string `json:"projectId" gorm:"size:80;not null;uniqueIndex:ux_agent_conversation_deletions_scope,priority:2"`
 	ConversationID string `json:"conversationId" gorm:"size:80;not null;uniqueIndex:ux_agent_conversation_deletions_scope,priority:3"`
 	// State 仅允许 deleting（删除中）与 deleted（已删除墓碑）；唯一索引 ux_agent_conversation_deletions_scope 保障同一会话仅有一条墓碑。
-	State     string    `json:"state" gorm:"size:24;not null"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	State          string     `json:"state" gorm:"size:24;not null"`
+	ClaimOwner     string     `json:"-" gorm:"size:80;not null;default:''"`
+	ClaimExpiresAt *time.Time `json:"-"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }

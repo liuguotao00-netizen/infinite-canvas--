@@ -14,7 +14,7 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 	if snapshot == nil {
 		fresh, err := r.deps.canvas.GetProject(ctx, execCtx.UserID, execCtx.ProjectID)
 		if err != nil {
-			return map[string]any{"ok": false, "code": "canvas_not_found", "message": err.Error()}, false, nil
+			return classifyCanvasProjectError(ctx, err), false, nil
 		}
 		snapshot = &fresh
 	}
@@ -144,11 +144,22 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 		}
 		return map[string]any{"ok": true, "nodes": nodes}, false, nil
 	case "get_generation_config":
+		if r.deps.catalog == nil {
+			return map[string]any{
+				"ok": false, "code": "catalog_unavailable", "message": "模型目录能力未配置",
+				"errorClass": "upstream_failure", "retryable": false, "requiredAction": "report_to_user",
+			}, false, nil
+		}
+		loaded, err := r.deps.catalog.GenerationConfig(ctx, execCtx.UserID, execCtx.Selection)
+		if err != nil {
+			return map[string]any{
+				"ok": false, "code": "generation_config_failed", "message": err.Error(),
+				"errorClass": "upstream_failure", "retryable": true, "requiredAction": "retry",
+			}, false, nil
+		}
 		config := map[string]any{}
-		if r.deps.catalog != nil {
-			if loaded, err := r.deps.catalog.GenerationConfig(ctx, execCtx.UserID, execCtx.Selection); err == nil && loaded != nil {
-				config = loaded
-			}
+		for key, value := range loaded {
+			config[key] = value
 		}
 		config["ok"] = true
 		config["budgets"] = map[string]any{
@@ -247,19 +258,70 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 			AgentTurnID: execCtx.AgentTurnID, MaxCredits: execCtx.MaxCredits,
 		})
 		if err != nil {
-			code := "video_analysis_failed"
-			var appErr *kernel.AppError
-			if errors.As(err, &appErr) && appErr != nil && appErr.Reason != "" {
-				code = string(appErr.Reason)
-			}
-			return map[string]any{
-				"ok": false, "code": code, "message": err.Error(),
-				"errorClass": "upstream_failure", "retryable": false, "requiredAction": "report_to_user",
-			}, false, nil
+			return classifyVideoAnalysisAppError(ctx, err), false, nil
 		}
 		return result, false, nil
 	default:
 		return errorResult("unsupported_tool", "未实现查询工具 "+name), false, nil
+	}
+}
+
+// classifyVideoAnalysisAppError 按上下文取消/超时与 *kernel.AppError 状态/业务码精确分类视频分析错误，
+// 不再把全部业务或权限错误硬编码为 upstream_failure。
+func classifyVideoAnalysisAppError(ctx context.Context, err error) map[string]any {
+	if (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || errors.Is(err, context.DeadlineExceeded) {
+		return map[string]any{
+			"ok": false, "code": "timeout", "message": "视频分析超时，请稍后重试",
+			"errorClass": "timeout", "retryable": true, "requiredAction": "retry",
+		}
+	}
+	if (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) || errors.Is(err, context.Canceled) {
+		return map[string]any{
+			"ok": false, "code": "cancelled", "message": "视频分析已取消",
+			"errorClass": "cancelled", "retryable": false, "requiredAction": "report_to_user",
+		}
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		code := string(appErr.Reason)
+		if strings.TrimSpace(code) == "" {
+			code = "video_analysis_failed"
+		}
+		msg := kernel.FirstNonEmpty(strings.TrimSpace(appErr.Message), strings.TrimSpace(appErr.Error()), "视频分析失败")
+		errorClass, requiredAction, retryable := "upstream_failure", "report_to_user", appErr.Retryable
+		switch appErr.Reason {
+		case kernel.ReasonAgentBudgetExceeded, kernel.ReasonInsufficientPoolCredits:
+			errorClass, requiredAction, retryable = "admission_failure", "report_to_user", false
+		default:
+			switch appErr.Status {
+			case 400, 422:
+				errorClass, requiredAction, retryable = "invalid_arguments", "fix_arguments", false
+			case 401, 403:
+				errorClass, requiredAction, retryable = "permission_violation", "ask_user", false
+			case 404:
+				errorClass, requiredAction, retryable = "state_conflict", "reread_canvas", false
+			case 409:
+				errorClass, requiredAction, retryable = "state_conflict", "reread_canvas", true
+			case 402:
+				errorClass, requiredAction, retryable = "admission_failure", "report_to_user", false
+			case 429:
+				errorClass, requiredAction, retryable = "admission_failure", "retry", true
+			case 408, 504:
+				errorClass, requiredAction, retryable = "timeout", "retry", true
+			default:
+				if appErr.Status >= 500 && retryable {
+					requiredAction = "retry"
+				}
+			}
+		}
+		return map[string]any{
+			"ok": false, "code": code, "message": msg,
+			"errorClass": errorClass, "retryable": retryable, "requiredAction": requiredAction,
+		}
+	}
+	return map[string]any{
+		"ok": false, "code": "video_analysis_failed", "message": err.Error(),
+		"errorClass": "upstream_failure", "retryable": false, "requiredAction": "report_to_user",
 	}
 }
 

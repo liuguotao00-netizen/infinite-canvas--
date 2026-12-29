@@ -147,8 +147,8 @@ setTimeout(() => process.exit(0), 60000);
 		NodeBinary: "node", RuntimeScript: script, MaxProcesses: 1, QueueTimeout: time.Second,
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
-	ports.Bridge = bridgePort
-	ports.Processes = manager
+	ports.Runtime.Bridge = bridgePort
+	ports.Runtime.Processes = manager
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 
@@ -188,9 +188,8 @@ setTimeout(() => process.exit(0), 60000);
 	if manager.ActiveCount() != 0 {
 		t.Fatalf("node process should be terminated before deletion, active=%d", manager.ActiveCount())
 	}
-	if len(media.canceled) != 1 || media.canceled[0] != "task-active-del" {
-		t.Fatalf("active media task should be cancelled before deletion: %+v", media.canceled)
-	}
+	// 停止/删除会话保留已提交的画布媒体任务静默回写（MediaTaskPort 已物理移除 CancelTask）。
+	_ = media
 	assertRunDataRemoved(t, svc, runID)
 	if _, found, err := svc.store.GetToolCall(ctx, runID, "before-delete"); err != nil || found {
 		t.Fatalf("pre-delete tool call should be removed: found=%v err=%v", found, err)
@@ -232,9 +231,8 @@ func TestDeleteConversationDataCascadeCancelsActiveScope(t *testing.T) {
 	if err := svc.DeleteConversationData(ctx, "u1", "p-cascade", ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(media.canceled) != 1 || media.canceled[0] != "task-cascade" {
-		t.Fatalf("cascade delete should cancel active task: %+v", media.canceled)
-	}
+	// 级联删除同样保留已提交的画布媒体任务静默回写（MediaTaskPort 已物理移除 CancelTask）。
+	_ = media
 	assertRunDataRemoved(t, svc, "run-cascade")
 	assertRunKept(t, svc, "run-cascade-other")
 }
@@ -389,9 +387,7 @@ func TestDeleteConversationBlockedByUnresolvedPayment(t *testing.T) {
 			if hasTombstone, tombErr := svc.store.IsConversationDeleted(ctx, "u1", "p1", "c-paid"); tombErr != nil || hasTombstone {
 				t.Fatalf("blocked delete must not leave tombstone: has=%v err=%v", hasTombstone, tombErr)
 			}
-			if len(media.canceled) != 0 {
-				t.Fatalf("unresolved paid attempt must not cancel active run task before evidence is resolved: %+v", media.canceled)
-			}
+			_ = media
 			stillActive, found, getErr := svc.store.GetRun(ctx, active.Run.ID)
 			if getErr != nil || !found || stillActive.Status == agentdto.RunStatusCancelled {
 				t.Fatalf("active run must remain untouched: found=%v err=%v run=%+v", found, getErr, stillActive)
@@ -483,7 +479,7 @@ func TestDeletedConversationIDCannotBeReused(t *testing.T) {
 func TestSaveCheckpointNeverDeletesConversation(t *testing.T) {
 	ports, _, _, canvas, _, _ := newTestPorts()
 	runner := newBlockingRuntimeRunner()
-	ports.Processes = runner
+	ports.Runtime.Processes = runner
 	_, svc := newTestService(t, ports)
 	svc.closed.Store(true)
 	ctx := context.Background()
@@ -611,7 +607,7 @@ func TestDeleteProjectPurgesCanvasAgentProfiles(t *testing.T) {
 func TestDeleteConversationRequiresActiveAccountAndBlocksProjectPurgeWithUnresolvedPayment(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	guard := &fakeUserGuard{active: false}
-	ports.UserGuard = guard
+	ports.Governance.UserGuard = guard
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
 	insertConversationRunWithArtifacts(t, svc, newConversationRun("run-guard", "u1", "p1", "c-guard"))
@@ -654,7 +650,7 @@ func TestDeleteConversationChecksProjectAccessAndPreservesDeletingTombstoneAfter
 	t.Run("rejects_unauthorized_project_before_tombstone", func(t *testing.T) {
 		ports, _, _, baseCanvas, _, _ := newTestPorts()
 		accessCanvas := &accessCheckingFakeCanvas{fakeCanvas: baseCanvas, accessErr: kernel.Forbidden("无权访问画布")}
-		ports.Canvas = accessCanvas
+		ports.Workspace.Canvas = accessCanvas
 		_, svc := newTestService(t, ports)
 		ctx := context.Background()
 

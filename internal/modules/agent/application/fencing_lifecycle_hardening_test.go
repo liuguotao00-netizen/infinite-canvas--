@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mfncanvas/internal/modules/agent/application/payment"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,18 +150,18 @@ func TestFencingPresentChoicesAndAttachAPIWaitingRejectsStaleOrExpiredLease(t *t
 			ProjectID: "p1", ConversationID: "c1", UserID: "u1",
 			Tool: "generate_image", PolicyRevision: 1, Revision: canvas.project.Revision,
 		}
-		proposal := mediaProposal{
+		proposal := payment.MediaProposal{
 			Args: map[string]any{"nodeId": "img1", "prompt": "测试", "sourceNodeIds": []string{}},
 		}
 
 		// 旧 fence 必须直接返回 ErrStaleLease，绝不从 DB 重读 owner-2/epoch=2 放行。
 		stale := agentdto.RunLeaseFence{RunID: testRunID, LeaseOwner: "owner-1", LeaseEpoch: 1}
-		if _, _, err := svc.preparePayment(ctx, intent, proposal, &stale); !errors.Is(err, ErrStaleLease) {
+		if _, _, err := svc.paymentSvc.Prepare(ctx, intent, proposal, &stale); !errors.Is(err, ErrStaleLease) {
 			t.Fatalf("preparePayment 旧 fence 应返回 ErrStaleLease，实际: %v", err)
 		}
 
 		// nil fence（用于 ReviseAction 等无活跃会话人工修订）不得写入 DB 租约也不得授权自动付费。
-		card, decision, err := svc.preparePayment(ctx, intent, proposal, nil)
+		card, decision, err := svc.paymentSvc.Prepare(ctx, intent, proposal, nil)
 		if err != nil {
 			t.Fatalf("preparePayment(nil fence) 失败: %v", err)
 		}
@@ -174,7 +175,7 @@ func TestFencingPresentChoicesAndAttachAPIWaitingRejectsStaleOrExpiredLease(t *t
 
 		// 合法 fence 透传后写入的是 fence.LeaseOwner/fence.LeaseEpoch。
 		valid := agentdto.RunLeaseFence{RunID: testRunID, LeaseOwner: "owner-2", LeaseEpoch: 2}
-		card2, _, err := svc.preparePayment(ctx, intent, proposal, &valid)
+		card2, _, err := svc.paymentSvc.Prepare(ctx, intent, proposal, &valid)
 		if err != nil {
 			t.Fatalf("preparePayment(valid fence) 失败: %v", err)
 		}
@@ -385,9 +386,9 @@ func TestParseRunStateCorruptedJSONFailsClosedAndFailRunPreservesRawState(t *tes
 	if _, err := svc.mutateStateFenced(ctx, fence, nil, func(st *runState) { st.Step = 1 }); err == nil {
 		t.Fatal("mutateStateFenced 遇到损坏 state_json 必须 fail-closed 报错")
 	}
-	if _, err := svc.resolveMediaTurn(ctx, agentdto.ActionIntent{
+	if _, err := svc.paymentSvc.ResolveTurn(ctx, agentdto.ActionIntent{
 		Runtime: "api", RunID: testRunID, UserID: "u1", ProjectID: "p1", ConversationID: "c1",
-	}, mediaProposal{}, agentdto.SessionPermission{Mode: "auto", Version: 1}, &fence); err == nil {
+	}, payment.MediaProposal{}, agentdto.SessionPermission{Mode: "auto", Version: 1}, &fence); err == nil {
 		t.Fatal("resolveMediaTurn 遇到损坏 state_json 必须 fail-closed 报错，不得归零已用任务数")
 	}
 
@@ -477,8 +478,8 @@ func TestCloseConcurrentScheduleNoPanicAndFinishRunSessionReschedules(t *testing
 			NodeBinary: "node", RuntimeScript: script, MaxProcesses: 2, QueueTimeout: time.Second,
 			NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 		})
-		ports.Bridge = bridgePort
-		ports.Processes = manager
+		ports.Runtime.Bridge = bridgePort
+		ports.Runtime.Processes = manager
 		_, svc := newTestService(t, ports)
 		ctx := context.Background()
 
@@ -520,7 +521,7 @@ func TestCloseConcurrentScheduleNoPanicAndFinishRunSessionReschedules(t *testing
 		order := make([]string, 0, 2)
 		spyBridge := &orderedSpyBridge{orderMu: &orderMu, order: &order}
 		ports, _, _, _, _, _ := newTestPorts()
-		ports.Bridge = spyBridge
+		ports.Runtime.Bridge = spyBridge
 		_, svc := newTestService(t, ports)
 
 		entered := make(chan struct{})

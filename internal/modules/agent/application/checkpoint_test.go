@@ -30,7 +30,7 @@ func TestProjectCheckpointDeterministicPersistedAndSeparated(t *testing.T) {
 	if err != nil || formResp.Details["waitingCallId"] == "" {
 		t.Fatalf("表单等待调用失败: %+v err=%v", formResp, err)
 	}
-	memoryBefore, err := svc.MemoryDocument(ctx, "u1")
+	memoryBefore, err := svc.Memory().Document(ctx, "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestProjectCheckpointDeterministicPersistedAndSeparated(t *testing.T) {
 	if rowAfterRead.Version != row.Version {
 		t.Fatalf("只读查询隐式写入检查点: %d -> %d", row.Version, rowAfterRead.Version)
 	}
-	memoryAfter, _ := svc.MemoryDocument(ctx, "u1")
+	memoryAfter, _ := svc.Memory().Document(ctx, "u1")
 	var memoryRevAfter, piAfter int64
 	_ = db.Model(&agentmodel.AgentMemoryRevision{}).Where("user_id=?", "u1").Count(&memoryRevAfter).Error
 	_ = db.Model(&agentmodel.AgentPiSession{}).Count(&piAfter).Error

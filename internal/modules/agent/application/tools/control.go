@@ -60,23 +60,26 @@ func (r *Registry) setAgentState(execCtx *ExecContext, args map[string]any) (map
 func (r *Registry) readSkillFile(ctx context.Context, execCtx *ExecContext, args map[string]any) (map[string]any, bool, error) {
 	skillID := stringArg(args, "skillId")
 	filePath := stringArg(args, "path")
-	if skillID == "" || filePath == "" {
-		return errorResult("invalid_arguments", "skillId 与 path 必填"), false, nil
+	if skillID == "" {
+		return errorResult("invalid_arguments", "skillId 必填"), false, nil
 	}
-	active := false
-	for _, skill := range execCtx.ActiveSkills {
-		if skill.ID == skillID && skill.Source == "system" {
-			active = true
+	if filePath == "" {
+		filePath = skillEntryPath
+	}
+	allowed := false
+	for _, skill := range execCtx.SkillPool {
+		if skill.ID == skillID {
+			allowed = true
 			break
 		}
 	}
-	if !active {
-		return map[string]any{"ok": false, "code": "skill_not_active", "message": "只能读取当前激活的系统 Skill 文件"}, false, nil
+	if !allowed {
+		return map[string]any{"ok": false, "code": "skill_not_available", "message": "只能读取本轮可用技能池内的技能文件"}, false, nil
 	}
 	if r.deps.skills == nil {
 		return map[string]any{"ok": false, "code": "skill_file_not_found", "message": "Skill 文件读取能力未配置"}, false, nil
 	}
-	content, err := r.deps.skills.ReadSystemSkillFile(ctx, execCtx.UserID, skillID, filePath)
+	content, err := r.deps.skills.ReadSkillFile(ctx, execCtx.UserID, skillID, filePath)
 	if err != nil {
 		return map[string]any{"ok": false, "code": "skill_file_not_found", "message": err.Error()}, false, nil
 	}

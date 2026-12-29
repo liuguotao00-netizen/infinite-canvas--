@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,10 +19,8 @@ import (
 	"mfncanvas/internal/shared/canvascap"
 )
 
-const reasonCanvasSnapshotConflict kernel.ErrorReason = "canvas_snapshot_conflict"
-
 func canvasSnapshotConflictError(message string) *kernel.AppError {
-	return &kernel.AppError{Status: http.StatusConflict, Reason: reasonCanvasSnapshotConflict, Message: message}
+	return kernel.NewBusinessError(kernel.ReasonCanvasSnapshotConflict, message)
 }
 
 // canvasAttemptReceipt 持久化在 ExecutionAttempt.Receipt 中，既供自动执行路径还原 undo 回执，也保留向后兼容字段。
@@ -188,7 +185,7 @@ func (s *Service) UndoCanvasStep(ctx context.Context, userID, runID string, req 
 	if err := s.requireActiveAccount(ctx, userID); err != nil {
 		return zero, err
 	}
-	if s.ports.Canvas == nil {
+	if s.ports.Workspace.Canvas == nil {
 		return zero, errors.New("画布服务未配置")
 	}
 	run, found, err := s.store.GetRun(ctx, runID)
@@ -212,7 +209,7 @@ func (s *Service) UndoCanvasStep(ctx context.Context, userID, runID string, req 
 		return zero, kernel.NewBusinessError(kernel.ReasonConflict, "仅允许撤销当前运行最新的一步画布变更")
 	}
 	if mutation.Status == agentmodel.CanvasMutationStatusUndone {
-		snap, getErr := s.ports.Canvas.GetProject(ctx, userID, mutation.CanvasID)
+		snap, getErr := s.ports.Workspace.Canvas.GetProject(ctx, userID, mutation.CanvasID)
 		if getErr != nil {
 			return zero, getErr
 		}
@@ -237,6 +234,21 @@ func (s *Service) UndoCanvasStep(ctx context.Context, userID, runID string, req 
 	if expectedHash != mutation.AfterSnapshotHash {
 		return zero, canvasSnapshotConflictError("画布快照哈希与该步骤不匹配，无法撤销")
 	}
+	// 崩溃幂等自愈（P2-2）：若前次撤销已成功落盘画布但未及标 undone，当前画布哈希已等于 BeforeSnapshotHash 且不同于 AfterSnapshotHash 时自动补标 undone 并幂等返回成功。
+	if currentSnap, snapErr := s.ports.Workspace.Canvas.GetProject(ctx, userID, mutation.CanvasID); snapErr == nil {
+		curHash := snapshotHashOfProject(currentSnap)
+		if curHash == mutation.BeforeSnapshotHash && curHash != mutation.AfterSnapshotHash {
+			now := time.Now().UTC()
+			_, _ = s.store.MarkCanvasMutationUndoneCAS(ctx, mutation.ID, curHash, now)
+			return agentdto.UndoCanvasStepResponse{
+				Accepted:     true,
+				CanvasID:     mutation.CanvasID,
+				StepID:       mutation.StepID,
+				SnapshotHash: curHash,
+				Revision:     currentSnap.Revision,
+			}, nil
+		}
+	}
 
 	// 将活跃 Agent 活动校验注入画布写锁事务内部（LockCanvasOwnerTx + LockCanvasMutation 之后），彻底消灭 TOCTOU。
 	checkBusyTx := func(unit any) error {
@@ -249,7 +261,7 @@ func (s *Service) UndoCanvasStep(ctx context.Context, userID, runID string, req 
 		}
 		return nil
 	}
-	undoRes, err := s.ports.Canvas.UndoSemanticSnapshot(
+	undoRes, err := s.ports.Workspace.Canvas.UndoSemanticSnapshot(
 		ctx,
 		userID,
 		mutation.CanvasID,

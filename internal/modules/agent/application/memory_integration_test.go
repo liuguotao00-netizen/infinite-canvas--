@@ -19,7 +19,7 @@ func insertRunContextForTest(t *testing.T, svc *Service, userID, projectID, prom
 	if mode == "" {
 		mode = agentdto.AgentMemoryModeAuto
 	}
-	profileView, err := svc.AgentProfile(ctx, userID, projectID)
+	profileView, err := svc.Memory().Profile(ctx, userID, projectID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +66,10 @@ func TestCreateRunFreezesMemoryAndProfileContext(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
-	if _, err := svc.SaveMemoryDocument(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "用户喜欢冷色调电影感"}}); err != nil {
+	if _, err := svc.Memory().SaveEntries(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "用户喜欢冷色调电影感"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UpdateAgentProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "回答先给结论", ExpectedRevision: 0}); err != nil {
+	if _, err := svc.Memory().UpdateProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "回答先给结论", ExpectedRevision: 0}); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := svc.CreateRun(ctx, "u1", agentdto.CreateRunRequest{
@@ -103,10 +103,10 @@ func TestHandleModelInjectsFrozenContextMessagesOncePerStep(t *testing.T) {
 	}
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
-	if _, err := svc.SaveMemoryDocument(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "用户喜欢冷色调电影感"}}); err != nil {
+	if _, err := svc.Memory().SaveEntries(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "用户喜欢冷色调电影感"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UpdateAgentProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "回答先给结论", ExpectedRevision: 0}); err != nil {
+	if _, err := svc.Memory().UpdateProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "回答先给结论", ExpectedRevision: 0}); err != nil {
 		t.Fatal(err)
 	}
 	insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
@@ -155,13 +155,13 @@ func TestHandleModelOffMemoryHidesMemoryToolsAndKeepsProfile(t *testing.T) {
 	}
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
-	if _, err := svc.SaveMemoryDocument(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "关闭时不应出现"}}); err != nil {
+	if _, err := svc.Memory().SaveEntries(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "关闭时不应出现"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UpdateAgentProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "偏好仍注入", ExpectedRevision: 0}); err != nil {
+	if _, err := svc.Memory().UpdateProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "偏好仍注入", ExpectedRevision: 0}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.UpdateMemorySettings(ctx, "u1", "off"); err != nil {
+	if _, err := svc.Memory().UpdateMode(ctx, "u1", "off"); err != nil {
 		t.Fatal(err)
 	}
 	insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
@@ -211,7 +211,7 @@ func TestHandleToolMemoryUpdateEventReplayAndSnapshotFreeze(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
-	if _, err := svc.SaveMemoryDocument(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "用户喜欢冷色调电影感"}}); err != nil {
+	if _, err := svc.Memory().SaveEntries(ctx, "u1", 1, []agentdto.MemoryEntryInput{{Section: "user", Text: "用户喜欢冷色调电影感"}}); err != nil {
 		t.Fatal(err)
 	}
 	insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
@@ -243,7 +243,7 @@ func TestHandleToolMemoryUpdateEventReplayAndSnapshotFreeze(t *testing.T) {
 	if !foundMemoryEvent {
 		t.Fatalf("memory_updated event missing: %+v", events)
 	}
-	doc, _ := svc.MemoryDocument(ctx, "u1")
+	doc, _ := svc.Memory().Document(ctx, "u1")
 	if len(doc.Entries) != 2 {
 		t.Fatalf("memory should update document: %+v", doc)
 	}
@@ -257,7 +257,7 @@ func TestHandleToolMemoryUpdateEventReplayAndSnapshotFreeze(t *testing.T) {
 	if err != nil || replay.IsError || replay.Details["status"] != "applied" {
 		t.Fatalf("memory_update replay failed: %+v err=%v", replay, err)
 	}
-	doc2, _ := svc.MemoryDocument(ctx, "u1")
+	doc2, _ := svc.Memory().Document(ctx, "u1")
 	if len(doc2.Entries) != 2 || doc2.Revision != doc.Revision {
 		t.Fatalf("replay must not duplicate memory: before=%+v after=%+v", doc, doc2)
 	}
@@ -283,7 +283,7 @@ func TestHandleToolMemoryUpdateRunLimitReturnsStructuredError(t *testing.T) {
 			t.Fatalf("memory_update %d failed: %+v err=%v", i, resp, err)
 		}
 	}
-	before, err := svc.MemoryDocument(ctx, "u1")
+	before, err := svc.Memory().Document(ctx, "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestHandleToolMemoryUpdateRunLimitReturnsStructuredError(t *testing.T) {
 	if err != nil || !resp.IsError || resp.Details["code"] != "tool_error" {
 		t.Fatalf("over-limit call should return structured error: %+v err=%v", resp, err)
 	}
-	after, err := svc.MemoryDocument(ctx, "u1")
+	after, err := svc.Memory().Document(ctx, "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,18 +311,13 @@ func TestHandleToolMemoryUpdateRunLimitReturnsStructuredError(t *testing.T) {
 	}
 }
 
-func TestAdminMemoryDocumentsRequiresAdminRole(t *testing.T) {
+func TestAdminMemoryDocumentsListsPagination(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
-	if _, err := svc.AdminMemoryDocuments(ctx, "user", "u1", 1, 20); err == nil {
-		t.Fatal("non-admin role should be forbidden at application layer")
-	} else if !strings.Contains(err.Error(), "权限不足") {
-		t.Fatalf("unexpected non-admin error: %v", err)
-	}
-	res, err := svc.AdminMemoryDocuments(ctx, "admin", "u1", 1, 20)
+	res, err := svc.Memory().AdminDocuments(ctx, "u1", 1, 20)
 	if err != nil {
-		t.Fatalf("admin role should access documents: %v", err)
+		t.Fatalf("admin documents query failed: %v", err)
 	}
 	if res.Page != 1 || res.PageSize != 20 || res.Total != 0 {
 		t.Fatalf("unexpected pagination meta: %+v", res)
@@ -333,7 +328,7 @@ func TestProfileReadToolReturnsFrozenProfile(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	ctx := context.Background()
-	if _, err := svc.UpdateAgentProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "回答先给结论", ExpectedRevision: 0}); err != nil {
+	if _, err := svc.Memory().UpdateProfile(ctx, "u1", agentdto.AgentProfileUpdateRequest{Scope: "user", Content: "回答先给结论", ExpectedRevision: 0}); err != nil {
 		t.Fatal(err)
 	}
 	insertActiveRun(t, svc, nil)

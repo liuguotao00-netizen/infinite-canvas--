@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 )
@@ -64,7 +65,7 @@ func TestStreamingFramesDoNotChangeContextUsage(t *testing.T) {
 	runCase := func(frames int) (calls, chars, usageEvents, persistedDeltaEvents, ephemeralDeltas int, payloads []agentdto.ContextUsagePayload) {
 		ports, modelStep, _, _, _, _ := newTestPorts()
 		counter := &countingTokenCounter{}
-		ports.TokenCounter = counter
+		ports.Execution.TokenCounter = counter
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, nil)
 
@@ -197,7 +198,7 @@ func longSessionMultiImageFixture(t testing.TB) (sections []promptSection, messa
 func TestLongSessionMultiImageUsageCounts(t *testing.T) {
 	sections, messages, tools, responseFormat, expectedCalls, expectedImages := longSessionMultiImageFixture(t)
 	counter := &countingTokenCounter{}
-	estimate := estimateModelInputUsage(sections, messages, nil, tools, "auto", responseFormat, counter)
+	estimate := prompting.EstimateModelInputUsage(sections, messages, nil, tools, "auto", responseFormat, counter)
 	calls, _ := counter.snapshot()
 	if calls != expectedCalls {
 		t.Fatalf("token counter calls = %d, want %d", calls, expectedCalls)
@@ -231,7 +232,7 @@ func BenchmarkEstimateModelInputUsageLongSessionMultiImage(b *testing.B) {
 	b.ReportMetric(float64(expectedCalls), "text-sections")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		estimate := estimateModelInputUsage(sections, messages, nil, tools, "auto", responseFormat, agentservice.HeuristicTokenCounter{})
+		estimate := prompting.EstimateModelInputUsage(sections, messages, nil, tools, "auto", responseFormat, agentservice.HeuristicTokenCounter{})
 		if !estimate.Available || len(estimate.Breakdown) == 0 {
 			b.Fatal("estimate unavailable")
 		}

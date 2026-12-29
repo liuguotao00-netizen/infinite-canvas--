@@ -40,6 +40,13 @@ func (s *Store) Transaction(ctx context.Context, fn func(tx *Store) error) error
 	})
 }
 
+// WithOptionalTransaction 若调用方已处于数据库事务中则直接复用当前事务，否则开启新事务保证锁与 CAS 原子性。
+func (s *Store) WithOptionalTransaction(ctx context.Context, fn func(tx *Store) error) error {
+	return withOptionalTransaction(ctx, s.db, func(tx *gorm.DB) error {
+		return fn(&Store{db: tx})
+	})
+}
+
 func (s *Store) CreateRun(ctx context.Context, run *agentdto.AgentRun) error {
 	// 新会话 Run 建立前校验该会话未处于删除中/已删除墓碑，彻底禁止复用已删 conversation_id。
 	return withOptionalTransaction(ctx, s.db, func(tx *gorm.DB) error {

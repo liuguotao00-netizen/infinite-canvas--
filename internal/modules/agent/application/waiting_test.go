@@ -108,8 +108,8 @@ if (!ok) {
 		NodeMemoryMB: 128, RunTempRoot: t.TempDir(),
 	})
 	loopbackBridge := &loopbackBridgePort{}
-	ports.Bridge = loopbackBridge
-	ports.Processes = manager
+	ports.Runtime.Bridge = loopbackBridge
+	ports.Runtime.Processes = manager
 	db, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	ctx := t.Context()

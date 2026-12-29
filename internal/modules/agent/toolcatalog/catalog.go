@@ -11,7 +11,7 @@ import (
 )
 
 // ExpectedToolCount 是服务端工具规范数量；与 specs/*.json 一一对应。
-const ExpectedToolCount = 33
+const ExpectedToolCount = 39
 
 //go:embed specs/*.json
 var specsFS embed.FS
@@ -22,10 +22,12 @@ type ConditionKey string
 const (
 	// ConditionVideoAnalysis 表示仅在本次运行启用视频分析时可用。
 	ConditionVideoAnalysis ConditionKey = "video_analysis_required"
-	// ConditionSystemSkill 表示仅在本轮选中系统技能时可用。
-	ConditionSystemSkill ConditionKey = "system_skill_required"
+	// ConditionSkillPoolAvailable 表示仅在本轮存在可用技能（已启用系统或个人技能）时可用。
+	ConditionSkillPoolAvailable ConditionKey = "skill_pool_available"
 	// ConditionMemoryEnabled 表示仅在用户未关闭长期记忆时可读写记忆。
 	ConditionMemoryEnabled ConditionKey = "memory_enabled"
+	// ConditionVisionModel 表示仅在本轮解析后的文本模型支持图片输入时可用。
+	ConditionVisionModel ConditionKey = "vision_model_required"
 )
 
 // Condition 是返回给管理端展示的运行条件说明。
@@ -39,8 +41,9 @@ type Condition struct {
 // RuntimeContext 是判定运行条件所需的请求上下文。
 type RuntimeContext struct {
 	EnableVideoAnalysis bool
-	HasSystemSkill      bool
+	HasAvailableSkills  bool
 	MemoryEnabled       bool
+	SupportsVision      bool
 }
 
 // Policy 是工具执行行为的集中声明；规范文件逐工具声明，PolicyFor 只读取并校验，不在入口散落名称判断。
@@ -50,6 +53,8 @@ type Policy struct {
 	Billing       bool     `json:"billing"`
 	AlwaysApprove bool     `json:"alwaysApprove"` // 计费工具：必须逐笔走媒体授权通道并记录来源（人工确认或自动模式受限授权），不得合并普通写审批
 	Undoable      bool     `json:"undoable"`
+	Prepare       bool     `json:"prepare,omitempty"` // 准备类工具（KindPrepare）：不修改画布也不提交收费任务，仅准备临时观察图片、文字识别输入或标注覆层
+	Vision        bool     `json:"vision,omitempty"`  // 视觉输入工具：向后续模型步交付真实图片，需视觉模型能力
 	CacheScope    string   `json:"cacheScope"`
 	Scope         string   `json:"scope"`
 	Environments  []string `json:"environments"`
@@ -105,19 +110,23 @@ func validPolicy(domain string, policy Policy) error {
 	}
 	switch domain {
 	case "read", "vision":
-		if !policy.ReadOnly || policy.Write || policy.Billing || policy.Undoable {
+		if !policy.ReadOnly || policy.Write || policy.Billing || policy.Undoable || policy.Prepare {
 			return fmt.Errorf("只读域的策略与域不一致")
 		}
+	case "prepare":
+		if policy.ReadOnly || policy.Write || policy.Billing || policy.AlwaysApprove || policy.Undoable || !policy.Prepare {
+			return fmt.Errorf("准备域的策略与域不一致")
+		}
 	case "canvas_write":
-		if policy.ReadOnly || !policy.Write || !policy.Undoable || policy.Billing || policy.AlwaysApprove {
+		if policy.ReadOnly || !policy.Write || !policy.Undoable || policy.Billing || policy.AlwaysApprove || policy.Prepare {
 			return fmt.Errorf("画布写入域的策略与域不一致")
 		}
 	case "media":
-		if policy.ReadOnly || !policy.Write || !policy.Billing || !policy.AlwaysApprove || policy.Undoable {
+		if policy.ReadOnly || !policy.Write || !policy.Billing || !policy.AlwaysApprove || policy.Undoable || policy.Prepare {
 			return fmt.Errorf("媒体域的策略与域不一致")
 		}
 	case "control":
-		if policy.ReadOnly || policy.Write || policy.Billing || policy.AlwaysApprove || policy.Undoable {
+		if policy.ReadOnly || policy.Write || policy.Billing || policy.AlwaysApprove || policy.Undoable || policy.Prepare {
 			return fmt.Errorf("控制域的策略与域不一致")
 		}
 	}
@@ -136,11 +145,11 @@ func conditionByKey(key ConditionKey) (Condition, bool) {
 			Description: "仅在本次 Run 开启视频分析能力时提供给 Agent。",
 			Source:      "run_context",
 		}, true
-	case ConditionSystemSkill:
+	case ConditionSkillPoolAvailable:
 		return Condition{
-			Key:         ConditionSystemSkill,
-			Label:       "需选中系统技能",
-			Description: "仅在本轮选中系统技能时可读取系统技能文件。",
+			Key:         ConditionSkillPoolAvailable,
+			Label:       "需存在可用技能",
+			Description: "仅在本轮存在已启用的系统或个人技能时可检索与按需读取技能文档。",
 			Source:      "run_context",
 		}, true
 	case ConditionMemoryEnabled:
@@ -148,6 +157,13 @@ func conditionByKey(key ConditionKey) (Condition, bool) {
 			Key:         ConditionMemoryEnabled,
 			Label:       "需开启长期记忆",
 			Description: "仅在用户未关闭长期记忆时可读写长期记忆与检索历史回忆。",
+			Source:      "run_context",
+		}, true
+	case ConditionVisionModel:
+		return Condition{
+			Key:         ConditionVisionModel,
+			Label:       "需支持视觉的模型",
+			Description: "仅在本轮解析后的文本模型支持图片输入（maxImages > 0）时向 Agent 暴露画布看图工具。",
 			Source:      "run_context",
 		}, true
 	default:
@@ -160,10 +176,12 @@ func conditionMet(key ConditionKey, ctx RuntimeContext) bool {
 	switch key {
 	case ConditionVideoAnalysis:
 		return ctx.EnableVideoAnalysis
-	case ConditionSystemSkill:
-		return ctx.HasSystemSkill
+	case ConditionSkillPoolAvailable:
+		return ctx.HasAvailableSkills
 	case ConditionMemoryEnabled:
 		return ctx.MemoryEnabled
+	case ConditionVisionModel:
+		return ctx.SupportsVision
 	default:
 		return false
 	}
@@ -279,7 +297,7 @@ func load() (*Catalog, error) {
 
 func validDomain(domain string) bool {
 	switch domain {
-	case "read", "vision", "canvas_write", "media", "control":
+	case "read", "vision", "prepare", "canvas_write", "media", "control":
 		return true
 	default:
 		return false
@@ -288,7 +306,7 @@ func validDomain(domain string) bool {
 
 func validRisk(risk string) bool {
 	switch risk {
-	case "read", "write", "media", "control":
+	case "read", "prepare", "write", "media", "control":
 		return true
 	default:
 		return false

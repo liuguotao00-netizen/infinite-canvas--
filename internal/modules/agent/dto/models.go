@@ -7,9 +7,38 @@ const (
 	RunStatusRunning         = "running"
 	RunStatusWaitingApproval = "waiting_approval"
 	RunStatusWaitingInput    = "waiting_input"
+	RunStatusWaitingMedia    = "waiting_media"
 	RunStatusCompleted       = "completed"
 	RunStatusFailed          = "failed"
 	RunStatusCancelled       = "cancelled"
+)
+
+// ExecutionAttempt 状态常量：显式区分已提交在途 running 与提交边界未知 unconfirmed。
+const (
+	AttemptStateWaiting     = "waiting"
+	AttemptStateReady       = "ready"
+	AttemptStateClaimed     = "claimed"
+	AttemptStateRunning     = "running"
+	AttemptStateUnconfirmed = "unconfirmed"
+	AttemptStateCompleted   = "completed"
+	AttemptStateFailed      = "failed"
+	AttemptStateClosed      = "closed"
+)
+
+// MediaBatch 阶段与条目状态常量。
+const (
+	MediaBatchPhaseApproval   = "approval"
+	MediaBatchPhaseCanary     = "canary"
+	MediaBatchPhaseCanaryDone = "canary_done"
+	MediaBatchPhaseRunning    = "running"
+	MediaBatchPhaseDone       = "done"
+
+	MediaBatchItemPending    = "pending"
+	MediaBatchItemSubmitting = "submitting" // 仅后端内部过渡态：已先占 ClientTaskID 落盘，正调用上游建单；对外投影仍映射为 submitted
+	MediaBatchItemSubmitted  = "submitted"
+	MediaBatchItemSucceeded  = "succeeded"
+	MediaBatchItemFailed     = "failed"
+	MediaBatchItemCancelled  = "cancelled"
 )
 
 // AgentRun 是一次 Agent 运行的跨层 DTO（持久化表模型归属 agent/model）。

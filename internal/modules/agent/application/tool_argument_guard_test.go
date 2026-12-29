@@ -43,7 +43,7 @@ func TestHandleModelStructuralToolBatchRejectsWholeStepWithoutSideEffects(t *tes
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ports, _, _, canvas, media, _ := newTestPorts()
-			ports.ModelStep = modelToolRequest(tc.calls)
+			ports.Execution.ModelStep = modelToolRequest(tc.calls)
 			_, svc := newTestService(t, ports)
 			insertActiveRun(t, svc, nil)
 			ctx := context.Background()
@@ -78,7 +78,7 @@ func TestHandleModelMixedBatchPrewritesPerCallReceiptsAndReplays(t *testing.T) {
 		{ID: "bad-long", Name: "create_text_node", Arguments: bigArgs},
 		{ID: "ok-summary", Name: "get_canvas_summary", Arguments: json.RawMessage(`{}`)},
 	})
-	ports.ModelStep = modelStep
+	ports.Execution.ModelStep = modelStep
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	ctx := context.Background()
@@ -200,12 +200,12 @@ func TestHandleModelPolicyRejectionNoSchemaLeakAndNotCountedAsArgumentCorrection
 	ports, _, _, canvas, _, _ := newTestPorts()
 	policy := &fakeToolPolicyPort{}
 	policy.setPolicyTagged(2, "get_node")
-	ports.ToolPolicy = policy
+	ports.Governance.ToolPolicy = policy
 	modelStep := modelToolRequest([]agentdto.BridgeToolCall{
 		{ID: "disabled-call", Name: "get_node", Arguments: json.RawMessage(`{"nodeId":"n1"}`)},
 		{ID: "condition-call", Name: "analyze_video", Arguments: json.RawMessage(`{"nodeId":"v1","question":"画面"}`)},
 	})
-	ports.ModelStep = modelStep
+	ports.Execution.ModelStep = modelStep
 	_, svc := newPolicyTestService(t, ports, nil, nil)
 	insertActiveRun(t, svc, nil)
 	ctx := context.Background()
@@ -240,7 +240,7 @@ func TestHandleModelPolicyRejectionNoSchemaLeakAndNotCountedAsArgumentCorrection
 func TestHandleModelBoundedArgumentCorrectionPersistsAcrossRestartAndResetsOnValidBatch(t *testing.T) {
 	ports, _, _, canvas, media, _ := newTestPorts()
 	modelStep := &fakeModelStep{}
-	ports.ModelStep = modelStep
+	ports.Execution.ModelStep = modelStep
 	db, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	ctx := context.Background()
@@ -297,7 +297,7 @@ func TestHandleModelBoundedArgumentCorrectionPersistsAcrossRestartAndResetsOnVal
 func TestHandleModelValidBatchResetsCorrectionCounter(t *testing.T) {
 	ports, _, _, _, _, _ := newTestPorts()
 	modelStep := &fakeModelStep{}
-	ports.ModelStep = modelStep
+	ports.Execution.ModelStep = modelStep
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	ctx := context.Background()
@@ -355,7 +355,7 @@ func TestHandleModelSameBatchMultipleArgumentErrorsCountOnceAndPermissionRejectN
 		{ID: "same-1", Name: "get_node", ArgumentsRaw: `{bad`, ArgumentsError: "invalid_json"},
 		{ID: "same-2", Name: "get_node", ArgumentsRaw: `[1,2]`, ArgumentsError: "not_object"},
 	})
-	ports.ModelStep = modelStep
+	ports.Execution.ModelStep = modelStep
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	ctx := context.Background()
@@ -384,7 +384,7 @@ func TestHandleModelSameBatchMultipleArgumentErrorsCountOnceAndPermissionRejectN
 
 	// 只读权限拒绝不进入参数纠偏循环。
 	ports2, _, _, _, _, _ := newTestPorts()
-	ports2.ModelStep = &fakeModelStep{}
+	ports2.Execution.ModelStep = &fakeModelStep{}
 	_, roSvc := newTestService(t, ports2)
 	insertActiveRun(t, roSvc, nil)
 	if _, err := roSvc.SessionAccess(ctx, "u1", agentdto.SessionPermission{ProjectID: "p1", ConversationID: "c1", Mode: "read_only"}, true); err != nil {

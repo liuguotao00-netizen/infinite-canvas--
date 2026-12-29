@@ -2,23 +2,32 @@ package dto
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 )
 
+// ErrStaleLease 表示 API Run 租约已失效、失租或 epoch 不匹配（全模块唯一哨兵错误）。
+var ErrStaleLease = errors.New("agent run lease is stale or lost")
+
 // ResolvedModelInfo 是渠道/逻辑模型解析后的窄投影，供 Agent 编排与思考能力校验使用。
 type ResolvedModelInfo struct {
-	RouteID          string         `json:"routeId,omitempty"`
-	LogicalModelID   string         `json:"logicalModelId,omitempty"`
-	ChannelID        string         `json:"channelId,omitempty"`
-	ModelKey         string         `json:"modelKey,omitempty"`
-	DisplayName      string         `json:"displayName,omitempty"`
-	Provider         string         `json:"provider,omitempty"`
-	Config           map[string]any `json:"config,omitempty"`
-	ContextWindow    int            `json:"contextWindow,omitempty"`
-	MaxTokens        int            `json:"maxTokens,omitempty"`
-	ThinkingLevels   []string       `json:"thinkingLevels,omitempty"`
-	ThinkingDefault  string         `json:"thinkingDefault,omitempty"`
-	SupportsThinking bool           `json:"supportsThinking"`
+	RouteID                 string         `json:"routeId,omitempty"`
+	LogicalModelID          string         `json:"logicalModelId,omitempty"`
+	ChannelID               string         `json:"channelId,omitempty"`
+	ModelKey                string         `json:"modelKey,omitempty"`
+	DisplayName             string         `json:"displayName,omitempty"`
+	Provider                string         `json:"provider,omitempty"`
+	Config                  map[string]any `json:"config,omitempty"`
+	ContextWindow           int            `json:"contextWindow,omitempty"`
+	MaxTokens               int            `json:"maxTokens,omitempty"`
+	SafeContextWindow       int            `json:"safeContextWindow,omitempty"`
+	SafeMaxTokens           int            `json:"safeMaxTokens,omitempty"`
+	ContextWindowConfigured bool           `json:"contextWindowConfigured,omitempty"`
+	BudgetSource            string         `json:"budgetSource,omitempty"`
+	ThinkingLevels          []string       `json:"thinkingLevels,omitempty"`
+	ThinkingDefault         string         `json:"thinkingDefault,omitempty"`
+	SupportsThinking        bool           `json:"supportsThinking"`
 	// SupportsImages 来自文本模型能力声明（text.references.maxImages>0），不支持时不得默默丢图后声称已看图。
 	SupportsImages bool `json:"supportsImages,omitempty"`
 	// MaxImages 是文本模型单次可携带的图片上限；视频分析按该上限分批并校验视觉能力。
@@ -43,6 +52,7 @@ type ModelStepInput struct {
 	MaxCreditsMicrocredits int64
 	Model                  ResolvedModelInfo
 	ThinkingLevel          string
+	BoostOutputBudget      bool
 	SystemPrompt           string
 	Messages               []map[string]any
 	Tools                  []map[string]any
@@ -104,12 +114,14 @@ type CanvasSemanticUndoResult struct {
 	UpdatedAt           string
 }
 
-type SkillContent struct {
-	ID       string
-	Name     string
-	Source   string
-	Content  string
-	HasFiles bool
+// SkillCatalogEntry 是建 Run 时冻结的可用技能轻量元数据快照（不含正文，按需由 read_skill_file 渐进披露）。
+type SkillCatalogEntry struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Source      string   `json:"source"`
+	Description string   `json:"description,omitempty"`
+	UpdatedAt   string   `json:"updatedAt,omitempty"`
+	FilePaths   []string `json:"filePaths,omitempty"`
 }
 
 type RuntimePolicyInfo struct {
@@ -131,6 +143,7 @@ type MediaPrice struct {
 	AuthorizedHoldLimit    int64     `json:"authorizedHoldLimitMicrocredits,omitempty"`
 	ChargeLimit            int64     `json:"chargeLimitMicrocredits,omitempty"`
 	BillingMode            string    `json:"billingMode,omitempty"`
+	Free                   bool      `json:"free,omitempty"`
 	Quantity               int64     `json:"quantity,omitempty"`
 	BusinessQuantity       int64     `json:"businessQuantity,omitempty"`
 	ExpiresAt              time.Time `json:"expiresAt,omitzero"`
@@ -143,8 +156,17 @@ type MediaPrice struct {
 	LogicalModelRevisionID string    `json:"logicalModelRevisionId,omitempty"`
 }
 
+// IsFree 表示当前站点/模型处于免积分模式，0 积分冻结与扣费为合法业务状态。
+func (p MediaPrice) IsFree() bool {
+	return p.Free || strings.EqualFold(strings.TrimSpace(p.BillingMode), "free")
+}
+
 // Normalize 为内部构造缺省的新金额口径字段补全同一报价语义；显式冻结上限不会被抬高。
 func (p MediaPrice) Normalize() MediaPrice {
+	if p.IsFree() {
+		p.Free = true
+		return p
+	}
 	if p.ReservedAmount <= 0 {
 		p.ReservedAmount = p.Amount
 	}
@@ -312,10 +334,10 @@ type CanvasAccessPort interface {
 	CheckProjectAccess(ctx context.Context, userID, projectID string) error
 }
 
-// SkillPort 读取选中 Skill 内容与系统 Skill 附属文件。
+// SkillPort 提供建 Run 冻结可用技能目录与按需读取 SKILL.md / 附属文件能力。
 type SkillPort interface {
-	LoadSkills(ctx context.Context, userID string, selected []SkillSelection) ([]SkillContent, error)
-	ReadSystemSkillFile(ctx context.Context, userID, skillID, filePath string) (string, error)
+	ListAvailableSkills(ctx context.Context, userID string) ([]SkillCatalogEntry, error)
+	ReadSkillFile(ctx context.Context, userID, skillID, filePath string) (string, error)
 }
 
 // RuntimePolicyPort 读取 Agent 步骤超时/输出上限/历史预算策略。
@@ -341,11 +363,91 @@ type ToolPolicyPort interface {
 	SaveToolPolicy(ctx context.Context, actorID string, expectedRevision int64, disabledTools []string) (ToolPolicy, error)
 }
 
+// ActiveTaskBudgetPort 是可选端口：返回用户当前在途媒体任务数与系统并发上限，供批量并发媒体流控使用。
+type ActiveTaskBudgetPort interface {
+	ActiveTaskCount(ctx context.Context, userID string) (int64, error)
+	ActiveTaskLimit(ctx context.Context) (int, error)
+}
+
 // MediaTaskPort 创建/查询媒体生成任务；任务提交事务内消费单次授权，运行中任务继续由恢复与任务同步观察。
 type MediaTaskPort interface {
 	QuoteMedia(context.Context, MediaTaskRequest) (MediaPrice, error)
 	AgentMediaTaskID(ctx context.Context, userID, projectID, nodeID, attemptID string) (string, error)
 	CreateAndWaitTask(ctx context.Context, req MediaTaskRequest, onTaskCreated func(taskID string)) (MediaTaskResult, error)
 	GetTask(ctx context.Context, userID, taskID string) (MediaTaskResult, error)
-	CancelTask(ctx context.Context, userID, taskID string) error
+}
+
+// ResourceMeta 是账号媒体资源的最小元数据投影，供 KindPrepare 准备类工具校验归属、尺寸与大小。
+type ResourceMeta struct {
+	ID         string `json:"id"`
+	StorageKey string `json:"storageKey"`
+	URL        string `json:"url,omitempty"`
+	MimeType   string `json:"mimeType"`
+	Bytes      int64  `json:"bytes"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	Status     string `json:"status"`
+}
+
+// ImagePreparePort 提供 KindPrepare 准备类工具所需的账号资源核验与临时标注 PNG 持久化上传能力。
+type ImagePreparePort interface {
+	InspectResource(ctx context.Context, userID, resourceID string) (ResourceMeta, error)
+	UploadAnnotationPNG(ctx context.Context, userID, fileName string, data []byte, width, height int, idempotencyKey string) (ResourceMeta, error)
+}
+
+// StagedImageInspection 记录一次 canvas_inspect_image 准备交付给模型的画布图片引用（只存资源引用，绝不存 base64）。
+type StagedImageInspection struct {
+	CallID     string         `json:"callId"`
+	NodeID     string         `json:"nodeId"`
+	Title      string         `json:"title,omitempty"`
+	Purpose    string         `json:"purpose,omitempty"`
+	StorageKey string         `json:"storageKey,omitempty"`
+	ImageURL   string         `json:"imageUrl"`
+	MimeType   string         `json:"mimeType,omitempty"`
+	Width      int            `json:"width,omitempty"`
+	Height     int            `json:"height,omitempty"`
+	Bytes      int64          `json:"bytes,omitempty"`
+	Receipt    map[string]any `json:"receipt,omitempty"`
+}
+
+// ImageInspectRequest 是 canvas_inspect_image 用例输入（预算/模型能力与快照由服务端上下文注入）。
+type ImageInspectRequest struct {
+	UserID            string
+	ProjectID         string
+	RunID             string
+	CallID            string
+	NodeIDs           []string
+	Purpose           string
+	Refresh           bool
+	Model             ResolvedModelInfo
+	Snapshot          *CanvasProjectSnapshot
+	PendingCount      int
+	AlreadyUsedCalls  int
+	AlreadyNodeCounts map[string]int
+}
+
+// ImageTextDetectRequest 是 image_text_detect 用例输入。
+type ImageTextDetectRequest struct {
+	UserID    string
+	ProjectID string
+	NodeID    string
+	Snapshot  *CanvasProjectSnapshot
+}
+
+// ImageAnnotationPoint 是归一化（0..1）图片标注点。
+type ImageAnnotationPoint struct {
+	Label string  `json:"label"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+}
+
+// ImageAnnotationRenderRequest 是 image_annotation_render 用例输入。
+type ImageAnnotationRenderRequest struct {
+	UserID      string
+	ProjectID   string
+	RunID       string
+	CallID      string
+	NodeID      string
+	Annotations []ImageAnnotationPoint
+	Snapshot    *CanvasProjectSnapshot
 }

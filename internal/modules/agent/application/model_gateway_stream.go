@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
@@ -157,7 +158,7 @@ func filterReadOnlyTools(items []map[string]any) []map[string]any {
 		if name == "" {
 			name = stringValue(item["name"])
 		}
-		if name != "" && agentservice.IsReadOnlyTool(name) {
+		if name != "" && (agentservice.IsReadOnlyTool(name) || agentservice.IsVisionTool(name)) {
 			continue
 		}
 		out = append(out, item)
@@ -295,7 +296,7 @@ func cloneMapSlice(input []map[string]any) []map[string]any {
 
 // convertToolCallsWithPlan 只消费整步结构检查通过的原生调用；参数错误项保留原调用身份和解析错误/摘要
 // 交给 Pi 回放已持久化回执，不再伪造 ID、丢弃无效名称或把坏参数替换为合法空对象。
-func convertToolCallsWithPlan(calls []agentdto.BridgeToolCall, plan modelToolBatchPlan) []agentdto.BridgeToolCall {
+func convertToolCallsWithPlan(calls []agentdto.BridgeToolCall, plan toolgate.BatchPlan) []agentdto.BridgeToolCall {
 	if len(calls) == 0 {
 		return nil
 	}
@@ -306,15 +307,15 @@ func convertToolCallsWithPlan(calls []agentdto.BridgeToolCall, plan modelToolBat
 		if id == "" || name == "" {
 			continue
 		}
-		raw := rawToolArguments(call)
+		raw := toolgate.RawToolArguments(call)
 		item := agentdto.BridgeToolCall{ID: id, Name: name, ThoughtSignature: call.ThoughtSignature}
-		issue := modelBatchCallIssue{}
+		issue := toolgate.BatchCallIssue{}
 		if index < len(plan.Calls) {
 			issue = plan.Calls[index]
 		}
 		errorKind := issue.ErrorKind
 		if errorKind == "" {
-			_, parseKind, _ := toolCallArgumentsState(call)
+			_, parseKind, _ := toolgate.ToolCallArgumentsState(call)
 			errorKind = parseKind
 			if errorKind == "" && len(raw) > agentservice.MaxToolArgumentBytes {
 				errorKind = "too_long"

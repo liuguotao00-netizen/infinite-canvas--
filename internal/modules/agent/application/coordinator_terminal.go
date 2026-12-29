@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	agentwaiting "mfncanvas/internal/modules/agent/application/waiting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -44,7 +45,7 @@ func (s *Service) completeRun(runID, owner string, epoch int64) error {
 		if waiting != nil {
 			switch waiting.Status {
 			case agentdto.WaitingCallStatusWaiting:
-				waitStatus := waitingRunStatus(waiting)
+				waitStatus := agentwaiting.RunStatusForWaiting(waiting)
 				state.WaitingCallID = waiting.ID
 				state.ActiveTaskIDs = nil
 				if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{Status: waitStatus, Revision: run.Revision + 1}); err != nil {
@@ -197,12 +198,10 @@ func (s *Service) failRun(runID, owner string, epoch int64, code, message string
 		}
 		return updates, nil
 	})
-	if err == nil && len(activeTaskIDs) > 0 && s.ports.Media != nil {
-		for _, taskID := range activeTaskIDs {
-			if cancelErr := s.ports.Media.CancelTask(ctx, activeTaskUserID, taskID); cancelErr != nil {
-				s.logger.Warn("cancel active media task after fail failed", "run_id", runID, "task_id", taskID, "err", cancelErr)
-			}
-		}
+	_ = activeTaskUserID
+	_ = activeTaskIDs
+	if err == nil && s.mediaBatch != nil {
+		s.mediaBatch.Runner().CloseAfterStop(ctx, runID)
 	}
 	if err == nil && s.metrics != nil && s.metrics.AgentRunTransitions != nil {
 		s.metrics.AgentRunTransitions.WithLabelValues("failed").Inc()
@@ -244,15 +243,12 @@ func (s *Service) CancelRun(ctx context.Context, userID, runID string) (*agentdt
 		return &snapshot, nil
 	}
 	now := time.Now().UTC()
-	var activeTaskIDs []string
 	latestUsages, _ := s.store.ContextUsagesUpTo(ctx, runID, 1<<62)
 	_, err = s.withFencedRunTx(ctx, runID, "", 0, func(tx *repository.Store, row *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
 		state, parseErr := parseRunState(row.StateJSON)
 		if parseErr != nil {
 			s.logger.Warn("corrupted state_json preserved during CancelRun", "run_id", runID, "err", parseErr)
-			activeTaskIDs = collectActiveTaskIDs(nil, row.ActiveTaskID)
 		} else {
-			activeTaskIDs = collectActiveTaskIDs(state, row.ActiveTaskID)
 			state.ActiveTaskIDs = nil
 		}
 		// 取消的失效必须在终态关闭前落库；没有有效尝试时不虚构步骤。
@@ -302,15 +298,12 @@ func (s *Service) CancelRun(ctx context.Context, userID, runID string) (*agentdt
 		}
 		return nil, err
 	}
-	// 先 CAS 取消并落 run_cancelled，再 cancel runner context/kill Node（本机或跨实例远程取消），最后清理资源。
+	// 先 CAS 取消并落 run_cancelled，再停 Node 进程并取消批次未提交项；
+	// 停止语义：绝不调用 CancelTask 杀死已提交的画布媒体任务，由观察器/恢复 Worker 静默完成画布回写。
 	s.releaseRunCaches(runID)
-	cancelRunnerSession(s.ports.Processes, runID)
-	if len(activeTaskIDs) > 0 && s.ports.Media != nil {
-		for _, taskID := range activeTaskIDs {
-			if cancelErr := s.ports.Media.CancelTask(ctx, userID, taskID); cancelErr != nil {
-				s.logger.Warn("cancel active media task after CancelRun failed", "run_id", runID, "task_id", taskID, "err", cancelErr)
-			}
-		}
+	cancelRunnerSession(s.ports.Runtime.Processes, runID)
+	if s.mediaBatch != nil {
+		s.mediaBatch.Runner().CloseAfterStop(ctx, runID)
 	}
 	s.recordRunMetric("cancelled")
 	fresh, ok, err := s.store.GetRunForUser(ctx, userID, runID)

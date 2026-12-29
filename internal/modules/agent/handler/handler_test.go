@@ -61,10 +61,18 @@ func newHandlerTestService(t *testing.T) (*application.Service, Endpoints) {
 	t.Helper()
 	db := testdb.OpenTestDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc := application.NewService(db, application.Ports{Canvas: handlerFakeCanvas{}, Catalog: handlerFakeCatalog{}}, application.Config{InstanceID: "handler-test"}, logger, nil)
+	svc := application.NewService(db, application.Ports{
+		Workspace: application.WorkspacePorts{Canvas: handlerFakeCanvas{}},
+		Media:     application.MediaPorts{Catalog: handlerFakeCatalog{}},
+	}, application.Config{InstanceID: "handler-test"}, logger, nil)
 	t.Cleanup(func() { svc.Close(time.Second) })
 	endpoints := Endpoints{
-		Runs: svc,
+		Runs:        svc,
+		Actions:     svc,
+		Works:       svc,
+		Undo:        svc,
+		AdminPolicy: svc,
+		Memory:      svc.Memory(),
 		UserFromContext: func(context.Context) (userprincipal.AuthUser, bool) {
 			return userprincipal.AuthUser{ID: "u1"}, true
 		},
@@ -281,10 +289,18 @@ func TestSSEStreamsEphemeralAgentDeltaWithoutIDOrCursorAdvance(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// 关闭后台自动执行，保持 Run 处于 queued 以便精确注入临时流与取消终态。
-	svc := application.NewService(db, application.Ports{Canvas: handlerFakeCanvas{}, Catalog: handlerFakeCatalog{}}, application.Config{InstanceID: "handler-sse-delta"}, logger, nil)
+	svc := application.NewService(db, application.Ports{
+		Workspace: application.WorkspacePorts{Canvas: handlerFakeCanvas{}},
+		Media:     application.MediaPorts{Catalog: handlerFakeCatalog{}},
+	}, application.Config{InstanceID: "handler-sse-delta"}, logger, nil)
 	t.Cleanup(func() { svc.Close(time.Second) })
 	endpoints := Endpoints{
-		Runs: svc,
+		Runs:        svc,
+		Actions:     svc,
+		Works:       svc,
+		Undo:        svc,
+		AdminPolicy: svc,
+		Memory:      svc.Memory(),
 		UserFromContext: func(context.Context) (userprincipal.AuthUser, bool) {
 			return userprincipal.AuthUser{ID: "u1"}, true
 		},

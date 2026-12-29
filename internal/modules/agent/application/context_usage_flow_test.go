@@ -144,7 +144,7 @@ func (unavailableTokenCounter) CountText(string) agentservice.TokenCount {
 // 只跳过网关初估；供应商实报到达时仍保留总量与预算但省略不可信分类。
 func TestCountingFailureOnlyDegradesUsageDisplay(t *testing.T) {
 	ports, modelStep, _, _, _, _ := newTestPorts()
-	ports.TokenCounter = unavailableTokenCounter{}
+	ports.Execution.TokenCounter = unavailableTokenCounter{}
 	inputTokens := int64(1000)
 	modelStep.execute = func(input agentdto.ModelStepInput, onDelta func(kind, delta string)) (agentdto.ModelStepResult, error) {
 		if onDelta != nil {

@@ -117,11 +117,51 @@ func (f *fakeCatalog) PreflightMedia(_ context.Context, _ string, input map[stri
 	if f.preflight != nil {
 		return f.preflight(input)
 	}
+	return realisticPreflightMediaResult(input), nil
+}
+
+// realisticPreflightMediaResult 复刻真实 channels/service.PreflightMediaCandidates 的 normalized 输出结构
+// （恒定包含 size/quality/vquality 空串占位与 count: 1），防止假预检掩盖重报价参数校验回归。
+func realisticPreflightMediaResult(input map[string]any) map[string]any {
 	mode := stringValue(input["mode"])
+	model := stringValue(input["modelKey"])
+	if model == "" {
+		model = mode + "-model"
+	}
+	channelID := stringValue(input["channelId"])
+	if channelID == "" {
+		channelID = "ch-1"
+	}
+	selection := map[string]any{"kind": "channel", "channelId": channelID, "modelKey": model}
+	if logicalID := stringValue(input["logicalModelId"]); logicalID != "" {
+		model = logicalID
+		channelID = ""
+		selection = map[string]any{"kind": "logical", "logicalModelId": logicalID}
+	}
+	normalized := map[string]any{
+		"model":     model,
+		"channelId": channelID,
+		"selection": selection,
+		"size":      stringValue(input["size"]),
+		"quality":   stringValue(input["quality"]),
+		"vquality":  stringValue(input["vquality"]),
+		"count":     1,
+	}
+	if n, ok := testFloatNumber(input["count"]); ok {
+		normalized["count"] = int(n)
+	}
+	for _, key := range []string{"generateAudio", "watermark", "imageParameters", "voice", "instructions", "audioFormat", "audioSpeed"} {
+		if value, exists := input[key]; exists {
+			normalized[key] = value
+		}
+	}
+	if seconds, ok := testFloatNumber(input["seconds"]); ok {
+		normalized["videoSeconds"] = int(seconds)
+	}
 	return map[string]any{
-		"ok": true, "mode": mode, "model": mode + "-model", "channelId": "ch-1",
-		"normalized": map[string]any{"model": mode + "-model", "channelId": "ch-1"},
-	}, nil
+		"ok": true, "mode": mode, "model": model, "channelId": channelID,
+		"selection": selection, "normalized": normalized,
+	}
 }
 
 func (f *fakeCatalog) GenerationConfig(_ context.Context, _ string, _ agentdto.ModelSelection) (map[string]any, error) {
@@ -414,17 +454,20 @@ func (f *fakeCanvas) allOps() []map[string]any {
 }
 
 type fakeSkills struct {
-	skills []agentdto.SkillContent
-	files  map[string]string
+	entries []agentdto.SkillCatalogEntry
+	files   map[string]string
 }
 
-func (f *fakeSkills) LoadSkills(_ context.Context, _ string, _ []agentdto.SkillSelection) ([]agentdto.SkillContent, error) {
-	return f.skills, nil
+func (f *fakeSkills) ListAvailableSkills(_ context.Context, _ string) ([]agentdto.SkillCatalogEntry, error) {
+	return append([]agentdto.SkillCatalogEntry(nil), f.entries...), nil
 }
 
-func (f *fakeSkills) ReadSystemSkillFile(_ context.Context, _, skillID, filePath string) (string, error) {
+func (f *fakeSkills) ReadSkillFile(_ context.Context, _, skillID, filePath string) (string, error) {
 	if f.files == nil {
 		return "file-content", nil
+	}
+	if strings.TrimSpace(filePath) == "" {
+		filePath = "SKILL.md"
 	}
 	if value, ok := f.files[skillID+":"+filePath]; ok {
 		return value, nil
@@ -436,7 +479,6 @@ type fakeMedia struct {
 	db               *gorm.DB
 	mu               sync.Mutex
 	requests         []agentdto.MediaTaskRequest
-	canceled         []string
 	result           agentdto.MediaTaskResult
 	getResult        *agentdto.MediaTaskResult
 	taskErr          error
@@ -530,17 +572,10 @@ func (f *fakeMedia) GetTask(_ context.Context, _, taskID string) (agentdto.Media
 	return agentdto.MediaTaskResult{TaskID: taskID, Status: "succeeded", Result: map[string]any{"media": []any{map[string]any{"dataUrl": "/api/resources/r/file"}}}}, nil
 }
 
-func (f *fakeMedia) CancelTask(_ context.Context, _, taskID string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.canceled = append(f.canceled, taskID)
-	return nil
-}
-
 func newTestService(t *testing.T, ports Ports) (*gorm.DB, *Service) {
 	t.Helper()
 	db := testdb.OpenTestDB(t)
-	if media, ok := ports.Media.(*fakeMedia); ok {
+	if media, ok := ports.Media.Media.(*fakeMedia); ok {
 		media.db = db
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

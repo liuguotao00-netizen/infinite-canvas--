@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/payment"
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
@@ -21,6 +23,35 @@ func waitingIDOf(waiting *agentmodel.WaitingCall) string {
 		return ""
 	}
 	return waiting.ID
+}
+
+// classifyCanvasAccessError 区分上下文取消/超时、5xx/DB 瞬时故障与 404/403 画布不存在/无权访问（P2-8）。
+func classifyCanvasAccessError(ctx context.Context, err error) map[string]any {
+	if (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || errors.Is(err, context.DeadlineExceeded) {
+		res := agentservice.ToolErrorResult("timeout", "读取画布超时，请稍后重试", agentdto.ErrorClassTimeout, agentdto.RequiredActionRetry)
+		res["retryable"] = true
+		return res
+	}
+	if (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) || errors.Is(err, context.Canceled) {
+		return agentservice.ToolErrorResult("cancelled", "读取画布已取消", agentdto.ErrorClassCancelled, agentdto.RequiredActionReportToUser)
+	}
+	var appErr *kernel.AppError
+	if errors.As(err, &appErr) && appErr != nil {
+		msg := kernel.FirstNonEmpty(appErr.Message, appErr.Error(), "画布不存在或无权访问")
+		switch {
+		case appErr.Status == 404:
+			return agentservice.ToolErrorResult("canvas_not_found", msg, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
+		case appErr.Status == 401 || appErr.Status == 403:
+			return agentservice.ToolErrorResult("canvas_not_found", msg, agentdto.ErrorClassPermissionViolation, agentdto.RequiredActionReportToUser)
+		case appErr.Status >= 500:
+			res := agentservice.ToolErrorResult("canvas_unavailable", msg, agentdto.ErrorClassUpstreamFailure, agentdto.RequiredActionRetry)
+			res["retryable"] = true
+			return res
+		}
+	}
+	res := agentservice.ToolErrorResult("canvas_unavailable", "读取画布失败，请稍后重试", agentdto.ErrorClassUpstreamFailure, agentdto.RequiredActionRetry)
+	res["retryable"] = true
+	return res
 }
 
 // executePresentChoicesTool 登记结构化表单等待调用，使当前回合停驻等待用户输入；
@@ -81,19 +112,22 @@ func (s *Service) executeMediaProposalTool(
 	state *runState,
 	callID, name string,
 	policyRevision, accessRevision, permissionVersion int64,
-	proposal mediaProposal,
+	proposal payment.MediaProposal,
 ) mediaProposalExecOutcome {
 	runID := fence.RunID
 	fenceCopy := fence
-	card, decision, prepErr := s.preparePayment(ctx, agentdto.ActionIntent{
+	card, decision, prepErr := s.paymentSvc.Prepare(ctx, agentdto.ActionIntent{
 		RunID: runID, CallID: callID, Runtime: "api", PermissionVersion: permissionVersion,
 		ProjectID: run.ProjectID, ConversationID: run.ConversationID, UserID: run.UserID,
 		Tool: name, PolicyRevision: policyRevision, Revision: accessRevision,
 	}, proposal, &fenceCopy)
-	var budgetErr *mediaBudgetError
+	var budgetErr *payment.BudgetError
+	var preflightErr *payment.PreflightError
 	switch {
 	case errors.Is(prepErr, ErrStaleLease):
 		return mediaProposalExecOutcome{early: true, earlyErr: prepErr}
+	case errors.As(prepErr, &preflightErr):
+		return mediaProposalExecOutcome{result: preflightErr.Result}
 	case errors.As(prepErr, &budgetErr):
 		return mediaProposalExecOutcome{
 			result: agentservice.ToolErrorResult(budgetErr.Code, budgetErr.Message, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser),
@@ -168,12 +202,42 @@ func (s *Service) executeMediaProposalTool(
 			result: agentservice.ToolErrorResult(code, message, class, agentdto.RequiredActionReportToUser),
 		}
 	}
-	if done.Attempt.State == "completed" {
+	if done.Attempt.State == agentdto.AttemptStateCompleted {
 		var receipt map[string]any
 		if json.Unmarshal([]byte(done.Attempt.Receipt), &receipt) == nil && receipt != nil {
 			return mediaProposalExecOutcome{result: receipt}
 		}
 		return mediaProposalExecOutcome{result: map[string]any{"ok": true, "submitted": true}}
+	}
+	if done.Attempt.State == agentdto.AttemptStateRunning {
+		// auto 模式异步建单成功在途：登记 waiting_call(kind="media")、置 Run 为 waiting_media 并挂载零轮询观察池，Pi 体面退出释放租约（P1-1）。
+		var receipt map[string]any
+		_ = json.Unmarshal([]byte(done.Attempt.Receipt), &receipt)
+		taskID := stringValue(receipt["taskId"])
+		nodeID := stringValue(receipt["nodeId"])
+		w, waitErr := s.registerAutoMediaWait(ctx, fence, run, callID, name, done, taskID, nodeID)
+		if waitErr != nil {
+			if errors.Is(waitErr, ErrStaleLease) {
+				return mediaProposalExecOutcome{early: true, earlyErr: waitErr}
+			}
+			return mediaProposalExecOutcome{execErr: waitErr}
+		}
+		return mediaProposalExecOutcome{
+			pendingHandled: true,
+			terminate:      true,
+			result: pendingToolResult(agentdto.ToolPendingWaitingMedia, "媒体任务已提交，正在等待生成完成", map[string]any{
+				"waitingCallId": waitingIDOf(w), "approvalId": done.Approval.ID, "taskId": taskID, "nodeId": nodeID,
+			}),
+		}
+	}
+	if done.Attempt.State == agentdto.AttemptStateFailed {
+		var receipt map[string]any
+		if json.Unmarshal([]byte(done.Attempt.Receipt), &receipt) == nil && receipt != nil {
+			return mediaProposalExecOutcome{result: receipt}
+		}
+		return mediaProposalExecOutcome{
+			result: agentservice.ToolErrorResult("generation_failed", "媒体生成失败", agentdto.ErrorClassUpstreamFailure, agentdto.RequiredActionReportToUser),
+		}
 	}
 	pending := pendingToolResult(agentdto.ToolPendingNeedsReview, "媒体提交结果待核对", map[string]any{"approvalId": done.Approval.ID, "requiredAction": agentdto.RequiredActionReview})
 	if err := s.updateToolPendingReview(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, done.Approval.ID, name, pending, time.Now().UTC()); errors.Is(err, ErrStaleLease) {
@@ -265,11 +329,10 @@ func (s *Service) handleMemoryUpdateTool(
 	}
 	var result map[string]any
 	var memoryUpdated *agentdto.MemoryUpdatedPayload
-	updates := map[string]any{
-		"active_task_id": "",
-	}
+	// 严禁抹空 active_task_id，保留同 Run 在途媒体任务追踪（P1-7）。
+	updates := map[string]any{}
 	_, txErr := s.withFencedRunTx(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, func(tx *repository.Store, _ *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
-		updateResult, event, updateErr := s.memory.UpdateMemoryInStore(ctx, tx, toolCtx, input)
+		updateResult, event, updateErr := s.memory.UpdateMemoryInStore(ctx, memoryStoreAdapter{Store: tx}, toolCtx, input)
 		if updateErr != nil {
 			return nil, updateErr
 		}
@@ -331,8 +394,8 @@ func (s *Service) handleMemoryUpdateTool(
 		if s.memory != nil {
 			s.memory.RecordMemoryUpdateError()
 		}
-		// 记忆写入事务已回滚，单独写失败终态。
-		failure := agentservice.ToolErrorResult("tool_error", txErr.Error(), agentdto.ErrorClassInternal, agentdto.RequiredActionReportToUser)
+		// 记忆写入事务已回滚，按领域 AppError 精确分类错误契约（P2-5）。
+		failure := toolgate.ClassifyAppError("tool_error", txErr)
 		return s.finishToolFailureResult(ctx, fence, callID, "memory_update", failure, nil)
 	}
 	if readCache != nil {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -12,7 +13,6 @@ import (
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
-	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 )
@@ -40,6 +40,29 @@ func buildProfileView(userID, canvasID string, userProfile, canvasProfile *agent
 	return agentdto.AgentProfileView{Revision: strings.Join(parts, "|"), Hash: hex.EncodeToString(sum[:]), Layers: layers}
 }
 
+// isUniqueViolation 识别数据库唯一键冲突（PostgreSQL SQLSTATE 23505 / duplicate key / 哨兵错误），
+// 避免将连接断开等非冲突数据库错误误报为 409。
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrDuplicateKey) {
+		return true
+	}
+	type sqlStateError interface {
+		SQLState() string
+	}
+	var stateErr sqlStateError
+	if errors.As(err, &stateErr) && stateErr.SQLState() == "23505" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "23505") ||
+		strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "unique constraint")
+}
+
+// Profile 返回当前用户及可选画布的分层长期偏好视图。
 func (s *Service) Profile(ctx context.Context, userID, canvasID string) (agentdto.AgentProfileView, error) {
 	userProfile, _, err := s.store.GetProfile(ctx, userID, agentdto.AgentProfileScopeUser, "")
 	if err != nil {
@@ -55,6 +78,8 @@ func (s *Service) Profile(ctx context.Context, userID, canvasID string) (agentdt
 	return buildProfileView(userID, canvasID, userProfile, canvasProfile), nil
 }
 
+// UpdateProfile 更新用户级或画布级长期偏好；配置了 CanvasAccessPort 时直接承担画布归属校验，
+// 仅在唯一键冲突时映射为 409，其他存储错误原样返回。
 func (s *Service) UpdateProfile(ctx context.Context, userID string, input agentdto.AgentProfileUpdateRequest) (agentdto.AgentProfileView, error) {
 	scope := strings.TrimSpace(input.Scope)
 	canvasID := strings.TrimSpace(input.CanvasID)
@@ -67,6 +92,11 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, input agentd
 		if canvasID == "" {
 			return agentdto.AgentProfileView{}, kernel.BadRequest("画布级长期偏好缺少 canvasId")
 		}
+		if s.canvasAccess != nil {
+			if err := s.canvasAccess.CheckProjectAccess(ctx, userID, canvasID); err != nil {
+				return agentdto.AgentProfileView{}, kernel.NotFound("画布不存在或无权访问")
+			}
+		}
 	default:
 		return agentdto.AgentProfileView{}, kernel.BadRequest("长期偏好作用域无效")
 	}
@@ -75,7 +105,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, input agentd
 		return agentdto.AgentProfileView{}, badRequest(err)
 	}
 	var view agentdto.AgentProfileView
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+	err := s.store.Transaction(ctx, func(tx Store) error {
 		existing, found, err := tx.GetProfileForUpdate(ctx, userID, scope, canvasID)
 		if err != nil {
 			return err
@@ -93,7 +123,10 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, input agentd
 				Content: content, Revision: 1, Hash: agentservice.HashProfileContent(content), CreatedAt: now, UpdatedAt: now,
 			}
 			if err := tx.CreateProfile(ctx, profile); err != nil {
-				return conflict("长期偏好已被其他操作创建，请刷新后重试")
+				if isUniqueViolation(err) {
+					return conflict("长期偏好已被其他操作创建，请刷新后重试")
+				}
+				return err
 			}
 		} else {
 			if existing.Revision != input.ExpectedRevision {

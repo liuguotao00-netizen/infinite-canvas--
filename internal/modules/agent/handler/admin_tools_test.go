@@ -52,11 +52,18 @@ func newAdminToolsEndpoints(t *testing.T, policy *handlerFakeToolPolicy, user us
 	db := testdb.OpenTestDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := application.NewService(db, application.Ports{
-		Canvas: handlerFakeCanvas{}, Catalog: handlerFakeCatalog{}, ToolPolicy: policy,
+		Workspace:  application.WorkspacePorts{Canvas: handlerFakeCanvas{}},
+		Media:      application.MediaPorts{Catalog: handlerFakeCatalog{}},
+		Governance: application.GovernancePorts{ToolPolicy: policy},
 	}, application.Config{InstanceID: "handler-admin-test"}, logger, nil)
 	t.Cleanup(func() { svc.Close(time.Second) })
 	return Endpoints{
-		Runs: svc,
+		Runs:        svc,
+		Actions:     svc,
+		Works:       svc,
+		Undo:        svc,
+		AdminPolicy: svc,
+		Memory:      svc.Memory(),
 		UserFromContext: func(context.Context) (userprincipal.AuthUser, bool) {
 			return user, true
 		},
@@ -103,7 +110,7 @@ func TestAdminToolsHandlerAuthGetAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Code != 0 {
 		t.Fatalf("bad list response: err=%v body=%s", err, rec.Body.String())
 	}
-	if envelope.Data.Revision != 2 || len(envelope.Data.Tools) != 33 || len(envelope.Data.DisabledTools) != 1 {
+	if envelope.Data.Revision != 2 || len(envelope.Data.Tools) != 39 || len(envelope.Data.DisabledTools) != 1 {
 		t.Fatalf("unexpected list payload: %+v", envelope.Data)
 	}
 	byName := map[string]agentdto.AdminToolItem{}

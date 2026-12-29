@@ -7,28 +7,29 @@ import (
 
 // 事件类型常量；agent_run_events.kind 与 SSE event 载荷均使用这些稳定值。
 const (
-	EventRunStatus        = "run_status"
-	EventMessageStart     = "message_start"
-	EventMessageDelta     = "message_delta"
-	EventMessageEnd       = "message_end"
-	EventReasoningDelta   = "reasoning_delta"
-	EventToolStarted      = "tool_started"
-	EventToolPending      = "tool_pending"
-	EventToolCompleted    = "tool_completed"
-	EventToolFailed       = "tool_failed"
-	EventToolDeferred     = "tool_deferred"
-	EventTaskFacts        = "task_facts"
-	EventContextUsage     = "context_usage"
-	EventThinkingAdjusted = "thinking_adjusted"
-	EventModelRetry       = "model_retry"
-	EventRouteChanged     = "route_changed"
-	EventCanvasChanged    = "canvas_changed"
-	EventCanvasUndone     = "canvas_undone"
-	EventCompaction       = "compaction"
-	EventWaitingCall      = "waiting_call"
-	EventRunCompleted     = "run_completed"
-	EventRunFailed        = "run_failed"
-	EventRunCancelled     = "run_cancelled"
+	EventRunStatus          = "run_status"
+	EventMessageStart       = "message_start"
+	EventMessageDelta       = "message_delta"
+	EventMessageEnd         = "message_end"
+	EventReasoningDelta     = "reasoning_delta"
+	EventToolStarted        = "tool_started"
+	EventToolPending        = "tool_pending"
+	EventToolCompleted      = "tool_completed"
+	EventToolFailed         = "tool_failed"
+	EventToolDeferred       = "tool_deferred"
+	EventTaskFacts          = "task_facts"
+	EventContextUsage       = "context_usage"
+	EventThinkingAdjusted   = "thinking_adjusted"
+	EventModelRetry         = "model_retry"
+	EventRouteChanged       = "route_changed"
+	EventCanvasChanged      = "canvas_changed"
+	EventCanvasUndone       = "canvas_undone"
+	EventCompaction         = "compaction"
+	EventWaitingCall        = "waiting_call"
+	EventMediaBatchProgress = "media_batch_progress"
+	EventRunCompleted       = "run_completed"
+	EventRunFailed          = "run_failed"
+	EventRunCancelled       = "run_cancelled"
 )
 
 // RunSnapshot 是 Run 的公开快照。
@@ -69,6 +70,7 @@ type RunSnapshotProjection struct {
 	Tools          []RunToolProjection         `json:"tools"`
 	WaitingCall    *WaitingCallPayload         `json:"waitingCall"`
 	ContextUsage   []RunContextUsageProjection `json:"contextUsage"`
+	MediaBatch     *MediaBatchProgressPayload  `json:"mediaBatch,omitempty"`
 }
 
 // RunContextUsageProjection 是单个范围在水位内最近一次用量记录（包含 invalidated），每范围至多一项。
@@ -85,24 +87,24 @@ type RunToolProjection struct {
 
 // CreateRunRequest 是 POST /api/v1/agent/runs 的请求体。
 type CreateRunRequest struct {
-	ConversationID      string           `json:"conversationId"`
-	ProjectID           string           `json:"projectId"`
-	Prompt              string           `json:"prompt"`
-	References          []Reference      `json:"references,omitempty"`
-	SelectedNodeIDs     []string         `json:"selectedNodeIds,omitempty"`
-	SelectedSkillIDs    []SkillSelection `json:"selectedSkillIds,omitempty"`
-	ModelSelection      ModelSelection   `json:"modelSelection,omitempty"`
-	TextModel           string           `json:"textModel,omitempty"`
-	TextChannelID       string           `json:"textChannelId,omitempty"`
-	TextThinkingLevel   string           `json:"textThinkingLevel,omitempty"`
-	LogicalModelID      string           `json:"logicalModelId,omitempty"`
-	MaxCredits          float64          `json:"maxCredits,omitempty"`
-	MaxSteps            int              `json:"maxSteps,omitempty"`
-	MaxGenerationTasks  int              `json:"maxGenerationTasks,omitempty"`
-	MaxVideoSeconds     int              `json:"maxVideoSeconds,omitempty"`
-	ExpectedRevision    int64            `json:"expectedRevision,omitempty"`
-	IdempotencyKey      string           `json:"idempotencyKey,omitempty"`
-	EnableVideoAnalysis bool             `json:"enableVideoAnalysis,omitempty"`
+	ConversationID      string         `json:"conversationId"`
+	ProjectID           string         `json:"projectId"`
+	Prompt              string         `json:"prompt"`
+	References          []Reference    `json:"references,omitempty"`
+	SelectedNodeIDs     []string       `json:"selectedNodeIds,omitempty"`
+	PinnedSkillIDs      []string       `json:"pinnedSkillIds,omitempty"`
+	ModelSelection      ModelSelection `json:"modelSelection,omitempty"`
+	TextModel           string         `json:"textModel,omitempty"`
+	TextChannelID       string         `json:"textChannelId,omitempty"`
+	TextThinkingLevel   string         `json:"textThinkingLevel,omitempty"`
+	LogicalModelID      string         `json:"logicalModelId,omitempty"`
+	MaxCredits          float64        `json:"maxCredits,omitempty"`
+	MaxSteps            int            `json:"maxSteps,omitempty"`
+	MaxGenerationTasks  int            `json:"maxGenerationTasks,omitempty"`
+	MaxVideoSeconds     int            `json:"maxVideoSeconds,omitempty"`
+	ExpectedRevision    int64          `json:"expectedRevision,omitempty"`
+	IdempotencyKey      string         `json:"idempotencyKey,omitempty"`
+	EnableVideoAnalysis bool           `json:"enableVideoAnalysis,omitempty"`
 }
 
 type Reference struct {
@@ -110,12 +112,6 @@ type Reference struct {
 	Type  string `json:"type,omitempty"`
 	Title string `json:"title,omitempty"`
 	Label string `json:"label,omitempty"`
-}
-
-type SkillSelection struct {
-	ID     string `json:"id"`
-	Name   string `json:"name,omitempty"`
-	Source string `json:"source,omitempty"`
 }
 
 // MediaPreference 是启动 Run 时的有效媒体配置快照，仅允许传入公开模型标识和生成偏好。
@@ -210,6 +206,8 @@ type ToolPendingPayload struct {
 	IntentID      string `json:"intentId,omitempty"`
 	FormID        string `json:"formId,omitempty"`
 	FormVersion   int64  `json:"formVersion,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+	BatchID       string `json:"batchId,omitempty"`
 	Kind          string `json:"kind,omitempty"`
 	GroupID       string `json:"groupId,omitempty"`
 	Attempt       int    `json:"attempt,omitempty"`
@@ -218,28 +216,29 @@ type ToolPendingPayload struct {
 }
 
 type ToolCompletedPayload struct {
-	CallID        string             `json:"callId"`
-	Name          string             `json:"name"`
-	Outcome       string             `json:"outcome,omitempty"`
-	Result        map[string]any     `json:"result,omitempty"`
-	Summary       string             `json:"summary,omitempty"`
-	Code          string             `json:"code,omitempty"`
-	NodeID        string             `json:"nodeId,omitempty"`
-	NodeIDs       []string           `json:"nodeIds,omitempty"`
-	TaskID        string             `json:"taskId,omitempty"`
-	ApprovalID    string             `json:"approvalId,omitempty"`
-	WaitingCallID string             `json:"waitingCallId,omitempty"`
-	DiagnosticID  string             `json:"diagnosticId,omitempty"`
-	TaskFacts     map[string]any     `json:"taskFacts,omitempty"`
-	Billing       map[string]any     `json:"billing,omitempty"`
-	Revision      int64              `json:"revision,omitempty"`
-	MutationID    string             `json:"mutationId,omitempty"`
-	GroupID       string             `json:"groupId,omitempty"`
-	Attempt       int                `json:"attempt,omitempty"`
-	MaxAttempts   int                `json:"maxAttempts,omitempty"`
-	DeliveryFacts map[string]any     `json:"delivery,omitempty"`
-	Undo          *CanvasUndoReceipt `json:"undo,omitempty"`
-	UndoStatus    string             `json:"undoStatus,omitempty"`
+	CallID           string             `json:"callId"`
+	Name             string             `json:"name"`
+	Outcome          string             `json:"outcome,omitempty"`
+	Result           map[string]any     `json:"result,omitempty"`
+	Summary          string             `json:"summary,omitempty"`
+	Code             string             `json:"code,omitempty"`
+	NodeID           string             `json:"nodeId,omitempty"`
+	NodeIDs          []string           `json:"nodeIds,omitempty"`
+	TaskID           string             `json:"taskId,omitempty"`
+	ApprovalID       string             `json:"approvalId,omitempty"`
+	WaitingCallID    string             `json:"waitingCallId,omitempty"`
+	DiagnosticID     string             `json:"diagnosticId,omitempty"`
+	TaskFacts        map[string]any     `json:"taskFacts,omitempty"`
+	Billing          map[string]any     `json:"billing,omitempty"`
+	Revision         int64              `json:"revision,omitempty"`
+	MutationID       string             `json:"mutationId,omitempty"`
+	GroupID          string             `json:"groupId,omitempty"`
+	Attempt          int                `json:"attempt,omitempty"`
+	MaxAttempts      int                `json:"maxAttempts,omitempty"`
+	CorrectionStatus string             `json:"correctionStatus,omitempty"`
+	DeliveryFacts    map[string]any     `json:"delivery,omitempty"`
+	Undo             *CanvasUndoReceipt `json:"undo,omitempty"`
+	UndoStatus       string             `json:"undoStatus,omitempty"`
 }
 
 // ToolFailedPayload 只在确定失败时产生；等待、未执行与结果待核对不使用该事件。
@@ -310,7 +309,31 @@ type WaitingCallPayload struct {
 	Tool          string `json:"tool,omitempty"`
 	FormID        string `json:"formId"`
 	FormVersion   int64  `json:"formVersion"`
+	TaskID        string `json:"taskId,omitempty"`
+	BatchID       string `json:"batchId,omitempty"`
 	Status        string `json:"status"`
+}
+
+// MediaBatchItemProgress 是单条批量媒体项的进度投影，用于全量/增量 SSE 与进度条渲染。
+type MediaBatchItemProgress struct {
+	Index    int    `json:"index"`
+	NodeID   string `json:"nodeId"`
+	Title    string `json:"title,omitempty"`
+	Status   string `json:"status"`
+	Error    string `json:"error,omitempty"`
+	Attempts int    `json:"attempts,omitempty"`
+}
+
+// MediaBatchProgressPayload 是 media_batch_progress 事件及快照投影的统一载荷。
+// 阶段切换时发送全量条目（Delta=false），单条状态变化时仅发送变化项（Delta=true）。
+type MediaBatchProgressPayload struct {
+	BatchID     string                   `json:"batchId"`
+	Mode        string                   `json:"mode"`
+	Phase       string                   `json:"phase"`
+	Concurrency int                      `json:"concurrency"`
+	Total       int                      `json:"total"`
+	Delta       bool                     `json:"delta,omitempty"`
+	Items       []MediaBatchItemProgress `json:"items"`
 }
 
 // ContextUsagePayload 公共必填字段只有 schemaVersion/scope/state；其余字段按范围与状态互斥使用。
@@ -362,6 +385,7 @@ type ModelRetryPayload struct {
 	Message               string `json:"message,omitempty"`
 	RouteID               string `json:"routeId,omitempty"`
 	ThinkingLevel         string `json:"thinkingLevel,omitempty"`
+	BoostOutputBudget     bool   `json:"boostOutputBudget,omitempty"`
 	DiscardTextRunes      int    `json:"discardTextRunes,omitempty"`
 	DiscardReasoningRunes int    `json:"discardReasoningRunes,omitempty"`
 }

@@ -105,7 +105,7 @@ func TestDisabledAccountBlocksModelToolAndApprovalSideEffects(t *testing.T) {
 	t.Run("model step is rejected without creating model task or canceling in-flight task", func(t *testing.T) {
 		ports, modelStep, _, _, media, _ := newTestPorts()
 		guard := &fakeUserGuard{active: false}
-		ports.UserGuard = guard
+		ports.Governance.UserGuard = guard
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, func(run *agentdto.AgentRun) { run.ActiveTaskID = "task-inflight" })
 		resp, err := svc.HandleModel(ctx, testFence(testRunID), agentdto.BridgeModelRequest{
@@ -121,9 +121,7 @@ func TestDisabledAccountBlocksModelToolAndApprovalSideEffects(t *testing.T) {
 		if len(modelStep.snapshot()) != 0 {
 			t.Fatalf("disabled account must not call model step port: %d", len(modelStep.snapshot()))
 		}
-		if len(media.canceled) != 0 {
-			t.Fatalf("in-flight media task must only be reconciled, not canceled: %+v", media.canceled)
-		}
+		_ = media
 		run, found, err := svc.store.GetRun(ctx, testRunID)
 		if err != nil || !found || run.Status != agentdto.RunStatusCancelled || run.ErrorCode != accountDisabledCode || run.ActiveTaskID != "" {
 			t.Fatalf("run should be cancelled without touching task: run=%+v found=%v err=%v", run, found, err)
@@ -133,7 +131,7 @@ func TestDisabledAccountBlocksModelToolAndApprovalSideEffects(t *testing.T) {
 	t.Run("write tool and media tool are rejected without canvas write, approval or task", func(t *testing.T) {
 		ports, _, _, canvas, media, _ := newTestPorts()
 		guard := &fakeUserGuard{active: false}
-		ports.UserGuard = guard
+		ports.Governance.UserGuard = guard
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, nil)
 		addImageNode(canvas)
@@ -160,7 +158,7 @@ func TestDisabledAccountBlocksModelToolAndApprovalSideEffects(t *testing.T) {
 			t.Fatalf("disabled media tool response=%+v err=%v", mediaResp, err)
 		}
 		rows, cardsErr := svc.store.ActionCards(ctx, "u1", "p1", "c1", "")
-		if cardsErr != nil || len(rows) != 0 || len(media.requests) != 0 || len(media.canceled) != 0 {
+		if cardsErr != nil || len(rows) != 0 || len(media.requests) != 0 {
 			t.Fatalf("disabled account must not stage actions or tasks: cards=%+v media=%+v err=%v", rows, media.requests, cardsErr)
 		}
 	})
@@ -168,7 +166,7 @@ func TestDisabledAccountBlocksModelToolAndApprovalSideEffects(t *testing.T) {
 	t.Run("approval execution and platform proposal are rejected after deactivation", func(t *testing.T) {
 		ports, _, _, canvas, media, _ := newTestPorts()
 		guard := &fakeUserGuard{active: true}
-		ports.UserGuard = guard
+		ports.Governance.UserGuard = guard
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, nil)
 		addImageNode(canvas)
@@ -202,7 +200,7 @@ func TestDisabledAccountBlocksModelToolAndApprovalSideEffects(t *testing.T) {
 
 func TestDisabledAccountGuardErrorFailsClosed(t *testing.T) {
 	ports, modelStep, _, _, _, _ := newTestPorts()
-	ports.UserGuard = &fakeUserGuard{active: true, err: errors.New("user table unavailable")}
+	ports.Governance.UserGuard = &fakeUserGuard{active: true, err: errors.New("user table unavailable")}
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	if _, err := svc.HandleModel(context.Background(), testFence(testRunID), agentdto.BridgeModelRequest{
@@ -263,8 +261,8 @@ func TestSuspendUserRunsInTxCancelsRunsClosesWaitsAndKeepsInflightTasks(t *testi
 	if err != nil || !found || call.Status != agentdto.ToolStatusDeferred {
 		t.Fatalf("pending tool call should be deferred, got %+v found=%v err=%v", call, found, err)
 	}
-	if len(modelStep.snapshot()) != 0 || len(media.requests) != 0 || len(media.canceled) != 0 {
-		t.Fatalf("suspend must not run model, create or cancel tasks: model=%d media=%+v cancel=%+v", len(modelStep.snapshot()), media.requests, media.canceled)
+	if len(modelStep.snapshot()) != 0 || len(media.requests) != 0 {
+		t.Fatalf("suspend must not run model or create tasks: model=%d media=%+v", len(modelStep.snapshot()), media.requests)
 	}
 	// 再次事务内调用幂等：终态 Run 不再返回待停止身份。
 	if err := svc.store.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -285,10 +283,10 @@ func TestRecoveryCancelsDisabledAccountRunsWithoutStartingRuntimeOrReplayingAppr
 	ctx := context.Background()
 	ports, _, _, canvas, media, _ := newTestPorts()
 	guard := &fakeUserGuard{active: true}
-	ports.UserGuard = guard
-	ports.Bridge = &testBridgePort{}
+	ports.Governance.UserGuard = guard
+	ports.Runtime.Bridge = &testBridgePort{}
 	runner := newFakeRuntimeRunner()
-	ports.Processes = runner
+	ports.Runtime.Processes = runner
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
 	addImageNode(canvas)
@@ -301,10 +299,10 @@ func TestRecoveryCancelsDisabledAccountRunsWithoutStartingRuntimeOrReplayingAppr
 	}
 	guard.setActive(false)
 	svc.scanActiveRuns(ctx)
-	if len(media.requests) != 0 || len(media.canceled) != 0 {
-		t.Fatalf("recovery must not replay disabled account approval or cancel task: requests=%+v canceled=%+v", media.requests, media.canceled)
+	if len(media.requests) != 0 {
+		t.Fatalf("recovery must not replay disabled account approval: requests=%+v", media.requests)
 	}
-	if runner.startedCount() != 0 || ports.Bridge.(*testBridgePort).opened != 0 {
+	if runner.startedCount() != 0 || ports.Runtime.Bridge.(*testBridgePort).opened != 0 {
 		t.Fatalf("recovery must not start runtime for disabled account: started=%d", runner.startedCount())
 	}
 	run, found, err := svc.store.GetRun(ctx, testRunID)
@@ -316,10 +314,10 @@ func TestRecoveryCancelsDisabledAccountRunsWithoutStartingRuntimeOrReplayingAppr
 func TestExecuteRunChecksAccountBeforeStartingRuntime(t *testing.T) {
 	ctx := context.Background()
 	ports, modelStep, _, _, media, _ := newTestPorts()
-	ports.UserGuard = &fakeUserGuard{active: false}
-	ports.Bridge = &testBridgePort{}
+	ports.Governance.UserGuard = &fakeUserGuard{active: false}
+	ports.Runtime.Bridge = &testBridgePort{}
 	runner := newFakeRuntimeRunner()
-	ports.Processes = runner
+	ports.Runtime.Processes = runner
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
 		run.Status = agentdto.RunStatusQueued
@@ -331,8 +329,8 @@ func TestExecuteRunChecksAccountBeforeStartingRuntime(t *testing.T) {
 		run, found, err := svc.store.GetRun(ctx, testRunID)
 		return err == nil && found && run.Status == agentdto.RunStatusCancelled
 	}, "disabled account queued run should be cancelled before runtime start")
-	if runner.startedCount() != 0 || ports.Bridge.(*testBridgePort).opened != 0 || len(modelStep.snapshot()) != 0 || len(media.requests) != 0 {
-		t.Fatalf("executeRun must not start disabled account runtime: started=%d opened=%d model=%d media=%d", runner.startedCount(), ports.Bridge.(*testBridgePort).opened, len(modelStep.snapshot()), len(media.requests))
+	if runner.startedCount() != 0 || ports.Runtime.Bridge.(*testBridgePort).opened != 0 || len(modelStep.snapshot()) != 0 || len(media.requests) != 0 {
+		t.Fatalf("executeRun must not start disabled account runtime: started=%d opened=%d model=%d media=%d", runner.startedCount(), ports.Runtime.Bridge.(*testBridgePort).opened, len(modelStep.snapshot()), len(media.requests))
 	}
 }
 
@@ -382,8 +380,8 @@ func TestStopAgentRunSessionsAndCancelRunUseRemoteCancelWhenNotLocal(t *testing.
 
 	// 2. Agent 入口快速降级：RunnerHealth 返回 503 时 CreateRun 毫秒级拒绝且不落库。
 	ports, _, _, _, _, _ := newTestPorts()
-	ports.Processes = runner
-	ports.RunnerHealth = func() error {
+	ports.Runtime.Processes = runner
+	ports.Runtime.RunnerHealth = func() error {
 		return kernel.NewBusinessError(kernel.ReasonUnavailable, "Agent 运行时暂不可用")
 	}
 	_, svc := newTestService(t, ports)

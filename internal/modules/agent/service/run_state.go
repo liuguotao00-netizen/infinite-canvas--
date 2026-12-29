@@ -34,9 +34,9 @@ func IsActiveStatus(status string) bool {
 	return status == agentdto.RunStatusQueued || status == agentdto.RunStatusRunning
 }
 
-// IsWaitingStatus 表示等待用户输入或审批暂停的 Run，可释放执行进程并在得到决定后恢复。
+// IsWaitingStatus 表示等待用户输入、审批或异步媒体生成暂停的 Run，可释放执行进程并在得到决定或成品后恢复。
 func IsWaitingStatus(status string) bool {
-	return status == agentdto.RunStatusWaitingInput || status == agentdto.RunStatusWaitingApproval
+	return status == agentdto.RunStatusWaitingInput || status == agentdto.RunStatusWaitingApproval || status == agentdto.RunStatusWaitingMedia
 }
 
 // CanTransition 校验 Run 状态机的合法迁移。终态不可再迁移。
@@ -48,8 +48,11 @@ func CanTransition(from, to string) bool {
 	case agentdto.RunStatusQueued:
 		return to == agentdto.RunStatusRunning || to == agentdto.RunStatusCancelled || to == agentdto.RunStatusFailed
 	case agentdto.RunStatusRunning:
-		return to == agentdto.RunStatusCompleted || to == agentdto.RunStatusFailed || to == agentdto.RunStatusCancelled || to == agentdto.RunStatusWaitingInput || to == agentdto.RunStatusWaitingApproval
+		return to == agentdto.RunStatusCompleted || to == agentdto.RunStatusFailed || to == agentdto.RunStatusCancelled ||
+			to == agentdto.RunStatusWaitingInput || to == agentdto.RunStatusWaitingApproval || to == agentdto.RunStatusWaitingMedia
 	case agentdto.RunStatusWaitingInput, agentdto.RunStatusWaitingApproval:
+		return to == agentdto.RunStatusQueued || to == agentdto.RunStatusWaitingMedia || to == agentdto.RunStatusCancelled || to == agentdto.RunStatusFailed || to == agentdto.RunStatusCompleted
+	case agentdto.RunStatusWaitingMedia:
 		return to == agentdto.RunStatusQueued || to == agentdto.RunStatusCancelled || to == agentdto.RunStatusFailed || to == agentdto.RunStatusCompleted
 	default:
 		return false
@@ -168,8 +171,23 @@ func NormalizeCreateRequest(req *agentdto.CreateRunRequest) error {
 	req.TextModel = strings.TrimSpace(req.TextModel)
 	req.TextChannelID = strings.TrimSpace(req.TextChannelID)
 	req.TextThinkingLevel = strings.TrimSpace(req.TextThinkingLevel)
-	if req.SelectedSkillIDs == nil {
-		req.SelectedSkillIDs = []agentdto.SkillSelection{}
+	if req.PinnedSkillIDs == nil {
+		req.PinnedSkillIDs = []string{}
+	} else {
+		seen := make(map[string]struct{}, len(req.PinnedSkillIDs))
+		normalized := make([]string, 0, len(req.PinnedSkillIDs))
+		for _, id := range req.PinnedSkillIDs {
+			trimmed := strings.TrimSpace(id)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			normalized = append(normalized, trimmed)
+		}
+		req.PinnedSkillIDs = normalized
 	}
 	return nil
 }
@@ -241,13 +259,42 @@ func RetryableModelError(code string, retryable bool, message string) bool {
 	return false
 }
 
-// ThinkingFallbackError 判断是否应把单次重试临时降级为 thinkingLevel=off（空输出/超时/截断）。
-func ThinkingFallbackError(code string, message string) bool {
+// ModelRetryDecision 描述模型步可重试失败后的降级与输出预算策略。
+type ModelRetryDecision struct {
+	DowngradeThinking bool
+	BoostOutputBudget bool
+	Reason            string
+}
+
+// ClassifyModelRetryPolicy 明确区分空输出与单步超时两类退化根因：
+//   - step_timeout / 超时：仅在当前开启思考时降级关闭思考，显式禁止放宽输出预算（避免再次撞墙钟超时）；
+//   - empty_output / output_incomplete / 截断：降级关闭思考的同时允许放宽本步输出 Token 预算。
+func ClassifyModelRetryPolicy(code, message, currentThinking string) ModelRetryDecision {
 	lower := strings.ToLower(strings.TrimSpace(code + " " + message))
-	for _, token := range []string{"step_timeout", "output_incomplete", "empty_output", "空输出", "超时", "截断"} {
+	thinkingOn := strings.ToLower(strings.TrimSpace(currentThinking)) != "off"
+	for _, token := range []string{"step_timeout", "timeout", "timed out", "deadline exceeded", "超时"} {
 		if strings.Contains(lower, token) {
-			return true
+			return ModelRetryDecision{
+				DowngradeThinking: thinkingOn,
+				BoostOutputBudget: false,
+				Reason:            "step_timeout",
+			}
 		}
 	}
-	return false
+	for _, token := range []string{"empty_output", "output_incomplete", "空输出", "截断"} {
+		if strings.Contains(lower, token) {
+			return ModelRetryDecision{
+				DowngradeThinking: thinkingOn,
+				BoostOutputBudget: true,
+				Reason:            "empty_output",
+			}
+		}
+	}
+	return ModelRetryDecision{}
+}
+
+// ThinkingFallbackError 判断是否应把单次重试临时降级为 thinkingLevel=off（空输出/超时/截断）。
+func ThinkingFallbackError(code string, message string) bool {
+	decision := ClassifyModelRetryPolicy(code, message, "high")
+	return decision.DowngradeThinking
 }

@@ -65,7 +65,7 @@ func (r *Registry) applyCanvasWrite(execCtx *ExecContext, build func(projectSnap
 	for attempt := 0; attempt < 3; attempt++ {
 		fetched, err := r.deps.canvas.GetProject(ctx, execCtx.UserID, execCtx.ProjectID)
 		if err != nil {
-			return map[string]any{"ok": false, "code": "canvas_not_found", "message": err.Error()}, false, nil
+			return classifyCanvasProjectError(ctx, err), false, nil
 		}
 		project := projectSnapshot{
 			ID: fetched.ID, Title: fetched.Title, Revision: fetched.Revision,
@@ -427,8 +427,11 @@ func resolveBatchArgs(tool string, args map[string]any, basePath string, r *batc
 // executeCanvasBatch 把同一次低风险画布整理中的多个写入合并为一个冻结操作组，只生成一张审批卡和一次撤销记录。
 func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext, args map[string]any) (map[string]any, bool, error) {
 	rawActions, _ := args["actions"].([]any)
-	if len(rawActions) == 0 || len(rawActions) > 12 {
-		return issueError("apply_canvas_batch", []ValidationIssue{newIssue("actions", "too_few_items", "1 到 12 个动作", "请提交 1 到 12 个批量动作")}).Result("invalid_arguments"), false, nil
+	if len(rawActions) == 0 {
+		return issueError("apply_canvas_batch", []ValidationIssue{newIssue("actions", "too_few_items", "至少 1 个动作", "请提交 1 到 12 个批量动作")}).Result("invalid_arguments"), false, nil
+	}
+	if len(rawActions) > 12 {
+		return issueError("apply_canvas_batch", []ValidationIssue{newIssue("actions", "too_many_items", "最多 12 个动作", "请将批量动作拆分到每批不超过 12 个")}).Result("invalid_arguments"), false, nil
 	}
 	allowed := map[string]bool{
 		"create_primary_script_node": true, "create_text_node": true, "update_text_node": true,
@@ -436,13 +439,24 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 		"create_group": true, "arrange_nodes": true,
 	}
 	resolver := &batchRefResolver{refs: map[string]string{}, declared: map[string]int{}}
-	// 预扫描：重复 ref 与未知工具先整体拒绝，避免部分执行或部分审批。
+	// 预扫描：重复 ref、未知工具与管理员已禁用工具先整体拒绝，避免部分执行或借批量包装绕过禁用策略。
 	for index, rawAction := range rawActions {
 		action, _ := rawAction.(map[string]any)
 		path := fmt.Sprintf("actions[%d]", index)
 		tool := stringArg(action, "tool")
 		if !allowed[tool] {
 			return issueError("apply_canvas_batch", []ValidationIssue{newIssue(path+".tool", "invalid_enum", "允许的低风险画布工具", "不支持的批量动作工具："+tool)}).Result("invalid_arguments"), false, nil
+		}
+		if execCtx.DisabledTools[tool] {
+			return map[string]any{
+				"ok":             false,
+				"code":           "tool_disabled",
+				"message":        "批量动作包含已被管理员禁用的工具：" + tool,
+				"childTool":      tool,
+				"errorClass":     "admission_failure",
+				"retryable":      false,
+				"requiredAction": "report_to_user",
+			}, false, nil
 		}
 		if _, ok := action["arguments"].(map[string]any); !ok {
 			return issueError("apply_canvas_batch", []ValidationIssue{newIssue(path+".arguments", "missing_required", "object", tool+" 需要 arguments 对象")}).Result("invalid_arguments"), false, nil
@@ -457,7 +471,7 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 	}
 	fetched, err := r.deps.canvas.GetProject(ctx, execCtx.UserID, execCtx.ProjectID)
 	if err != nil {
-		return map[string]any{"ok": false, "code": "canvas_not_found", "message": err.Error()}, false, nil
+		return classifyCanvasProjectError(ctx, err), false, nil
 	}
 	batch := &canvasBatch{
 		project: projectSnapshot{ID: fetched.ID, Title: fetched.Title, Revision: fetched.Revision, Nodes: fetched.Nodes, Connections: fetched.Connections, Raw: fetched.Raw},

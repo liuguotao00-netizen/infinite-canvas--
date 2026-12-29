@@ -15,6 +15,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/platform/database"
 )
@@ -212,7 +213,7 @@ func TestPostgresLongSessionMultiImagePerformanceEvidence(t *testing.T) {
 	for i := 0; i < estimateRepeats; i++ {
 		callsBefore, _ := counter.snapshot()
 		start := time.Now()
-		estimate := estimateModelInputUsage(sections, messages, nil, tools, "auto", responseFormat, counter)
+		estimate := prompting.EstimateModelInputUsage(sections, messages, nil, tools, "auto", responseFormat, counter)
 		elapsed := time.Since(start)
 		if !estimate.Available {
 			t.Fatal("长会话多图输入估算不可用")

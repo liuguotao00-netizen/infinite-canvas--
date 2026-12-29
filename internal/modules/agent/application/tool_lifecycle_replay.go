@@ -117,7 +117,7 @@ func closeRunWaitsAndToolsTx(ctx context.Context, tx *repository.Store, runID, r
 }
 
 // projectWaitingDeferredTx 把等待/未执行调用投影为非错误 deferred 终态（过期、让位、取消等）。
-func (s *Service) projectWaitingDeferredTx(ctx context.Context, tx *repository.Store, runID string, w *agentmodel.WaitingCall, code, reason, userTaskID string, emit func(string, any) error, now time.Time) (bool, error) {
+func projectWaitingDeferredTx(ctx context.Context, tx *repository.Store, runID string, w *agentmodel.WaitingCall, code, reason, userTaskID string, emit func(string, any) error, now time.Time) (bool, error) {
 	if w == nil || strings.TrimSpace(w.CallID) == "" {
 		return false, nil
 	}

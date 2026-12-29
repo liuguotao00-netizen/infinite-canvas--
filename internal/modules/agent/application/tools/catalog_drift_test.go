@@ -50,17 +50,31 @@ func TestCatalogSchemasAndConditions(t *testing.T) {
 		t.Fatalf("analyze_video 运行条件错误: %+v", analyze.Conditions)
 	}
 	readSkill := byName["read_skill_file"]
-	if !reflect.DeepEqual(readSkill.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionSystemSkill}) {
+	if !reflect.DeepEqual(readSkill.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionSkillPoolAvailable}) {
 		t.Fatalf("read_skill_file 运行条件错误: %+v", readSkill.Conditions)
+	}
+	skillSearch := byName["skill_search"]
+	if !reflect.DeepEqual(skillSearch.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionSkillPoolAvailable}) {
+		t.Fatalf("skill_search 运行条件错误: %+v", skillSearch.Conditions)
 	}
 	if analyze.Available(toolcatalog.RuntimeContext{}) || !analyze.Available(toolcatalog.RuntimeContext{EnableVideoAnalysis: true}) {
 		t.Fatal("视频分析运行条件判定错误")
 	}
-	if readSkill.Available(toolcatalog.RuntimeContext{}) || !readSkill.Available(toolcatalog.RuntimeContext{HasSystemSkill: true}) {
-		t.Fatal("系统技能运行条件判定错误")
+	if readSkill.Available(toolcatalog.RuntimeContext{}) || !readSkill.Available(toolcatalog.RuntimeContext{HasAvailableSkills: true}) {
+		t.Fatal("read_skill_file 技能池运行条件判定错误")
+	}
+	if skillSearch.Available(toolcatalog.RuntimeContext{}) || !skillSearch.Available(toolcatalog.RuntimeContext{HasAvailableSkills: true}) {
+		t.Fatal("skill_search 技能池运行条件判定错误")
+	}
+	inspect := byName["canvas_inspect_image"]
+	if !reflect.DeepEqual(inspect.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionVisionModel}) {
+		t.Fatalf("canvas_inspect_image 运行条件错误: %+v", inspect.Conditions)
+	}
+	if inspect.Available(toolcatalog.RuntimeContext{}) || !inspect.Available(toolcatalog.RuntimeContext{SupportsVision: true}) {
+		t.Fatal("视觉模型运行条件判定错误")
 	}
 	for _, definition := range definitions {
-		if definition.Name == "analyze_video" || definition.Name == "read_skill_file" || definition.Name == "memory_update" || definition.Name == "memory_search" {
+		if definition.Name == "analyze_video" || definition.Name == "read_skill_file" || definition.Name == "skill_search" || definition.Name == "memory_update" || definition.Name == "memory_search" || definition.Name == "canvas_inspect_image" {
 			continue
 		}
 		if len(definition.Conditions) != 0 || !definition.Available(toolcatalog.RuntimeContext{}) {

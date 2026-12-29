@@ -11,7 +11,6 @@ import (
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
-	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 )
@@ -51,7 +50,7 @@ func memoryUpdateResult(status, revisionID, summary string, changes []agentdto.M
 func (s *Service) UpdateMemory(ctx context.Context, toolCtx agentdto.MemoryToolContext, input agentdto.MemoryUpdateInput) (map[string]any, *agentdto.MemoryUpdatedPayload, error) {
 	var result map[string]any
 	var event *agentdto.MemoryUpdatedPayload
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+	err := s.store.Transaction(ctx, func(tx Store) error {
 		var updateErr error
 		result, event, updateErr = s.UpdateMemoryInStore(ctx, tx, toolCtx, input)
 		return updateErr
@@ -66,7 +65,7 @@ func (s *Service) UpdateMemory(ctx context.Context, toolCtx agentdto.MemoryToolC
 
 // UpdateMemoryInStore 在调用方事务内写文档与修订，并返回 memory_updated payload，
 // 供父级 fenced Run 事务将记忆写入、修订与 Run 事件原子提交。
-func (s *Service) UpdateMemoryInStore(ctx context.Context, tx *repository.Store, toolCtx agentdto.MemoryToolContext, input agentdto.MemoryUpdateInput) (map[string]any, *agentdto.MemoryUpdatedPayload, error) {
+func (s *Service) UpdateMemoryInStore(ctx context.Context, tx Store, toolCtx agentdto.MemoryToolContext, input agentdto.MemoryUpdateInput) (map[string]any, *agentdto.MemoryUpdatedPayload, error) {
 	if agentservice.NormalizeMemoryMode(toolCtx.MemoryMode) == agentdto.AgentMemoryModeOff && strings.TrimSpace(toolCtx.MemoryMode) != "" {
 		return nil, nil, kernel.BadRequest(agentservice.MemoryDisabledError)
 	}
@@ -120,7 +119,7 @@ func (s *Service) UpdateMemoryInStore(ctx context.Context, tx *repository.Store,
 			return nil, nil, err
 		}
 		if callCount >= agentservice.MemoryCallsPerRun {
-			return nil, nil, kernel.BadRequest(fmt.Sprintf("本轮修改记忆已达 %d 次上限；需要的修改请合并到一次调用里", agentservice.MemoryCallsPerRun))
+			return nil, nil, fmt.Errorf("本轮修改记忆已达 %d 次上限；需要的修改请合并到一次调用里", agentservice.MemoryCallsPerRun)
 		}
 	}
 	mode := agentservice.NormalizeMemoryMode(doc.Mode)
@@ -231,24 +230,19 @@ func eventRevision(event *agentdto.MemoryUpdatedPayload) int64 {
 	return event.Revision
 }
 
+// Revisions 无锁读取记忆修订列表，不触发写锁或建行。
 func (s *Service) Revisions(ctx context.Context, userID, status string, limit int) ([]agentdto.MemoryRevisionView, error) {
-	views := []agentdto.MemoryRevisionView{}
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
-		doc, err := s.ensureDocument(ctx, tx, userID)
-		if err != nil {
-			return err
-		}
-		revisions, err := tx.ListMemoryRevisions(ctx, userID, status, limit)
-		if err != nil {
-			return err
-		}
-		for _, revision := range revisions {
-			views = append(views, memoryRevisionView(revision, doc.Revision))
-		}
-		return nil
-	})
+	doc, err := s.readDocument(ctx, userID)
 	if err != nil {
 		return nil, err
+	}
+	revisions, err := s.store.ListMemoryRevisions(ctx, doc.UserID, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]agentdto.MemoryRevisionView, 0, len(revisions))
+	for _, revision := range revisions {
+		views = append(views, memoryRevisionView(revision, doc.Revision))
 	}
 	return views, nil
 }
@@ -263,13 +257,14 @@ func memoryRevisionView(revision agentmodel.AgentMemoryRevision, currentRevision
 	}
 }
 
+// Undo 撤销当前最新一次已生效且未撤销的记忆修订。
 func (s *Service) Undo(ctx context.Context, userID, revisionID string) (agentdto.MemoryDocumentView, error) {
 	revisionID = strings.TrimSpace(revisionID)
 	if revisionID == "" {
 		return agentdto.MemoryDocumentView{}, kernel.BadRequest("revisionId 不能为空")
 	}
 	var view agentdto.MemoryDocumentView
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+	err := s.store.Transaction(ctx, func(tx Store) error {
 		doc, err := s.ensureDocument(ctx, tx, userID)
 		if err != nil {
 			return err
@@ -338,6 +333,7 @@ func (s *Service) Undo(ctx context.Context, userID, revisionID string) (agentdto
 	return view, nil
 }
 
+// Decide 审批或拒绝待确认的长期记忆修订。
 func (s *Service) Decide(ctx context.Context, userID, revisionID, decision string) (agentdto.MemoryDocumentView, error) {
 	revisionID = strings.TrimSpace(revisionID)
 	decision = strings.ToLower(strings.TrimSpace(decision))
@@ -348,7 +344,7 @@ func (s *Service) Decide(ctx context.Context, userID, revisionID, decision strin
 		return agentdto.MemoryDocumentView{}, kernel.BadRequest("decision 必须为 approve 或 reject")
 	}
 	var view agentdto.MemoryDocumentView
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+	err := s.store.Transaction(ctx, func(tx Store) error {
 		doc, err := s.ensureDocument(ctx, tx, userID)
 		if err != nil {
 			return err
@@ -466,6 +462,7 @@ func (s *Service) AdminDocuments(ctx context.Context, userID string, page, pageS
 	}, nil
 }
 
+// DeleteUserData 清理指定用户的全部记忆、偏好与 Run 上下文数据。
 func (s *Service) DeleteUserData(ctx context.Context, userID string) error {
 	return s.store.DeleteUserMemoryData(ctx, userID)
 }

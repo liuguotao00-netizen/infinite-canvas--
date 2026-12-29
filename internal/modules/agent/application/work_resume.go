@@ -24,7 +24,7 @@ func (s *Service) ResumeWorkWaiting(ctx context.Context, user string, d dto.Work
 	if err := s.requireActiveAccount(ctx, user); err != nil {
 		return empty, err
 	}
-	p, e := s.ports.Canvas.GetProject(ctx, user, d.Project)
+	p, e := s.ports.Workspace.Canvas.GetProject(ctx, user, d.Project)
 	if e != nil {
 		return empty, e
 	}

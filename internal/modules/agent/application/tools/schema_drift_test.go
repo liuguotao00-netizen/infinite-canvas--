@@ -69,7 +69,7 @@ func TestGeneratedFrontendToolSchemasInSync(t *testing.T) {
 }
 
 func TestToolSpecsValid(t *testing.T) {
-	specs, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasSystemSkill: true, MemoryEnabled: true})
+	specs, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasAvailableSkills: true, MemoryEnabled: true, SupportsVision: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,24 +89,24 @@ func TestToolSpecsValid(t *testing.T) {
 	for _, spec := range filtered {
 		names[spec.Name] = true
 	}
-	if names["analyze_video"] || names["read_skill_file"] {
+	if names["analyze_video"] || names["read_skill_file"] || names["skill_search"] || names["canvas_inspect_image"] {
 		t.Fatal("未满足运行条件的工具不应下发")
 	}
-	if len(filtered) != toolcatalog.ExpectedToolCount-4 {
+	if len(filtered) != toolcatalog.ExpectedToolCount-6 {
 		t.Fatalf("无条件工具数量错误: %d", len(filtered))
 	}
 	if names["memory_update"] || names["memory_search"] {
 		t.Fatal("未开启长期记忆时不应下发记忆读写工具")
 	}
-	if !names["agent_profile_read"] {
-		t.Fatal("长期偏好读取工具应无条件暴露")
+	if !names["agent_profile_read"] || !names["image_text_detect"] || !names["image_annotation_render"] {
+		t.Fatal("无条件工具应正常暴露")
 	}
-	withMemory, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasSystemSkill: true, MemoryEnabled: true})
+	withAll, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasAvailableSkills: true, MemoryEnabled: true, SupportsVision: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(withMemory) != toolcatalog.ExpectedToolCount {
-		t.Fatalf("条件全部满足时工具数量错误: %d", len(withMemory))
+	if len(withAll) != toolcatalog.ExpectedToolCount {
+		t.Fatalf("条件全部满足时工具数量错误: %d", len(withAll))
 	}
 	if err := ValidateArguments("analyze_video", map[string]any{"nodeId": "v1", "question": "发生了什么"}); err != nil {
 		t.Fatalf("目录内条件工具参数应可校验: %v", err)

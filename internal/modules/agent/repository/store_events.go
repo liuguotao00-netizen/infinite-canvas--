@@ -98,6 +98,26 @@ func (s *Store) LatestEventSequence(ctx context.Context, runID string) (int64, e
 	return maxSeq, nil
 }
 
+// LatestEventTime 返回该 Run 最新持久化事件的创建时间（无事件时返回 zero, false, nil），供静默卡死守卫判定无进展时长。
+func (s *Store) LatestEventTime(ctx context.Context, runID string) (time.Time, bool, error) {
+	var row struct {
+		CreatedAt time.Time
+	}
+	err := s.db.WithContext(ctx).Model(&agentmodel.AgentRunEvent{}).
+		Select("created_at").
+		Where("run_id = ?", strings.TrimSpace(runID)).
+		Order("sequence DESC").
+		Limit(1).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return row.CreatedAt, true, nil
+}
+
 func (s *Store) ListEventsAfter(ctx context.Context, runID string, after int64, limit int) ([]agentdto.AgentRunEvent, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 500

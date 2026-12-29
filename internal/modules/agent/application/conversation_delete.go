@@ -138,13 +138,13 @@ func conversationDeletedError() error {
 // checkProjectAccess 优先通过轻量 CanvasAccessPort.CheckProjectAccess 校验用户对画布的归属权限，
 // 避免仅校验归属时全量装载画布正文；测试桩未实现该可选接口时回退 GetProject。
 func (s *Service) checkProjectAccess(ctx context.Context, userID, projectID string) error {
-	if s.ports.Canvas == nil {
+	if s.ports.Workspace.Canvas == nil {
 		return nil
 	}
-	if access, ok := s.ports.Canvas.(dto.CanvasAccessPort); ok {
+	if access, ok := s.ports.Workspace.Canvas.(dto.CanvasAccessPort); ok {
 		return access.CheckProjectAccess(ctx, userID, projectID)
 	}
-	snap, err := s.ports.Canvas.GetProject(ctx, userID, projectID)
+	snap, err := s.ports.Workspace.Canvas.GetProject(ctx, userID, projectID)
 	if err != nil {
 		return err
 	}
@@ -309,12 +309,12 @@ func (s *Service) cancelRunForCleanup(ctx context.Context, userID, runID string)
 // waitForRunProcessStop 等待本实例上的 Node 子进程退出，避免旧进程继续执行或在删除后迟到写入；
 // 若目标 Run 位于集群其他实例，通过跨实例取消通道立即广播并请求远端终止。
 func (s *Service) waitForRunProcessStop(runID string, timeout time.Duration) {
-	if s.ports.Processes == nil {
+	if s.ports.Runtime.Processes == nil {
 		return
 	}
-	proc, exists := s.ports.Processes.ActiveSession(runID)
+	proc, exists := s.ports.Runtime.Processes.ActiveSession(runID)
 	if !exists || proc == nil {
-		if remote, ok := s.ports.Processes.(remoteRunCanceller); ok {
+		if remote, ok := s.ports.Runtime.Processes.(remoteRunCanceller); ok {
 			remote.CancelRunRemote(runID)
 		}
 		return

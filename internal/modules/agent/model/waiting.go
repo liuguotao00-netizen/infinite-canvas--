@@ -22,12 +22,15 @@ type WaitingCall struct {
 	ProjectID      string `json:"projectId" gorm:"size:80;not null;index:idx_agent_waiting_scope,priority:2"`
 	ConversationID string `json:"conversationId" gorm:"size:80;not null;index:idx_agent_waiting_scope,priority:3"`
 	Runtime        string `json:"runtime" gorm:"size:12;not null"`
+	Kind           string `json:"kind" gorm:"size:24;not null;default:'form';index:idx_agent_waiting_calls_kind_status,priority:1"`
 	RunID          string `json:"runId" gorm:"size:80;not null;uniqueIndex:ux_agent_waiting_run_call,priority:1"`
 	CallID         string `json:"callId" gorm:"size:190;not null;uniqueIndex:ux_agent_waiting_run_call,priority:2"`
 	ToolName       string `json:"tool" gorm:"size:80;not null"`
 	FormID         string `json:"formId" gorm:"size:64;not null;uniqueIndex"`
 	FormVersion    int64  `json:"formVersion" gorm:"not null"`
-	Status         string `json:"status" gorm:"size:24;not null;index:idx_agent_waiting_calls_status_updated,priority:1"`
+	TaskID         string `json:"taskId,omitempty" gorm:"size:80;not null;default:''"`
+	BatchID        string `json:"batchId,omitempty" gorm:"size:64;not null;default:''"`
+	Status         string `json:"status" gorm:"size:24;not null;index:idx_agent_waiting_calls_status_updated,priority:1;index:idx_agent_waiting_calls_kind_status,priority:2"`
 	ArgumentsJSON  string `json:"-" gorm:"type:text"`
 	ResumeJSON     string `json:"-" gorm:"type:text"`
 	ResumeEpoch    int64  `json:"-" gorm:"not null;default:0"`

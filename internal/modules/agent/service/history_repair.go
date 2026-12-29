@@ -26,7 +26,8 @@ type pendingBatchEvidence struct {
 //  1. 新数组返回，不修改原始 Pi 会话或审计；
 //  2. 真实终态回执优先于旧占位，同调用 ID 的重复结果去重；
 //  3. 无对应 assistant toolCall 的孤立结果降级为数据消息；
-//  4. 仅对确认因前序审批/表单未执行的同批调用补 approval_deferred 非错误回执。
+//  4. 有审批/表单等待证据时补 approval_deferred；无审批证据但因进程崩溃/断线产生悬挂 toolCall 时，
+//     优先用持久终态回执补齐（防重复建单），无回执则补结构化 tool_call_interrupted 占位保证协议配对完整。
 func RepairToolHistory(messages []map[string]any, receipts map[string]ToolReceipt) []map[string]any {
 	repaired, _ := RepairToolHistoryWithSourceMap(messages, receipts)
 	return repaired
@@ -48,11 +49,11 @@ func RepairToolHistoryWithSourceMap(messages []map[string]any, receipts map[stri
 		calls          []map[string]any
 	}
 	var currentBatch *batch
-	flushBatch := func(nextAssistant bool) {
+	flushBatch := func() {
 		if currentBatch == nil {
 			return
 		}
-		if !nextAssistant && currentBatch.assistantIndex >= 0 {
+		if currentBatch.assistantIndex >= 0 {
 			// 证据：本批次中任一调用结果/真实回执显示审批或表单等待。
 			evidence := pendingBatchEvidence{}
 			for _, call := range currentBatch.calls {
@@ -132,6 +133,43 @@ func RepairToolHistoryWithSourceMap(messages []map[string]any, receipts map[stri
 					outIndexes = append(outIndexes, -1)
 					seenResults[callID] = len(out) - 1
 				}
+			} else {
+				// 无审批证据但存在悬挂未配对 toolCall（进程崩溃/断线半批中断）：
+				// 优先使用持久化终态回执补齐（杜绝重复建单），确实无回执的补结构化中断占位保证协议严格配对。
+				for _, call := range currentBatch.calls {
+					callID := stringValue(call["id"])
+					if callID == "" {
+						continue
+					}
+					if _, has := seenResults[callID]; has {
+						continue
+					}
+					name := stringValue(call["name"])
+					receipt, hasReceipt := receipts[callID]
+					if hasReceipt && strings.TrimSpace(receipt.ResultJSON) != "" &&
+						(receipt.Status == "completed" || receipt.Status == "failed" || receipt.Status == "deferred") {
+						if name == "" {
+							name = receipt.Name
+						}
+						out = append(out, map[string]any{
+							"role": "tool", "toolCallId": callID, "name": name, "content": strings.TrimSpace(receipt.ResultJSON),
+						})
+						outIndexes = append(outIndexes, -1)
+						seenResults[callID] = len(out) - 1
+						continue
+					}
+					interrupted := map[string]any{
+						"ok": false, "code": "tool_call_interrupted", "interrupted": true,
+						"message":        "前一次执行在本工具返回前中断，未确认是否已完成；请先核对画布或任务当前状态再决定是否重试",
+						"requiredAction": "review",
+					}
+					raw, _ := json.Marshal(interrupted)
+					out = append(out, map[string]any{
+						"role": "tool", "toolCallId": callID, "name": name, "content": string(raw),
+					})
+					outIndexes = append(outIndexes, -1)
+					seenResults[callID] = len(out) - 1
+				}
 			}
 		}
 		currentBatch = nil
@@ -144,7 +182,7 @@ func RepairToolHistoryWithSourceMap(messages []map[string]any, receipts map[stri
 		role := stringValue(message["role"])
 		switch role {
 		case "assistant":
-			flushBatch(true)
+			flushBatch()
 			calls := extractAssistantToolCalls(message)
 			for _, call := range calls {
 				id := stringValue(call["id"])
@@ -187,12 +225,12 @@ func RepairToolHistoryWithSourceMap(messages []map[string]any, receipts map[stri
 			outIndexes = append(outIndexes, originalIndex)
 			seenResults[callID] = len(out) - 1
 		default:
-			flushBatch(false)
+			flushBatch()
 			out = append(out, message)
 			outIndexes = append(outIndexes, originalIndex)
 		}
 	}
-	flushBatch(false)
+	flushBatch()
 	return out, outIndexes
 }
 

@@ -15,6 +15,19 @@ import (
 
 // CreateWaitingCall 持久化等待调用；唯一约束阻止同 run+call（按执行范围隔离）或同表单的重复登记。
 func (s *Store) CreateWaitingCall(ctx context.Context, w *agentmodel.WaitingCall) error {
+	if w != nil {
+		switch strings.TrimSpace(w.Kind) {
+		case dto.WaitingCallKindForm, dto.WaitingCallKindApproval, dto.WaitingCallKindMedia, dto.WaitingCallKindMediaBatch:
+		case "":
+			if strings.HasPrefix(strings.TrimSpace(w.FormID), "apv-") {
+				w.Kind = dto.WaitingCallKindApproval
+			} else {
+				w.Kind = dto.WaitingCallKindForm
+			}
+		default:
+			return errors.New("无效的 waiting_call kind")
+		}
+	}
 	return s.Transaction(ctx, func(tx *Store) error {
 		if err := ensureConversationNotDeletedTx(ctx, tx.db, w.UserID, w.ProjectID, w.ConversationID); err != nil {
 			return err
@@ -101,6 +114,29 @@ func (s *Store) GetWaitingCallByApproval(ctx context.Context, approvalID string)
 	return &w, true, nil
 }
 
+// GetActiveWaitingCallByBatch 按 batch_id 查询当前活跃（waiting/ready/resuming）的最新等待行，
+// 确保 media_batch_control(continue/retry) 新建等待行后能准确唤醒而非命中旧的 batch.CallID。
+func (s *Store) GetActiveWaitingCallByBatch(ctx context.Context, batchID string) (*agentmodel.WaitingCall, bool, error) {
+	batchID = strings.TrimSpace(batchID)
+	if batchID == "" {
+		return nil, false, nil
+	}
+	var w agentmodel.WaitingCall
+	err := s.db.WithContext(ctx).
+		Where("batch_id=? AND status IN ?", batchID, []string{
+			dto.WaitingCallStatusWaiting, dto.WaitingCallStatusReady, dto.WaitingCallStatusResuming,
+		}).
+		Order("created_at DESC, id DESC").
+		First(&w).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &w, true, nil
+}
+
 func (s *Store) ListWaitingCallsForRun(ctx context.Context, runID string) ([]agentmodel.WaitingCall, error) {
 	var rows []agentmodel.WaitingCall
 	err := s.db.WithContext(ctx).Where("run_id=?", runID).Order("created_at ASC, id ASC").Limit(200).Find(&rows).Error
@@ -113,9 +149,30 @@ func (s *Store) MoveApprovalWaitingCall(ctx context.Context, id, oldFormID strin
 	res := s.db.WithContext(ctx).Model(&agentmodel.WaitingCall{}).
 		Where("id=? AND form_id=? AND form_version=? AND status=?", id, oldFormID, oldFormVersion, dto.WaitingCallStatusWaiting).
 		Updates(map[string]any{
+			"kind": dto.WaitingCallKindApproval, "task_id": "", "batch_id": "",
 			"form_id": nextFormID, "form_version": nextFormVersion, "tool_name": toolName,
 			"arguments_json": argumentsJSON, "expires_at": expiresAt, "updated_at": now,
 			"resume_json": "", "resume_epoch": 0, "injected_at": nil, "injected_session_revision": 0, "consumed_at": nil, "close_reason": "",
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
+// PromoteApprovalWaitingToMediaTx 在审批批准并提交异步媒体（或批量媒体）后，原位将 waiting_call 晋升为 media/media_batch 阻塞态。
+func (s *Store) PromoteApprovalWaitingToMediaTx(ctx context.Context, id, formID string, formVersion int64, kind, taskID, batchID string, expiresAt, now time.Time) (bool, error) {
+	if kind != dto.WaitingCallKindMedia && kind != dto.WaitingCallKindMediaBatch {
+		return false, errors.New("仅允许晋升为 media 或 media_batch 等待类型")
+	}
+	res := s.db.WithContext(ctx).Model(&agentmodel.WaitingCall{}).
+		Where("id=? AND form_id=? AND form_version=? AND status=? AND kind=?", id, formID, formVersion, dto.WaitingCallStatusWaiting, dto.WaitingCallKindApproval).
+		Updates(map[string]any{
+			"kind":       kind,
+			"task_id":    strings.TrimSpace(taskID),
+			"batch_id":   strings.TrimSpace(batchID),
+			"expires_at": expiresAt,
+			"updated_at": now,
 		})
 	if res.Error != nil {
 		return false, res.Error

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"mfncanvas/internal/modules/agent/application/mediabatch"
+	agentwaiting "mfncanvas/internal/modules/agent/application/waiting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	agentservice "mfncanvas/internal/modules/agent/service"
@@ -23,6 +25,7 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 	var waiting *agentmodel.WaitingCall
 	var usages []agentdto.RunContextUsageProjection
 	var mutations []agentmodel.AgentCanvasMutation
+	var mediaBatch *agentmodel.MediaBatch
 	consistent := false
 	for attempt := 0; attempt < 4; attempt++ {
 		seq, err := s.store.LatestEventSequence(ctx, run.ID)
@@ -51,11 +54,15 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 		if err != nil {
 			return agentdto.RunSnapshot{}, err
 		}
+		loadedBatch, _, batchErr := s.store.LatestMediaBatchByRun(ctx, run.ID)
+		if batchErr != nil {
+			return agentdto.RunSnapshot{}, batchErr
+		}
 		after, err := s.store.LatestEventSequence(ctx, run.ID)
 		if err != nil {
 			return agentdto.RunSnapshot{}, err
 		}
-		latestSeq, calls, waiting, usages, mutations = seq, loadedCalls, loadedWaiting, loadedUsages, loadedMutations
+		latestSeq, calls, waiting, usages, mutations, mediaBatch = seq, loadedCalls, loadedWaiting, loadedUsages, loadedMutations, loadedBatch
 		if after == seq {
 			consistent = true
 			break
@@ -63,12 +70,12 @@ func (s *Service) snapshotWithProjection(ctx context.Context, run *agentdto.Agen
 	}
 	snapshot := runSnapshot(run, latestSeq)
 	if consistent {
-		snapshot.Projection = buildRunProjection(latestSeq, calls, waiting, usages, mutations)
+		snapshot.Projection = buildRunProjection(latestSeq, calls, waiting, usages, mutations, mediaBatch)
 	}
 	return snapshot, nil
 }
 
-func buildRunProjection(latestSeq int64, calls []agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, usages []agentdto.RunContextUsageProjection, mutations []agentmodel.AgentCanvasMutation) *agentdto.RunSnapshotProjection {
+func buildRunProjection(latestSeq int64, calls []agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, usages []agentdto.RunContextUsageProjection, mutations []agentmodel.AgentCanvasMutation, batch *agentmodel.MediaBatch) *agentdto.RunSnapshotProjection {
 	mutationsByStep := make(map[string]agentmodel.AgentCanvasMutation, len(mutations))
 	for _, mut := range mutations {
 		if strings.TrimSpace(mut.StepID) != "" {
@@ -118,7 +125,33 @@ func buildRunProjection(latestSeq int64, calls []agentdto.AgentToolCall, waiting
 		payload := waitingCallEventPayload(waiting)
 		projection.WaitingCall = &payload
 	}
+	if batch != nil {
+		if progress, ok := decodeBatchProgressProjection(batch); ok {
+			projection.MediaBatch = &progress
+		}
+	}
 	return projection
+}
+
+func decodeBatchProgressProjection(batch *agentmodel.MediaBatch) (agentdto.MediaBatchProgressPayload, bool) {
+	if batch == nil || strings.TrimSpace(batch.ID) == "" {
+		return agentdto.MediaBatchProgressPayload{}, false
+	}
+	var items []agentdto.MediaBatchItemProgress
+	if strings.TrimSpace(batch.ItemsJSON) != "" {
+		_ = json.Unmarshal([]byte(batch.ItemsJSON), &items)
+	}
+	for i := range items {
+		items[i].Status = mediabatch.ExternalItemStatus(items[i].Status)
+	}
+	return agentdto.MediaBatchProgressPayload{
+		BatchID:     batch.ID,
+		Mode:        batch.Mode,
+		Phase:       batch.Phase,
+		Concurrency: batch.Concurrency,
+		Total:       batch.TotalItems,
+		Items:       items,
+	}, true
 }
 
 func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, mutation *agentmodel.AgentCanvasMutation) (string, any, bool) {
@@ -195,7 +228,7 @@ func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.W
 func buildPendingProjectionPayload(call agentdto.AgentToolCall, waiting *agentmodel.WaitingCall, result map[string]any, code string) agentdto.ToolPendingPayload {
 	validPending := map[string]bool{
 		agentdto.ToolPendingWaitingApproval: true, agentdto.ToolPendingWaitingInput: true,
-		agentdto.ToolPendingNeedsReview: true, agentdto.ToolPendingInterrupted: true,
+		agentdto.ToolPendingWaitingMedia: true, agentdto.ToolPendingNeedsReview: true, agentdto.ToolPendingInterrupted: true,
 	}
 	if !validPending[code] {
 		code = agentdto.ToolPendingNeedsReview
@@ -204,8 +237,9 @@ func buildPendingProjectionPayload(call agentdto.AgentToolCall, waiting *agentmo
 		CallID: call.CallID, Name: call.ToolName, Code: code,
 		Summary: toolResultSummary(result), WaitingCallID: kernel.FirstNonEmpty(stringValue(result["waitingCallId"]), call.WaitingCallID),
 		ApprovalID: stringValue(result["approvalId"]), IntentID: stringValue(result["intentId"]),
-		FormID: stringValue(result["formId"]), DiagnosticID: stringValue(result["diagnosticId"]),
-		GroupID: stringValue(result["groupId"]),
+		FormID: stringValue(result["formId"]), TaskID: stringValue(result["taskId"]), BatchID: stringValue(result["batchId"]),
+		DiagnosticID: stringValue(result["diagnosticId"]),
+		GroupID:      stringValue(result["groupId"]),
 	}
 	if value, ok := intValue(result["formVersion"]); ok {
 		payload.FormVersion = value
@@ -220,7 +254,16 @@ func buildPendingProjectionPayload(call agentdto.AgentToolCall, waiting *agentmo
 		if payload.WaitingCallID == "" {
 			payload.WaitingCallID = waiting.ID
 		}
-		if code == agentdto.ToolPendingWaitingApproval || waitingCallIsApproval(waiting) {
+		if payload.TaskID == "" {
+			payload.TaskID = waiting.TaskID
+		}
+		if payload.BatchID == "" {
+			payload.BatchID = waiting.BatchID
+		}
+		kind := agentwaiting.NormalizeKind(waiting)
+		payload.Kind = kind
+		switch kind {
+		case agentdto.WaitingCallKindApproval:
 			if payload.ApprovalID == "" {
 				payload.ApprovalID = waiting.FormID
 			}
@@ -230,18 +273,26 @@ func buildPendingProjectionPayload(call agentdto.AgentToolCall, waiting *agentmo
 			if payload.FormVersion == 0 {
 				payload.FormVersion = waiting.FormVersion
 			}
-			payload.Kind = "approval"
-		} else if code == agentdto.ToolPendingWaitingInput {
+		case agentdto.WaitingCallKindForm:
 			if payload.FormID == "" {
 				payload.FormID = waiting.FormID
 			}
 			if payload.FormVersion == 0 {
 				payload.FormVersion = waiting.FormVersion
 			}
-			payload.Kind = "form"
+		case agentdto.WaitingCallKindMedia, agentdto.WaitingCallKindMediaBatch:
+			if payload.FormID == "" {
+				payload.FormID = waiting.FormID
+			}
+			if payload.FormVersion == 0 {
+				payload.FormVersion = waiting.FormVersion
+			}
 		}
-	} else if value := stringValue(result["kind"]); value == "approval" || value == "form" {
-		payload.Kind = value
+	} else {
+		switch value := stringValue(result["kind"]); value {
+		case agentdto.WaitingCallKindApproval, agentdto.WaitingCallKindForm, agentdto.WaitingCallKindMedia, agentdto.WaitingCallKindMediaBatch:
+			payload.Kind = value
+		}
 	}
 	if code == agentdto.ToolPendingWaitingApproval && payload.ApprovalID == "" && payload.WaitingCallID == "" && payload.FormID == "" {
 		// 缺少关联标识的等待事件不符合终态契约，降级为待核对而非伪造关联。

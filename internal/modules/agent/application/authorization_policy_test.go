@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mfncanvas/internal/modules/agent/application/payment"
 	"testing"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
@@ -149,7 +150,7 @@ func TestMediaAuthorizationThreeModesZeroBudgetAndSource(t *testing.T) {
 	t.Run("unverified usage or insufficient remaining budget never auto pays", func(t *testing.T) {
 		ports, _, _, canvas, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, nil)
 		addImageNode(canvas)
@@ -172,7 +173,7 @@ func TestMediaAuthorizationThreeModesZeroBudgetAndSource(t *testing.T) {
 	t.Run("hard task and video second limits reject before card", func(t *testing.T) {
 		ports, _, _, canvas, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
 			run.MaxGenerationTasks = 1
@@ -211,7 +212,7 @@ func TestMediaAuthorizationThreeModesZeroBudgetAndSource(t *testing.T) {
 		if err != nil || first.Approval.State != "pending" || len(media.requests) != 0 {
 			t.Fatalf("低于报价预算应回到审批: %+v requests=%d err=%v", first, len(media.requests), err)
 		}
-		var firstCmd paymentCommand
+		var firstCmd payment.Command
 		if err := json.Unmarshal([]byte(first.Intent.Command), &firstCmd); err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +227,7 @@ func TestMediaAuthorizationThreeModesZeroBudgetAndSource(t *testing.T) {
 		if err != nil || second.Approval.State != "pending" || len(media.requests) != 0 {
 			t.Fatalf("外部提高预算不得突破已登记上限: %+v requests=%d err=%v", second, len(media.requests), err)
 		}
-		var secondCmd paymentCommand
+		var secondCmd payment.Command
 		if err := json.Unmarshal([]byte(second.Intent.Command), &secondCmd); err != nil {
 			t.Fatal(err)
 		}
@@ -361,7 +362,7 @@ func TestMediaAuthorizationRechecksQuoteBudgetAndPermission(t *testing.T) {
 	t.Run("manual approval cannot exceed positive credit cap", func(t *testing.T) {
 		ports, _, _, canvas, media, _ := newTestPorts()
 		usage := &fakeTurnUsage{}
-		ports.Usage = usage
+		ports.Media.Usage = usage
 		_, svc := newTestService(t, ports)
 		insertActiveRun(t, svc, func(run *agentdto.AgentRun) { run.MaxCredits = 1 })
 		addImageNode(canvas)
