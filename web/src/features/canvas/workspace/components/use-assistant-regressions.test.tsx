@@ -473,6 +473,10 @@ describe("前端回归专项：P1-15 / P1-16 / P2-13②", () => {
                 updateSession,
                 appendMessage,
                 updateMessage,
+                updateSessionAndMessage: vi.fn((sessionId, messageId, messagePatch, sessionUpdater) => {
+                    if (messageId) updateMessage(sessionId, messageId, messagePatch);
+                    updateSession(sessionId, sessionUpdater);
+                }),
                 renameSession: vi.fn(),
                 startChatSession: vi.fn(),
                 togglePinnedSkill: vi.fn(),

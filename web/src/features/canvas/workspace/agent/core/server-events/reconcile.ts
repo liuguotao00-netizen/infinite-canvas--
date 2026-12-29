@@ -64,11 +64,18 @@ export function applyServerRunEphemeralDelta(state: ServerRunMessageState, delta
     const progress = state.streamProgress[delta.messageId];
     if (delta.kind === "text") {
         if (progress?.text) return state;
-        const next = cloneState(state);
-        if (!(delta.messageId in next.ephemeralText)) {
-            next.ephemeralTextOrder.push(delta.messageId);
-        }
-        next.ephemeralText[delta.messageId] = (next.ephemeralText[delta.messageId] || "") + delta.delta;
+        // 高频临时文本增量只浅拷贝实际变更的字段，避免每条 delta 深克隆工具卡/上下文用量/已提交段数组。
+        const hasId = delta.messageId in state.ephemeralText;
+        const ephemeralTextOrder = hasId ? state.ephemeralTextOrder : [...state.ephemeralTextOrder, delta.messageId];
+        const ephemeralText = {
+            ...state.ephemeralText,
+            [delta.messageId]: (state.ephemeralText[delta.messageId] || "") + delta.delta,
+        };
+        const next: ServerRunMessageState = {
+            ...state,
+            ephemeralText,
+            ephemeralTextOrder,
+        };
         syncDisplayText(next);
         if (!next.terminal) {
             next.status = "running";
@@ -77,16 +84,24 @@ export function applyServerRunEphemeralDelta(state: ServerRunMessageState, delta
         return next;
     }
     if (progress?.reasoning) return state;
-    const next = cloneState(state);
-    const combined = (next.ephemeralReasoning[delta.messageId] || "") + delta.delta;
-    next.ephemeralReasoning[delta.messageId] = combined;
+    const combined = (state.ephemeralReasoning[delta.messageId] || "") + delta.delta;
+    const ephemeralReasoning = {
+        ...state.ephemeralReasoning,
+        [delta.messageId]: combined,
+    };
     const segId = ephemeralReasoningSegmentId(delta.messageId);
-    const existingIndex = next.activityTimeline.findIndex((segment) => segment.kind === "reasoning" && segment.id === segId);
+    const existingIndex = state.activityTimeline.findIndex((segment) => segment.kind === "reasoning" && segment.id === segId);
+    const activityTimeline = state.activityTimeline.slice();
     if (existingIndex >= 0) {
-        next.activityTimeline[existingIndex] = { kind: "reasoning", id: segId, text: combined };
+        activityTimeline[existingIndex] = { kind: "reasoning", id: segId, text: combined };
     } else {
-        next.activityTimeline.push({ kind: "reasoning", id: segId, text: combined });
+        activityTimeline.push({ kind: "reasoning", id: segId, text: combined });
     }
+    const next: ServerRunMessageState = {
+        ...state,
+        ephemeralReasoning,
+        activityTimeline,
+    };
     if (!next.terminal) {
         next.status = "thinking";
         next.activity = "正在思考";

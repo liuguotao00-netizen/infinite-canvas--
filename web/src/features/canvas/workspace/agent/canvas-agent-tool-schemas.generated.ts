@@ -888,6 +888,51 @@ export const CANVAS_AGENT_GENERATED_TOOL_SCHEMAS: Array<{
     {
         "type": "function",
         "function": {
+            "name": "knowledge_search",
+            "description": "按关键词、知识域、商品品类、目标平台或用户私有知识源 ID 检索系统内置知识库（平台规范、KB01-KB10 视觉与营销方法论、风格体系、Shopify 商品类目与短剧分镜规范）及当前画布挂载/#点名的用户私有知识库（品牌 VI、SKU 真实参数、角色设定），返回裁剪后的高相关指导摘要与溯源证据。严禁将通用视觉方法论当作具体商品的材质、功效、尺寸或认证事实。",
+            "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                    "category": {
+                        "description": "可选品类标识，例如 tech、beauty、apparel、home、appliance、food、maternal",
+                        "type": "string"
+                    },
+                    "domain": {
+                        "description": "可选知识域过滤，例如 KB01..KB10、short_drama、brand",
+                        "type": "string"
+                    },
+                    "limit": {
+                        "description": "最多返回条目数，默认 6，最大 10",
+                        "maximum": 10,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "platform": {
+                        "description": "可选目标平台，例如 taobao、tmall、jd、douyin、xiaohongshu、pdd、amazon、shopify",
+                        "type": "string"
+                    },
+                    "query": {
+                        "description": "检索关键词、商品名称、平台或视觉主题，例如：淘宝 降噪耳机 主图规范",
+                        "type": "string"
+                    },
+                    "sourceIds": {
+                        "description": "可选：显式指定优先检索的用户私有知识库 ID 列表",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "query"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_models",
             "description": "按 image/video/audio 模式列出可用模型、selection（logicalModelId 或 channelId+modelKey）、能力规格与价格摘要。生成前需要选择或更换媒体模型时调用。",
             "parameters": {

@@ -4,6 +4,7 @@ import type {
     CanvasAgentProtocolIssue,
     CanvasAgentProtocolIssueCode,
     CanvasAgentRequiredAction,
+    CanvasAgentToolCorrectionStatus,
     CanvasAgentToolDeferredCode,
     CanvasAgentToolDeliveryFacts,
     CanvasAgentToolOutcome,
@@ -226,7 +227,7 @@ export type CanvasAgentToolEvent = {
     requiredAction?: CanvasAgentRequiredAction;
     reason?: string;
     taskSubmitted?: boolean;
-    correctionStatus?: string;
+    correctionStatus?: CanvasAgentToolCorrectionStatus;
     field?: string;
     issue?: string;
     expected?: string;

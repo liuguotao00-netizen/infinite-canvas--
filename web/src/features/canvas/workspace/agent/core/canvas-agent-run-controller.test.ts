@@ -477,3 +477,63 @@ test("cancel detached 分支仅下发最小终态增量补丁，绝不以空字�
     expect("memoryUpdates" in update.patch).toBe(false);
     expect(update.sessionPatch).toMatchObject({ runId: undefined, lastEventSeq: 18 });
 });
+
+test("高频 agent_delta 按帧窗口合并并标记 ephemeral，权威事件到达前自动取消滞后临时帧", async () => {
+    vi.useFakeTimers();
+    try {
+        api.createCanvasAgentRun.mockResolvedValue({ run: snapshot({ id: "run-burst", latestEventSeq: 0 }), cursor: 0 });
+        let emitDelta: ((delta: { runId: string; messageId: string; kind: "text" | "reasoning"; delta: string }) => void) | undefined;
+        let emitEvent: ((event: unknown) => void) | undefined;
+        api.subscribeCanvasAgentRunEvents.mockImplementation(
+            (input: {
+                onDelta?: (delta: { runId: string; messageId: string; kind: "text" | "reasoning"; delta: string }) => void;
+                onEvent?: (event: unknown) => void;
+            }) => {
+                emitDelta = input.onDelta;
+                emitEvent = input.onEvent;
+                return new Promise<void>(() => undefined);
+            },
+        );
+        const updates: Array<{ ephemeral?: boolean; terminal: boolean; patch: Partial<CanvasAssistantMessage> }> = [];
+        const controller = new CanvasAgentRunController({
+            onUpdate: (update) => updates.push({ ephemeral: update.ephemeral, terminal: update.terminal, patch: update.patch }),
+        });
+        await controller.startRun({
+            sessionId: "c-burst",
+            messageId: "m-burst",
+            request: { conversationId: "c-burst", projectId: "p1", prompt: "测性能", idempotencyKey: "idem-burst" },
+        });
+        updates.length = 0;
+
+        // 同一帧内突发 20 条 token 增量：首条立即输出保证首字低延迟，其余 19 条合并为 1 次定时帧更新。
+        for (let i = 0; i < 20; i += 1) {
+            emitDelta?.({ runId: "run-burst", messageId: "msg-1", kind: "text", delta: `字${i}` });
+        }
+        expect(updates).toHaveLength(1);
+        expect(updates[0]?.ephemeral).toBe(true);
+        expect(updates[0]?.patch.text).toBe("字0");
+
+        vi.advanceTimersByTime(40);
+        expect(updates).toHaveLength(2);
+        expect(updates[1]?.ephemeral).toBe(true);
+        expect(updates[1]?.patch.text).toBe(Array.from({ length: 20 }, (_, i) => `字${i}`).join(""));
+
+        // 再次突发增量后立刻收到权威 message_end：取消待发临时帧并直接同步输出非 ephemeral 权威文本。
+        emitDelta?.({ runId: "run-burst", messageId: "msg-1", kind: "text", delta: "尾" });
+        emitEvent?.({
+            runId: "run-burst",
+            sequence: 1,
+            kind: "message_end",
+            payload: { messageId: "msg-1", text: "权威完整正文" },
+        });
+        const countAfterEnd = updates.length;
+        expect(updates.at(-1)?.ephemeral).toBeUndefined();
+        expect(updates.at(-1)?.patch.text).toBe("权威完整正文");
+
+        vi.advanceTimersByTime(100);
+        expect(updates).toHaveLength(countAfterEnd);
+        controller.dispose();
+    } finally {
+        vi.useRealTimers();
+    }
+});

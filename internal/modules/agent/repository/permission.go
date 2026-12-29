@@ -96,14 +96,34 @@ func (s *Store) SetPermission(ctx context.Context, p dto.SessionPermission) ([]s
 			return err
 		}
 		budgetChanges := map[string]any{}
+		runBudgetChanges := map[string]any{}
 		if previous.MaxCreditsMicrocredits != p.MaxCreditsMicrocredits {
 			budgetChanges["max_credits_microcredits"] = p.MaxCreditsMicrocredits
+			runBudgetChanges["max_credits"] = float64(p.MaxCreditsMicrocredits) / float64(agentbudget.CreditScale)
 		}
 		if previous.MaxGenerationTasks != p.MaxGenerationTasks {
 			budgetChanges["max_generation_tasks"] = p.MaxGenerationTasks
+			runBudgetChanges["max_generation_tasks"] = p.MaxGenerationTasks
 		}
 		if previous.MaxVideoSeconds != p.MaxVideoSeconds {
 			budgetChanges["max_video_seconds"] = p.MaxVideoSeconds
+			runBudgetChanges["max_video_seconds"] = p.MaxVideoSeconds
+		}
+		// 业内标准：用户主动在非只读模式下变更会话权限/预算时，同事务将同会话非终态 API Run 原子重绑至新权限版本并递增 budget_version：
+		// - 旧权限/旧预算版本的审批与在途授权命令立即失效，零越权风险；
+		// - 仅覆盖用户本次显式修改的预算维度，未修改维度保留 Run 原有收紧上限；
+		// - 后续新动作立即按最新模式（auto / request_approval）生效，不再出现“新弹审批卡永远 invalidated 死锁”或切 auto 不生效。
+		if p.Mode != "read_only" {
+			runBudgetChanges["budget_permission_version"] = p.Version
+			runBudgetChanges["budget_version"] = gorm.Expr("CASE WHEN budget_version > 0 THEN budget_version + 1 ELSE 2 END")
+			runBudgetChanges["updated_at"] = now
+			if err := db.Model(&agentmodel.AgentRun{}).
+				Where("user_id=? AND project_id=? AND conversation_id=? AND status NOT IN ?",
+					p.UserID, p.ProjectID, p.ConversationID,
+					[]string{dto.RunStatusCompleted, dto.RunStatusFailed, dto.RunStatusCancelled}).
+				Updates(runBudgetChanges).Error; err != nil {
+				return err
+			}
 		}
 		if len(budgetChanges) == 0 {
 			return nil

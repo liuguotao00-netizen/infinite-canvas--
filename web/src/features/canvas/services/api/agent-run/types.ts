@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import type { KnowledgeRunConfig } from "@/shared/types/knowledge";
 
 import {
     AGENT_RUN_EVENT_KINDS,
@@ -43,6 +44,7 @@ export type CreateCanvasAgentRunInput = {
     references?: CanvasAgentRunReference[];
     selectedNodeIds?: string[];
     pinnedSkillIds?: string[];
+    knowledge?: KnowledgeRunConfig;
     modelSelection?: AgentModelSelection;
     textModel?: string;
     textChannelId?: string;

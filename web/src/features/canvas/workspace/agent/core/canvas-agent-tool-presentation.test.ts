@@ -13,7 +13,7 @@ import type { CanvasAgentToolEvent } from "@/shared/types/canvas";
 test("every canonical generated tool has presentation metadata", () => {
     const missing = CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.map((item) => item.function.name).filter((name) => !hasCanvasAgentToolMeta(name));
     assert.deepEqual(missing, []);
-    assert.equal(CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.length, 39);
+    assert.equal(CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.length, 40);
 });
 
 test("classifyCanvasAgentToolResult fills errorClass and requiredAction without treating deferred/waiting as failure", () => {
@@ -94,10 +94,16 @@ test("工具卡覆盖草稿、提交、等待、执行完成与真实失败，�
     }));
     assert.equal(submittedDone.statusLabel, "已提交，生成完成");
 
-    const executed = canvasAgentToolCardView(card({ status: "completed", outcome: "executed", summary: "已写入画布" }));
+    const executed = canvasAgentToolCardView(card({ status: "completed", outcome: "executed", summary: "已写入画布", correctionStatus: "recovered" }));
     assert.equal(executed.statusLabel, "已执行");
     assert.equal(executed.summary, "已写入画布");
     assert.equal(executed.tone, "success");
+    assert.ok(executed.details.some((detail) => detail.includes("已自动纠正")));
+    assert.ok(!executed.details.some((detail) => detail.includes("recovered")));
+
+    const correcting = canvasAgentToolCardView(card({ status: "failed", code: "tool_validation_failed", correctionStatus: "correcting" }));
+    assert.ok(correcting.details.some((detail) => detail.includes("正在自动纠正")));
+    assert.ok(!correcting.details.some((detail) => detail.includes("correcting")));
 
     const failed = canvasAgentToolCardView(card({
         status: "failed", code: "node_not_found", errorClass: "state_conflict", errorClassLabel: "状态冲突",

@@ -50,6 +50,11 @@ const (
 	RequiredActionResend       = "resend"
 	RequiredActionReview       = "review"
 
+	// 工具参数自动纠偏状态枚举（与前端 CANVAS_AGENT_TOOL_CORRECTION_STATUSES 严格双向对账）。
+	ToolCorrectionCorrecting = "correcting"
+	ToolCorrectionExhausted  = "exhausted"
+	ToolCorrectionRecovered  = "recovered"
+
 	// InvalidArgumentsReason 是参数纠偏回执的稳定 reason（与 ErrorClassInvalidArguments 区分）。
 	InvalidArgumentsReason = "invalid_tool_arguments"
 )

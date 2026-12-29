@@ -85,26 +85,35 @@ type RunToolProjection struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// KnowledgeRunConfig 是启动 Run 时的知识库检索边界配置，不侵入对话正文。
+type KnowledgeRunConfig struct {
+	AutoSystem         *bool    `json:"autoSystem,omitempty"`
+	Preset             string   `json:"preset,omitempty"`
+	PinnedSourceIDs    []string `json:"pinnedSourceIds,omitempty"`
+	MentionedSourceIDs []string `json:"mentionedSourceIds,omitempty"`
+}
+
 // CreateRunRequest 是 POST /api/v1/agent/runs 的请求体。
 type CreateRunRequest struct {
-	ConversationID      string         `json:"conversationId"`
-	ProjectID           string         `json:"projectId"`
-	Prompt              string         `json:"prompt"`
-	References          []Reference    `json:"references,omitempty"`
-	SelectedNodeIDs     []string       `json:"selectedNodeIds,omitempty"`
-	PinnedSkillIDs      []string       `json:"pinnedSkillIds,omitempty"`
-	ModelSelection      ModelSelection `json:"modelSelection,omitempty"`
-	TextModel           string         `json:"textModel,omitempty"`
-	TextChannelID       string         `json:"textChannelId,omitempty"`
-	TextThinkingLevel   string         `json:"textThinkingLevel,omitempty"`
-	LogicalModelID      string         `json:"logicalModelId,omitempty"`
-	MaxCredits          float64        `json:"maxCredits,omitempty"`
-	MaxSteps            int            `json:"maxSteps,omitempty"`
-	MaxGenerationTasks  int            `json:"maxGenerationTasks,omitempty"`
-	MaxVideoSeconds     int            `json:"maxVideoSeconds,omitempty"`
-	ExpectedRevision    int64          `json:"expectedRevision,omitempty"`
-	IdempotencyKey      string         `json:"idempotencyKey,omitempty"`
-	EnableVideoAnalysis bool           `json:"enableVideoAnalysis,omitempty"`
+	ConversationID      string              `json:"conversationId"`
+	ProjectID           string              `json:"projectId"`
+	Prompt              string              `json:"prompt"`
+	References          []Reference         `json:"references,omitempty"`
+	SelectedNodeIDs     []string            `json:"selectedNodeIds,omitempty"`
+	PinnedSkillIDs      []string            `json:"pinnedSkillIds,omitempty"`
+	Knowledge           *KnowledgeRunConfig `json:"knowledge,omitempty"`
+	ModelSelection      ModelSelection      `json:"modelSelection,omitempty"`
+	TextModel           string              `json:"textModel,omitempty"`
+	TextChannelID       string              `json:"textChannelId,omitempty"`
+	TextThinkingLevel   string              `json:"textThinkingLevel,omitempty"`
+	LogicalModelID      string              `json:"logicalModelId,omitempty"`
+	MaxCredits          float64             `json:"maxCredits,omitempty"`
+	MaxSteps            int                 `json:"maxSteps,omitempty"`
+	MaxGenerationTasks  int                 `json:"maxGenerationTasks,omitempty"`
+	MaxVideoSeconds     int                 `json:"maxVideoSeconds,omitempty"`
+	ExpectedRevision    int64               `json:"expectedRevision,omitempty"`
+	IdempotencyKey      string              `json:"idempotencyKey,omitempty"`
+	EnableVideoAnalysis bool                `json:"enableVideoAnalysis,omitempty"`
 }
 
 type Reference struct {
@@ -218,8 +227,8 @@ type ToolPendingPayload struct {
 type ToolCompletedPayload struct {
 	CallID           string             `json:"callId"`
 	Name             string             `json:"name"`
-	Outcome          string             `json:"outcome,omitempty"`
-	Result           map[string]any     `json:"result,omitempty"`
+	Outcome          string             `json:"outcome"`
+	Result           map[string]any     `json:"result"`
 	Summary          string             `json:"summary,omitempty"`
 	Code             string             `json:"code,omitempty"`
 	NodeID           string             `json:"nodeId,omitempty"`
@@ -250,7 +259,7 @@ type ToolFailedPayload struct {
 	ErrorClass       string         `json:"errorClass"`
 	ErrorClassLabel  string         `json:"errorClassLabel"`
 	Retryable        bool           `json:"retryable"`
-	RequiredAction   string         `json:"requiredAction,omitempty"`
+	RequiredAction   string         `json:"requiredAction"`
 	Reason           string         `json:"reason,omitempty"`
 	TaskSubmitted    *bool          `json:"taskSubmitted,omitempty"`
 	Field            string         `json:"field,omitempty"`

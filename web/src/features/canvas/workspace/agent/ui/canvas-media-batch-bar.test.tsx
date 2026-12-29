@@ -80,4 +80,51 @@ describe("CanvasMediaBatchBar", () => {
         fireEvent.click(screen.getByRole("button", { name: "取消未提交批次" }));
         expect(onCancelBatch).toHaveBeenCalledWith("batch-canary");
     });
+
+    it("批量图片 done 终态且存在成功节点时展示视觉质检按钮并回传成功节点 ID，非图片或未完成时不展示", () => {
+        const onVisualQa = vi.fn();
+        const imageDoneBatch: CanvasAgentMediaBatchProgress = {
+            batchId: "batch-qa",
+            mode: "image",
+            phase: "done",
+            concurrency: 2,
+            total: 3,
+            items: [
+                { index: 0, nodeId: "img-1", title: "首图", status: "succeeded" },
+                { index: 1, nodeId: "img-2", title: "卖点图", status: "failed", error: "失败" },
+                { index: 2, nodeId: "img-3", title: "场景图", status: "succeeded" },
+            ],
+        };
+
+        const { rerender } = render(
+            <CanvasMediaBatchBar batch={imageDoneBatch} onVisualQa={onVisualQa} />,
+        );
+
+        const qaBtn = screen.getByRole("button", { name: "视觉质检" });
+        expect(qaBtn.hasAttribute("disabled")).toBe(false);
+        fireEvent.click(qaBtn);
+        expect(onVisualQa).toHaveBeenCalledWith(["img-1", "img-3"]);
+
+        // actionsDisabled 时应禁用视觉质检按钮
+        rerender(<CanvasMediaBatchBar batch={imageDoneBatch} onVisualQa={onVisualQa} actionsDisabled />);
+        expect(screen.getByRole("button", { name: "视觉质检" }).hasAttribute("disabled")).toBe(true);
+
+        // 进行中阶段不展示视觉质检按钮
+        rerender(
+            <CanvasMediaBatchBar
+                batch={{ ...imageDoneBatch, phase: "running" }}
+                onVisualQa={onVisualQa}
+            />,
+        );
+        expect(screen.queryByRole("button", { name: "视觉质检" })).toBeNull();
+
+        // 视频批次完成不展示图片视觉质检按钮
+        rerender(
+            <CanvasMediaBatchBar
+                batch={{ ...imageDoneBatch, mode: "video" }}
+                onVisualQa={onVisualQa}
+            />,
+        );
+        expect(screen.queryByRole("button", { name: "视觉质检" })).toBeNull();
+    });
 });

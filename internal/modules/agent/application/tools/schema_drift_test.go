@@ -69,7 +69,7 @@ func TestGeneratedFrontendToolSchemasInSync(t *testing.T) {
 }
 
 func TestToolSpecsValid(t *testing.T) {
-	specs, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasAvailableSkills: true, MemoryEnabled: true, SupportsVision: true})
+	specs, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasAvailableSkills: true, HasAvailableKnowledge: true, MemoryEnabled: true, SupportsVision: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +89,10 @@ func TestToolSpecsValid(t *testing.T) {
 	for _, spec := range filtered {
 		names[spec.Name] = true
 	}
-	if names["analyze_video"] || names["read_skill_file"] || names["skill_search"] || names["canvas_inspect_image"] {
+	if names["analyze_video"] || names["read_skill_file"] || names["skill_search"] || names["knowledge_search"] || names["canvas_inspect_image"] {
 		t.Fatal("未满足运行条件的工具不应下发")
 	}
-	if len(filtered) != toolcatalog.ExpectedToolCount-6 {
+	if len(filtered) != toolcatalog.ExpectedToolCount-7 {
 		t.Fatalf("无条件工具数量错误: %d", len(filtered))
 	}
 	if names["memory_update"] || names["memory_search"] {
@@ -101,7 +101,7 @@ func TestToolSpecsValid(t *testing.T) {
 	if !names["agent_profile_read"] || !names["image_text_detect"] || !names["image_annotation_render"] {
 		t.Fatal("无条件工具应正常暴露")
 	}
-	withAll, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasAvailableSkills: true, MemoryEnabled: true, SupportsVision: true})
+	withAll, err := PiToolSpecs(toolcatalog.RuntimeContext{EnableVideoAnalysis: true, HasAvailableSkills: true, HasAvailableKnowledge: true, MemoryEnabled: true, SupportsVision: true})
 	if err != nil {
 		t.Fatal(err)
 	}

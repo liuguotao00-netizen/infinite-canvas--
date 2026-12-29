@@ -9,6 +9,7 @@ const STEP_STATE_LABELS: Record<string, string> = {
     ready: "待执行",
     waiting_approval: "待审批",
     claimed: "进行中",
+    running: "进行中",
     unconfirmed: "待核对",
     failed: "失败",
     completed: "已完成",

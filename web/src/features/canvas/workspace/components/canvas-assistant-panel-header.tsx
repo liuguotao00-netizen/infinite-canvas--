@@ -1,6 +1,6 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { Dropdown } from "antd";
-import { Bot, Check, ChevronDown, History, PanelRightClose, PlugZap, Plus, Settings2 } from "lucide-react";
+import { Bot, Check, ChevronDown, History, PanelRight, PanelRightClose, PictureInPicture2, PlugZap, Plus, Settings2 } from "lucide-react";
 
 import { TooltipIconButton } from "@/features/canvas/workspace/assistant-ui/elements/tooltip-icon-button";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
@@ -17,8 +17,12 @@ type CanvasAssistantPanelHeaderProps = {
     resolvedActiveSessionId: string | null;
     isRunning: boolean;
     hasMessages: boolean;
+    isFloating?: boolean;
+    canDock?: boolean;
     iconButtonStyle: CSSProperties;
     onSwitchMode: () => void;
+    onToggleDockMode?: () => void;
+    onHeaderPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
     onRenameSession: (sessionId: string, title: string) => Promise<void>;
     onOpenConnect: () => void;
     onToggleHistory: () => void;
@@ -38,8 +42,12 @@ export function CanvasAssistantPanelHeader({
     resolvedActiveSessionId,
     isRunning,
     hasMessages,
+    isFloating = false,
+    canDock = true,
     iconButtonStyle,
     onSwitchMode,
+    onToggleDockMode,
+    onHeaderPointerDown,
     onRenameSession,
     onOpenConnect,
     onToggleHistory,
@@ -94,8 +102,9 @@ export function CanvasAssistantPanelHeader({
 
     return (
         <div
-            className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5"
+            className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5 ${isFloating ? "cursor-grab active:cursor-grabbing" : ""}`}
             style={{ borderColor: colorTheme === "dark" ? "rgba(255, 255, 255, 0.08)" : theme.node.stroke }}
+            onPointerDown={onHeaderPointerDown}
         >
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <Dropdown
@@ -208,6 +217,16 @@ export function CanvasAssistantPanelHeader({
                 <TooltipIconButton tooltip="Agent 设置" side="bottom" style={iconButtonStyle} onClick={onOpenSettings}>
                     <Settings2 className="size-4" />
                 </TooltipIconButton>
+                {onToggleDockMode && canDock ? (
+                    <TooltipIconButton
+                        tooltip={isFloating ? "停靠到右侧" : "切换为浮动窗口"}
+                        side="bottom"
+                        style={iconButtonStyle}
+                        onClick={onToggleDockMode}
+                    >
+                        {isFloating ? <PanelRight className="size-4" /> : <PictureInPicture2 className="size-4" />}
+                    </TooltipIconButton>
+                ) : null}
                 <TooltipIconButton tooltip="收起对话" side="bottom" style={iconButtonStyle} onClick={onCollapse}>
                     <PanelRightClose className="size-4" />
                 </TooltipIconButton>

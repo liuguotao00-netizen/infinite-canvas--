@@ -310,6 +310,53 @@ func (s *Service) promoteApprovalToMediaWait(
 		emit := func(eventKind string, payload any) error {
 			return appendRunEventAtTx(ctx, tx, run.ID, eventKind, payload, now)
 		}
+		// 同步把已持久化的工具调用快照从 waiting_approval 原位推进到 waiting_media 并补发 tool_pending，
+		// 保证实时 SSE 流、历史事件回放与刷新页面快照投影三者完全一致，避免前端工具行与顶部状态卡在「等待审批」。
+		callID := kernel.FirstNonEmpty(strings.TrimSpace(w.CallID), strings.TrimSpace(card.Intent.CallID))
+		toolName := kernel.FirstNonEmpty(strings.TrimSpace(w.ToolName), strings.TrimSpace(card.Intent.Tool))
+		trimmedTaskID := strings.TrimSpace(taskID)
+		trimmedBatchID := strings.TrimSpace(batchID)
+		summary := "媒体任务已提交，正在等待生成完成"
+		pendingExtra := map[string]any{
+			"approvalId":    card.Approval.ID,
+			"intentId":      card.Intent.ID,
+			"waitingCallId": w.ID,
+			"kind":          kind,
+		}
+		if kind == agentdto.WaitingCallKindMediaBatch {
+			summary = "批量媒体任务已批准，正在后台并发生成"
+			if trimmedBatchID != "" {
+				pendingExtra["batchId"] = trimmedBatchID
+			}
+		} else {
+			if trimmedTaskID != "" {
+				pendingExtra["taskId"] = trimmedTaskID
+			}
+			var payCmd payment.Command
+			if json.Unmarshal([]byte(card.Intent.Command), &payCmd) == nil && strings.TrimSpace(payCmd.Request.NodeID) != "" {
+				pendingExtra["nodeId"] = strings.TrimSpace(payCmd.Request.NodeID)
+			}
+		}
+		if callID != "" {
+			pending := pendingToolResult(agentdto.ToolPendingWaitingMedia, summary, pendingExtra)
+			if _, err := tx.UpdateToolCallPending(ctx, run.ID, callID, w.ID, agentservice.EncodeToolResult(pending), run.LeaseEpoch); err != nil {
+				return err
+			}
+			if err := emit(agentdto.EventToolPending, agentdto.ToolPendingPayload{
+				CallID:        callID,
+				Name:          toolName,
+				Code:          agentdto.ToolPendingWaitingMedia,
+				Summary:       summary,
+				WaitingCallID: w.ID,
+				ApprovalID:    card.Approval.ID,
+				IntentID:      card.Intent.ID,
+				TaskID:        trimmedTaskID,
+				BatchID:       trimmedBatchID,
+				Kind:          kind,
+			}); err != nil {
+				return err
+			}
+		}
 		if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(w)); err != nil {
 			return err
 		}
@@ -320,7 +367,7 @@ func (s *Service) promoteApprovalToMediaWait(
 		}
 		updated, err := tx.UpdateRunCAS(ctx, run.ID, run.Revision, map[string]any{
 			"status":         agentdto.RunStatusWaitingMedia,
-			"active_task_id": strings.TrimSpace(taskID),
+			"active_task_id": trimmedTaskID,
 			"revision":       run.Revision + 1,
 			"updated_at":     now,
 		})

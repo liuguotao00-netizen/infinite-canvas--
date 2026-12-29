@@ -1,5 +1,6 @@
 import type { CanvasAgentToolEvent, CanvasAgentToolReceipt } from "@/shared/types/canvas";
 import type { CanvasAgentToolDeliveryFacts, CanvasAgentToolOutcome } from "@/shared/types/canvas-agent";
+import type { KnowledgeEvidenceItem, KnowledgeScope } from "@/shared/types/knowledge";
 import { canvasAgentToolPresentation, hasCanvasAgentToolPresentation } from "@/shared/lib/agent-tool-meta";
 
 type UnknownRecord = Record<string, unknown>;
@@ -32,7 +33,72 @@ const RECOGNIZED_ARG_KEYS = new Set([
     "phase", "title", "prompt", "query", "question", "purpose", "refresh", "annotations", "content", "instructions", "brief", "approvedPlan",
     "voice", "path", "nodeId", "nodeIds", "sourceNodeIds", "referenceNodeIds", "fromNodeId", "toNodeId",
     "connectionId", "actions", "steps", "fields", "operations", "approvedNodeIds", "skillId", "workVersion",
+    "preset", "domain", "sourceIds", "pinnedSourceIds", "mentionedSourceIds",
 ]);
+
+/** 知识库证据在 receipt.facts 中的结构化编码前缀（安全持久化进纯字符串数组，零原始 ID/凭据泄露）。 */
+const KNOWLEDGE_EVIDENCE_FACT_PREFIX = "kb_evidence::";
+
+function sanitizeKnowledgeField(value: string): string {
+    return value.replace(/\s+/g, " ").trim();
+}
+
+function encodeKnowledgeEvidenceFact(item: Omit<KnowledgeEvidenceItem, "id">): string {
+    return `${KNOWLEDGE_EVIDENCE_FACT_PREFIX}${JSON.stringify({
+        title: item.title,
+        scope: item.scope,
+        sourceName: item.sourceName,
+        knowledgeDomain: item.knowledgeDomain || "",
+        domainLabel: item.domainLabel,
+        entryType: item.entryType,
+        summary: item.summary,
+        trustLevel: item.trustLevel,
+    })}`;
+}
+
+function decodeKnowledgeEvidenceFact(fact: string, index: number): KnowledgeEvidenceItem | null {
+    if (!fact.startsWith(KNOWLEDGE_EVIDENCE_FACT_PREFIX)) return null;
+    try {
+        const parsed = JSON.parse(fact.slice(KNOWLEDGE_EVIDENCE_FACT_PREFIX.length)) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object") return null;
+        const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+        if (!title) return null;
+        const scope: KnowledgeScope = parsed.scope === "user" ? "user" : "system";
+        const domainLabel =
+            typeof parsed.domainLabel === "string" && parsed.domainLabel.trim()
+                ? parsed.domainLabel.trim()
+                : scope === "user"
+                  ? "我的知识库"
+                  : "行业规范";
+        return {
+            id: `kb-evidence-${index}`,
+            title,
+            scope,
+            sourceName: typeof parsed.sourceName === "string" ? parsed.sourceName.trim() : "",
+            knowledgeDomain: typeof parsed.knowledgeDomain === "string" ? parsed.knowledgeDomain.trim() : "",
+            domainLabel,
+            entryType: typeof parsed.entryType === "string" ? parsed.entryType.trim() : "rule",
+            summary: typeof parsed.summary === "string" ? parsed.summary.trim() : "",
+            trustLevel: typeof parsed.trustLevel === "string" ? parsed.trustLevel.trim() : "",
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** 从 knowledge_search 工具事件提取安全结构化引用条目，供折叠轻轨渲染。 */
+export function extractKnowledgeSearchEvidence(event: CanvasAgentToolEvent): KnowledgeEvidenceItem[] {
+    const facts = event.receipt?.facts ?? [];
+    const items: KnowledgeEvidenceItem[] = [];
+    for (let i = 0; i < facts.length; i++) {
+        const fact = facts[i] || "";
+        const decoded = decodeKnowledgeEvidenceFact(fact, i);
+        if (decoded) {
+            items.push(decoded);
+        }
+    }
+    return items;
+}
 
 function isRecord(value: unknown): value is UnknownRecord {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -425,6 +491,49 @@ export function projectCanvasAgentToolReceipt(name: string, result: unknown, out
     if (!isRecord(result)) return undefined;
     const identifiers = collectResultIds(result);
     const clean = (value: unknown, limit = 120) => cleanFor(value, limit, identifiers);
+    if (name === "knowledge_search") {
+        const rawList = Array.isArray(result.items)
+            ? result.items
+            : Array.isArray(result.evidences)
+              ? result.evidences
+              : Array.isArray(result.entries)
+                ? result.entries
+                : [];
+        const evidenceFacts: string[] = [];
+        for (const entry of rawList.slice(0, 12)) {
+            if (!isRecord(entry)) continue;
+            const entryIds = collectIds([entry], ["id", "sourceId", "ownerUserId"]);
+            const cleanEntry = (value: unknown, limit: number) =>
+                sanitizeKnowledgeField(cleanFor(value, limit, [...identifiers, ...entryIds]));
+            const title = cleanEntry(entry.title ?? entry.name, 72);
+            if (!title) continue;
+            const scope: KnowledgeScope = entry.scope === "user" ? "user" : "system";
+            const sourceName = cleanEntry(entry.sourceName, 48);
+            const knowledgeDomain = cleanEntry(entry.knowledgeDomain ?? entry.domain, 40);
+            const domainLabel =
+                cleanEntry(entry.domainLabel ?? entry.category, 24)
+                || (scope === "user" ? "我的知识库" : "行业规范");
+            const entryType = cleanEntry(entry.entryType, 24) || "rule";
+            const summary = cleanEntry(entry.summary ?? entry.guidance ?? entry.content, 200);
+            const trustLevel = cleanEntry(entry.trustLevel, 24);
+            evidenceFacts.push(
+                encodeKnowledgeEvidenceFact({
+                    title,
+                    scope,
+                    sourceName,
+                    knowledgeDomain,
+                    domainLabel,
+                    entryType,
+                    summary,
+                    trustLevel,
+                }),
+            );
+        }
+        if (evidenceFacts.length > 0) {
+            return { facts: evidenceFacts };
+        }
+        return { facts: ["未命中相关规范"] };
+    }
     const facts = receiptSummary(name, result, outcome, delivery, clean).map((fact) => clean(fact, 220)).filter(Boolean);
     return facts.length ? { facts: Array.from(new Set(facts)) } : undefined;
 }
@@ -583,7 +692,14 @@ export function canvasAgentToolResultLines(tool: CanvasAgentToolEvent, view: Res
         const value = clean(line, 220);
         if (value && !lines.includes(value)) lines.push(value);
     };
-    for (const fact of tool.receipt?.facts ?? []) add(fact);
+    for (const fact of tool.receipt?.facts ?? []) {
+        const decoded = decodeKnowledgeEvidenceFact(fact, 0);
+        if (decoded) {
+            add(decoded.summary ? `${decoded.title}（${decoded.domainLabel}）：${decoded.summary}` : `${decoded.title}（${decoded.domainLabel}）`);
+        } else {
+            add(fact);
+        }
+    }
     for (const line of deliveryLines(tool.delivery)) add(line);
 
     const summary = clean(view.summary, 220);
@@ -597,6 +713,7 @@ export function canvasAgentToolResultLines(tool: CanvasAgentToolEvent, view: Res
         const expected = clean(tool.expected, 140);
         if (expected) add(`期望：${expected}`);
         if (tool.correctionStatus === "exhausted") add("自动纠正已耗尽");
+        else if (tool.correctionStatus === "correcting") add("正在自动纠正");
         const guidance = clean(tool.guidance, 160);
         if (guidance) add(`建议：${guidance}`);
         else if (hint) add(`建议：${hint}`);
@@ -610,6 +727,7 @@ export function canvasAgentToolResultLines(tool: CanvasAgentToolEvent, view: Res
         if (hint) add(hint);
         if (lines.length === 0) add("等待工具返回真实结果");
     } else {
+        if (tool.correctionStatus === "recovered") add("已自动纠正");
         if (summary && summary !== view.statusLabel) add(summary);
         if (hint && hint !== summary) add(hint);
     }

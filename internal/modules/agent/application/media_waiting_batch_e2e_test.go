@@ -309,6 +309,67 @@ func TestAutoAndManualMediaWaitingMediaFlow(t *testing.T) {
 		if w == nil || w.Kind != agentdto.WaitingCallKindMedia || w.TaskID != taskID {
 			t.Fatalf("expected waiting call promoted to media with taskId=%s, got %+v", taskID, w)
 		}
+		// 验证持久化工具调用快照已原位从 waiting_approval 推进到 waiting_media。
+		var toolCall agentmodel.AgentToolCall
+		if err := db.Where("run_id = ? AND call_id = ?", "run-manual-1", "call-manual-1").First(&toolCall).Error; err != nil {
+			t.Fatalf("query persisted tool call failed: %v", err)
+		}
+		if toolCall.Status != agentdto.ToolStatusPending {
+			t.Fatalf("expected tool call status pending, got %s", toolCall.Status)
+		}
+		var persistedResult map[string]any
+		if err := json.Unmarshal([]byte(toolCall.ResultJSON), &persistedResult); err != nil {
+			t.Fatalf("unmarshal persisted tool result failed: %v", err)
+		}
+		if stringValue(persistedResult["pendingCode"]) != agentdto.ToolPendingWaitingMedia || stringValue(persistedResult["taskId"]) != taskID || stringValue(persistedResult["kind"]) != agentdto.WaitingCallKindMedia {
+			t.Fatalf("expected persisted tool call promoted to waiting_media with taskId=%s, got %+v", taskID, persistedResult)
+		}
+		// 验证事件流中按序发出了 tool_pending(waiting_media) -> waiting_call(media) -> run_status(waiting_media)。
+		events, err := svc.store.ListEventsAfter(ctx, "run-manual-1", 0, 100)
+		if err != nil {
+			t.Fatalf("ListEventsAfter failed: %v", err)
+		}
+		var toolPendingMediaSeq, waitingMediaSeq, runStatusMediaSeq int64
+		for _, ev := range events {
+			var payload map[string]any
+			_ = json.Unmarshal([]byte(ev.PayloadJSON), &payload)
+			switch ev.Kind {
+			case agentdto.EventToolPending:
+				if stringValue(payload["code"]) == agentdto.ToolPendingWaitingMedia && stringValue(payload["taskId"]) == taskID && stringValue(payload["kind"]) == agentdto.WaitingCallKindMedia {
+					toolPendingMediaSeq = ev.Sequence
+				}
+			case agentdto.EventWaitingCall:
+				if stringValue(payload["kind"]) == agentdto.WaitingCallKindMedia && stringValue(payload["taskId"]) == taskID {
+					waitingMediaSeq = ev.Sequence
+				}
+			case agentdto.EventRunStatus:
+				if stringValue(payload["status"]) == agentdto.RunStatusWaitingMedia {
+					runStatusMediaSeq = ev.Sequence
+				}
+			}
+		}
+		if toolPendingMediaSeq == 0 || waitingMediaSeq == 0 || runStatusMediaSeq == 0 || !(toolPendingMediaSeq < waitingMediaSeq && waitingMediaSeq < runStatusMediaSeq) {
+			t.Fatalf("expected ordered waiting_media events, got tool_pending=%d waiting_call=%d run_status=%d", toolPendingMediaSeq, waitingMediaSeq, runStatusMediaSeq)
+		}
+		// 验证刷新页面时的 Run 快照投影同样返回 waiting_media，避免刷新后回退成 waiting_approval。
+		snap, err := svc.GetRun(ctx, "u1", "run-manual-1")
+		if err != nil || snap == nil || snap.Projection == nil {
+			t.Fatalf("GetRun snapshot failed: snap=%+v err=%v", snap, err)
+		}
+		var projectedWaitingMedia bool
+		for _, item := range snap.Projection.Tools {
+			if item.Kind == agentdto.EventToolPending {
+				raw, _ := json.Marshal(item.Payload)
+				var p agentdto.ToolPendingPayload
+				_ = json.Unmarshal(raw, &p)
+				if p.CallID == "call-manual-1" && p.Code == agentdto.ToolPendingWaitingMedia && p.TaskID == taskID && p.Kind == agentdto.WaitingCallKindMedia {
+					projectedWaitingMedia = true
+				}
+			}
+		}
+		if !projectedWaitingMedia {
+			t.Fatalf("expected snapshot projection tool_pending(waiting_media), got %+v", snap.Projection.Tools)
+		}
 
 		media.setSucceeded(taskID, "sk-manual-done")
 		svc.NotifyTaskDone(taskID)

@@ -29,8 +29,8 @@ func TestToolPolicyAndReadCache(t *testing.T) {
 	if !IsPrepareTool("canvas_inspect_image") || !IsVisionTool("canvas_inspect_image") || !IsPrepareTool("image_text_detect") || !IsPrepareTool("image_annotation_render") || IsWriteTool("canvas_inspect_image") || IsMediaTool("canvas_inspect_image") {
 		t.Fatal("KindPrepare 准备类工具分类错误")
 	}
-	if AllowedToolCount != 39 {
-		t.Fatalf("工具白名单数量应为 39，实际 %d", AllowedToolCount)
+	if AllowedToolCount != 40 {
+		t.Fatalf("工具白名单数量应为 40，实际 %d", AllowedToolCount)
 	}
 	cache := NewReadCache()
 	args := map[string]any{"nodeId": "n1"}

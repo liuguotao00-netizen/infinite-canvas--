@@ -238,13 +238,16 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 							return zero, err
 						}
 						state = "invalidated"
+						d.Reason = kernel.FirstNonEmpty(d.Reason, err.Error(), "授权已失效")
 					}
 				}
 			case "canvas":
 				if json.Unmarshal([]byte(i.Command), &command) != nil || len(command.Operations) == 0 {
 					state = "invalidated"
+					d.Reason = kernel.FirstNonEmpty(d.Reason, "画布操作快照已损坏")
 				} else if err := service.ValidateCanvasOperations(command.Operations, p.Nodes, p.Connections); err != nil {
 					state = "invalidated"
+					d.Reason = kernel.FirstNonEmpty(d.Reason, err.Error(), "画布状态已变更，审批已失效")
 				}
 			}
 		}
@@ -256,7 +259,7 @@ func (s *Service) decideAction(ctx context.Context, user string, d dto.ActionDec
 			decideErr = s.store.DecideActionWithSourceChecked(ctx, user, d, state, source, now, s.decisionCheck(ctx, source, c))
 			if errors.Is(decideErr, errDecisionInvalidated) {
 				state = "invalidated"
-				d.Reason = kernel.FirstNonEmpty(d.Reason, "授权已失效")
+				d.Reason = kernel.FirstNonEmpty(d.Reason, decisionInvalidatedReason(decideErr), "授权已失效")
 				decideErr = s.store.DecideActionWithSource(ctx, user, d, state, source, now)
 			}
 		} else {

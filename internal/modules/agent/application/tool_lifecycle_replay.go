@@ -128,13 +128,11 @@ func projectWaitingDeferredTx(ctx context.Context, tx *repository.Store, runID s
 	if call.Status != agentdto.ToolStatusPending && call.Status != agentdto.ToolStatusRunning && call.Status != agentdto.ToolStatusInterrupted {
 		return false, nil
 	}
-	required := agentdto.RequiredActionReview
-	if code == agentdto.ToolDeferredSupersededByNode || code == agentdto.ToolDeferredApprovalDeferred {
-		required = agentdto.RequiredActionResend
+	// superseded_by_node 契约要求必带真实 userTaskId；缺失时保持 pending(needs_review) 待核对，不发非法 deferred 事件。
+	if code == agentdto.ToolDeferredSupersededByNode && strings.TrimSpace(userTaskID) == "" {
+		return false, nil
 	}
-	if code == agentdto.ToolDeferredCancelled {
-		required = agentdto.RequiredActionReportToUser
-	}
+	required := agentservice.NormalizeDeferredRequiredAction("", code)
 	result := map[string]any{
 		"ok": false, "code": code, "deferred": true, "deferredCode": code,
 		"message": reason, "reason": reason, "requiredAction": required,

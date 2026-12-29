@@ -176,7 +176,7 @@ func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.W
 	switch class.Status {
 	case agentdto.ToolStatusCompleted:
 		result["ok"] = true
-		payload := buildToolCompletedPayload(call.CallID, call.ToolName, class, result, nil)
+		payload := buildToolCompletedPayload(call.CallID, call.ToolName, class, result, correctionMetaFromResult(result))
 		if mutation != nil {
 			switch mutation.Status {
 			case agentmodel.CanvasMutationStatusApplied, agentmodel.CanvasMutationStatusUndone:
@@ -211,8 +211,7 @@ func buildToolProjectionEntry(call agentdto.AgentToolCall, waiting *agentmodel.W
 		}
 		return agentdto.EventToolCompleted, payload, true
 	case agentdto.ToolStatusFailed:
-		class.RequiredAction = validFailedRequiredAction(class)
-		payload := buildToolFailedPayload(call.CallID, call.ToolName, class, result, nil)
+		payload := buildToolFailedPayload(call.CallID, call.ToolName, class, result, correctionMetaFromResult(result))
 		return agentdto.EventToolFailed, payload, true
 	case agentdto.ToolStatusDeferred:
 		payload := buildToolDeferredPayload(call.CallID, call.ToolName, class, result)
@@ -315,30 +314,6 @@ func validCompletedOutcome(outcome string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func validFailedRequiredAction(class agentservice.ToolClassification) string {
-	action := class.RequiredAction
-	if action == agentdto.RequiredActionResend || action == "" {
-		if action == agentdto.RequiredActionResend {
-			return agentdto.RequiredActionReview
-		}
-	}
-	switch action {
-	case agentdto.RequiredActionFixArguments, agentdto.RequiredActionRereadCanvas, agentdto.RequiredActionRetry,
-		agentdto.RequiredActionAskUser, agentdto.RequiredActionReportToUser, agentdto.RequiredActionReview:
-		return action
-	}
-	switch class.ErrorClass {
-	case agentdto.ErrorClassInvalidArguments:
-		return agentdto.RequiredActionFixArguments
-	case agentdto.ErrorClassStateConflict:
-		return agentdto.RequiredActionRereadCanvas
-	case agentdto.ErrorClassPermissionViolation:
-		return agentdto.RequiredActionAskUser
-	default:
-		return agentdto.RequiredActionReportToUser
 	}
 }
 

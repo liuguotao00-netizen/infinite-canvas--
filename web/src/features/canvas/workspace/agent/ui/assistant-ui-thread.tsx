@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import { useStore } from "zustand";
 import {
     AssistantRuntimeProvider,
     ThreadPrimitive,
@@ -15,6 +16,7 @@ import type { CanvasAgentMemoryUpdate, CanvasAssistantMessage, CanvasAssistantSe
 import type { CanvasAgentActionDecision } from "@/features/canvas/types/canvas-agent-work";
 import type { CanvasAgentProtocolIssue } from "@/shared/types/canvas-agent";
 import type { CanvasApprovalCardModel } from "../core/canvas-approval-policy";
+import { createAssistantPanelStore, type AssistantPanelStore, type EphemeralMessageOverlay } from "../hooks/assistant-panel-store";
 import { projectInteractionHistory } from "./canvas-interaction-history";
 import { CanvasInteractionCard } from "./canvas-interaction-card";
 import { fixedInteraction } from "../core/canvas-interaction-projection";
@@ -76,12 +78,40 @@ function CanvasAssistantPartRegistrations() {
     );
 }
 
+const IDENTITY_CONVERT_MESSAGE = (message: ThreadMessageLike) => message;
+const FALLBACK_EMPTY_PANEL_STORE = createAssistantPanelStore("api");
+
+/** 仅在末尾流式消息叠加纯内存 overlay；未命中或其余历史消息 100% 保持原引用不变。 */
+function applyEphemeralOverlay(
+    messages: CanvasAssistantMessage[],
+    overlay: EphemeralMessageOverlay | undefined,
+): CanvasAssistantMessage[] {
+    if (!overlay || !messages.length) return messages;
+    let targetIndex = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.id === overlay.messageId) {
+            targetIndex = i;
+            break;
+        }
+    }
+    if (targetIndex < 0) return messages;
+    const next = messages.slice();
+    next[targetIndex] = {
+        ...messages[targetIndex]!,
+        ...overlay.patch,
+        ...(overlay.runId ? { runId: overlay.runId } : {}),
+    };
+    return next;
+}
+
 type CanvasAssistantApiChatProps = {
     runtime?: "api" | "external";
     view: "chat" | "history";
     projectId: string;
     conversationId: string;
     isDraftProject?: boolean;
+    /** 局部面板 Store：仅线程内部订阅当前会话的纯内存流式叠加层，避免外层面板与 Composer 随打字机重渲染。 */
+    panelStore?: AssistantPanelStore;
     messages: CanvasAssistantMessage[];
     isRunning: boolean;
     selectedNodeIds: Set<string>;
@@ -106,11 +136,19 @@ type CanvasAssistantApiChatProps = {
 /** 统一会话组合根：API 与外部 Agent 共用同一套 assistant-ui 线程、80 行虚拟化、ActionBar、历史列表与固定交互宿主。 */
 export function CanvasAssistantApiChat({
     runtime: agentRuntime = "api",
-    view, projectId, conversationId, isDraftProject = false, messages, isRunning, selectedNodeIds, sessions, activeSessionId,
+    view, projectId, conversationId, isDraftProject = false, panelStore, messages, isRunning, selectedNodeIds, sessions, activeSessionId,
     onFocusNode, onFocusNodes, onSubmitPrompt, onReloadMessage, onSwitchSession, onNewSession, onRenameSession, onDeleteSession,
     checkedSessionIds, onCheckedSessionIdsChange, onRequestBatchDelete, onCancel, onMarkToolEventUndone, composer,
 }: CanvasAssistantApiChatProps) {
     const account = useUserStore((state) => state.user?.id);
+    const ephemeralOverlay = useStore(
+        panelStore ?? FALLBACK_EMPTY_PANEL_STORE,
+        useCallback((state) => state.ephemeralOverlays[conversationId], [conversationId]),
+    );
+    const effectiveMessages = useMemo(
+        () => applyEphemeralOverlay(messages, ephemeralOverlay),
+        [messages, ephemeralOverlay],
+    );
     const interaction = useCanvasInteraction({
         projectId,
         conversationId,
@@ -121,8 +159,14 @@ export function CanvasAssistantApiChat({
     });
     const interactionRef = useRef(interaction);
     interactionRef.current = interaction;
+    const messagesRef = useRef(messages);
+    messagesRef.current = messages;
     const onReloadRef = useRef(onReloadMessage);
     onReloadRef.current = onReloadMessage;
+    const onSubmitPromptRef = useRef(onSubmitPrompt);
+    onSubmitPromptRef.current = onSubmitPrompt;
+    const onCancelRef = useRef(onCancel);
+    onCancelRef.current = onCancel;
     const runtimeRef = useRef<AssistantRuntime | null>(null);
     const approvalAdapterRef = useRef<CreatedCanvasApprovalAdapter | null>(null);
     if (!approvalAdapterRef.current) {
@@ -146,20 +190,24 @@ export function CanvasAssistantApiChat({
             ...(recoveredTool ? { recoveredTool } : {}),
         };
     }, [pendingIdentity, pendingSummary, recoveredTool]);
-    const threadMessages = useMemo<ThreadMessageLike[]>(() => toAssistantThreadMessages(messages, { approval: approvalBinding }), [messages, approvalBinding]);
+    const threadMessages = useMemo<ThreadMessageLike[]>(
+        () => toAssistantThreadMessages(effectiveMessages, { approval: approvalBinding }),
+        [effectiveMessages, approvalBinding],
+    );
     const reloadDisabled = isRunning || Boolean(interaction.waiting && ["waiting", "ready", "resuming", "resumed"].includes(interaction.waiting.status));
     const hasPendingInteraction = fixedInteraction(interaction).visible || Boolean(interaction.waiting && ["waiting", "ready", "resuming"].includes(interaction.waiting.status));
     const blocked = isRunning || hasPendingInteraction || activeSessionId !== conversationId;
     const suggestions = useMemo(() => buildCanvasAgentSuggestions(messages, selectedNodeIds.size > 0, blocked), [messages, selectedNodeIds.size, blocked]);
     const history = useMemo(() => projectInteractionHistory(interaction, messages), [interaction, messages]);
     const getRunToolEvents = useCallback((runId: string | undefined, messageId: string) => {
+        const list = messagesRef.current;
         if (runId) {
-            return messages
+            return list
                 .filter((message) => message.role === "assistant" && message.runId === runId)
                 .flatMap((message) => message.toolEvents || []);
         }
-        return messages.find((message) => message.id === messageId)?.toolEvents || [];
-    }, [messages]);
+        return list.find((message) => message.id === messageId)?.toolEvents || [];
+    }, []);
     const handleFocusNodes = useCallback((nodeIds: string[]) => {
         if (onFocusNodes) {
             onFocusNodes(nodeIds);
@@ -191,30 +239,35 @@ export function CanvasAssistantApiChat({
         onDelete: (threadId) => onDeleteSession(threadId),
     }), [activeSessionId, sessions, onNewSession, onSwitchSession, onRenameSession, onDeleteSession]);
 
+    const handleNew = useCallback(async (message: AppendMessage) => {
+        const text = appendText(message);
+        if (!text) return;
+        await onSubmitPromptRef.current(text);
+    }, []);
+    const handleReload = useCallback(async (parentId: string | null, config: { sourceId?: unknown }) => {
+        const sourceId = typeof config.sourceId === "string" ? config.sourceId : "";
+        if (!sourceId) throw new Error("缺少原助手消息标识，无法重新生成");
+        await onReloadRef.current(parentId, sourceId);
+    }, []);
+    const handleRespondToToolApproval = useCallback(async (options: Parameters<CreatedCanvasApprovalAdapter["handleToolApprovalResponse"]>[0]) => {
+        const adapter = approvalAdapterRef.current;
+        if (!adapter) throw new Error("审批适配器尚未就绪");
+        await adapter.handleToolApprovalResponse(options);
+    }, []);
+    const handleCancel = useCallback(async () => {
+        await onCancelRef.current();
+    }, []);
+
     const runtime = useExternalStoreRuntime<ThreadMessageLike>({
         messages: threadMessages,
-        convertMessage: (message) => message,
+        convertMessage: IDENTITY_CONVERT_MESSAGE,
         isRunning,
         suggestions,
         adapters: { threadList: threadListAdapter },
-        onNew: async (message) => {
-            const text = appendText(message);
-            if (!text) return;
-            await onSubmitPrompt(text);
-        },
-        onReload: async (parentId, config) => {
-            const sourceId = typeof config.sourceId === "string" ? config.sourceId : "";
-            if (!sourceId) throw new Error("缺少原助手消息标识，无法重新生成");
-            await onReloadRef.current(parentId, sourceId);
-        },
-        onRespondToToolApproval: async (options) => {
-            const adapter = approvalAdapterRef.current;
-            if (!adapter) throw new Error("审批适配器尚未就绪");
-            await adapter.handleToolApprovalResponse(options);
-        },
-        onCancel: async () => {
-            await onCancel();
-        },
+        onNew: handleNew,
+        onReload: handleReload,
+        onRespondToToolApproval: handleRespondToToolApproval,
+        onCancel: handleCancel,
     });
     runtimeRef.current = runtime;
 

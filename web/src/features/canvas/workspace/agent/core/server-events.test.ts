@@ -740,3 +740,63 @@ test("tool_completed / canvas_changed 提取 undo 回执，canvas_undone（含�
     assert.deepEqual(restored.toolEvents[0]?.undo, undo3);
     assert.equal(restored.toolEvents[0]?.undoStatus, "undone");
 });
+
+test("人工审批晋升为 waiting_media 后，工具卡从 waiting_approval 切为 waiting_media 且不残留待确认态", () => {
+    let state = createServerRunMessageState({ runId: "run-media-1" });
+    state = applyServerRunEvent(state, event(1, "tool_started", { callId: "call-1", name: "edit_image" }));
+    state = applyServerRunEvent(state, event(2, "tool_pending", {
+        callId: "call-1",
+        name: "edit_image",
+        code: "waiting_approval",
+        summary: "等待确认编辑图片",
+        waitingCallId: "wc-1",
+        approvalId: "ap-1",
+        intentId: "intent-1",
+        kind: "approval",
+    }));
+    state = applyServerRunEvent(state, event(3, "waiting_call", {
+        waitingCallId: "wc-1",
+        runtime: "api",
+        kind: "approval",
+        callId: "call-1",
+        tool: "edit_image",
+        formId: "ap-1",
+        formVersion: 1,
+        status: "waiting",
+    }));
+    assert.equal(state.toolEvents[0]?.pendingCode, "waiting_approval");
+    assert.equal(state.waitingCall?.kind, "approval");
+
+    // 审批通过后后端按序发出 tool_pending(waiting_media) -> waiting_call(media) -> run_status(waiting_media)
+    state = applyServerRunEvent(state, event(4, "tool_pending", {
+        callId: "call-1",
+        name: "edit_image",
+        code: "waiting_media",
+        summary: "媒体任务已提交，正在等待生成完成",
+        waitingCallId: "wc-1",
+        approvalId: "ap-1",
+        intentId: "intent-1",
+        taskId: "task-999",
+        kind: "media",
+    }));
+    state = applyServerRunEvent(state, event(5, "waiting_call", {
+        waitingCallId: "wc-1",
+        runtime: "api",
+        kind: "media",
+        callId: "call-1",
+        tool: "edit_image",
+        formId: "ap-1",
+        formVersion: 1,
+        taskId: "task-999",
+        status: "waiting",
+    }));
+    state = applyServerRunEvent(state, event(6, "run_status", { status: "waiting_media", revision: 3 }));
+
+    assert.equal(state.toolEvents[0]?.status, "pending");
+    assert.equal(state.toolEvents[0]?.pendingCode, "waiting_media");
+    assert.equal(state.toolEvents[0]?.taskId, "task-999");
+    assert.equal(state.waitingCall?.kind, "media");
+    assert.equal(state.waitingKind, "media");
+    assert.equal(state.runStatus, "waiting_media");
+    assert.equal(state.protocolIssues.length, 0);
+});

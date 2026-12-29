@@ -44,7 +44,39 @@ function VirtualThreadViewport({
     const contentRef = useRef<HTMLDivElement | null>(null);
     const pinnedRef = useRef(true);
     const initialPinningRef = useRef(true);
+    const showScrollButtonRef = useRef(false);
+    const scrollRafRef = useRef<number | null>(null);
     const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
+    const setScrollButtonVisible = useCallback((visible: boolean) => {
+        if (showScrollButtonRef.current === visible) return;
+        showScrollButtonRef.current = visible;
+        setShowScrollToBottom(visible);
+    }, []);
+
+    /** 合并同帧内多次状态更新与 ResizeObserver 触发的贴底滚动，消除流式输出时的同步强制回流抖动。 */
+    const schedulePinToBottom = useCallback(() => {
+        if (scrollRafRef.current !== null) return;
+        const apply = () => {
+            scrollRafRef.current = null;
+            if (!pinnedRef.current && !initialPinningRef.current) return;
+            const element = scrollerRef.current;
+            if (!element) return;
+            element.scrollTop = element.scrollHeight;
+        };
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            scrollRafRef.current = window.requestAnimationFrame(apply);
+        } else {
+            apply();
+        }
+    }, []);
+
+    useEffect(() => () => {
+        if (scrollRafRef.current !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+            window.cancelAnimationFrame(scrollRafRef.current);
+            scrollRafRef.current = null;
+        }
+    }, []);
 
     const virtualizer = useVirtualizer({
         count: rows.length,
@@ -77,32 +109,30 @@ function VirtualThreadViewport({
             if (atBottom && element.scrollHeight > element.clientHeight + 20) {
                 initialPinningRef.current = false;
                 pinnedRef.current = true;
-                setShowScrollToBottom(false);
+                setScrollButtonVisible(false);
             } else if (!atBottom) {
                 pinnedRef.current = true;
-                setShowScrollToBottom(false);
-                element.scrollTop = element.scrollHeight;
+                setScrollButtonVisible(false);
+                schedulePinToBottom();
             }
             return;
         }
         pinnedRef.current = atBottom;
-        setShowScrollToBottom(!atBottom);
-    }, []);
+        setScrollButtonVisible(!atBottom);
+    }, [schedulePinToBottom, setScrollButtonVisible]);
 
     useLayoutEffect(() => {
         if (!rows.length) {
             initialPinningRef.current = true;
             pinnedRef.current = true;
-            setShowScrollToBottom(false);
+            setScrollButtonVisible(false);
             return;
         }
         if (!pinnedRef.current && !initialPinningRef.current) return;
-        const element = scrollerRef.current;
-        if (!element) return;
         pinnedRef.current = true;
-        setShowScrollToBottom(false);
-        element.scrollTop = element.scrollHeight;
-    }, [rows.length, streamSignal, totalSize]);
+        setScrollButtonVisible(false);
+        schedulePinToBottom();
+    }, [rows.length, streamSignal, totalSize, schedulePinToBottom, setScrollButtonVisible]);
 
     useEffect(() => {
         const element = scrollerRef.current;
@@ -110,21 +140,21 @@ function VirtualThreadViewport({
         if (!element || !content || typeof ResizeObserver === "undefined") return;
         const observer = new ResizeObserver(() => {
             if (!pinnedRef.current && !initialPinningRef.current) return;
-            element.scrollTop = element.scrollHeight;
+            schedulePinToBottom();
         });
         observer.observe(content);
         return () => observer.disconnect();
-    }, [rows.length]);
+    }, [rows.length, schedulePinToBottom]);
 
     const scrollToBottom = useCallback(() => {
         const element = scrollerRef.current;
         if (!element) return;
         initialPinningRef.current = false;
         pinnedRef.current = true;
-        setShowScrollToBottom(false);
+        setScrollButtonVisible(false);
         const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
         element.scrollTo({ top: element.scrollHeight, behavior: reduced ? "auto" : "smooth" });
-    }, []);
+    }, [setScrollButtonVisible]);
 
     const scrollButtonStyle = { borderColor: theme.node.stroke, background: theme.toolbar.panel, color: theme.node.text };
 

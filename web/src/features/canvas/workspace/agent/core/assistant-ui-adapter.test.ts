@@ -280,3 +280,17 @@ test("失败态消息若无 text 则用显式持久化 error 字段兜底展示�
     assert.ok(Array.isArray(content));
     assert.ok(content.some((part) => part.type === "text" && part.text === "上游模型限流，请稍后重试"));
 });
+
+test("流式仅更新末条消息时，前序历史消息 100% 复用原 ThreadMessageLike 引用", () => {
+    const user1: CanvasAssistantMessage = { id: "u1", role: "user", text: "第一轮提问", status: "success" };
+    const assistant1: CanvasAssistantMessage = { id: "a1", role: "assistant", text: "第一轮回复", status: "success" };
+    const streamingV1: CanvasAssistantMessage = { id: "a2", role: "assistant", text: "正在输出", status: "running" };
+    const streamingV2: CanvasAssistantMessage = { id: "a2", role: "assistant", text: "正在输出更多内容", status: "running" };
+
+    const first = toAssistantThreadMessages([user1, assistant1, streamingV1]);
+    const second = toAssistantThreadMessages([user1, assistant1, streamingV2]);
+
+    assert.equal(second[0], first[0]);
+    assert.equal(second[1], first[1]);
+    assert.notEqual(second[2], first[2]);
+});

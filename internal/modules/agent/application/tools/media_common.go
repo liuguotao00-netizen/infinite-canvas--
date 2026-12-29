@@ -9,6 +9,7 @@ import (
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/deliveryreceipt"
+	"mfncanvas/internal/shared/effectiveinput"
 )
 
 func taskSuccessStatus(status string) bool {
@@ -209,7 +210,90 @@ func nonDataContent(value string) string {
 	return value
 }
 
+func (r *Registry) ensureGeneratedMediaAssetIfNeeded(execCtx *ExecContext, nodeID, taskID string, fields map[string]any) error {
+	if r.deps.assets == nil || stringValue(fields["status"]) != "success" {
+		return nil
+	}
+	if stringValue(fields["assetId"]) != "" {
+		return nil
+	}
+	storageKey := strings.TrimSpace(stringValue(fields["storageKey"]))
+	if !strings.HasPrefix(storageKey, "resource:") {
+		return nil
+	}
+	kind := ""
+	title := ""
+	if r.deps.canvas != nil {
+		if snap, err := r.deps.canvas.GetProject(execCtx.Ctx, execCtx.UserID, execCtx.ProjectID); err == nil {
+			if node := findNode(snap.Nodes, nodeID); node != nil {
+				switch strings.ToLower(strings.TrimSpace(nodeTypeOf(node))) {
+				case "image", "panorama":
+					kind = "image"
+				case "video":
+					kind = "video"
+				case "audio":
+					kind = "audio"
+				}
+				title = strings.TrimSpace(stringValue(node["title"]))
+			}
+		}
+	}
+	mimeType := strings.TrimSpace(stringValue(fields["mimeType"]))
+	if kind == "" {
+		switch {
+		case strings.HasPrefix(strings.ToLower(mimeType), "video/"):
+			kind = "video"
+		case strings.HasPrefix(strings.ToLower(mimeType), "audio/"):
+			kind = "audio"
+		default:
+			kind = "image"
+		}
+	}
+	assetID, err := r.deps.assets.EnsureGeneratedMediaAsset(execCtx.Ctx, agentdto.MediaAssetRequest{
+		UserID:     execCtx.UserID,
+		Kind:       kind,
+		Title:      title,
+		StorageKey: storageKey,
+		ContentURL: nonDataContent(stringValue(fields["content"])),
+		MimeType:   mimeType,
+		Bytes:      int64FromAny(fields["bytes"]),
+		Width:      int(int64FromAny(fields["naturalWidth"])),
+		Height:     int(int64FromAny(fields["naturalHeight"])),
+		DurationMs: int64FromAny(fields["durationMs"]),
+		TaskID:     taskID,
+	})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(assetID) != "" {
+		fields["assetId"] = strings.TrimSpace(assetID)
+	}
+	return nil
+}
+
+func int64FromAny(value any) int64 {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed)
+	case int64:
+		return typed
+	case float64:
+		return int64(typed)
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		if err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
 func (r *Registry) writeMediaNodeState(execCtx *ExecContext, nodeID, attemptID, taskID string, fields map[string]any) error {
+	// 终态媒体写回画布前，先在画布写事务外幂等登记至用户素材库以获取权威 assetId，
+	// 严格遵守配额锁外置锁序，并彻底避免 canvas_asset_guard 报 canvas_media_assets_pending。
+	if err := r.ensureGeneratedMediaAssetIfNeeded(execCtx, nodeID, taskID, fields); err != nil {
+		return fmt.Errorf("画布写回失败: 媒体入库失败: %w", err)
+	}
 	result, _, err := r.applyCanvasWrite(execCtx, func(snapshot projectSnapshot) (writeOutcome, error) {
 		node := findNode(snapshot.Nodes, nodeID)
 		if node == nil {
@@ -223,13 +307,27 @@ func (r *Registry) writeMediaNodeState(execCtx *ExecContext, nodeID, attemptID, 
 				SourceKind: "task", TaskID: taskID, OutputIndex: 0, TargetNode: nodeID, Intent: "replace", ResourceKey: resourceKey,
 			})
 			receipt = &created
-			// 写前核对目标：已有同键回执，或同一任务的产物已落盘且目标持有相同资源时不再重复写回。
+			// 写前核对目标：已有同键回执且已有输入快照时直接幂等返回；若缺回执或输入快照则一并补齐。
 			if deliveryreceipt.ReceiptKeyFromMetadata(metadata) == created.ReceiptKey {
+				if _, hasSnap := metadata["inputSnapshot"]; hasSnap {
+					return writeOutcome{result: map[string]any{"ok": true}}, nil
+				}
+				if inputSnap := effectiveinput.BuildNodeInputSnapshot(snapshot.Nodes, snapshot.Connections, node); inputSnap != nil {
+					patch := map[string]any{"metadata.inputSnapshot": inputSnap.Map()}
+					before := map[string]any{"metadata.inputSnapshot": metadata["inputSnapshot"]}
+					return writeOutcome{ops: []map[string]any{{"type": "patch_node", "id": nodeID, "patch": patch, "before": before}}, result: map[string]any{"ok": true}, nodeIDs: []string{nodeID}}, nil
+				}
 				return writeOutcome{result: map[string]any{"ok": true}}, nil
 			}
 			if deliveryreceipt.ReceiptKeyFromMetadata(metadata) == "" && stringValue(metadata["taskId"]) == taskID && stringValue(metadata["status"]) == "success" && deliveryreceipt.AlreadyDelivered(metadata, created) {
 				patch := map[string]any{"metadata.deliveryReceipt": created}
 				before := map[string]any{"metadata.deliveryReceipt": metadata["deliveryReceipt"]}
+				if _, hasSnap := metadata["inputSnapshot"]; !hasSnap {
+					if inputSnap := effectiveinput.BuildNodeInputSnapshot(snapshot.Nodes, snapshot.Connections, node); inputSnap != nil {
+						patch["metadata.inputSnapshot"] = inputSnap.Map()
+						before["metadata.inputSnapshot"] = metadata["inputSnapshot"]
+					}
+				}
 				return writeOutcome{ops: []map[string]any{{"type": "patch_node", "id": nodeID, "patch": patch, "before": before}}, result: map[string]any{"ok": true}, nodeIDs: []string{nodeID}}, nil
 			}
 		}
@@ -245,6 +343,14 @@ func (r *Registry) writeMediaNodeState(execCtx *ExecContext, nodeID, attemptID, 
 		before := map[string]any{}
 		if receipt != nil {
 			fields["deliveryReceipt"] = *receipt
+		}
+		// 成功落盘时同事务写入与前端 node-dependencies.ts 完全同源的消费输入快照，
+		// 避免 Agent 写回后的媒体节点触发「输入影响：缺少结果的输入快照」。
+		if stringValue(fields["status"]) == "success" && fields["inputSnapshot"] == nil {
+			mergedNode := mergeNodeWithFields(node, fields)
+			if inputSnap := effectiveinput.BuildNodeInputSnapshot(snapshot.Nodes, snapshot.Connections, mergedNode); inputSnap != nil {
+				fields["inputSnapshot"] = inputSnap.Map()
+			}
 		}
 		for key, value := range fields {
 			if value == nil {

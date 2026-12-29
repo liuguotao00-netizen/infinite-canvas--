@@ -37,7 +37,7 @@ func reuseMediaNodeClearKeys(existingMeta map[string]any) []string {
 		"taskFacts", "billing", "taskUpdatedAt",
 		"videoDraft", "videoDraftStage", "videoDraftSourceTaskId",
 		"videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly",
-		"generationFailure", "deliveryReceipt", "taskBackend",
+		"generationFailure", "deliveryReceipt", "inputSnapshot", "taskBackend",
 	}
 	keys := make([]string, 0, len(baseKeys)+8)
 	seen := make(map[string]struct{}, len(baseKeys)+8)

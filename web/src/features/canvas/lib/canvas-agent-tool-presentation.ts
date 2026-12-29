@@ -185,6 +185,7 @@ function deliveryLabels(tool: CanvasAgentToolEvent): { override?: string; suffix
 const LOCAL_TOOL_PRESENTATIONS: Record<string, { title: string; runningLabel: string; failureLabel: string }> = {
     generate_media_batch: { title: "批量生成媒体", runningLabel: "正在批量创建媒体任务", failureLabel: "批量生成媒体失败" },
     media_batch_control: { title: "批量媒体控制", runningLabel: "正在控制批量媒体任务", failureLabel: "批量媒体控制失败" },
+    knowledge_search: { title: "知识库检索", runningLabel: "正在检索知识库", failureLabel: "知识库检索失败" },
 };
 
 function resolveToolPresentation(name: string) {
@@ -337,7 +338,8 @@ export function canvasAgentToolCardView(tool: CanvasAgentToolEvent): CanvasAgent
         if (tool.errorClassLabel) addDetailWith(detailsWithErrors, `错误分类：${tool.errorClassLabel}`);
         else if (tool.errorClass) addDetailWith(detailsWithErrors, `错误分类：${tool.errorClass}`);
         if (tool.correctionStatus === "exhausted") addDetailWith(detailsWithErrors, "自动纠正已耗尽");
-        else if (tool.correctionStatus) addDetailWith(detailsWithErrors, `纠正状态：${tool.correctionStatus}`);
+        else if (tool.correctionStatus === "correcting") addDetailWith(detailsWithErrors, "正在自动纠正");
+        else if (tool.correctionStatus === "recovered") addDetailWith(detailsWithErrors, "已自动纠正");
         if (tool.field) addDetailWith(detailsWithErrors, `字段 ${tool.field}`);
         if (tool.issue) addDetailWith(detailsWithErrors, `问题：${tool.issue}`);
         if (tool.expected) addDetailWith(detailsWithErrors, `期望：${tool.expected}`);
@@ -375,6 +377,7 @@ export function canvasAgentToolCardView(tool: CanvasAgentToolEvent): CanvasAgent
     );
     const statusLabel = [delivered.override || baseLabel, ...delivered.suffix.filter((item) => !consumedSuffix.has(item))].join("，");
     const completedDetails = [...details, ...delivered.details];
+    if (tool.correctionStatus === "recovered") addDetailWith(completedDetails, "已自动纠正");
     const statusSummary = tool.summary
         || (tool.outcome === "draft_created" ? "草稿尚未提交生成任务"
             : tool.outcome === "submitted" ? "真实生成任务已提交，进度以原任务状态为准"

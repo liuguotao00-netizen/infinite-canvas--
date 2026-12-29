@@ -115,7 +115,9 @@ func NewService(db *gorm.DB, ports Ports, cfg Config, logger *slog.Logger, metri
 		replayingIntents:  make(map[string]struct{}),
 	}
 	// 独立注入零 DB 的 videoAnalyzer / imagePreparer，彻底斩断 Service <-> tools.Registry 循环依赖。
-	svc.registry = tools.NewRegistry(ports.Workspace.Canvas, ports.Media.Catalog, ports.Execution.Skills, ports.Media.Media, memoryService, videoAnalyzer, imagePreparer)
+	svc.registry = tools.NewRegistry(ports.Workspace.Canvas, ports.Media.Catalog, ports.Execution.Skills, ports.Media.Media, memoryService, videoAnalyzer, imagePreparer).
+		WithKnowledge(ports.Execution.Knowledge).
+		WithMediaAssets(ports.Media.Assets)
 	svc.waitingEng = waiting.NewEngine(waiting.EngineDeps{
 		Store:  waitingStoreAdapter{Store: store},
 		Logger: logger,
@@ -477,6 +479,18 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 	} else if len(req.PinnedSkillIDs) > 0 || len(prompting.ExtractPromptSkillMentions(req.Prompt)) > 0 {
 		return nil, kernel.BadRequest("技能服务未启用，无法固定或点名技能")
 	}
+	var knowledgeState prompting.FrozenKnowledgeState
+	if s.ports.Execution.Knowledge != nil {
+		hasSystem, sysErr := s.ports.Execution.Knowledge.HasActiveSystemKnowledge(ctx)
+		if sysErr != nil {
+			s.logger.Warn("check system knowledge availability failed", "user_id", userID, "err", sysErr)
+		}
+		userSources, srcErr := s.ports.Execution.Knowledge.ListUserKnowledgeSources(ctx, userID)
+		if srcErr != nil {
+			s.logger.Warn("list user knowledge sources failed", "user_id", userID, "err", srcErr)
+		}
+		knowledgeState = prompting.BuildFrozenKnowledgeState(hasSystem, userSources, req.Prompt, req.Knowledge)
+	}
 	state := &runState{
 		Prompt: req.Prompt, References: req.References,
 		SelectedNodeIDs:     uniqueNonEmpty(req.SelectedNodeIDs),
@@ -484,6 +498,7 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 		PinnedSkillIDs:      skillPool.PinnedIDs,
 		MentionedSkillIDs:   skillPool.MentionedIDs,
 		SkillHints:          skillPool.Hints,
+		Knowledge:           knowledgeState,
 		AgentState:          restoredState,
 		EnableVideoAnalysis: req.EnableVideoAnalysis,
 		MemoryMode:          runContextData.MemoryMode,

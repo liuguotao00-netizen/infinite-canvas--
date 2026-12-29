@@ -1,9 +1,9 @@
 import { useState } from "react";
 
+import { AgentMemoryPane } from "@/shared/components/agent-memory/agent-memory-pane";
 import { AgentProfileEditor } from "@/shared/components/agent-memory/agent-profile-editor";
 import { cn } from "@/shared/lib/utils";
 import { useUserStore } from "@/shared/stores/use-user-store";
-import { AgentMemoryPane } from "./agent-memory-pane";
 
 type MemoryTab = "entries" | "profile";
 

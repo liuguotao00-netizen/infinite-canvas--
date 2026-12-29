@@ -3,10 +3,20 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { AGENT_RUN_EVENT_KINDS, parseAgentRunEvent, parseAgentRunSnapshot, type AgentRunEventKind } from "./agent-run";
+import { parseAgentEphemeralDelta } from "./agent-run/schemas";
+import { applyServerRunEvent, applyServerRunSnapshot, createServerRunMessageState } from "../../workspace/agent/core/server-events";
 
 const contractFixtures = JSON.parse(
     readFileSync(resolve(process.cwd(), "../testdata/agent-context-usage/contract.json"), "utf8"),
 ) as Array<Record<string, unknown>>;
+
+const backendEventGolden = JSON.parse(
+    readFileSync(resolve(process.cwd(), "../testdata/agent-events/contract.golden.json"), "utf8"),
+) as {
+    events: Array<Record<string, unknown>>;
+    ephemeralDeltas: Array<Record<string, unknown>>;
+    snapshots: Array<Record<string, unknown>>;
+};
 
 type RawEvent = { runId: string; sequence: number; kind: string; payload: Record<string, unknown>; createdAt?: string };
 
@@ -365,5 +375,102 @@ describe("版本化快照协议样例", () => {
         const parsed = parseAgentRunSnapshot(raw);
         expect(parsed.ok).toBe(false);
         if (!parsed.ok) expect(parsed.issue.code).toBe(code);
+    });
+});
+
+describe("后端真实构造器黄金样例跨端交叉校验", () => {
+    test("覆盖全部 24 类持久化事件、临时增量与快照投影，严格校验与归约零协议异常", () => {
+        const coveredKinds = new Set<string>();
+        let state = createServerRunMessageState({ runId: "run-golden-1" });
+
+        for (const raw of backendEventGolden.events) {
+            const parsed = parseAgentRunEvent(raw);
+            expect(parsed.ok, `事件 #${String(raw.sequence)} (${String(raw.kind)}) 校验失败: ${parsed.ok ? "" : parsed.issue.message}`).toBe(true);
+            if (!parsed.ok) continue;
+            coveredKinds.add(parsed.event.kind);
+            // 仅把非终态冲突的连续流喂给归约器（黄金样例末尾连放 run_completed/run_failed/run_cancelled 覆盖全部 24 类事件）。
+            if (parsed.event.kind !== "run_failed" && parsed.event.kind !== "run_cancelled") {
+                state = applyServerRunEvent(state, parsed.event);
+            }
+        }
+        expect([...coveredKinds].sort()).toEqual([...AGENT_RUN_EVENT_KINDS].sort());
+        expect(state.protocolIssues).toEqual([]);
+
+        const recoveredCard = state.toolEvents.find((item) => item.id === "call-corr-2");
+        expect(recoveredCard).toMatchObject({
+            status: "completed",
+            outcome: "completed",
+            correctionStatus: "recovered",
+            attempt: 1,
+            maxAttempts: 3,
+        });
+        const exhaustedCard = state.toolEvents.find((item) => item.id === "call-exh-4");
+        expect(exhaustedCard).toMatchObject({
+            status: "failed",
+            correctionStatus: "exhausted",
+            attempt: 4,
+            maxAttempts: 3,
+        });
+
+        for (const delta of backendEventGolden.ephemeralDeltas) {
+            const parsed = parseAgentEphemeralDelta(delta);
+            expect(parsed.ok).toBe(true);
+        }
+
+        for (const rawSnap of backendEventGolden.snapshots) {
+            const parsedSnap = parseAgentRunSnapshot(rawSnap);
+            expect(parsedSnap.ok, `快照校验失败: ${parsedSnap.ok ? "" : parsedSnap.issue.message}`).toBe(true);
+            if (!parsedSnap.ok) continue;
+            const projectedState = applyServerRunSnapshot(createServerRunMessageState({ runId: "run-golden-1" }), parsedSnap.snapshot);
+            expect(projectedState.protocolIssues).toEqual([]);
+            expect(projectedState.toolEvents.find((item) => item.id === "call-corr-2")).toMatchObject({
+                status: "completed",
+                correctionStatus: "recovered",
+                attempt: 1,
+                maxAttempts: 3,
+            });
+            expect(projectedState.toolEvents.find((item) => item.id === "call-exh-4")).toMatchObject({
+                status: "failed",
+                correctionStatus: "exhausted",
+                attempt: 4,
+                maxAttempts: 3,
+            });
+        }
+    });
+
+    test("严格守卫 correctionStatus 枚举与非 exhausted 时的 attempt 上界", () => {
+        const badRecovered = parseAgentRunEvent(
+            rawEvent(1, "tool_completed", {
+                callId: "c-bad-1", name: "set_agent_state", outcome: "completed",
+                result: { ok: true }, correctionStatus: "bogus_status",
+            }),
+        );
+        expect(badRecovered.ok).toBe(false);
+
+        const badBounds = parseAgentRunEvent(
+            rawEvent(2, "tool_failed", {
+                callId: "c-bad-2", name: "get_node", code: "tool_validation_failed",
+                errorClass: "invalid_arguments", errorClassLabel: "参数错误", retryable: true,
+                requiredAction: "fix_arguments", attempt: 4, maxAttempts: 3, correctionStatus: "correcting",
+            }),
+        );
+        expect(badBounds.ok).toBe(false);
+
+        const validExhausted = parseAgentRunEvent(
+            rawEvent(3, "tool_failed", {
+                callId: "c-ok-exh", name: "get_node", code: "tool_validation_failed",
+                errorClass: "invalid_arguments", errorClassLabel: "参数错误", retryable: false,
+                requiredAction: "report_to_user", attempt: 4, maxAttempts: 3, correctionStatus: "exhausted",
+            }),
+        );
+        expect(validExhausted.ok).toBe(true);
+
+        const validRetryBoost = parseAgentRunEvent(
+            rawEvent(4, "model_retry", {
+                attempt: 1, step: 2, errorCode: "max_tokens", boostOutputBudget: true,
+                discardTextRunes: 10, discardReasoningRunes: 0,
+            }),
+        );
+        expect(validRetryBoost.ok).toBe(true);
     });
 });

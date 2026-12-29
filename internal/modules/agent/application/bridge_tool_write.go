@@ -207,7 +207,12 @@ func (s *Service) executeMediaProposalTool(
 		if json.Unmarshal([]byte(done.Attempt.Receipt), &receipt) == nil && receipt != nil {
 			return mediaProposalExecOutcome{result: receipt}
 		}
-		return mediaProposalExecOutcome{result: map[string]any{"ok": true, "submitted": true}}
+		// 严禁在缺少真实 taskId / 回执时伪造 {"ok": true, "submitted": true}，统一转为 needs_review 待核对。
+		return mediaProposalExecOutcome{
+			result: pendingToolResult(agentdto.ToolPendingNeedsReview, "审批已执行但缺少提交回执，结果待核对", map[string]any{
+				"approvalId": done.Approval.ID,
+			}),
+		}
 	}
 	if done.Attempt.State == agentdto.AttemptStateRunning {
 		// auto 模式异步建单成功在途：登记 waiting_call(kind="media")、置 Run 为 waiting_media 并挂载零轮询观察池，Pi 体面退出释放租约（P1-1）。

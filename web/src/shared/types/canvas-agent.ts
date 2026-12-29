@@ -150,6 +150,14 @@ export const CANVAS_AGENT_TOOL_DEFERRED_CODES = [
 ] as const;
 export type CanvasAgentToolDeferredCode = (typeof CANVAS_AGENT_TOOL_DEFERRED_CODES)[number];
 
+/** 工具参数自动纠偏状态枚举（与后端 dto.ToolCorrection* 严格双向对账）。 */
+export const CANVAS_AGENT_TOOL_CORRECTION_STATUSES = [
+    "correcting",
+    "exhausted",
+    "recovered",
+] as const;
+export type CanvasAgentToolCorrectionStatus = (typeof CANVAS_AGENT_TOOL_CORRECTION_STATUSES)[number];
+
 type CanvasAgentToolDeliveryDraft = {
     nodeId?: string;
     revision?: number;
@@ -248,7 +256,7 @@ export type CanvasAgentToolResult = {
     guidance?: string;
     exampleArguments?: Record<string, unknown>;
     issues?: CanvasAgentValidationIssue[];
-    correctionStatus?: string;
+    correctionStatus?: CanvasAgentToolCorrectionStatus;
     pending?: boolean;
     pendingCode?: CanvasAgentToolPendingCode;
     deferred?: boolean;

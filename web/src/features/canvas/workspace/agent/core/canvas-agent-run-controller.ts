@@ -39,7 +39,12 @@ export type CanvasAgentRunUpdate = {
     patch: Partial<CanvasAssistantMessage>;
     sessionPatch: AgentRunSessionPatch;
     terminal: boolean;
+    /** 仅来自高频非持久化 `agent_delta` 的打字机/思考流更新；消费方应写入局部瞬态 overlay，不触发画布持久 store 重写。 */
+    ephemeral?: boolean;
 };
+
+/** 流式临时增量最小合帧间隔（约 30fps），把高频 token 突发合并为平稳帧更新，避免主线程卡顿。 */
+const EPHEMERAL_DELTA_FLUSH_INTERVAL_MS = 32;
 
 type RunBinding = {
     runId: string;
@@ -49,6 +54,8 @@ type RunBinding = {
     abort: AbortController;
     subscription: Promise<void>;
     finished: boolean;
+    deltaFlushTimer: ReturnType<typeof setTimeout> | null;
+    lastDeltaNotifyAt: number;
 };
 
 type ControllerOptions = {
@@ -223,6 +230,7 @@ export class CanvasAgentRunController {
             }
             return terminal;
         }
+        this.cancelScheduledDeltaFlush(binding);
         binding.state = applyServerRunSnapshot(binding.state, result.run);
         if (terminal && !binding.state.terminal) {
             binding.state = applyServerRunTerminalSnapshot(binding.state, result.run);
@@ -239,6 +247,7 @@ export class CanvasAgentRunController {
     stopLocal(sessionId: string) {
         const binding = this.active.get(sessionId);
         if (!binding) return;
+        this.cancelScheduledDeltaFlush(binding);
         binding.finished = true;
         binding.abort.abort(new DOMException("停止监听", "AbortError"));
         this.active.delete(sessionId);
@@ -250,6 +259,7 @@ export class CanvasAgentRunController {
             this.lifecycleAbort.abort(new DOMException("Agent 面板已卸载", "AbortError"));
         }
         for (const binding of this.active.values()) {
+            this.cancelScheduledDeltaFlush(binding);
             binding.finished = true;
             binding.abort.abort(new DOMException("Agent 面板已卸载", "AbortError"));
         }
@@ -291,9 +301,38 @@ export class CanvasAgentRunController {
             abort: new AbortController(),
             subscription: Promise.resolve(),
             finished: false,
+            deltaFlushTimer: null,
+            lastDeltaNotifyAt: 0,
         };
         this.active.set(sessionId, binding);
         return binding;
+    }
+
+    /** 取消待触发的临时流式合帧任务，防止旧临时帧在权威事件或销毁之后倒灌。 */
+    private cancelScheduledDeltaFlush(binding: RunBinding) {
+        if (binding.deltaFlushTimer !== null) {
+            clearTimeout(binding.deltaFlushTimer);
+            binding.deltaFlushTimer = null;
+        }
+    }
+
+    /** 将高频 `agent_delta` 按 32ms 节流窗口合并推送（首帧即时响应以保证低首字延迟，且不受后台标签页 rAF 暂停影响）。 */
+    private scheduleDeltaNotify(binding: RunBinding) {
+        const now = Date.now();
+        const elapsed = now - binding.lastDeltaNotifyAt;
+        const dispatch = () => {
+            binding.deltaFlushTimer = null;
+            if (this.disposed || binding.finished || this.active.get(binding.sessionId) !== binding) return;
+            binding.lastDeltaNotifyAt = Date.now();
+            this.notify(binding, binding.state, { runId: binding.runId, lastEventSeq: binding.state.lastEventSeq }, true);
+        };
+        if (elapsed >= EPHEMERAL_DELTA_FLUSH_INTERVAL_MS && binding.deltaFlushTimer === null) {
+            dispatch();
+            return;
+        }
+        if (binding.deltaFlushTimer !== null) return;
+        const waitMs = Math.max(0, EPHEMERAL_DELTA_FLUSH_INTERVAL_MS - elapsed);
+        binding.deltaFlushTimer = setTimeout(dispatch, waitMs);
     }
 
     private subscribe(binding: RunBinding) {
@@ -311,6 +350,7 @@ export class CanvasAgentRunController {
             signal: binding.abort.signal,
             onSnapshot: (snapshot) => {
                 if (isStale()) return;
+                this.cancelScheduledDeltaFlush(binding);
                 binding.state = applyServerRunSnapshot(binding.state, snapshot);
                 const patch: AgentRunSessionPatch = { runId: binding.runId };
                 if (snapshot.thinkingLevel) patch.thinkingLevel = snapshot.thinkingLevel;
@@ -323,11 +363,14 @@ export class CanvasAgentRunController {
             },
             onDelta: (delta) => {
                 if (isStale()) return;
-                binding.state = applyServerRunEphemeralDelta(binding.state, delta);
-                this.notify(binding, binding.state, { runId: binding.runId, lastEventSeq: binding.state.lastEventSeq });
+                const nextState = applyServerRunEphemeralDelta(binding.state, delta);
+                if (nextState === binding.state) return;
+                binding.state = nextState;
+                this.scheduleDeltaNotify(binding);
             },
             onEvent: (event) => {
                 if (isStale()) return;
+                this.cancelScheduledDeltaFlush(binding);
                 binding.state = applyServerRunEvent(binding.state, event);
                 this.notify(binding, binding.state, { runId: binding.runId, lastEventSeq: binding.state.lastEventSeq });
                 if (INTERACTION_EVENT_KINDS.has(event.kind)) this.options.onInteractionChanged?.(this.interactionBinding(binding));
@@ -355,6 +398,7 @@ export class CanvasAgentRunController {
             },
             onInvalidEvent: (issue) => {
                 if (isStale()) return;
+                this.cancelScheduledDeltaFlush(binding);
                 const wasTerminal = binding.state.terminal;
                 const trustedNext = issue.kind !== "run_snapshot" && issue.sequence !== undefined && issue.sequence === binding.state.lastEventSeq + 1;
                 binding.state = applyServerRunProtocolIssue(binding.state, issue, trustedNext);
@@ -363,17 +407,20 @@ export class CanvasAgentRunController {
             },
             onSequenceGap: () => {
                 if (isStale()) return;
+                this.cancelScheduledDeltaFlush(binding);
                 this.notify(binding, binding.state, { runId: binding.runId, lastEventSeq: binding.state.lastEventSeq });
             },
         }).then(() => {
             if (this.disposed) return;
             if (binding.state.terminal && this.active.get(binding.sessionId) === binding) {
+                this.cancelScheduledDeltaFlush(binding);
                 binding.finished = true;
                 this.active.delete(binding.sessionId);
             }
         }).catch((error: unknown) => {
             if (this.disposed || binding.abort.signal.aborted || isAbortError(error)) return;
             if (this.active.get(binding.sessionId) !== binding) return;
+            this.cancelScheduledDeltaFlush(binding);
             binding.finished = true;
             this.active.delete(binding.sessionId);
             const message = canvasAgentUserErrorMessage(error, "Agent 事件订阅失败");
@@ -389,7 +436,7 @@ export class CanvasAgentRunController {
         return { conversationId: binding.sessionId, runId: binding.runId, messageId: binding.messageId };
     }
 
-    private notify(binding: RunBinding, state: ServerRunMessageState, sessionPatch: AgentRunSessionPatch) {
+    private notify(binding: RunBinding, state: ServerRunMessageState, sessionPatch: AgentRunSessionPatch, ephemeral = false) {
         const nextSessionPatch: AgentRunSessionPatch = { ...sessionPatch, contextUsage: state.contextUsage ?? null };
         if (state.terminal) nextSessionPatch.runId = undefined;
         this.options.onUpdate({
@@ -399,6 +446,7 @@ export class CanvasAgentRunController {
             patch: { ...serverRunStateToMessagePatch(state), runId: binding.runId },
             sessionPatch: nextSessionPatch,
             terminal: state.terminal,
+            ...(ephemeral ? { ephemeral: true } : {}),
         });
     }
 }

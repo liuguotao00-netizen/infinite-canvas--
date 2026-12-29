@@ -12,15 +12,157 @@ import (
 	generation "mfncanvas/internal/modules/generation"
 	generationapp "mfncanvas/internal/modules/generation/application"
 	generationsvc "mfncanvas/internal/modules/generation/service"
+	usersapp "mfncanvas/internal/modules/users/application"
+	usersdto "mfncanvas/internal/modules/users/dto"
 	"mfncanvas/internal/shared/userprincipal"
 )
 
-var _ agentdto.ActiveTaskBudgetPort = MediaAdapter{}
+var (
+	_ agentdto.ActiveTaskBudgetPort = MediaAdapter{}
+	_ agentdto.MediaAssetPort       = MediaAdapter{}
+)
 
-// MediaAdapter 用 generation 模块公开任务能力实现媒体生成、状态查询与并发预算端口。
+// MediaAdapter 用 generation 与 users 模块公开能力实现媒体生成、状态查询、并发预算与素材库幂等登记端口。
 // 媒体输入规范构造与视频 operation 推导已归位 generation/service，本适配器仅做薄转换。
 type MediaAdapter struct {
 	Generation generationapp.Service
+	Users      usersapp.Service
+}
+
+// buildGeneratedMediaAssetPayload 构造与前端 parseAssetRecord 严格一致的媒体素材载荷，
+// 保证通过 /api/v1/assets/batch 回读时 100% 通过前端合同校验，不会因缺字段被静默丢弃。
+func buildGeneratedMediaAssetPayload(req agentdto.MediaAssetRequest) (map[string]any, error) {
+	storageKey := strings.TrimSpace(req.StorageKey)
+	if !strings.HasPrefix(storageKey, "resource:") {
+		return nil, nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kind != "image" && kind != "video" && kind != "audio" {
+		return nil, errors.New("不支持的媒体素材类型")
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		switch kind {
+		case "video":
+			title = "AI 生成视频"
+		case "audio":
+			title = "AI 生成音频"
+		default:
+			title = "AI 生成图片"
+		}
+	}
+	contentURL := strings.TrimSpace(req.ContentURL)
+	if contentURL == "" {
+		resourceID := strings.TrimPrefix(storageKey, "resource:")
+		contentURL = "/api/resources/" + resourceID + "/file"
+	}
+	mimeType := normalizeGeneratedAssetMimeType(kind, req.MimeType)
+	bytesVal := req.Bytes
+	if bytesVal < 0 {
+		bytesVal = 0
+	}
+	dataField := map[string]any{
+		"storageKey": storageKey,
+		"bytes":      bytesVal,
+		"mimeType":   mimeType,
+	}
+	coverURL := ""
+	switch kind {
+	case "image":
+		width := req.Width
+		if width <= 0 {
+			width = 1024
+		}
+		height := req.Height
+		if height <= 0 {
+			height = 1024
+		}
+		dataField["dataUrl"] = contentURL
+		dataField["width"] = width
+		dataField["height"] = height
+		coverURL = contentURL
+	case "video":
+		width := req.Width
+		if width < 0 {
+			width = 0
+		}
+		height := req.Height
+		if height < 0 {
+			height = 0
+		}
+		dataField["url"] = contentURL
+		dataField["width"] = width
+		dataField["height"] = height
+		if req.DurationMs > 0 {
+			dataField["durationMs"] = req.DurationMs
+		}
+	case "audio":
+		dataField["url"] = contentURL
+		if req.DurationMs > 0 {
+			dataField["durationMs"] = req.DurationMs
+		}
+	}
+	metadata := map[string]any{
+		"resourceKey": storageKey,
+		"source":      "agent",
+	}
+	if strings.TrimSpace(req.TaskID) != "" {
+		metadata["taskId"] = strings.TrimSpace(req.TaskID)
+		metadata["outputIndex"] = 0
+	}
+	return map[string]any{
+		"kind":     kind,
+		"title":    title,
+		"coverUrl": coverURL,
+		"tags":     []string{"生成"},
+		"category": "material",
+		"source":   "生成任务",
+		"status":   usersdto.AssetStatusConfirmed,
+		"data":     dataField,
+		"metadata": metadata,
+	}, nil
+}
+
+func normalizeGeneratedAssetMimeType(kind, raw string) string {
+	mimeType := strings.ToLower(strings.TrimSpace(raw))
+	if mimeType != "" && !strings.HasSuffix(mimeType, "/*") &&
+		(mimeType == "application/octet-stream" || strings.HasPrefix(mimeType, kind+"/")) {
+		return mimeType
+	}
+	switch kind {
+	case "video":
+		return "video/mp4"
+	case "audio":
+		return "audio/mpeg"
+	default:
+		return "image/png"
+	}
+}
+
+// EnsureGeneratedMediaAsset 在 Agent 媒体终态写回画布前，经 usersApp 唯一权威入口幂等登记用户素材并返回权威 assetId。
+// 底层 UpsertCurrentAssetJSON 内部自带配额锁外置、owner 锁与按 AssetRegistrationIdentity 去重，重复调用零副产物。
+func (a MediaAdapter) EnsureGeneratedMediaAsset(ctx context.Context, req agentdto.MediaAssetRequest) (string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
+	payload, err := buildGeneratedMediaAssetPayload(req)
+	if err != nil || payload == nil {
+		return "", err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	asset, err := a.Users.UpsertCurrentAssetJSON(usersdto.AuthUser(userprincipal.AuthUser{ID: req.UserID}), "", raw)
+	if err != nil {
+		return "", err
+	}
+	if asset == nil || strings.TrimSpace(asset.ID) == "" {
+		return "", errors.New("素材登记未返回有效 ID")
+	}
+	return asset.ID, nil
 }
 
 // QuoteMedia 为单次媒体生成任务计算冻结报价。

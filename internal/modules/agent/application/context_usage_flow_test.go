@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"mfncanvas/internal/modules/agent/application/prompting"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
@@ -76,6 +77,9 @@ func TestModelGatewayPublishesGatewayEstimateThenCalibratedProviderUsage(t *test
 	insertActiveRun(t, svc, func(run *agentdto.AgentRun) {
 		state, _ := parseRunState(run.StateJSON)
 		state.Prompt = "请读取画布"
+		state.Model.ContextWindowConfigured = true
+		state.Model.SafeContextWindow = 128000
+		state.Model.SafeMaxTokens = 16384
 		run.StateJSON = encodeRunState(state)
 	})
 	ctx := context.Background()
@@ -92,6 +96,10 @@ func TestModelGatewayPublishesGatewayEstimateThenCalibratedProviderUsage(t *test
 	}
 	if usages[0].Source != agentdto.ContextUsageSourceGatewayEstimate || usages[0].Tokens == nil || *usages[0].Tokens <= 0 {
 		t.Fatalf("首条应为网关初估: %+v", usages[0])
+	}
+	if usages[0].ContextWindow == nil || *usages[0].ContextWindow != 128000 || usages[0].MaxOutputTokens == nil || *usages[0].MaxOutputTokens != 16384 ||
+		usages[0].InputBudget == nil || *usages[0].InputBudget != 106496 {
+		t.Fatalf("显式配置安全窗口时，首条网关初估应直接携带预算供生成中进度槽稳定展示: %+v", usages[0])
 	}
 	latest := usages[len(usages)-1]
 	if latest.Scope != agentdto.ContextUsageScopeModelInput || latest.Source != agentdto.ContextUsageSourceProviderInput ||
@@ -503,5 +511,57 @@ func TestConcurrentBusinessAndUsageEventsShareSequenceOrdering(t *testing.T) {
 	}
 	if reloaded.Revision != run.Revision+10 {
 		t.Fatalf("业务版本应只被 10 次业务提交推进: got=%d want=%d", reloaded.Revision, run.Revision+10)
+	}
+}
+
+func TestInjectInspectedImagesPreservesContextUsageBreakdown(t *testing.T) {
+	// 注入非 data: URL 的画布看图资源（/api/resources/.../file + storageKey）后，
+	// 必须复用 StagedImageInspection 已知宽高完成上下文估算，保留 7 类明细而不再回退为「分类暂不可用」。
+	state := &runState{
+		PendingImageInspections: []agentdto.StagedImageInspection{
+			{
+				CallID:     "call-inspect-1",
+				NodeID:     "img-node-1",
+				Title:      "主图05",
+				StorageKey: "resource:res-inspect-1",
+				ImageURL:   "/api/resources/res-inspect-1/file",
+				Width:      1254,
+				Height:     1254,
+				Bytes:      2216808,
+				Receipt:    map[string]any{"nodeId": "img-node-1", "width": 1254, "height": 1254},
+			},
+		},
+	}
+	baseMessages := []map[string]any{
+		{"role": "user", "content": "请检查主图05"},
+		{"role": "assistant", "toolCalls": []map[string]any{{"id": "call-inspect-1", "name": "canvas_inspect_image"}}},
+		{"role": "tool", "toolCallId": "call-inspect-1", "content": `{"ok":true,"attached":1}`},
+	}
+	baseSources := []prompting.MessageSource{
+		prompting.DefaultConversationSource(),
+		prompting.DefaultConversationSource(),
+		prompting.DefaultConversationSource(),
+	}
+	outMessages, outSources := injectInspectedImagesWithSources(baseMessages, baseSources, state, 4)
+	estimate := prompting.EstimateModelInputUsage(
+		[]prompting.PromptSection{{Category: agentservice.ContextCategorySystemPrompt, Text: "系统提示词"}},
+		outMessages,
+		outSources,
+		nil,
+		nil,
+		nil,
+		nil,
+	)
+	if !estimate.Available || len(estimate.Breakdown) == 0 {
+		t.Fatalf("注入资源 URL 看图后估算不应失效: %+v", estimate)
+	}
+	var canvasTokens int64
+	for _, entry := range estimate.Breakdown {
+		if entry.Key == agentservice.ContextCategoryCanvasContext {
+			canvasTokens = entry.Tokens
+		}
+	}
+	if canvasTokens <= 0 {
+		t.Fatalf("画布与引用素材分类应包含图片估算 Token: %+v", estimate.Breakdown)
 	}
 }

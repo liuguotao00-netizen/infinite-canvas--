@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { Check, CornerDownLeft, FileUp, Pencil, Search, Trash2, Wrench } from "lucide-react";
+import { Check, FileUp, Pencil, Search, Trash2, Wrench } from "lucide-react";
 import { App, Button, Empty, Form, Input, Modal, Spin, Tooltip } from "antd";
 
 import { AgentSkillCover, AgentSkillCoverEditor } from "@/shared/components/agent-skill-cover";
@@ -136,104 +136,150 @@ export function CanvasAgentSkillPopover({
         }
     };
 
+    const borderColor = isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(24, 24, 27, 0.09)";
+    const surfaceBg = isDark ? "rgba(255, 255, 255, 0.045)" : "rgba(24, 24, 27, 0.04)";
+    const activeSegBg = isDark ? "rgba(255, 255, 255, 0.14)" : "#ffffff";
+
     const content = (
-        <div className="w-full">
-            <div className="relative mb-2 flex items-center justify-between gap-2">
-                <div>
-                    <div className="flex items-center gap-2 text-base font-semibold">
-                        <span>创作技能</span>
-                        {pinnedSkillIds.length > 0 ? (
-                            <span
-                                className="rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none"
-                                style={{
-                                    background: isDark ? "rgba(139, 92, 246, 0.2)" : "rgba(124, 58, 237, 0.1)",
-                                    color: isDark ? "#c4b5fd" : "#6d28d9",
-                                }}
-                            >
-                                已固定 {pinnedSkillIds.length}
-                            </span>
-                        ) : null}
-                    </div>
-                    <div className="mt-0.5 text-[11.5px]" style={{ color: theme.node.muted }}>
-                        勾选固定到本对话（按需加载），或输入 / 在句中点名
-                    </div>
+        <div className="flex w-full flex-col">
+            <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-4" style={{ borderColor }}>
+                <div className="flex items-center gap-2 text-[13px] font-semibold leading-5">
+                    <span>创作技能</span>
+                    {tab === "user" ? (
+                        <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium leading-4 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ borderColor, color: theme.node.muted }}
+                        >
+                            <FileUp className="size-3" />
+                            <span>导入</span>
+                        </button>
+                    ) : null}
                 </div>
-                {tab === "user" ? (
-                    <Button size="small" icon={<FileUp className="size-3.5" />} onClick={() => fileInputRef.current?.click()}>导入</Button>
-                ) : null}
-            </div>
-            <div className="mb-2.5 flex items-center gap-2">
-                <div className="flex shrink-0 rounded-lg p-0.5" style={{ background: theme.node.fill }}>
-                    <button type="button" className="cursor-pointer rounded-md px-3 py-1 text-xs" style={tab === "system" ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : { color: theme.node.muted }} onClick={() => setTab("system")}>通用</button>
-                    <button type="button" className="cursor-pointer rounded-md px-3 py-1 text-xs" style={tab === "user" ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : { color: theme.node.muted }} onClick={() => setTab("user")}>我的</button>
+                <div className="inline-flex shrink-0 rounded-[8px] p-0.5" style={{ background: surfaceBg }}>
+                    <button
+                        type="button"
+                        className="h-6 cursor-pointer rounded-[6px] px-2.5 text-[11px] font-medium leading-4 transition-colors"
+                        style={tab === "system" ? { background: activeSegBg, color: theme.node.text, boxShadow: "0 1px 2px rgba(0,0,0,0.12)" } : { color: theme.node.muted }}
+                        onClick={() => setTab("system")}
+                    >
+                        通用
+                    </button>
+                    <button
+                        type="button"
+                        className="h-6 cursor-pointer rounded-[6px] px-2.5 text-[11px] font-medium leading-4 transition-colors"
+                        style={tab === "user" ? { background: activeSegBg, color: theme.node.text, boxShadow: "0 1px 2px rgba(0,0,0,0.12)" } : { color: theme.node.muted }}
+                        onClick={() => setTab("user")}
+                    >
+                        我的
+                    </button>
                 </div>
-                <Input allowClear size="small" prefix={<Search className="size-3.5 opacity-55" />} placeholder="搜索技能" value={query} onChange={(event) => setQuery(event.target.value)} />
             </div>
-            <div className="h-[264px] overflow-y-auto">
+
+            <div className="px-4 pb-2 pt-3">
+                <div
+                    className="flex h-8 items-center gap-2 rounded-[9px] border border-transparent px-2.5 transition-colors focus-within:border-foreground/20 focus-within:bg-transparent"
+                    style={{ background: surfaceBg }}
+                >
+                    <Search className="size-3.5 shrink-0 opacity-50" />
+                    <input
+                        type="text"
+                        placeholder="搜索技能…"
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        className="min-w-0 flex-1 border-0 bg-transparent text-[12px] leading-[18px] outline-none"
+                        style={{ color: theme.node.text }}
+                    />
+                    {query ? (
+                        <button
+                            type="button"
+                            aria-label="清空搜索"
+                            onClick={() => setQuery("")}
+                            className="cursor-pointer text-xs opacity-50 hover:opacity-100"
+                        >
+                            ×
+                        </button>
+                    ) : null}
+                </div>
+            </div>
+
+            <div className="max-h-[268px] overflow-y-auto px-1.5 pb-1.5">
                 <Spin spinning={isLoading}>
-                    {skills.length ? skills.map((skill) => {
-                        const pinned = pinnedSet.has(skill.id);
-                        return (
-                            <div
-                                key={skill.id}
-                                className="group flex items-center gap-2 rounded-xl px-2 py-2 transition hover:bg-[var(--skill-hover-bg)]"
-                                style={{ "--skill-hover-bg": theme.toolbar.itemHover } as CSSProperties}
-                            >
-                                <button
-                                    type="button"
-                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
-                                    aria-pressed={pinned}
-                                    onClick={() => onTogglePin(skill.id)}
-                                >
-                                    <AgentSkillCover name={skill.name} coverUrl={skill.coverUrl} coverStorageKey={skill.coverStorageKey} borderColor={theme.node.stroke} background={theme.node.fill} />
-                                    <span className="min-w-0 flex-1">
-                                        <span className="block truncate text-sm font-medium">{skill.name}</span>
-                                        <span className="block truncate text-xs opacity-55">{skill.description || "自定义创作工作流"}</span>
-                                    </span>
-                                    <span
-                                        className="grid size-4.5 shrink-0 place-items-center rounded-[5px] border transition-colors"
+                    {skills.length ? (
+                        <div className="flex flex-col gap-0.5">
+                            {skills.map((skill) => {
+                                const pinned = pinnedSet.has(skill.id);
+                                return (
+                                    <div
+                                        key={skill.id}
+                                        className="group flex items-center gap-2 rounded-[10px] px-2 py-1.5 transition-colors hover:bg-[var(--skill-hover-bg)]"
                                         style={{
-                                            borderColor: pinned
-                                                ? (isDark ? "#a78bfa" : "#7c3aed")
-                                                : theme.node.stroke,
+                                            "--skill-hover-bg": theme.toolbar.itemHover,
                                             background: pinned
-                                                ? (isDark ? "rgba(139, 92, 246, 0.28)" : "#7c3aed")
-                                                : "transparent",
-                                            color: pinned ? "#ffffff" : "transparent",
-                                        }}
-                                        aria-hidden="true"
+                                                ? isDark
+                                                    ? "rgba(255, 255, 255, 0.075)"
+                                                    : "rgba(24, 24, 27, 0.055)"
+                                                : undefined,
+                                        } as CSSProperties}
                                     >
-                                        <Check className="size-3" strokeWidth={2.5} />
-                                    </span>
-                                </button>
-                                <span className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100">
-                                    {onInsertMention ? (
-                                        <Tooltip title="插入到输入框（本轮点名）">
-                                            <Button
-                                                type="text"
-                                                shape="circle"
-                                                size="small"
-                                                icon={<CornerDownLeft className="size-3.5" />}
-                                                aria-label={`点名 ${skill.name}`}
-                                                onClick={() => {
-                                                    onInsertMention(skill.id);
-                                                    setOpen(false);
-                                                }}
+                                        <button
+                                            type="button"
+                                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                                            onClick={() => {
+                                                if (onInsertMention) onInsertMention(skill.id);
+                                                else onTogglePin(skill.id);
+                                                setOpen(false);
+                                            }}
+                                        >
+                                            <AgentSkillCover
+                                                name={skill.name}
+                                                coverUrl={skill.coverUrl}
+                                                coverStorageKey={skill.coverStorageKey}
+                                                size={30}
+                                                borderColor={borderColor}
+                                                background={surfaceBg}
                                             />
-                                        </Tooltip>
-                                    ) : null}
-                                    {tab === "user" ? (
-                                        <>
-                                            <Button type="text" shape="circle" size="small" icon={<Pencil className="size-3.5" />} aria-label={`编辑 ${skill.name}`} onClick={() => editSkill(skill)} />
-                                            <Button type="text" shape="circle" size="small" icon={<Trash2 className="size-3.5" />} aria-label={`删除 ${skill.name}`} onClick={() => removeSkill(skill)} />
-                                        </>
-                                    ) : null}
-                                </span>
-                            </div>
-                        );
-                    }) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tab === "system" ? "暂无通用技能" : "导入 Markdown 或文本创建个人技能"} />}
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block truncate text-[12px] font-medium leading-[18px]">{skill.name}</span>
+                                                <span className="mt-0.5 block truncate text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                                                    {skill.description || "自定义创作工作流"}
+                                                </span>
+                                            </span>
+                                        </button>
+                                        <span className="flex shrink-0 items-center gap-0.5">
+                                            {tab === "user" ? (
+                                                <span className="flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+                                                    <Button type="text" shape="circle" size="small" icon={<Pencil className="size-3.5" />} aria-label={`编辑 ${skill.name}`} onClick={() => editSkill(skill)} />
+                                                    <Button type="text" shape="circle" size="small" icon={<Trash2 className="size-3.5" />} aria-label={`删除 ${skill.name}`} onClick={() => removeSkill(skill)} />
+                                                </span>
+                                            ) : null}
+                                            {!onInsertMention && pinned ? (
+                                                <Check className="size-3.5 shrink-0" strokeWidth={2.4} style={{ color: theme.node.text }} aria-hidden="true" />
+                                            ) : null}
+                                        </span>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : (
+                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tab === "system" ? "暂无通用技能" : "导入 Markdown 或文本创建个人技能"} />
+                    )}
                 </Spin>
             </div>
+
+            <div
+                className="flex items-center justify-between border-t px-4 py-2.5 text-[11px] leading-4"
+                style={{
+                    borderColor,
+                    background: isDark ? "rgba(255, 255, 255, 0.024)" : "rgba(15, 23, 42, 0.02)",
+                    color: theme.node.faint,
+                }}
+            >
+                <span>点击插入到输入框</span>
+                <span>输入 @ 或 / 快捷点名</span>
+            </div>
+
             <input
                 ref={fileInputRef}
                 type="file"
@@ -246,7 +292,7 @@ export function CanvasAgentSkillPopover({
                     try {
                         const skill = await importSkill(file);
                         if (!pinnedSet.has(skill.id)) onTogglePin(skill.id);
-                        message.success("Skill 已导入并固定到当前对话");
+                        message.success("Skill 已导入并选中");
                     } catch (error) {
                         message.error(error instanceof Error ? error.message : "Skill 导入失败");
                     }
@@ -256,7 +302,7 @@ export function CanvasAgentSkillPopover({
     );
 
     const panel = open && buttonRect ? (() => {
-        const width = 408;
+        const width = 368;
         const gap = 8;
         const margin = 12;
         const style = {
@@ -266,15 +312,16 @@ export function CanvasAgentSkillPopover({
             left: Math.max(margin, Math.min(window.innerWidth - width - margin, buttonRect.left)),
             bottom: window.innerHeight - buttonRect.top + gap,
             maxHeight: Math.max(260, buttonRect.top - margin * 2),
-            background: theme.toolbar.glass,
-            border: `1px solid ${theme.toolbar.glassBorder}`,
+            background: isDark ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.96)",
+            border: `1px solid ${borderColor}`,
             borderRadius: 16,
             boxShadow: isDark
-                ? "0 20px 56px rgba(0, 0, 0, 0.54)"
-                : "0 18px 54px rgba(24, 24, 27, 0.14)",
-            padding: 16,
-            overflowY: "auto",
+                ? "0 24px 56px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.34)"
+                : "0 20px 50px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05)",
+            overflow: "hidden",
             color: theme.node.text,
+            fontSize: 12,
+            lineHeight: "18px",
         } as const;
 
         return createPortal(

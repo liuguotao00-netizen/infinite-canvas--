@@ -1,0 +1,633 @@
+{
+  "events": [
+    {
+      "runId": "run-golden-1",
+      "sequence": 1,
+      "kind": "run_status",
+      "payload": {
+        "status": "running",
+        "revision": 1
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 2,
+      "kind": "message_start",
+      "payload": {
+        "messageId": "msg-1",
+        "role": "assistant"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 3,
+      "kind": "message_delta",
+      "payload": {
+        "messageId": "msg-1",
+        "delta": "正在处理"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 4,
+      "kind": "reasoning_delta",
+      "payload": {
+        "messageId": "msg-1",
+        "delta": "分析参数"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 5,
+      "kind": "message_end",
+      "payload": {
+        "messageId": "msg-1",
+        "text": "已完成处理",
+        "reasoning": "分析参数"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 6,
+      "kind": "tool_started",
+      "payload": {
+        "callId": "call-corr-1",
+        "name": "set_agent_state",
+        "arguments": {}
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 7,
+      "kind": "tool_failed",
+      "payload": {
+        "callId": "call-corr-1",
+        "name": "set_agent_state",
+        "code": "tool_validation_failed",
+        "message": "phase 必填",
+        "errorClass": "invalid_arguments",
+        "errorClassLabel": "参数错误",
+        "retryable": false,
+        "requiredAction": "fix_arguments",
+        "field": "phase",
+        "issue": "missing_required",
+        "groupId": "corr-be2656f0a0bb",
+        "attempt": 1,
+        "maxAttempts": 3,
+        "correctionStatus": "correcting",
+        "result": {
+          "attempt": 1,
+          "code": "tool_validation_failed",
+          "correctionStatus": "correcting",
+          "errorClass": "invalid_arguments",
+          "field": "phase",
+          "groupId": "corr-be2656f0a0bb",
+          "issue": "missing_required",
+          "maxAttempts": 3,
+          "message": "phase 必填",
+          "ok": false,
+          "requiredAction": "fix_arguments",
+          "status": "correcting"
+        }
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 8,
+      "kind": "tool_started",
+      "payload": {
+        "callId": "call-corr-2",
+        "name": "set_agent_state",
+        "arguments": {
+          "phase": "references"
+        }
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 9,
+      "kind": "tool_completed",
+      "payload": {
+        "callId": "call-corr-2",
+        "name": "set_agent_state",
+        "outcome": "completed",
+        "result": {
+          "attempt": 1,
+          "correctionStatus": "recovered",
+          "groupId": "corr-be2656f0a0bb",
+          "maxAttempts": 3,
+          "ok": true,
+          "recoveredAfterAttempt": 1,
+          "state": {
+            "phase": "references"
+          },
+          "summary": "状态已更新"
+        },
+        "summary": "状态已更新",
+        "groupId": "corr-be2656f0a0bb",
+        "attempt": 1,
+        "maxAttempts": 3,
+        "correctionStatus": "recovered"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 10,
+      "kind": "tool_started",
+      "payload": {
+        "callId": "call-exh-4",
+        "name": "get_node",
+        "arguments": {}
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 11,
+      "kind": "tool_failed",
+      "payload": {
+        "callId": "call-exh-4",
+        "name": "get_node",
+        "code": "tool_validation_failed",
+        "message": "nodeId 必填",
+        "errorClass": "invalid_arguments",
+        "errorClassLabel": "参数错误",
+        "retryable": false,
+        "requiredAction": "fix_arguments",
+        "reason": "invalid_tool_arguments",
+        "guidance": "连续工具参数问题已达自动纠正上限，已停止自动纠偏；请停止重复调用并向用户明确说明需要修正的参数问题",
+        "groupId": "corr-f52b30c7c1c7",
+        "attempt": 4,
+        "maxAttempts": 3,
+        "correctionStatus": "exhausted",
+        "result": {
+          "attempt": 4,
+          "code": "tool_validation_failed",
+          "correctionStatus": "exhausted",
+          "errorClass": "invalid_arguments",
+          "groupId": "corr-f52b30c7c1c7",
+          "guidance": "连续工具参数问题已达自动纠正上限，已停止自动纠偏；请停止重复调用并向用户明确说明需要修正的参数问题",
+          "maxAttempts": 3,
+          "message": "nodeId 必填",
+          "ok": false,
+          "reason": "invalid_tool_arguments",
+          "requiredAction": "report_to_user",
+          "status": "exhausted"
+        }
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 12,
+      "kind": "tool_pending",
+      "payload": {
+        "callId": "call-batch-1",
+        "name": "generate_image_batch",
+        "code": "waiting_media",
+        "waitingCallId": "wait-1",
+        "batchId": "b1",
+        "kind": "media_batch"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 13,
+      "kind": "waiting_call",
+      "payload": {
+        "waitingCallId": "wait-1",
+        "runtime": "api",
+        "kind": "media_batch",
+        "callId": "call-batch-1",
+        "tool": "generate_image_batch",
+        "formId": "batch-b1:call-batch-1",
+        "formVersion": 1,
+        "batchId": "b1",
+        "status": "waiting"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 14,
+      "kind": "media_batch_progress",
+      "payload": {
+        "batchId": "b1",
+        "mode": "image",
+        "phase": "running",
+        "concurrency": 2,
+        "total": 2,
+        "items": [
+          {
+            "index": 0,
+            "nodeId": "n-1",
+            "title": "主图01",
+            "status": "succeeded",
+            "attempts": 1
+          },
+          {
+            "index": 1,
+            "nodeId": "n-2",
+            "title": "主图02",
+            "status": "submitted",
+            "attempts": 1
+          }
+        ]
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 15,
+      "kind": "tool_deferred",
+      "payload": {
+        "callId": "call-def-1",
+        "name": "generate_image",
+        "code": "superseded_by_node",
+        "reason": "用户已手动生成该节点",
+        "requiredAction": "resend",
+        "userTaskId": "task-user-1",
+        "result": {
+          "code": "superseded_by_node",
+          "deferred": true,
+          "ok": false,
+          "reason": "用户已手动生成该节点",
+          "requiredAction": "non_existent_action",
+          "userTaskId": "task-user-1"
+        }
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 16,
+      "kind": "task_facts",
+      "payload": {
+        "step": 1,
+        "taskFacts": {
+          "status": "succeeded"
+        },
+        "taskId": "task-1"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 17,
+      "kind": "context_usage",
+      "payload": {
+        "schemaVersion": 1,
+        "scope": "model_input",
+        "state": "available",
+        "source": "provider_input",
+        "step": 1,
+        "attempt": 1,
+        "tokens": 1200,
+        "contextWindow": 128000,
+        "maxOutputTokens": 8192,
+        "inputBudget": 119808,
+        "breakdown": [
+          {
+            "key": "system_prompt",
+            "tokens": 400
+          },
+          {
+            "key": "conversation",
+            "tokens": 800
+          }
+        ]
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 18,
+      "kind": "context_usage",
+      "payload": {
+        "schemaVersion": 1,
+        "scope": "session",
+        "state": "invalidated",
+        "reason": "compacted"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 19,
+      "kind": "thinking_adjusted",
+      "payload": {
+        "from": "high",
+        "to": "off",
+        "reason": "timeout",
+        "attempt": 1
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 20,
+      "kind": "model_retry",
+      "payload": {
+        "attempt": 1,
+        "step": 2,
+        "messageId": "msg-1",
+        "errorCode": "max_tokens",
+        "message": "输出截断，提升预算重试",
+        "routeId": "r-1",
+        "thinkingLevel": "off",
+        "boostOutputBudget": true,
+        "discardTextRunes": 12,
+        "discardReasoningRunes": 4
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 21,
+      "kind": "route_changed",
+      "payload": {
+        "fromRouteId": "r-1",
+        "toRouteId": "r-2",
+        "step": 2
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 22,
+      "kind": "canvas_changed",
+      "payload": {
+        "projectId": "proj-1",
+        "revision": 5,
+        "baseRevision": 4,
+        "mutationId": "mut-1",
+        "source": "agent",
+        "nodeIds": [
+          "n-1"
+        ],
+        "undo": {
+          "runId": "run-golden-1",
+          "canvasId": "proj-1",
+          "stepId": "call-corr-2",
+          "expectedSnapshotHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 23,
+      "kind": "canvas_undone",
+      "payload": {
+        "canvasId": "proj-1",
+        "stepId": "call-corr-2",
+        "snapshotHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision": 6,
+        "reason": "用户撤销"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 24,
+      "kind": "compaction",
+      "payload": {
+        "checkpointHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checkpointVersion": 2,
+        "factsPreserved": true,
+        "reason": "threshold",
+        "type": "compaction_end"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 25,
+      "kind": "memory_updated",
+      "payload": {
+        "status": "applied",
+        "revisionId": "mrev-1",
+        "summary": "记录偏好",
+        "changes": [
+          {
+            "kind": "add",
+            "id": "m-1",
+            "section": "style",
+            "after": "极简白底"
+          }
+        ],
+        "charCount": 20,
+        "capacity": 4000,
+        "revision": 1
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 26,
+      "kind": "run_completed",
+      "payload": {
+        "suggestions": [
+          "继续生成细节图"
+        ],
+        "text": "全部完成",
+        "state": "completed"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 27,
+      "kind": "run_failed",
+      "payload": {
+        "code": "upstream_failure",
+        "error": "上游超时"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    },
+    {
+      "runId": "run-golden-1",
+      "sequence": 28,
+      "kind": "run_cancelled",
+      "payload": {
+        "code": "cancelled",
+        "error": "用户取消"
+      },
+      "createdAt": "2026-12-29T12:00:00Z"
+    }
+  ],
+  "ephemeralDeltas": [
+    {
+      "runId": "run-golden-1",
+      "messageId": "msg-1",
+      "kind": "text",
+      "delta": "流式正文"
+    },
+    {
+      "runId": "run-golden-1",
+      "messageId": "msg-1",
+      "kind": "reasoning",
+      "delta": "流式思考"
+    }
+  ],
+  "snapshots": [
+    {
+      "id": "run-golden-1",
+      "projectId": "proj-1",
+      "conversationId": "conv-1",
+      "status": "running",
+      "revision": 6,
+      "latestEventSeq": 28,
+      "modelSelection": {
+        "textModel": "deepseek-v4"
+      },
+      "thinkingLevel": "high",
+      "createdAt": "2026-12-29T12:00:00Z",
+      "updatedAt": "2026-12-29T12:00:00Z",
+      "projection": {
+        "version": 2,
+        "eventWatermark": 28,
+        "tools": [
+          {
+            "kind": "tool_completed",
+            "payload": {
+              "callId": "call-corr-2",
+              "name": "set_agent_state",
+              "outcome": "completed",
+              "result": {
+                "attempt": 1,
+                "correctionStatus": "recovered",
+                "groupId": "corr-be2656f0a0bb",
+                "maxAttempts": 3,
+                "ok": true,
+                "recoveredAfterAttempt": 1,
+                "state": {
+                  "phase": "references"
+                },
+                "summary": "状态已更新"
+              },
+              "summary": "状态已更新",
+              "groupId": "corr-be2656f0a0bb",
+              "attempt": 1,
+              "maxAttempts": 3,
+              "correctionStatus": "recovered"
+            }
+          },
+          {
+            "kind": "tool_failed",
+            "payload": {
+              "callId": "call-exh-4",
+              "name": "get_node",
+              "code": "tool_validation_failed",
+              "message": "nodeId 必填",
+              "errorClass": "invalid_arguments",
+              "errorClassLabel": "参数错误",
+              "retryable": false,
+              "requiredAction": "fix_arguments",
+              "reason": "invalid_tool_arguments",
+              "guidance": "连续工具参数问题已达自动纠正上限，已停止自动纠偏；请停止重复调用并向用户明确说明需要修正的参数问题",
+              "groupId": "corr-f52b30c7c1c7",
+              "attempt": 4,
+              "maxAttempts": 3,
+              "correctionStatus": "exhausted",
+              "result": {
+                "attempt": 4,
+                "code": "tool_validation_failed",
+                "correctionStatus": "exhausted",
+                "errorClass": "invalid_arguments",
+                "groupId": "corr-f52b30c7c1c7",
+                "guidance": "连续工具参数问题已达自动纠正上限，已停止自动纠偏；请停止重复调用并向用户明确说明需要修正的参数问题",
+                "maxAttempts": 3,
+                "message": "nodeId 必填",
+                "ok": false,
+                "reason": "invalid_tool_arguments",
+                "requiredAction": "report_to_user",
+                "status": "exhausted"
+              }
+            }
+          }
+        ],
+        "waitingCall": {
+          "waitingCallId": "wait-1",
+          "runtime": "api",
+          "kind": "media_batch",
+          "callId": "call-batch-1",
+          "tool": "generate_image_batch",
+          "formId": "batch-b1:call-batch-1",
+          "formVersion": 1,
+          "batchId": "b1",
+          "status": "waiting"
+        },
+        "contextUsage": [
+          {
+            "sequence": 17,
+            "payload": {
+              "schemaVersion": 1,
+              "scope": "model_input",
+              "state": "available",
+              "source": "provider_input",
+              "step": 1,
+              "attempt": 1,
+              "tokens": 1200,
+              "contextWindow": 128000,
+              "maxOutputTokens": 8192,
+              "inputBudget": 119808,
+              "breakdown": [
+                {
+                  "key": "system_prompt",
+                  "tokens": 400
+                },
+                {
+                  "key": "conversation",
+                  "tokens": 800
+                }
+              ]
+            }
+          },
+          {
+            "sequence": 18,
+            "payload": {
+              "schemaVersion": 1,
+              "scope": "session",
+              "state": "invalidated",
+              "reason": "compacted"
+            }
+          }
+        ],
+        "mediaBatch": {
+          "batchId": "b1",
+          "mode": "image",
+          "phase": "running",
+          "concurrency": 2,
+          "total": 2,
+          "items": [
+            {
+              "index": 0,
+              "nodeId": "n-1",
+              "title": "主图01",
+              "status": "succeeded",
+              "attempts": 1
+            },
+            {
+              "index": 1,
+              "nodeId": "n-2",
+              "title": "主图02",
+              "status": "submitted",
+              "attempts": 1
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

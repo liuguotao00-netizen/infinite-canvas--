@@ -22,6 +22,20 @@ func NewRegistry(canvas agentdto.CanvasPort, catalog agentdto.CatalogPort, skill
 	return &Registry{deps: executeDeps{canvas: canvas, catalog: catalog, skills: skills, media: media, memory: memory, video: video, prepare: prepare}}
 }
 
+// WithKnowledge 返回注入知识库端口的新 Registry 实例，不破坏原有构造签名与无知识库测试。
+func (r *Registry) WithKnowledge(knowledge agentdto.KnowledgePort) *Registry {
+	next := r.deps
+	next.knowledge = knowledge
+	return &Registry{deps: next}
+}
+
+// WithMediaAssets 返回注入素材库幂等登记端口的新 Registry 实例，确保 Agent 媒体写回画布前自动对齐素材库。
+func (r *Registry) WithMediaAssets(assets agentdto.MediaAssetPort) *Registry {
+	next := r.deps
+	next.assets = assets
+	return &Registry{deps: next}
+}
+
 // Execute 校验白名单/参数并分发到域实现。返回值 terminate 表示应结束当前 Run（present_choices）。
 func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]any) (map[string]any, bool, error) {
 	name = strings.TrimSpace(name)
@@ -45,6 +59,8 @@ func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]an
 		return r.skillSearch(execCtx, args)
 	case "read_skill_file":
 		return r.readSkillFile(ctx, execCtx, args)
+	case "knowledge_search":
+		return r.knowledgeSearch(ctx, execCtx, args)
 	case "memory_search":
 		return r.memorySearch(ctx, execCtx, args)
 	case "agent_profile_read":

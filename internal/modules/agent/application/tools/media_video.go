@@ -93,7 +93,7 @@ func (r *Registry) submitPrepared(execCtx *ExecContext, name string, taskReq age
 	writeFailure := func(err error) (map[string]any, bool, error) {
 		result := map[string]any{
 			"ok": false, "code": "canvas_writeback_failed", "submitted": taskID != "", "upstreamStatus": taskResult.Status,
-			"requiredAction": "repair_writeback_only", "retryable": false, "message": err.Error(), "nodeId": nodeID,
+			"requiredAction": agentdto.RequiredActionReview, "retryable": false, "message": err.Error(), "nodeId": nodeID,
 			"taskId": taskID, "clientTaskId": attemptID, "taskFacts": taskResult.TaskFacts, "billing": taskResult.Billing,
 			"writeback": map[string]any{"state": "failed", "nodeId": nodeID, "taskId": taskID},
 		}
@@ -133,7 +133,7 @@ func (r *Registry) submitPrepared(execCtx *ExecContext, name string, taskReq age
 		}
 		// 等待失败不证明上游没有提交，保留占用，禁止自动退款或重发。
 		return attachSeconds(map[string]any{
-			"ok": false, "code": "generation_uncertain", "retryable": false, "requiredAction": "reconcile_task",
+			"ok": false, "code": "generation_uncertain", "retryable": false, "requiredAction": agentdto.RequiredActionReview,
 			"message": taskErr.Error(), "taskId": taskID, "nodeId": nodeID, "clientTaskId": attemptID,
 			"submitted": taskID != "",
 		}), false, nil

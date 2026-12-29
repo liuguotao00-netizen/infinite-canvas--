@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 
 import type {
     CanvasAgentConfig,
+    CanvasAssistantMessage,
     CanvasAssistantSession,
 } from "@/shared/types/canvas";
 
@@ -10,6 +11,13 @@ import { isCodexCanvasAgentSession, type SessionCleanupFailure } from "../core/c
 
 export type AssistantPanelMode = "api" | "codex";
 export type AssistantPanelView = "chat" | "history" | "connect";
+
+/** 纯内存流式叠加补丁：仅驻留局部 panelStore 驱动打字机/思考流渲染，绝不写回全局 CanvasStore，避免整张画布重渲染与 IDB/云同步风暴。 */
+export type EphemeralMessageOverlay = {
+    messageId: string;
+    runId?: string;
+    patch: Partial<CanvasAssistantMessage>;
+};
 
 export type CodexApprovalQuestion = {
     id: string;
@@ -64,6 +72,8 @@ type AssistantPanelStoreState = {
     closing: boolean;
     resizing: boolean;
     codexConfirmations: CodexConfirmationRequest[];
+    /** 按 sessionId 隔离的纯内存流式消息叠加层（仅聊天线程消费，不触发画布文档更新）。 */
+    ephemeralOverlays: Record<string, EphemeralMessageOverlay>;
 
     syncMode: (mode: AssistantPanelMode) => void;
     setView: (view: AssistantPanelView) => void;
@@ -76,6 +86,9 @@ type AssistantPanelStoreState = {
     isSessionRunning: (sessionId: string | null | undefined) => boolean;
     markSessionRunning: (sessionId: string, running: boolean) => void;
     resetRunningSessions: () => void;
+    setEphemeralOverlay: (sessionId: string, overlay: EphemeralMessageOverlay) => void;
+    clearEphemeralOverlay: (sessionId: string) => void;
+    clearAllEphemeralOverlays: () => void;
     setCheckedChatIds: (updater: string[] | ((current: string[]) => string[])) => void;
     setDeleteChatIds: (updater: string[] | ((current: string[]) => string[])) => void;
     setDeleteFailures: (
@@ -116,6 +129,7 @@ export function createAssistantPanelStore(initialMode: AssistantPanelMode = "api
         closing: false,
         resizing: false,
         codexConfirmations: [],
+        ephemeralOverlays: {},
 
         syncMode: (mode) => {
             if (get().mode !== mode) set({ mode });
@@ -144,7 +158,29 @@ export function createAssistantPanelStore(initialMode: AssistantPanelMode = "api
             set({ runningSessionIds: next });
         },
         resetRunningSessions: () => {
-            if (get().runningSessionIds.size > 0) set({ runningSessionIds: new Set<string>() });
+            const state = get();
+            if (state.runningSessionIds.size > 0 || Object.keys(state.ephemeralOverlays).length > 0) {
+                set({ runningSessionIds: new Set<string>(), ephemeralOverlays: {} });
+            }
+        },
+        setEphemeralOverlay: (sessionId, overlay) => {
+            if (!sessionId) return;
+            set((state) => ({
+                ephemeralOverlays: { ...state.ephemeralOverlays, [sessionId]: overlay },
+            }));
+        },
+        clearEphemeralOverlay: (sessionId) => {
+            if (!sessionId || !(sessionId in get().ephemeralOverlays)) return;
+            set((state) => {
+                if (!(sessionId in state.ephemeralOverlays)) return state;
+                const next = { ...state.ephemeralOverlays };
+                delete next[sessionId];
+                return { ephemeralOverlays: next };
+            });
+        },
+        clearAllEphemeralOverlays: () => {
+            if (Object.keys(get().ephemeralOverlays).length === 0) return;
+            set({ ephemeralOverlays: {} });
         },
         setCheckedChatIds: (updater) =>
             set((state) => ({
@@ -167,17 +203,24 @@ export function createAssistantPanelStore(initialMode: AssistantPanelMode = "api
             const nextChecked = state.checkedChatIds.filter((id) => visibleIds.has(id));
             const nextDelete = state.deleteChatIds.filter((id) => visibleIds.has(id));
             const nextFailures = state.deleteFailures.filter((failure) => visibleIds.has(failure.sessionId));
+            const overlayKeys = Object.keys(state.ephemeralOverlays);
+            const hasStaleOverlay = overlayKeys.some((id) => !visibleIds.has(id));
             if (
                 nextChecked.length === state.checkedChatIds.length
                 && nextDelete.length === state.deleteChatIds.length
                 && nextFailures.length === state.deleteFailures.length
+                && !hasStaleOverlay
             ) {
                 return;
             }
+            const nextOverlays = hasStaleOverlay
+                ? Object.fromEntries(overlayKeys.filter((id) => visibleIds.has(id)).map((id) => [id, state.ephemeralOverlays[id]!]))
+                : state.ephemeralOverlays;
             set({
                 checkedChatIds: nextChecked,
                 deleteChatIds: nextDelete,
                 deleteFailures: nextFailures,
+                ...(hasStaleOverlay ? { ephemeralOverlays: nextOverlays } : {}),
             });
         },
         switchMode: ({ sessions, activeSessionId, isRunning, commitSessions, onAgentConfigChange }) => {

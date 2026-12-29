@@ -6,6 +6,7 @@ import {
 } from "@/features/canvas/lib/canvas-agent-session-storage";
 import type { CreateCanvasAgentRunInput } from "@/features/canvas/services/api/agent-run";
 import type { CanvasAgentRetryContext } from "@/shared/types/canvas";
+import type { KnowledgeRunConfig } from "@/shared/types/knowledge";
 
 export { cloneRetryMediaSelection, sanitizeCanvasAgentRetryContext };
 
@@ -14,6 +15,7 @@ export function buildCanvasAgentRunInputFromRetryContext(input: {
     conversationId: string;
     projectId: string;
     retry: CanvasAgentRetryContext;
+    knowledge?: KnowledgeRunConfig;
     expectedRevision?: number;
     idempotencyKey: string;
 }): CreateCanvasAgentRunInput {
@@ -30,6 +32,7 @@ export function buildCanvasAgentRunInputFromRetryContext(input: {
         })),
         selectedNodeIds: [...retry.selectedNodeIds],
         pinnedSkillIds: [...retry.pinnedSkillIds],
+        ...(input.knowledge ? { knowledge: input.knowledge } : {}),
         modelSelection: {
             ...(retry.logicalModelId ? { logicalModelId: retry.logicalModelId } : {}),
             ...(retry.channelId ? { channelId: retry.channelId } : {}),

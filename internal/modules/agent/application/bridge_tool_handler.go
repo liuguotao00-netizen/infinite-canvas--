@@ -212,7 +212,11 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		Ctx: toolCtx, UserID: run.UserID, RunID: runID, ConversationID: run.ConversationID, ProjectID: run.ProjectID,
 		CallID: callID, Selection: decodeModelSelection(run.ModelSelectionJSON),
 		AgentState: state.AgentState, SkillPool: state.SkillPool,
-		AgentTurnID: run.AgentTurnID, MaxCredits: run.MaxCredits, MaxSteps: run.MaxSteps,
+		KnowledgeAutoSystem:   state.Knowledge.AutoSystem,
+		KnowledgePreset:       state.Knowledge.Preset,
+		KnowledgePinnedIDs:    state.Knowledge.PinnedSourceIDs,
+		KnowledgeMentionedIDs: state.Knowledge.MentionedSourceIDs,
+		AgentTurnID:           run.AgentTurnID, MaxCredits: run.MaxCredits, MaxSteps: run.MaxSteps,
 		MaxGenerationTasks: run.MaxGenerationTasks, MaxVideoSeconds: run.MaxVideoSeconds,
 		SelectedNodeIDs: state.SelectedNodeIDs,
 		MemoryMode:      state.MemoryMode,
@@ -444,11 +448,12 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		result = autoResult
 	}
 	if execErr != nil {
-		class := agentdto.ErrorClassUpstreamFailure
-		if errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
-			class = agentdto.ErrorClassTimeout
+		// 统一复用 toolgate.ClassifyAppError，按 400/403/404/409/超时等语义精确归类，
+		// 避免将工具参数/状态冲突（如 set_agent_state 不可修改已有步骤条件）误标为 upstream_failure。
+		result = toolgate.ClassifyAppError("tool_error", execErr)
+		if msg, ok := result["message"].(string); ok {
+			result["message"] = sanitizeAgentError(msg)
 		}
-		result = agentservice.ToolErrorResult("tool_error", sanitizeAgentError(execErr.Error()), class, agentdto.RequiredActionReportToUser)
 	}
 	if timeoutResult := timeoutOrCancelResult(toolCtx, name, result); timeoutResult != nil {
 		result = timeoutResult
@@ -518,184 +523,4 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		terminate = false
 	}
 	return toolResponseFromResult(actual, terminate), nil
-}
-
-// HandleToolValidation 接收 Pi 在 /tool 前本地 Schema 校验失败的回报，严格绑定不可变 RunLeaseFence，按 run+callId 去重并进入统一纠正/终态。
-func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLeaseFence, req agentdto.BridgeToolValidationRequest) (agentdto.BridgeToolResponse, error) {
-	if !fence.Valid() {
-		return agentdto.BridgeToolResponse{}, ErrStaleLease
-	}
-	if req.RunID != "" && req.RunID != fence.RunID {
-		return agentdto.BridgeToolResponse{}, ErrStaleLease
-	}
-	if req.ProtocolVersion != agentdto.BridgeProtocolVersion {
-		return toolResponseFromResult(agentservice.ToolErrorResult("protocol_version_mismatch", "Bridge 协议版本不一致", agentdto.ErrorClassInvalidArguments, agentdto.RequiredActionReportToUser), false), nil
-	}
-	runID := fence.RunID
-	name := strings.TrimSpace(req.Name)
-	callID := strings.TrimSpace(req.CallID)
-	if callID == "" {
-		return toolResponseFromResult(toolgate.ArgsParseErrorResult(name, "缺少 callId"), false), nil
-	}
-	if !agentservice.IsAllowedTool(name) {
-		result := agentservice.ToolErrorResult("unsupported_tool", "模型返回了不允许的工具 "+name, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
-		return toolResponseFromResult(result, false), nil
-	}
-	run, state, err := s.loadActiveRunFenced(ctx, fence)
-	if err != nil {
-		if errors.Is(err, ErrRunClosed) {
-			return toolResponseFromResult(runClosedResult(), false), nil
-		}
-		return agentdto.BridgeToolResponse{}, err
-	}
-	active, guardErr := s.accountActive(ctx, run.UserID)
-	if guardErr != nil {
-		return agentdto.BridgeToolResponse{}, guardErr
-	}
-	if !active {
-		_ = s.cancelRunForDisabledAccount(ctx, run.ID)
-		return accountDisabledToolResponse(), nil
-	}
-	if s.ports.Workspace.Canvas == nil {
-		return agentdto.BridgeToolResponse{}, errors.New("画布能力未配置")
-	}
-	accessSnapshot, accessErr := s.ports.Workspace.Canvas.GetProject(ctx, run.UserID, run.ProjectID)
-	if accessErr != nil {
-		return toolResponseFromResult(classifyCanvasAccessError(ctx, accessErr), false), nil
-	}
-	if accessSnapshot.ID != run.ProjectID || run.UserID == "" || run.ProjectID == "" {
-		result := agentservice.ToolErrorResult("canvas_not_found", "画布不存在或无权访问", agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
-		return toolResponseFromResult(result, false), nil
-	}
-	canonical, supplied, malformed, malformedKind := toolgate.BridgeRequestCanonical(req.Arguments, req.ArgumentsError, req.ArgumentsDigest)
-	existing, found, lookupErr := s.store.GetToolCall(ctx, runID, callID)
-	if lookupErr != nil {
-		return agentdto.BridgeToolResponse{}, lookupErr
-	}
-	if found && existing != nil {
-		// 预写的参数错误回执在此原样回放；同调用同身份不重复计数，异参由 existingToolCallResponse 拒绝。
-		resp, handled, handleErr := s.existingToolCallResponse(ctx, existing, name, canonical, fence)
-		if handled || handleErr != nil {
-			return resp, handleErr
-		}
-	}
-	record, created, startErr := s.startToolCallTx(ctx, fence, callID, name, canonical)
-	if startErr != nil {
-		if errors.Is(startErr, ErrStaleLease) {
-			return agentdto.BridgeToolResponse{}, startErr
-		}
-		if errors.Is(startErr, ErrRunClosed) {
-			return toolResponseFromResult(runClosedResult(), false), nil
-		}
-		return agentdto.BridgeToolResponse{}, startErr
-	}
-	if !created {
-		resp, handled, handleErr := s.existingToolCallResponse(ctx, record, name, canonical, fence)
-		if handled || handleErr != nil {
-			return resp, handleErr
-		}
-	}
-	policy, policyErr := s.loadToolPolicy(ctx, runID, run.UserID, "tool")
-	if policyErr != nil {
-		s.metricsIncAgentTool("rejected", name)
-		s.metricsIncToolPolicyRejection(name, toolRejectReasonPolicyUnavailable)
-		result := agentservice.ToolErrorResult("tool_policy_unavailable", "工具配置暂不可用，请稍后重试", agentdto.ErrorClassStateConflict, agentdto.RequiredActionRetry)
-		result["retryable"] = true
-		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
-	}
-	allowedDefinitions, decisions := evaluateTools(toolRuntimeContext(state), policy)
-	decision, knownTool := decisions[name]
-	if !knownTool || !decision.Allowed {
-		s.metricsIncAgentTool("rejected", name)
-		if knownTool {
-			s.metricsIncToolPolicyRejection(name, decision.Reason)
-		}
-		code, message := "tool_unavailable", "该工具当前运行条件未满足"
-		if decision.Reason == toolRejectReasonDisabled {
-			code, message = "tool_disabled", "该工具已被管理员禁用"
-		} else if labels := toolConditionLabelText(decision.Conditions); labels != "" {
-			message += "：" + labels
-		}
-		result := agentservice.ToolErrorResult(code, message, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
-		result["taskSubmitted"] = false
-		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
-	}
-	permission, permissionErr := s.store.Permission(ctx, run.UserID, run.ProjectID, run.ConversationID)
-	if permissionErr != nil {
-		return agentdto.BridgeToolResponse{}, permissionErr
-	}
-	if agentservice.IsWriteTool(name) || name == "memory_update" {
-		if permission.Mode == "read_only" {
-			result := agentservice.ToolErrorResult("read_only", "当前会话只读", agentdto.ErrorClassPermissionViolation, agentdto.RequiredActionAskUser)
-			return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
-		}
-		pending, e := s.store.HasPending(ctx, run.UserID, runID)
-		if e != nil {
-			return agentdto.BridgeToolResponse{}, e
-		}
-		if pending {
-			result := map[string]any{
-				"ok": false, "code": agentdto.ToolDeferredApprovalDeferred, "deferred": true,
-				"deferredCode": agentdto.ToolDeferredApprovalDeferred,
-				"message":      "请先处理待审批操作", "requiredAction": agentdto.RequiredActionResend,
-				"taskSubmitted": false,
-			}
-			actual, _, writeErr := s.writeToolTerminal(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, name, result, nil)
-			if writeErr != nil {
-				return agentdto.BridgeToolResponse{}, writeErr
-			}
-			return toolResponseFromResult(actual, false), nil
-		}
-	}
-	exposed := toolgate.ExposedSchemasForRun(state.ExposedToolNames, allowedDefinitions)
-	var result map[string]any
-	switch {
-	case malformed:
-		result = toolgate.ParameterReceipt(name, callID, toolgate.MalformedArgumentsIssue(malformedKind), exposed)
-	case len(req.Arguments) > agentservice.MaxToolArgumentBytes:
-		result = toolgate.ParameterReceipt(name, callID, toolgate.MalformedArgumentsIssue("too_long"), exposed)
-	default:
-		if validationErr := tools.ValidateArgumentsAt(name, supplied, ""); validationErr != nil {
-			result = toolgate.ValidateToolResultReceipt(name, callID, validationErr.Result("invalid_arguments"), exposed)
-		} else {
-			code := strings.TrimSpace(req.Code)
-			if code == "" {
-				code = "tool_validation_failed"
-			}
-			message := strings.TrimSpace(req.Message)
-			field, issue, expected, guidance := "", "invalid_arguments", "", ""
-			if len(req.Issues) > 0 {
-				first := req.Issues[0]
-				field, issue, expected, guidance = first.Field, first.Issue, first.Expected, first.Guidance
-			}
-			if message == "" {
-				message = "工具参数校验失败"
-			}
-			result = agentservice.ToolValidationFailureResult(name, code, message, field, issue, expected, guidance, nil)
-			result["reason"] = agentdto.InvalidArgumentsReason
-			result["taskSubmitted"] = false
-			result["callId"] = callID
-			if len(req.Issues) > 0 {
-				issues := make([]map[string]any, 0, len(req.Issues))
-				for _, item := range req.Issues {
-					issues = append(issues, map[string]any{
-						"field": item.Field, "issue": item.Issue, "expected": item.Expected, "guidance": item.Guidance,
-					})
-				}
-				result["issues"] = issues
-			}
-			toolgate.AttachExposedToolContract(result, name, exposed)
-		}
-	}
-	agentservice.ApplyToolErrorContract(result)
-	if reqCode := strings.TrimSpace(req.Code); reqCode != "" {
-		// Pi 校验回调保留原始校验 code（tool_validation_failed），reason/字段仍由服务端统一生成。
-		result["code"] = reqCode
-	}
-	actual, _, writeErr := s.writeToolTerminal(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, name, result, nil)
-	if writeErr != nil {
-		return agentdto.BridgeToolResponse{}, writeErr
-	}
-	// Pi 在 /tool 前拒绝的调用按已声明身份和租约去重：重复回报同 callId 只读已有结果（含服务端预写回执）。
-	return toolResponseFromResult(actual, false), nil
 }

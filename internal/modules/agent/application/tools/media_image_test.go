@@ -101,6 +101,7 @@ func TestExecuteMediaReuseNodeClearsVideoDraftAndTransientMetadata(t *testing.T)
 						"videoDraftReferenceOnly": true,
 						"generationFailure":       map[string]any{"code": "failed"},
 						"deliveryReceipt":         map[string]any{"receiptKey": "rk-1"},
+						"inputSnapshot":           map[string]any{"fingerprint": "old-fp", "entries": []any{}, "prompt": "旧提示词"},
 						"taskBackend":             "workflow",
 						"taskStatus":              "failed",
 						"failedPromptFingerprint": "fp-old",
@@ -145,7 +146,7 @@ func TestExecuteMediaReuseNodeClearsVideoDraftAndTransientMetadata(t *testing.T)
 	expectedCleared := []string{
 		"videoDraft", "videoDraftStage", "videoDraftSourceTaskId",
 		"videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly",
-		"generationFailure", "deliveryReceipt", "taskBackend",
+		"generationFailure", "deliveryReceipt", "inputSnapshot", "taskBackend",
 		"taskStatus", "failedPromptFingerprint",
 	}
 	for _, key := range expectedCleared {
@@ -244,4 +245,86 @@ func TestExecuteMediaForwardsPreflightOptionsVQualityAndVideoOperation(t *testin
 			t.Fatalf("image taskReq 字段错误: %+v", preparedReq)
 		}
 	})
+}
+
+func TestWriteMediaNodeStateStampsInputSnapshotOnSuccess(t *testing.T) {
+	canvas := &stubToolsCanvas{
+		project: agentdto.CanvasProjectSnapshot{
+			ID: "proj-1", Revision: 5,
+			Nodes: []map[string]any{
+				{
+					"id": "src-img-1", "type": "image", "title": "原图",
+					"metadata": map[string]any{
+						"status":     "success",
+						"storageKey": "resource:src-res-1",
+						"content":    "/api/resources/src-res-1/file",
+					},
+				},
+				{
+					"id": "out-img-1", "type": "image", "title": "主图03",
+					"metadata": map[string]any{
+						"status":          "loading",
+						"clientTaskId":    "attempt-1",
+						"taskId":          "task-1",
+						"model":           "GPT-Image-2",
+						"channelId":       "ch-1",
+						"size":            "1024x1024",
+						"quality":         "auto",
+						"count":           float64(1),
+						"prompt":          "去顽渍不伤衣卖点主图",
+						"composerContent": "去顽渍不伤衣卖点主图",
+						"generationSpec": map[string]any{
+							"version":       float64(1),
+							"mode":          "image",
+							"prompt":        "去顽渍不伤衣卖点主图",
+							"textInputMode": "append-sources",
+							"options":       map[string]any{"size": "1024x1024", "quality": "auto", "count": float64(1)},
+							"referenceBindings": []any{
+								map[string]any{
+									"id": "src-img-1", "nodeId": "src-img-1", "mediaType": "image",
+									"role": "reference", "order": float64(0), "resolution": "latest",
+								},
+							},
+						},
+					},
+				},
+			},
+			Connections: []map[string]any{
+				{"id": "conn-1", "fromNodeId": "src-img-1", "toNodeId": "out-img-1"},
+			},
+		},
+	}
+	reg := NewRegistry(canvas, &stubToolsCatalog{}, nil, stubToolsMedia{}, nil, nil, nil)
+	ec := &ExecContext{Ctx: context.Background(), UserID: "u1", ProjectID: "proj-1", RunID: "run-1", CallID: "call-1"}
+	err := reg.writeMediaNodeState(ec, "out-img-1", "attempt-1", "task-1", map[string]any{
+		"status":     "success",
+		"storageKey": "resource:out-res-1",
+		"content":    "/api/resources/out-res-1/file",
+		"assetId":    "ua-1",
+	})
+	if err != nil {
+		t.Fatalf("writeMediaNodeState failed: %v", err)
+	}
+	if len(canvas.applies) != 1 || len(canvas.applies[0]) != 1 || canvas.applies[0][0]["type"] != "patch_node" {
+		t.Fatalf("expected 1 patch_node op, got %+v", canvas.applies)
+	}
+	patch, _ := canvas.applies[0][0]["patch"].(map[string]any)
+	snap, ok := patch["metadata.inputSnapshot"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected metadata.inputSnapshot in patch, got %+v", patch)
+	}
+	if snap["model"] != "GPT-Image-2@ch-1" || snap["prompt"] != "去顽渍不伤衣卖点主图" {
+		t.Fatalf("unexpected inputSnapshot model/prompt: %+v", snap)
+	}
+	if snap["fingerprint"] == "" || snap["parameters"] == "" {
+		t.Fatalf("expected non-empty fingerprint and parameters: %+v", snap)
+	}
+	entries, _ := snap["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %+v", snap["entries"])
+	}
+	firstEntry, _ := entries[0].(map[string]any)
+	if firstEntry["resourceId"] != "resource:src-res-1" || firstEntry["nodeId"] != "src-img-1" {
+		t.Fatalf("unexpected entry: %+v", firstEntry)
+	}
 }

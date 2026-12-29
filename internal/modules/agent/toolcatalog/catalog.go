@@ -11,7 +11,7 @@ import (
 )
 
 // ExpectedToolCount 是服务端工具规范数量；与 specs/*.json 一一对应。
-const ExpectedToolCount = 39
+const ExpectedToolCount = 40
 
 //go:embed specs/*.json
 var specsFS embed.FS
@@ -24,6 +24,8 @@ const (
 	ConditionVideoAnalysis ConditionKey = "video_analysis_required"
 	// ConditionSkillPoolAvailable 表示仅在本轮存在可用技能（已启用系统或个人技能）时可用。
 	ConditionSkillPoolAvailable ConditionKey = "skill_pool_available"
+	// ConditionKnowledgeAvailable 表示仅在本轮开启系统知识库或挂载/点名了用户私有知识库时可用。
+	ConditionKnowledgeAvailable ConditionKey = "knowledge_available"
 	// ConditionMemoryEnabled 表示仅在用户未关闭长期记忆时可读写记忆。
 	ConditionMemoryEnabled ConditionKey = "memory_enabled"
 	// ConditionVisionModel 表示仅在本轮解析后的文本模型支持图片输入时可用。
@@ -40,10 +42,11 @@ type Condition struct {
 
 // RuntimeContext 是判定运行条件所需的请求上下文。
 type RuntimeContext struct {
-	EnableVideoAnalysis bool
-	HasAvailableSkills  bool
-	MemoryEnabled       bool
-	SupportsVision      bool
+	EnableVideoAnalysis   bool
+	HasAvailableSkills    bool
+	HasAvailableKnowledge bool
+	MemoryEnabled         bool
+	SupportsVision        bool
 }
 
 // Policy 是工具执行行为的集中声明；规范文件逐工具声明，PolicyFor 只读取并校验，不在入口散落名称判断。
@@ -152,6 +155,13 @@ func conditionByKey(key ConditionKey) (Condition, bool) {
 			Description: "仅在本轮存在已启用的系统或个人技能时可检索与按需读取技能文档。",
 			Source:      "run_context",
 		}, true
+	case ConditionKnowledgeAvailable:
+		return Condition{
+			Key:         ConditionKnowledgeAvailable,
+			Label:       "需启用知识库",
+			Description: "仅在本轮开启系统知识库或挂载了私有知识库时可按需检索行业规范与品牌/商品事实。",
+			Source:      "run_context",
+		}, true
 	case ConditionMemoryEnabled:
 		return Condition{
 			Key:         ConditionMemoryEnabled,
@@ -178,6 +188,8 @@ func conditionMet(key ConditionKey, ctx RuntimeContext) bool {
 		return ctx.EnableVideoAnalysis
 	case ConditionSkillPoolAvailable:
 		return ctx.HasAvailableSkills
+	case ConditionKnowledgeAvailable:
+		return ctx.HasAvailableKnowledge
 	case ConditionMemoryEnabled:
 		return ctx.MemoryEnabled
 	case ConditionVisionModel:

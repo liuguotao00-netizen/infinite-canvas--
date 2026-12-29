@@ -79,7 +79,7 @@ type MemoryUpdateInput struct {
 
 type MemoryUpdatedPayload struct {
 	Status     string             `json:"status"`
-	RevisionID string             `json:"revisionId,omitempty"`
+	RevisionID string             `json:"revisionId"`
 	Summary    string             `json:"summary,omitempty"`
 	Changes    []MemoryChangeView `json:"changes,omitempty"`
 	CharCount  int                `json:"charCount,omitempty"`

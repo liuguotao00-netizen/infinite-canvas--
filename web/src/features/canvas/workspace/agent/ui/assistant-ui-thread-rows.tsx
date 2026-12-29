@@ -1,4 +1,4 @@
-import { type ComponentProps, useCallback, useEffect, useRef, useState } from "react";
+import { type ComponentProps, memo, useCallback, useEffect, useRef, useState } from "react";
 import {
     MessagePrimitive,
     ThreadPrimitive,
@@ -30,8 +30,9 @@ import { extractAgentReplyOptions } from "../core/agent-reply-options";
 import { AgentReplyOptionCards } from "./canvas-agent-reply-options";
 
 const ACTIVITY_PART_COMPONENTS = { tools: { Override: CanvasToolUI } } as ComponentProps<typeof MessagePrimitive.PartByIndex>["components"];
+const PROMPT_CHIP_TOKEN_PATTERN = /@\[(?:node|skill|knowledge):[^\]]+\]/;
 
-function UserMessageRow({ message }: { message: MessageState }) {
+const UserMessageRow = memo(function UserMessageRow({ message }: { message: MessageState }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const content = message.content || [];
     const text = content
@@ -44,22 +45,27 @@ function UserMessageRow({ message }: { message: MessageState }) {
     const meta = metaPart?.data as
         | { references?: CanvasAssistantMessage["references"] }
         | undefined;
-    const references = meta?.references?.map(assistantToPromptReference);
+    const hasChips = Boolean(meta?.references?.length) || PROMPT_CHIP_TOKEN_PATTERN.test(text);
+    const references = hasChips ? meta?.references?.map(assistantToPromptReference) : undefined;
     return (
         <div className="flex flex-col items-end gap-1.5 py-1.5">
             <div className="max-w-[88%] rounded-xl px-3 py-2 text-sm leading-[22px]" style={{ background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}>
-                <CanvasPromptChipInput
-                    value={text}
-                    references={references || []}
-                    onChange={() => undefined}
-                    readOnly
-                />
+                {hasChips ? (
+                    <CanvasPromptChipInput
+                        value={text}
+                        references={references || []}
+                        onChange={() => undefined}
+                        readOnly
+                    />
+                ) : (
+                    <div className="whitespace-pre-wrap break-words">{text}</div>
+                )}
             </div>
         </div>
     );
-}
+});
 
-function TurnEndRow({ message }: { message: MessageState }) {
+const TurnEndRow = memo(function TurnEndRow({ message }: { message: MessageState }) {
     const aui = useAui();
     const isLastMessage = useAuiState((state) => {
         const list = state.thread.messages;
@@ -103,7 +109,7 @@ function TurnEndRow({ message }: { message: MessageState }) {
             </div>
         </div>
     );
-}
+});
 
 function CanvasRunStatusDataUI({ data }: { data: { status?: CanvasAssistantMessage["status"]; activity?: string; pendingToolLabel?: string } }) {
     return <CanvasRunStatusPart data={data} />;
@@ -140,7 +146,7 @@ function useRunActivityElapsed(active: boolean) {
     return seconds > 0 ? `${seconds}s` : undefined;
 }
 
-function RunActivityGroup({ indices }: { indices: readonly number[] }) {
+const RunActivityGroup = memo(function RunActivityGroup({ indices }: { indices: readonly number[] }) {
     const parts = useAuiState((state) => state.message.parts);
     const activityStatus = useAuiState((state): RunActivityStatus => {
         const status = state.message.status;
@@ -197,7 +203,9 @@ function RunActivityGroup({ indices }: { indices: readonly number[] }) {
             toolCount += 1;
             singleToolLabel = label;
             if (event?.status === "failed") failedToolCount += 1;
-            if (event?.status === "running") activeToolLabel = label;
+            if (event?.status === "running" || (event?.status === "pending" && event.pendingCode === "waiting_media")) {
+                activeToolLabel = label;
+            }
             const waiting =
                 Boolean(part.approval) ||
                 Boolean(
@@ -272,7 +280,7 @@ function RunActivityGroup({ indices }: { indices: readonly number[] }) {
             />
         </div>
     );
-}
+});
 
 export const renderThreadRow: ComponentProps<typeof ThreadPrimitive.Row>["children"] = (info) => {
     if (info.type === "message") {

@@ -26,6 +26,7 @@ import {
     isLatestUndoableStepInRun,
 } from "../core/agent-canvas-undo";
 import { CanvasInteractionHistory, type InteractionHistory } from "./canvas-interaction-history";
+import { CanvasKnowledgeCitationRail } from "./canvas-knowledge-citation-rail";
 
 type Props = {
     event: CanvasAgentToolEvent;
@@ -43,6 +44,7 @@ type Props = {
 
 /** 折叠后的活动摘要也只能引用注册过的中文工具名。 */
 export function canvasToolLabel(name: string) {
+    if (name === "knowledge_search") return "知识库检索";
     return hasCanvasAgentToolPresentation(name) ? canvasAgentToolPresentation(name).title : "画布操作";
 }
 
@@ -87,6 +89,10 @@ export function CanvasToolCall({
     const effectiveEvent: CanvasAgentToolEvent = isLocallyUndone
         ? { ...event, undoStatus: "undone" }
         : event;
+
+    if (effectiveEvent.name === "knowledge_search") {
+        return <CanvasKnowledgeCitationRail event={effectiveEvent} />;
+    }
 
     const view = canvasAgentToolCardView(effectiveEvent);
     const label = canvasToolLabel(effectiveEvent.name);

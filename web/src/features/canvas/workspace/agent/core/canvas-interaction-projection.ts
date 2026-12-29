@@ -15,7 +15,9 @@ type InteractionFacts = {
 /** 当前仍在等待但证据不完整时只允许同步，终态和恢复过程不再占用固定区。 */
 export function fixedInteraction({ scope, resolution, work, actions, workError, actionsError }: InteractionFacts) {
     const waiting = work?.waiting;
-    const active = waiting?.status === "waiting" && waiting.runtime === scope.runtime;
+    // 只有 approval / form 属于需要用户操作的交互等待；media / media_batch 为后台异步生成等待，不得误报「等待信息不一致」。
+    const interactiveWaiting = waiting?.kind === "approval" || waiting?.kind === "form";
+    const active = waiting?.status === "waiting" && waiting.runtime === scope.runtime && interactiveWaiting;
     const failed = Boolean(workError || actionsError);
     const cards = failed ? [] : resolution.cards.filter((card) => card.kind === "recoverable" || card.kind === "resumable");
     if (!failed && active && resolution.pending?.identity && resolution.status === "ready") cards.unshift(resolution.pending);

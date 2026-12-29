@@ -258,6 +258,7 @@ describe("CanvasAssistantPanel 统一预算设置与头部模式切换", () => {
         );
 
         fireEvent.click(screen.getByRole("button", { name: "Agent 设置" }));
+        fireEvent.click(screen.getByText("画布偏好"));
         expect(screen.queryByTestId("mock-agent-profile-editor")).toBeNull();
         expect(screen.getByText(/保存画布后即可配置本画布专属偏好/)).toBeTruthy();
         unmount();

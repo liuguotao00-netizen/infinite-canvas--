@@ -7,6 +7,7 @@ import {
 import {
     AGENT_RUN_STATUSES,
     CANVAS_AGENT_SNAPSHOT_PROJECTION_VERSION,
+    CANVAS_AGENT_TOOL_CORRECTION_STATUSES,
     CANVAS_AGENT_TOOL_DEFERRED_CODES,
     CANVAS_AGENT_TOOL_OUTCOMES,
     CANVAS_AGENT_TOOL_PENDING_CODES,
@@ -75,6 +76,7 @@ const optNum = z.number().optional();
 const optNonNegInt = nonNegativeInt.optional();
 const optRecord = jsonRecord.optional();
 const waitKindEnum = z.enum(["approval", "form", "media", "media_batch"]);
+const correctionStatusEnum = z.enum(CANVAS_AGENT_TOOL_CORRECTION_STATUSES);
 
 /** 单步画布 CAS 撤销回执严格校验 Schema（expectedSnapshotHash 必须为 64 位十六进制 SHA-256）。 */
 const canvasUndoReceiptSchema = z.strictObject({
@@ -127,8 +129,19 @@ const toolBaseShape = {
     maxAttempts: positiveInt.optional(),
 };
 
-function checkAttemptBounds(data: { attempt?: number; maxAttempts?: number }, ctx: z.RefinementCtx, kind: string) {
-    if (data.attempt !== undefined && data.maxAttempts !== undefined && data.attempt > data.maxAttempts) {
+function checkAttemptBounds(
+    data: { attempt?: number; maxAttempts?: number; correctionStatus?: string },
+    ctx: z.RefinementCtx,
+    kind: string,
+) {
+    // 后端在连续错满 maxAttempts 批后的下一次失败（如 attempt=4, maxAttempts=3）会标为 exhausted 终止自动纠偏；
+    // 仅 exhausted 终态允许 attempt > maxAttempts，其余状态一律要求 attempt <= maxAttempts。
+    if (
+        data.attempt !== undefined &&
+        data.maxAttempts !== undefined &&
+        data.attempt > data.maxAttempts &&
+        data.correctionStatus !== "exhausted"
+    ) {
         ctx.addIssue({ code: "custom", path: ["attempt"], message: `${kind} 的 attempt 不能大于 maxAttempts` });
     }
 }
@@ -195,6 +208,7 @@ export const toolCompletedPayloadSchema = z.strictObject({
     billing: optRecord,
     revision: optNonNegInt,
     mutationId: optStr,
+    correctionStatus: correctionStatusEnum.optional(),
     delivery: deliverySchema.optional(),
     undo: canvasUndoReceiptSchema.optional(),
     undoStatus: z.enum(["applied", "undone"]).optional(),
@@ -242,7 +256,7 @@ export const toolFailedPayloadSchema = z.strictObject({
     guidance: optStr,
     exampleArguments: optRecord,
     diagnosticId: optStr,
-    correctionStatus: optStr,
+    correctionStatus: correctionStatusEnum.optional(),
     result: optRecord,
 }).superRefine((value, ctx) => {
     checkAttemptBounds(value, ctx, "tool_failed");
@@ -394,6 +408,7 @@ const modelRetryPayloadSchema = z.strictObject({
     message: optStr,
     routeId: optStr,
     thinkingLevel: optStr,
+    boostOutputBudget: optBool,
     discardTextRunes: optNonNegInt,
     discardReasoningRunes: optNonNegInt,
 });

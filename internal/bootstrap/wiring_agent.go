@@ -22,8 +22,10 @@ import (
 	canvasapp "mfncanvas/internal/modules/canvas/application"
 	channelsapp "mfncanvas/internal/modules/channels/application"
 	generationapp "mfncanvas/internal/modules/generation/application"
+	knowledgeapp "mfncanvas/internal/modules/knowledge/application"
 	settingsapp "mfncanvas/internal/modules/settings/application"
 	storagesvc "mfncanvas/internal/modules/storage/service"
+	usersapp "mfncanvas/internal/modules/users/application"
 	userssvc "mfncanvas/internal/modules/users/service"
 	"mfncanvas/internal/platform/config"
 	"mfncanvas/internal/platform/observability"
@@ -96,39 +98,44 @@ func buildAgentRunner(cfg config.Config, scriptPath string, logger *slog.Logger)
 	})
 }
 
+// agentWiringDeps 聚合 Agent 编排服务装配所需的全部显式外部依赖（替代 15 个位置参数）。
+type agentWiringDeps struct {
+	Cfg           config.Config
+	Store         *gorm.DB
+	CanvasDocs    canvasapp.CanvasDocumentService
+	GenerationApp generationapp.Service
+	UsersApp      usersapp.Service
+	ChannelsApp   channelsapp.Service
+	Videos        *canvas.VideoAnalyses
+	StorageSvc    *storagesvc.Service
+	SettingsApp   settingsapp.Service
+	Broker        *agentapp.EventBroker
+	Runner        runtime.Runner
+	BridgePort    agentapp.BridgePort
+	RunnerHealth  func() error
+	Logger        *slog.Logger
+	Metrics       *observability.Metrics
+}
+
 // wireAgentWithHealth 装配 Agent 编排服务与外部端口适配器；agent 模块本身不导入任何其他业务模块。
 // canvasDocs 是不依赖 Agent 的不可变画布文档服务，彻底断除 canvas ↔ agent 双向回填环。
-func wireAgentWithHealth(
-	cfg config.Config,
-	store *gorm.DB,
-	canvasDocs canvasapp.CanvasDocumentService,
-	generationApp generationapp.Service,
-	channelsApp channelsapp.Service,
-	videos *canvas.VideoAnalyses,
-	storageSvc *storagesvc.Service,
-	settingsApp settingsapp.Service,
-	broker *agentapp.EventBroker,
-	runner runtime.Runner,
-	bridgePort agentapp.BridgePort,
-	runnerHealth func() error,
-	logger *slog.Logger,
-	metrics *observability.Metrics,
-) *agentapp.Service {
+func wireAgentWithHealth(deps agentWiringDeps) *agentapp.Service {
 	instanceID := config.InstanceID()
-	canvasAdapter := agentadapters.CanvasAdapter{Documents: canvasDocs}
-	catalogAdapter := agentadapters.CatalogAdapter{Channels: channelsApp}
-	modelStepAdapter := agentadapters.ModelStepAdapter{Generation: generationApp}
-	videoAdapter := agentadapters.VideoAnalysisAdapter{Videos: videos}
-	mediaAdapter := agentadapters.MediaAdapter{Generation: generationApp}
+	canvasAdapter := agentadapters.CanvasAdapter{Documents: deps.CanvasDocs}
+	catalogAdapter := agentadapters.CatalogAdapter{Channels: deps.ChannelsApp}
+	modelStepAdapter := agentadapters.ModelStepAdapter{Generation: deps.GenerationApp}
+	videoAdapter := agentadapters.VideoAnalysisAdapter{Videos: deps.Videos}
+	mediaAdapter := agentadapters.MediaAdapter{Generation: deps.GenerationApp, Users: deps.UsersApp}
 	var imagePreparePort agentdto.ImagePreparePort
-	if storageSvc != nil {
-		imagePreparePort = agentadapters.ImagePrepareAdapter{Storage: storageSvc}
+	if deps.StorageSvc != nil {
+		imagePreparePort = agentadapters.ImagePrepareAdapter{Storage: deps.StorageSvc}
 	}
 	ports := agentapp.Ports{
 		Execution: agentapp.ExecutionPorts{
 			ModelStep:     modelStepAdapter,
-			Skills:        agentadapters.SkillAdapter{Store: store},
-			RuntimePolicy: agentadapters.RuntimePolicyAdapter{Store: store},
+			Skills:        agentadapters.SkillAdapter{Store: deps.Store},
+			Knowledge:     agentadapters.KnowledgeAdapter{Knowledge: knowledgeapp.New(deps.Store)},
+			RuntimePolicy: agentadapters.RuntimePolicyAdapter{Store: deps.Store},
 		},
 		Workspace: agentapp.WorkspacePorts{
 			Canvas:       canvasAdapter,
@@ -138,30 +145,31 @@ func wireAgentWithHealth(
 		Media: agentapp.MediaPorts{
 			Catalog:          catalogAdapter,
 			Media:            mediaAdapter,
+			Assets:           mediaAdapter,
 			ActiveTaskBudget: mediaAdapter,
-			Usage:            agentadapters.TurnUsageAdapter{Store: store},
+			Usage:            agentadapters.TurnUsageAdapter{Store: deps.Store},
 		},
 		Governance: agentapp.GovernancePorts{
-			ToolPolicy: agentadapters.ToolPolicyAdapter{Settings: settingsApp},
-			UserGuard:  agentadapters.AccountGuardAdapter{Store: store},
+			ToolPolicy: agentadapters.ToolPolicyAdapter{Settings: deps.SettingsApp},
+			UserGuard:  agentadapters.AccountGuardAdapter{Store: deps.Store},
 		},
 		Runtime: agentapp.RuntimePorts{
-			Processes:    runner,
-			Bridge:       bridgePort,
-			Broker:       broker,
-			RunnerHealth: runnerHealth,
+			Processes:    deps.Runner,
+			Bridge:       deps.BridgePort,
+			Broker:       deps.Broker,
+			RunnerHealth: deps.RunnerHealth,
 		},
 	}
 	appCfg := agentapp.Config{
 		InstanceID:       instanceID,
-		LeaseTTL:         time.Duration(cfg.AgentLeaseTTLSeconds) * time.Second,
-		LeaseHeartbeat:   time.Duration(cfg.AgentLeaseHeartbeatSeconds) * time.Second,
-		RecoveryInterval: time.Duration(cfg.AgentRecoveryIntervalSeconds) * time.Second,
-		CleanupInterval:  time.Duration(cfg.AgentCleanupIntervalSeconds) * time.Second,
-		RunRetention:     time.Duration(cfg.AgentRunRetentionDays) * 24 * time.Hour,
-		RunTimeout:       time.Duration(cfg.AgentRunTimeoutSeconds) * time.Second,
+		LeaseTTL:         time.Duration(deps.Cfg.AgentLeaseTTLSeconds) * time.Second,
+		LeaseHeartbeat:   time.Duration(deps.Cfg.AgentLeaseHeartbeatSeconds) * time.Second,
+		RecoveryInterval: time.Duration(deps.Cfg.AgentRecoveryIntervalSeconds) * time.Second,
+		CleanupInterval:  time.Duration(deps.Cfg.AgentCleanupIntervalSeconds) * time.Second,
+		RunRetention:     time.Duration(deps.Cfg.AgentRunRetentionDays) * 24 * time.Hour,
+		RunTimeout:       time.Duration(deps.Cfg.AgentRunTimeoutSeconds) * time.Second,
 	}
-	return agentapp.NewService(store, ports, appCfg, logger, metrics)
+	return agentapp.NewService(deps.Store, ports, appCfg, deps.Logger, deps.Metrics)
 }
 
 // bindAgentHTTP 按领域窄接口将 Agent 服务装配为 HTTP Endpoints，杜绝 handler 绑定整包大对象。

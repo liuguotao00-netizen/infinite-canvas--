@@ -1,6 +1,10 @@
 package tools
 
-import "strings"
+import (
+	"strings"
+
+	agentdto "mfncanvas/internal/modules/agent/dto"
+)
 
 // applyAudioMediaMetadata 将音频生成调用的音色与指令覆盖写入节点 metadata。
 func applyAudioMediaMetadata(metadata, args map[string]any) {
@@ -25,7 +29,7 @@ func audioSpecOptions(metadata map[string]any) map[string]any {
 
 // ReconcileMedia 仅对账既有尝试。无论任务是否绑定成功、是否已终态，此路径绝不调用创建端口。
 func (r *Registry) ReconcileMedia(execCtx *ExecContext, nodeID, attempt, bound string) (map[string]any, bool, error) {
-	result := map[string]any{"ok": false, "submitted": false, "reused": true, "nodeId": nodeID, "clientTaskId": attempt, "taskId": bound, "retryable": false, "requiredAction": "reconcile_task"}
+	result := map[string]any{"ok": false, "submitted": false, "reused": true, "nodeId": nodeID, "clientTaskId": attempt, "taskId": bound, "retryable": false, "requiredAction": agentdto.RequiredActionReview}
 	id, err := r.deps.media.AgentMediaTaskID(execCtx.Ctx, execCtx.UserID, execCtx.ProjectID, nodeID, attempt)
 	if err != nil || id == "" || (bound != "" && bound != id) {
 		result["code"] = "task_unconfirmed"
@@ -120,6 +124,9 @@ func (r *Registry) ReconcileMedia(execCtx *ExecContext, nodeID, attempt, bound s
 	}
 	result["ok"] = fields["status"] != "error"
 	result["status"] = fields["status"]
+	if assetID := stringValue(fields["assetId"]); assetID != "" {
+		result["assetId"] = assetID
+	}
 	result["writeback"] = map[string]any{"state": "committed", "nodeId": nodeID, "taskId": id}
 	if task.Status == "succeeded" {
 		if receipt := mediaDeliveryReceipt(nodeID, id, deliveredMedia); receipt != nil {

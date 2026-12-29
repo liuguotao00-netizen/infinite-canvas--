@@ -33,20 +33,22 @@ func (s *Service) buildSystemPromptSections(ctx context.Context, run *agentdto.A
 		builder = &prompting.Builder{PromptAssetDir: s.cfg.PromptAssetDir, SkillFS: builtinSkillsFS}
 	}
 	return builder.SystemPromptSections(prompting.SystemPromptInput{
-		Project:             project,
-		PermissionMode:      permMode,
-		HasPermission:       hasPerm,
-		MaxCredits:          run.MaxCredits,
-		Selection:           decodeModelSelection(run.ModelSelectionJSON),
-		ThinkingLevel:       state.ThinkingLevel,
-		Prompt:              state.Prompt,
-		AgentState:          state.AgentState,
-		SelectedNodeIDs:     state.SelectedNodeIDs,
-		References:          state.References,
-		SkillHints:          state.SkillHints,
-		HasAvailableSkills:  len(state.SkillPool) > 0,
-		EnableVideoAnalysis: state.EnableVideoAnalysis,
-		GenerationConfig:    genConfig,
+		Project:               project,
+		PermissionMode:        permMode,
+		HasPermission:         hasPerm,
+		MaxCredits:            run.MaxCredits,
+		Selection:             decodeModelSelection(run.ModelSelectionJSON),
+		ThinkingLevel:         state.ThinkingLevel,
+		Prompt:                state.Prompt,
+		AgentState:            state.AgentState,
+		SelectedNodeIDs:       state.SelectedNodeIDs,
+		References:            state.References,
+		SkillHints:            state.SkillHints,
+		HasAvailableSkills:    len(state.SkillPool) > 0,
+		KnowledgeHints:        state.Knowledge.Hints,
+		HasAvailableKnowledge: state.Knowledge.Available,
+		EnableVideoAnalysis:   state.EnableVideoAnalysis,
+		GenerationConfig:      genConfig,
 	})
 }
 
@@ -65,11 +67,37 @@ func injectInspectedImagesWithSources(
 	if len(sources) == 0 {
 		return outMessages, nil
 	}
+	// 汇总看图阶段已核实的图片尺寸元数据，供上下文用量估算按 url/storageKey 精确查表，
+	// 解决 /api/resources/<id>/file 非 data: URL 图片导致整步 7 类上下文明细丢失的问题。
+	mediaByLocator := map[string]agentservice.ContextMediaPart{}
+	for _, items := range byCallID {
+		for _, item := range items {
+			if item.Width <= 0 || item.Height <= 0 {
+				continue
+			}
+			part := agentservice.ContextMediaPart{
+				Kind:        "image",
+				Width:       item.Width,
+				Height:      item.Height,
+				Bytes:       item.Bytes,
+				HasMetadata: true,
+			}
+			if key := strings.TrimSpace(item.StorageKey); key != "" {
+				mediaByLocator[key] = part
+			}
+			if u := strings.TrimSpace(item.ImageURL); u != "" {
+				mediaByLocator[u] = part
+			}
+		}
+	}
 	outSources := make([]prompting.MessageSource, 0, len(outMessages))
 	srcIdx := 0
 	for _, injected := range injectedMask {
 		if injected {
-			outSources = append(outSources, prompting.MessageSource{Category: agentservice.ContextCategoryCanvasContext})
+			outSources = append(outSources, prompting.MessageSource{
+				Category:       agentservice.ContextCategoryCanvasContext,
+				MediaByLocator: mediaByLocator,
+			})
 			continue
 		}
 		if srcIdx < len(sources) {

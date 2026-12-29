@@ -95,6 +95,28 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         }));
     };
 
+    /** 单次原子提交消息与会话元数据，避免一条权威事件触发两次画布 Store 更新与双倍持久化投影。 */
+    const updateSessionAndMessage = (
+        sessionId: string,
+        messageId: string | undefined,
+        messagePatch: Partial<CanvasAssistantMessage> | ((message: CanvasAssistantMessage) => Partial<CanvasAssistantMessage>),
+        sessionUpdater: (session: CanvasAssistantSession) => CanvasAssistantSession,
+    ) => {
+        updateSession(sessionId, (session) => {
+            const withMessage = messageId
+                ? {
+                    ...session,
+                    messages: session.messages.map((message) => (
+                        message.id === messageId
+                            ? { ...message, ...(typeof messagePatch === "function" ? messagePatch(message) : messagePatch) }
+                            : message
+                    )),
+                }
+                : session;
+            return sessionUpdater(withMessage);
+        });
+    };
+
     const startChatSession = () => {
         if (activeSession && activeSession.messages.length === 0) {
             commitSessions(sessionsRef.current, activeSession.id);
@@ -128,9 +150,8 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
     const togglePinnedSkill = (skillId: string) => {
         const clean = skillId.trim();
         if (!clean) return;
-        setSessionPinnedSkillIds((current) => (
-            current.includes(clean) ? current.filter((id) => id !== clean) : [...current, clean]
-        ));
+        // 技能固定改为单选：再次点击已选技能取消固定，点击其他技能直接替换。
+        setSessionPinnedSkillIds((current) => (current.includes(clean) ? [] : [clean]));
     };
 
     const removePinnedSkill = (skillId: string) => {
@@ -145,6 +166,7 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         renameSession,
         appendMessage,
         updateMessage,
+        updateSessionAndMessage,
         startChatSession,
         togglePinnedSkill,
         removePinnedSkill,

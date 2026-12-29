@@ -195,13 +195,7 @@ func (s *Service) finalizeWaitingToolCallTx(ctx context.Context, tx *repository.
 			}
 		} else {
 			code := deferredCodeForDecision(decision)
-			required := agentdto.RequiredActionReview
-			if decision == agentdto.ToolDeferredSupersededByNode || decision == agentdto.ToolDeferredApprovalDeferred {
-				required = agentdto.RequiredActionResend
-			}
-			if decision == "cancelled" {
-				required = agentdto.RequiredActionReportToUser
-			}
+			required := agentservice.NormalizeDeferredRequiredAction("", code)
 			reason := kernel.FirstNonEmpty(approval.Reason, payload.Reason, stringValue(approval.Result["message"]))
 			result = map[string]any{
 				"ok": false, "code": code, "deferred": true, "deferredCode": code,
@@ -218,6 +212,12 @@ func (s *Service) finalizeWaitingToolCallTx(ctx context.Context, tx *repository.
 						result[key] = value
 					}
 				}
+			}
+			// superseded_by_node 契约要求必带真实 userTaskId；缺失时降级为 needs_review，绝不发残缺 deferred 事件。
+			if code == agentdto.ToolDeferredSupersededByNode && stringValue(result["userTaskId"]) == "" {
+				result = pendingToolResult(agentdto.ToolPendingNeedsReview, kernel.FirstNonEmpty(reason, "原审批已被替换但缺少关联任务编号，结果待核对"), map[string]any{
+					"waitingCallId": waiting.ID, "approvalId": approval.ApprovalID, "intentId": approval.IntentID,
+				})
 			}
 			class = agentservice.ClassifyToolResult(result)
 		}

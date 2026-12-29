@@ -120,7 +120,26 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
     const resumerRef = useRef<CodexWaitingResumer | null>(null);
     // 组件级持久化用户手动停止集合：即使 effect 重建也绝不清空，根治 2.5s 自动复活。
     const userStoppedWaitingIdsRef = useRef<Set<string>>(new Set());
+    // Codex 流式输出（onText/onReasoning）按 sessionId 聚合到局部 panelStore 叠加层，避免每个 delta 重写全局 CanvasStore。
+    const codexStreamTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+    const codexStreamBuffersRef = useRef(new Map<string, {
+        messageId: string;
+        text?: string;
+        status?: NonNullable<CanvasAssistantMessage["status"]>;
+        activityTimeline?: CanvasAssistantMessage["activityTimeline"];
+        lastFlushAt: number;
+    }>());
     const actionEnv = { canvasId, agentConfig, effectiveConfig, selectedNodeIds };
+
+    useEffect(() => {
+        const timers = codexStreamTimersRef.current;
+        const buffers = codexStreamBuffersRef.current;
+        return () => {
+            for (const timer of timers.values()) clearTimeout(timer);
+            timers.clear();
+            buffers.clear();
+        };
+    }, []);
 
     const codex = useCodexAgent({
         canvasId,
@@ -198,38 +217,117 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         maxVideoSeconds: 0,
     });
 
-    const buildCodexRunCallbacks = (sessionId: string, assistantId: string) => ({
-        onThread: (codexThreadId: string, codexServiceId?: string) => updateSession(sessionId, (current) => (
-            isCodexCanvasAgentSession(current)
-                ? { ...current, codexThreadId, codexServiceId, updatedAt: new Date().toISOString() }
-                : current
-        )),
-        onText: (nextText: string) => updateMessage(sessionId, assistantId, { text: nextText, status: "running" }),
-        onEvent: (event: { status: NonNullable<CanvasAssistantMessage["status"]>; label?: string; tool?: CanvasAgentToolEvent }) => (
-            updateMessage(sessionId, assistantId, (message) => ({
-                status: event.status,
-                activity: event.label,
-                ...(event.tool
-                    ? {
-                        activityTimeline: appendActivity(message.activityTimeline, { callId: event.tool.id }),
-                        toolEvents: upsertToolEvent(message.toolEvents || [], event.tool),
-                    }
-                    : {}),
-            }))
-        ),
-        onReasoning: (delta: string) => updateMessage(sessionId, assistantId, (message) => ({
-            status: "thinking",
-            activityTimeline: appendActivity(message.activityTimeline, delta),
-        })),
-        onContextUsage: (usage: CodexCanvasAssistantSession["contextUsage"]) => updateSession(sessionId, (current) => (
-            isCodexCanvasAgentSession(current) ? { ...current, contextUsage: usage } : current
-        )),
-        onCheckpoint: (checkpoint: { state: CodexCanvasAssistantSession["agentState"] }) => updateSession(sessionId, (current) => (
-            isCodexCanvasAgentSession(current)
-                ? { ...current, agentState: checkpoint.state, updatedAt: new Date().toISOString() }
-                : current
-        )),
-    });
+    const flushCodexStreamOverlay = (sessionId: string) => {
+        const timer = codexStreamTimersRef.current.get(sessionId);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            codexStreamTimersRef.current.delete(sessionId);
+        }
+        const buffer = codexStreamBuffersRef.current.get(sessionId);
+        if (!buffer) return;
+        buffer.lastFlushAt = Date.now();
+        const patch: Partial<CanvasAssistantMessage> = {};
+        if (buffer.text !== undefined) patch.text = buffer.text;
+        if (buffer.status !== undefined) patch.status = buffer.status;
+        if (buffer.activityTimeline !== undefined) patch.activityTimeline = buffer.activityTimeline;
+        panelStore.getState().setEphemeralOverlay(sessionId, {
+            messageId: buffer.messageId,
+            patch,
+        });
+    };
+
+    const scheduleCodexStreamOverlay = (sessionId: string) => {
+        const buffer = codexStreamBuffersRef.current.get(sessionId);
+        if (!buffer) return;
+        const elapsed = Date.now() - buffer.lastFlushAt;
+        if (elapsed >= 32 && !codexStreamTimersRef.current.has(sessionId)) {
+            flushCodexStreamOverlay(sessionId);
+            return;
+        }
+        if (codexStreamTimersRef.current.has(sessionId)) return;
+        const timer = setTimeout(() => {
+            codexStreamTimersRef.current.delete(sessionId);
+            flushCodexStreamOverlay(sessionId);
+        }, Math.max(0, 32 - elapsed));
+        codexStreamTimersRef.current.set(sessionId, timer);
+    };
+
+    const clearCodexStreamBuffer = (sessionId: string) => {
+        const timer = codexStreamTimersRef.current.get(sessionId);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            codexStreamTimersRef.current.delete(sessionId);
+        }
+        const buffer = codexStreamBuffersRef.current.get(sessionId);
+        codexStreamBuffersRef.current.delete(sessionId);
+        panelStore.getState().clearEphemeralOverlay(sessionId);
+        return buffer;
+    };
+
+    const buildCodexRunCallbacks = (sessionId: string, assistantId: string) => {
+        const ensureBuffer = () => {
+            let buffer = codexStreamBuffersRef.current.get(sessionId);
+            if (!buffer || buffer.messageId !== assistantId) {
+                const session = sessionsRef.current.find((item) => item.id === sessionId);
+                const message = session?.messages.find((item) => item.id === assistantId);
+                buffer = {
+                    messageId: assistantId,
+                    text: message?.text,
+                    status: message?.status,
+                    activityTimeline: message?.activityTimeline,
+                    lastFlushAt: 0,
+                };
+                codexStreamBuffersRef.current.set(sessionId, buffer);
+            }
+            return buffer;
+        };
+        return {
+            onThread: (codexThreadId: string, codexServiceId?: string) => updateSession(sessionId, (current) => (
+                isCodexCanvasAgentSession(current)
+                    ? { ...current, codexThreadId, codexServiceId, updatedAt: new Date().toISOString() }
+                    : current
+            )),
+            onText: (nextText: string) => {
+                const buffer = ensureBuffer();
+                buffer.text = nextText;
+                buffer.status = "running";
+                scheduleCodexStreamOverlay(sessionId);
+            },
+            onEvent: (event: { status: NonNullable<CanvasAssistantMessage["status"]>; label?: string; tool?: CanvasAgentToolEvent }) => {
+                const buffered = clearCodexStreamBuffer(sessionId);
+                updateMessage(sessionId, assistantId, (message) => {
+                    const baseTimeline = buffered?.activityTimeline ?? message.activityTimeline;
+                    return {
+                        ...(buffered?.text !== undefined ? { text: buffered.text } : {}),
+                        status: event.status,
+                        activity: event.label,
+                        ...(event.tool
+                            ? {
+                                activityTimeline: appendActivity(baseTimeline, { callId: event.tool.id }),
+                                toolEvents: upsertToolEvent(message.toolEvents || [], event.tool),
+                            }
+                            : baseTimeline !== message.activityTimeline
+                                ? { activityTimeline: baseTimeline }
+                                : {}),
+                    };
+                });
+            },
+            onReasoning: (delta: string) => {
+                const buffer = ensureBuffer();
+                buffer.status = "thinking";
+                buffer.activityTimeline = appendActivity(buffer.activityTimeline, delta);
+                scheduleCodexStreamOverlay(sessionId);
+            },
+            onContextUsage: (usage: CodexCanvasAssistantSession["contextUsage"]) => updateSession(sessionId, (current) => (
+                isCodexCanvasAgentSession(current) ? { ...current, contextUsage: usage } : current
+            )),
+            onCheckpoint: (checkpoint: { state: CodexCanvasAssistantSession["agentState"] }) => updateSession(sessionId, (current) => (
+                isCodexCanvasAgentSession(current)
+                    ? { ...current, agentState: checkpoint.state, updatedAt: new Date().toISOString() }
+                    : current
+            )),
+        };
+    };
 
     const applyCodexSuccessResult = (
         sessionId: string,
@@ -237,6 +335,7 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
         signal: AbortSignal,
         result: { state: CodexCanvasAssistantSession["agentState"]; reply: string; suggestions?: string[] },
     ) => {
+        const buffered = clearCodexStreamBuffer(sessionId);
         updateSession(sessionId, (current) => ({
             ...current,
             ...(isCodexCanvasAgentSession(current) ? { agentState: result.state } : {}),
@@ -244,7 +343,8 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
                 message.id === assistantId
                     ? {
                         ...message,
-                        text: signal.aborted ? message.text : result.reply,
+                        ...(buffered?.activityTimeline ? { activityTimeline: buffered.activityTimeline } : {}),
+                        text: signal.aborted ? (buffered?.text ?? message.text) : result.reply,
                         suggestions: signal.aborted ? undefined : result.suggestions,
                         status: "success",
                         activity: undefined,
@@ -437,12 +537,16 @@ export function useAssistantCodexRunner(options: UseAssistantCodexRunnerOptions)
             });
             applyCodexSuccessResult(session.id, assistantId, controller.signal, result);
         } catch (error) {
+            const buffered = clearCodexStreamBuffer(session.id);
             const stopped = isAbortError(error);
-            updateMessage(session.id, assistantId, {
-                ...(stopped || controller.signal.aborted ? {} : { text: canvasAgentUserErrorMessage(error, "Agent 执行失败") }),
+            updateMessage(session.id, assistantId, (message) => ({
+                ...(buffered?.activityTimeline ? { activityTimeline: buffered.activityTimeline } : {}),
+                ...(stopped || controller.signal.aborted
+                    ? (buffered?.text !== undefined ? { text: buffered.text } : {})
+                    : { text: canvasAgentUserErrorMessage(error, "Agent 执行失败") }),
                 status: stopped ? "success" : "error",
                 activity: undefined,
-            });
+            }));
         } finally {
             if (sessionAbortsRef.current.get(session.id) === controller) setSessionAbort(session.id, null);
         }

@@ -72,7 +72,17 @@ func TestBootstrapShutdownClosesAgentService(t *testing.T) {
 		OwnerKey:        canvasOwnerKey,
 		RequireWritable: env.storage.RequireStorageWritableInTx,
 	}
-	agentService := wireAgentWithHealth(config.Cfg, store, canvasDocs, env.generation, env.channels, nil, nil, env.settings, nil, nil, bridgeServer, nil, logger, nil)
+	agentService := wireAgentWithHealth(agentWiringDeps{
+		Cfg:           config.Cfg,
+		Store:         store,
+		CanvasDocs:    canvasDocs,
+		GenerationApp: env.generation,
+		UsersApp:      env.users,
+		ChannelsApp:   env.channels,
+		SettingsApp:   env.settings,
+		BridgePort:    bridgeServer,
+		Logger:        logger,
+	})
 	canvasActivity := agentadapters.CanvasAgentActivityAdapter{Agent: agentService}
 	projects := canvasapp.CanvasProjects{
 		CanvasDocumentService: canvasDocs,

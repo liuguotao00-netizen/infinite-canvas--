@@ -175,20 +175,34 @@ function prepareApprovalHost(messages: CanvasAssistantMessage[], approval: Canva
     return { messages: [...messages, synthetic], hostMessageId: synthetic.id, binding: approval };
 }
 
-/** API 会话消息转为 assistant-ui 外部存储消息；运行数据仅保留真实状态与过程，不再挂载审批卡 data part。 */
-export function toAssistantThreadMessages(messages: CanvasAssistantMessage[], options: { approval?: CanvasApprovalPartBinding | null } = {}): ThreadMessageLike[] {
-    const prepared = prepareApprovalHost(messages, options.approval || null);
-    return prepared.messages.map((message): ThreadMessageLike => {
-        if (message.role === "user") {
-            return { id: message.id, role: "user", content: userContent(message) };
-        }
-        return {
+/** 无审批绑定的历史消息转换结果缓存：流式仅变更末条消息时，前序历史消息 100% 复用旧引用，避免全线程重投影与重渲染。 */
+const plainThreadMessageCache = new WeakMap<CanvasAssistantMessage, ThreadMessageLike>();
+
+function convertSingleMessage(message: CanvasAssistantMessage, binding: CanvasApprovalPartBinding | null): ThreadMessageLike {
+    if (!binding) {
+        const cached = plainThreadMessageCache.get(message);
+        if (cached) return cached;
+    }
+    const converted: ThreadMessageLike = message.role === "user"
+        ? { id: message.id, role: "user", content: userContent(message) }
+        : {
             id: message.id,
             role: "assistant",
             status: messageStatus(message),
-            content: assistantContent(message, prepared.hostMessageId === message.id ? prepared.binding : null),
+            content: assistantContent(message, binding),
         };
-    });
+    if (!binding) {
+        plainThreadMessageCache.set(message, converted);
+    }
+    return converted;
+}
+
+/** API 会话消息转为 assistant-ui 外部存储消息；运行数据仅保留真实状态与过程，不再挂载审批卡 data part。 */
+export function toAssistantThreadMessages(messages: CanvasAssistantMessage[], options: { approval?: CanvasApprovalPartBinding | null } = {}): ThreadMessageLike[] {
+    const prepared = prepareApprovalHost(messages, options.approval || null);
+    return prepared.messages.map((message) =>
+        convertSingleMessage(message, prepared.hostMessageId === message.id ? prepared.binding : null),
+    );
 }
 
 /** 只有空会话使用创作引导；已有对话绝不向前寻找旧建议。 */

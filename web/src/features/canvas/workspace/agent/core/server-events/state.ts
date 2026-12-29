@@ -487,6 +487,7 @@ export function completedCard(payload: ToolCompletedPayload, existing?: CanvasAg
         ...(undoStatus ? { undoStatus } : {}),
         ...(payload.attempt !== undefined ? { attempt: payload.attempt } : {}),
         ...(payload.maxAttempts !== undefined ? { maxAttempts: payload.maxAttempts } : {}),
+        ...(payload.correctionStatus ? { correctionStatus: payload.correctionStatus } : {}),
         ...(existing?.arguments ? { arguments: existing.arguments } : {}),
     };
 }

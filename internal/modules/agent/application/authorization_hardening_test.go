@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"mfncanvas/internal/modules/agent/application/payment"
+	"strings"
 	"testing"
 	"time"
+
+	"mfncanvas/internal/modules/agent/application/payment"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
@@ -957,15 +959,32 @@ func TestCreateRunPersistsBudgetMetadataAndPermissionBinding(t *testing.T) {
 	if run.BudgetPermissionVersion != permission.Version || run.BudgetVersion <= 0 {
 		t.Fatalf("Run 预算未绑定权限版本/版本号: budget=%d perm=%d current=%d", run.BudgetPermissionVersion, run.BudgetVersion, permission.Version)
 	}
-	// 之后权限版本变化：旧预算不再允许自动付费，仍可回到人工审批且保留正数硬上限。
+	initialBudgetVersion := run.BudgetVersion
+
+	// 场景 1（业内标准实时重绑）：用户在运行中途切换为 request_approval（未改动额度）：
+	// 活跃 Run 原子重绑至最新 permission.Version 且 budget_version 递增，未改动维度保留原收紧上限 50；
+	// 后续弹出的新人工审批卡点击「通过」一次成功建单，绝不陷入 invalidated 死循环。
 	curPerm, err := svc.SessionAccess(ctx, "u1", agentdto.SessionPermission{ProjectID: "p1", ConversationID: "c-budget"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	curPerm.Mode = "auto"
-	if _, err := svc.SessionAccess(ctx, "u1", curPerm, true); err != nil {
+	curPerm.Mode = "request_approval"
+	updatedPerm, err := svc.SessionAccess(ctx, "u1", curPerm, true)
+	if err != nil {
 		t.Fatal(err)
 	}
+	runAfterPerm, _, err := svc.store.GetRun(ctx, run.ID)
+	if err != nil || runAfterPerm == nil {
+		t.Fatalf("reload run after SessionAccess failed: %v", err)
+	}
+	if runAfterPerm.BudgetPermissionVersion != updatedPerm.Version || runAfterPerm.BudgetVersion <= initialBudgetVersion {
+		t.Fatalf("活跃 API Run 未原子重绑权限/预算版本: got perm=%d budgetVer=%d, want perm=%d budgetVer>%d",
+			runAfterPerm.BudgetPermissionVersion, runAfterPerm.BudgetVersion, updatedPerm.Version, initialBudgetVersion)
+	}
+	if runAfterPerm.MaxCredits != 50 || runAfterPerm.MaxGenerationTasks != 3 || runAfterPerm.MaxVideoSeconds != 12 {
+		t.Fatalf("未修改预算维度不得被放宽: %+v", runAfterPerm)
+	}
+
 	if err := svc.store.DB().Model(&agentmodel.AgentRun{}).Where("id = ?", run.ID).Updates(map[string]any{
 		"status": agentdto.RunStatusRunning, "lease_owner": "owner-1", "lease_epoch": 1,
 		"lease_expires_at": time.Now().UTC().Add(time.Minute),
@@ -977,11 +996,11 @@ func TestCreateRunPersistsBudgetMetadataAndPermissionBinding(t *testing.T) {
 	_ = svc.store.DB().Model(&agentmodel.AgentRun{}).Where("id = ?", run.ID).Update("state_json", encodeRunState(&state)).Error
 	addImageNode(canvas)
 	resp, err := svc.HandleTool(ctx, testFence(run.ID), agentdto.BridgeToolRequest{
-		ProtocolVersion: 1, RunID: run.ID, CallID: "perm-changed-media", Name: "generate_image",
-		Arguments: json.RawMessage(`{"prompt":"权限变化","sourceNodeIds":[]}`),
+		ProtocolVersion: 1, RunID: run.ID, CallID: "perm-rebound-manual", Name: "generate_image",
+		Arguments: json.RawMessage(`{"prompt":"切换审批模式后新图","sourceNodeIds":[]}`),
 	})
 	if err != nil || resp.Details["code"] != "waiting_approval" || len(media.requests) != 0 {
-		t.Fatalf("权限版本变化后不得自动付费: %+v requests=%d err=%v", resp.Details, len(media.requests), err)
+		t.Fatalf("request_approval 模式应弹出人工审批卡: %+v requests=%d err=%v", resp.Details, len(media.requests), err)
 	}
 	rows, _ := svc.store.ActionCards(ctx, "u1", "p1", "c-budget", "")
 	if len(rows) != 1 {
@@ -989,7 +1008,77 @@ func TestCreateRunPersistsBudgetMetadataAndPermissionBinding(t *testing.T) {
 	}
 	cmd := decodePaymentCommand(t, rows[0])
 	if cmd.Authorization.MaxCreditsMicrocredits != 50_000_000 || cmd.Authorization.Source != payment.AuthorizationManual {
-		t.Fatalf("权限变化后人工审批未保留正数硬上限或错误自动授权: %+v", cmd.Authorization)
+		t.Fatalf("新人工审批卡未保留收紧上限 50: %+v", cmd.Authorization)
+	}
+	// 用户点击通过新审批卡：一次批准建单成功，不再因旧 BudgetPermissionVersion 死锁 invalidated。
+	decided, err := svc.DecideAction(ctx, "u1", agentdto.ActionDecision{
+		ApprovalID: rows[0].Approval.ID, ProjectID: "p1", ConversationID: "c-budget",
+		Version: rows[0].Intent.Version, Digest: rows[0].Intent.Digest, Decision: "approved", Key: "dec-rebound-ok",
+	})
+	if err != nil || decided.Approval.State != "approved" || len(media.requests) != 1 {
+		t.Fatalf("重绑后新人工审批卡应一次批准并建单: decided=%+v requests=%d err=%v", decided.Approval, len(media.requests), err)
+	}
+
+	// 场景 2（业内标准实时切 auto + 显式修改额度）：用户中途切回 auto 并将额度改为 80，
+	// 活跃 Run 同步为 80，后续媒体调用直接按 auto 自动执行且采用最新 80 上限。
+	curPerm2, err := svc.SessionAccess(ctx, "u1", agentdto.SessionPermission{ProjectID: "p1", ConversationID: "c-budget"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	curPerm2.Mode = "auto"
+	curPerm2.MaxCreditsMicrocredits = 80_000_000
+	if _, err := svc.SessionAccess(ctx, "u1", curPerm2, true); err != nil {
+		t.Fatal(err)
+	}
+	runAfterAuto, _, _ := svc.store.GetRun(ctx, run.ID)
+	if runAfterAuto.MaxCredits != 80 || runAfterAuto.MaxGenerationTasks != 3 || runAfterAuto.MaxVideoSeconds != 12 {
+		t.Fatalf("显式改动积分应同步为 80，未改动任务/秒数保持 3/12: %+v", runAfterAuto)
+	}
+	if err := svc.store.DB().Model(&agentmodel.AgentRun{}).Where("id = ?", run.ID).Updates(map[string]any{
+		"status": agentdto.RunStatusRunning, "lease_owner": "owner-1", "lease_epoch": 2,
+		"lease_expires_at": time.Now().UTC().Add(time.Minute), "waiting_call_id": "",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	fence2 := testFence(run.ID)
+	fence2.LeaseEpoch = 2
+	autoResp, err := svc.HandleTool(ctx, fence2, agentdto.BridgeToolRequest{
+		ProtocolVersion: 1, RunID: run.ID, CallID: "perm-rebound-auto", Name: "generate_image",
+		Arguments: json.RawMessage(`{"prompt":"切回auto后自动执行","sourceNodeIds":[]}`),
+	})
+	if err != nil || autoResp.IsError || len(media.requests) != 2 {
+		t.Fatalf("中途切 auto 应立即对后续新动作生效: resp=%+v requests=%d err=%v", autoResp, len(media.requests), err)
+	}
+
+	// 场景 3（安全铁律不变）：底层异常导致 run.BudgetPermissionVersion 与当前 permission.Version 失配时，
+	// 绝不允许自动付费，且若强行批准失配卡会返回明确非空中文失效原因。
+	if err := svc.store.DB().Model(&agentmodel.AgentRun{}).Where("id = ?", run.ID).Update("budget_permission_version", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	guardResp, err := svc.HandleTool(ctx, fence2, agentdto.BridgeToolRequest{
+		ProtocolVersion: 1, RunID: run.ID, CallID: "perm-mismatch-guard", Name: "generate_image",
+		Arguments: json.RawMessage(`{"prompt":"失配安全护栏","sourceNodeIds":[]}`),
+	})
+	if err != nil || guardResp.Details["code"] != "waiting_approval" || len(media.requests) != 2 {
+		t.Fatalf("底层权限版本失配时不得自动付费: %+v requests=%d err=%v", guardResp.Details, len(media.requests), err)
+	}
+	allCards, _ := svc.store.ActionCards(ctx, "u1", "p1", "c-budget", "")
+	var mismatchCard *agentdto.ActionCard
+	for idx := range allCards {
+		if allCards[idx].Intent.CallID == "perm-mismatch-guard" {
+			mismatchCard = &allCards[idx]
+			break
+		}
+	}
+	if mismatchCard == nil {
+		t.Fatalf("missing mismatch guard card: %+v", allCards)
+	}
+	invDecided, err := svc.DecideAction(ctx, "u1", agentdto.ActionDecision{
+		ApprovalID: mismatchCard.Approval.ID, ProjectID: "p1", ConversationID: "c-budget",
+		Version: mismatchCard.Intent.Version, Digest: mismatchCard.Intent.Digest, Decision: "approved", Key: "dec-mismatch-inv",
+	})
+	if err != nil || invDecided.Approval.State != "invalidated" || strings.TrimSpace(invDecided.Approval.Reason) == "" {
+		t.Fatalf("失配卡拒绝时必须落盘明确非空中文 reason: decided=%+v err=%v", invDecided.Approval, err)
 	}
 }
 

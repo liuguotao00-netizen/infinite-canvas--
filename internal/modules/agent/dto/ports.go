@@ -377,6 +377,26 @@ type MediaTaskPort interface {
 	GetTask(ctx context.Context, userID, taskID string) (MediaTaskResult, error)
 }
 
+// MediaAssetRequest 是 Agent 写回画布媒体节点前幂等登记至用户素材库所需的最小媒体事实。
+type MediaAssetRequest struct {
+	UserID     string
+	Kind       string
+	Title      string
+	StorageKey string
+	ContentURL string
+	MimeType   string
+	Bytes      int64
+	Width      int
+	Height     int
+	DurationMs int64
+	TaskID     string
+}
+
+// MediaAssetPort 在 Agent 媒体终态写回画布前幂等登记用户素材，返回权威 assetId，避免画布保存被素材库对齐守卫拒绝。
+type MediaAssetPort interface {
+	EnsureGeneratedMediaAsset(ctx context.Context, req MediaAssetRequest) (string, error)
+}
+
 // ResourceMeta 是账号媒体资源的最小元数据投影，供 KindPrepare 准备类工具校验归属、尺寸与大小。
 type ResourceMeta struct {
 	ID         string `json:"id"`
@@ -450,4 +470,71 @@ type ImageAnnotationRenderRequest struct {
 	NodeID      string
 	Annotations []ImageAnnotationPoint
 	Snapshot    *CanvasProjectSnapshot
+}
+
+// KnowledgeSourceSummary 是当前用户可见私有知识库的窄目录投影，供系统提示词懒加载索引使用。
+type KnowledgeSourceSummary struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Domain     string `json:"domain"`
+	EntryCount int64  `json:"entryCount"`
+}
+
+// KnowledgeSearchRequest 是 knowledge_search 工具透传给底层知识库端口的查询输入。
+type KnowledgeSearchRequest struct {
+	UserID             string
+	Query              string
+	Domain             string
+	Category           string
+	Platform           string
+	Preset             string
+	AutoSystem         bool
+	PinnedSourceIDs    []string
+	MentionedSourceIDs []string
+	ExplicitSourceIDs  []string
+	Limit              int
+}
+
+// KnowledgeSearchHit 是裁剪后的模型可读知识命中项。
+type KnowledgeSearchHit struct {
+	ID              string   `json:"id"`
+	SourceID        string   `json:"sourceId"`
+	SourceName      string   `json:"sourceName"`
+	Scope           string   `json:"scope"`
+	KnowledgeDomain string   `json:"knowledgeDomain,omitempty"`
+	DomainLabel     string   `json:"domainLabel"`
+	EntryType       string   `json:"entryType"`
+	Title           string   `json:"title"`
+	Guidance        string   `json:"guidance"`
+	Summary         string   `json:"summary"`
+	Category        string   `json:"category,omitempty"`
+	Platforms       []string `json:"platforms,omitempty"`
+	TrustLevel      string   `json:"trustLevel"`
+}
+
+// KnowledgeEvidenceItem 是前端对话引用轻轨渲染用的精简溯源结构。
+type KnowledgeEvidenceItem struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Scope           string `json:"scope"`
+	SourceName      string `json:"sourceName"`
+	KnowledgeDomain string `json:"knowledgeDomain,omitempty"`
+	DomainLabel     string `json:"domainLabel"`
+	EntryType       string `json:"entryType"`
+	Summary         string `json:"summary"`
+	TrustLevel      string `json:"trustLevel"`
+}
+
+// KnowledgeSearchResult 是 knowledge_search 端口统一返回值。
+type KnowledgeSearchResult struct {
+	Hits     []KnowledgeSearchHit    `json:"hits"`
+	Evidence []KnowledgeEvidenceItem `json:"evidence"`
+	Total    int                     `json:"total"`
+}
+
+// KnowledgePort 抽象外部知识库模块能力，保持 agent 模块零业务模块依赖。
+type KnowledgePort interface {
+	HasActiveSystemKnowledge(ctx context.Context) (bool, error)
+	ListUserKnowledgeSources(ctx context.Context, userID string) ([]KnowledgeSourceSummary, error)
+	SearchKnowledge(ctx context.Context, req KnowledgeSearchRequest) (KnowledgeSearchResult, error)
 }

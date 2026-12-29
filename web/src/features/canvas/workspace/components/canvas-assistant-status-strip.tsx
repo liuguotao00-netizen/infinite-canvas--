@@ -1,17 +1,32 @@
+import { memo, useCallback } from "react";
+import { useStore } from "zustand";
 import { Loader2, Sparkles, Square } from "lucide-react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasAssistantMessage } from "@/shared/types/canvas";
+import { createAssistantPanelStore, type AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
+
+const FALLBACK_PANEL_STORE = createAssistantPanelStore("api");
 
 type CanvasAssistantStatusStripProps = {
     colorTheme: "light" | "dark";
     isDraftProject?: boolean;
     isRunning: boolean;
     messages: readonly CanvasAssistantMessage[];
+    panelStore?: AssistantPanelStore;
+    sessionId?: string | null;
     onStop?: () => void;
 };
 
-function latestActivityText(messages: readonly CanvasAssistantMessage[]): string | undefined {
+function latestActivityText(
+    messages: readonly CanvasAssistantMessage[],
+    ephemeralActivity?: string,
+    ephemeralStatus?: CanvasAssistantMessage["status"],
+): string | undefined {
+    if (ephemeralActivity?.trim()) return ephemeralActivity.trim();
+    if (ephemeralStatus === "thinking" || ephemeralStatus === "running" || ephemeralStatus === "waiting") {
+        return ephemeralStatus === "waiting" ? "等待确认或后台任务完成" : "Agent 正在处理中…";
+    }
     for (let index = messages.length - 1; index >= 0; index -= 1) {
         const message = messages[index];
         if (message?.role !== "assistant") continue;
@@ -26,18 +41,28 @@ function latestActivityText(messages: readonly CanvasAssistantMessage[]): string
 
 /**
  * 画布助手顶部状态/工作/提示条：
- * - 运行/等待阶段展示当前活动摘要与快捷停止入口；
+ * - 精准订阅流式叠加层的 activity/status 标量，正文增长时不重渲染；
  * - 未物化草稿态展示轻提示，无状态可展示时返回 null 零占位。
  */
-export function CanvasAssistantStatusStrip({
+export const CanvasAssistantStatusStrip = memo(function CanvasAssistantStatusStrip({
     colorTheme,
     isDraftProject,
     isRunning,
     messages,
+    panelStore,
+    sessionId,
     onStop,
 }: CanvasAssistantStatusStripProps) {
     const theme = canvasThemes[colorTheme];
-    const activity = isRunning ? latestActivityText(messages) : undefined;
+    const ephemeralActivity = useStore(
+        panelStore ?? FALLBACK_PANEL_STORE,
+        useCallback((state) => (sessionId ? state.ephemeralOverlays[sessionId]?.patch.activity : undefined), [sessionId]),
+    );
+    const ephemeralStatus = useStore(
+        panelStore ?? FALLBACK_PANEL_STORE,
+        useCallback((state) => (sessionId ? state.ephemeralOverlays[sessionId]?.patch.status : undefined), [sessionId]),
+    );
+    const activity = isRunning ? latestActivityText(messages, ephemeralActivity, ephemeralStatus) : undefined;
     if (!activity && !isDraftProject) return null;
 
     return (
@@ -74,4 +99,4 @@ export function CanvasAssistantStatusStrip({
             ) : null}
         </div>
     );
-}
+});

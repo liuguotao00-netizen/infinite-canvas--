@@ -228,19 +228,20 @@ func (s *Service) applyCorrectionInState(state *runState, runID, toolName, callI
 			recoveredAfter := existing.Attempt
 			groupId = existing.GroupID
 			existing.Status = "resolved"
-			// 修正成功后该工具重新开始连续纠偏计数，并向回执输出 recovered 语义供观测。
+			// 修正成功后该工具重新开始连续纠偏计数，并向回执输出 recovered 语义供观测与快照投影复用。
 			existing.Attempt = 0
 			existing.LastStep = 0
 			state.ToolCorrections[toolName] = existing
 			state.StepHadEffectiveProgress = true
-			result["correctionStatus"] = "recovered"
+			result["correctionStatus"] = agentdto.ToolCorrectionRecovered
 			result["groupId"] = groupId
 			result["attempt"] = recoveredAfter
+			result["maxAttempts"] = existing.MaxAttempts
 			result["recoveredAfterAttempt"] = recoveredAfter
 			if s.metrics != nil && s.metrics.AgentToolCorrections != nil {
 				s.metrics.AgentToolCorrections.WithLabelValues("resolved").Inc()
 			}
-			return groupId, recoveredAfter, existing.MaxAttempts, "recovered"
+			return groupId, recoveredAfter, existing.MaxAttempts, agentdto.ToolCorrectionRecovered
 		}
 		return "", 0, 0, ""
 	}
@@ -271,14 +272,14 @@ func (s *Service) applyCorrectionInState(state *runState, runID, toolName, callI
 	maxAttempts = existing.MaxAttempts
 	exhausted := agentservice.IsToolCorrectionBudgetExhausted(attempt, state.InvalidArgumentSteps, state.TotalCorrectionSteps)
 	if exhausted || state.ToolCorrectionExhausted {
-		status = "exhausted"
+		status = agentdto.ToolCorrectionExhausted
 		state.ToolCorrectionExhausted = true
 		existing.Status = status
 		result["correctionStatus"] = status
 		result["requiredAction"] = agentdto.RequiredActionReportToUser
 		result["guidance"] = "连续工具参数问题已达自动纠正上限，已停止自动纠偏；请停止重复调用并向用户明确说明需要修正的参数问题"
 	} else {
-		status = "correcting"
+		status = agentdto.ToolCorrectionCorrecting
 		existing.Status = status
 		result["correctionStatus"] = status
 		if _, exists := result["requiredAction"]; !exists || stringValue(result["requiredAction"]) == "" {
@@ -297,6 +298,9 @@ func (s *Service) applyCorrectionInState(state *runState, runID, toolName, callI
 }
 
 func buildToolCompletedPayload(callID, name string, class agentservice.ToolClassification, result map[string]any, correction *toolCorrectionMeta) agentdto.ToolCompletedPayload {
+	if result == nil {
+		result = map[string]any{"ok": true}
+	}
 	nodeID, nodeIDs, taskID, approvalID, waitingID, diagnosticID, mutationID, revision, taskFacts, billing := toolResultFields(result)
 	outcome := class.Outcome
 	switch outcome {
@@ -327,6 +331,29 @@ type toolCorrectionMeta struct {
 	Status      string
 }
 
+// correctionMetaFromResult 从持久化工具结果 JSON 恢复纠偏元数据，保证快照投影与实时事件流显示一致。
+func correctionMetaFromResult(result map[string]any) *toolCorrectionMeta {
+	if result == nil {
+		return nil
+	}
+	groupID := stringValue(result["groupId"])
+	status := agentservice.NormalizeToolCorrectionStatus(stringValue(result["correctionStatus"]))
+	attempt, _ := intValue(result["attempt"])
+	maxAttempts, _ := intValue(result["maxAttempts"])
+	if groupID == "" && status == "" && attempt <= 0 {
+		return nil
+	}
+	if maxAttempts <= 0 && (attempt > 0 || status != "") {
+		maxAttempts = agentservice.MaxToolCorrectionAttempts
+	}
+	return &toolCorrectionMeta{
+		GroupID:     groupID,
+		Attempt:     int(attempt),
+		MaxAttempts: int(maxAttempts),
+		Status:      status,
+	}
+}
+
 func applyCorrectionMetaToCompleted(payload *agentdto.ToolCompletedPayload, meta *toolCorrectionMeta) {
 	if payload == nil || meta == nil || meta.GroupID == "" {
 		return
@@ -334,14 +361,13 @@ func applyCorrectionMetaToCompleted(payload *agentdto.ToolCompletedPayload, meta
 	payload.GroupID = meta.GroupID
 	payload.Attempt = meta.Attempt
 	payload.MaxAttempts = meta.MaxAttempts
-	payload.CorrectionStatus = meta.Status
+	payload.CorrectionStatus = agentservice.NormalizeToolCorrectionStatus(meta.Status)
 }
 
 func buildToolFailedPayload(callID, name string, class agentservice.ToolClassification, result map[string]any, correction *toolCorrectionMeta) agentdto.ToolFailedPayload {
-	requiredAction := class.RequiredAction
-	if requiredAction == agentdto.RequiredActionResend || requiredAction == "" {
-		requiredAction = agentdto.RequiredActionReview
-	}
+	// 唯一权威白名单收敛：绝不允许原始 result["requiredAction"] 绕过白名单覆盖进 tool_failed 事件。
+	rawAction := kernel.FirstNonEmpty(class.RequiredAction, stringValue(result["requiredAction"]))
+	requiredAction := agentservice.NormalizeFailedRequiredAction(rawAction, class.ErrorClass)
 	payload := agentdto.ToolFailedPayload{
 		CallID: callID, Name: name, Code: class.Code, Message: class.Message,
 		ErrorClass: class.ErrorClass, ErrorClassLabel: agentdto.ErrorClassLabel(class.ErrorClass),
@@ -357,9 +383,6 @@ func buildToolFailedPayload(callID, name string, class agentservice.ToolClassifi
 		if guidance := stringValue(result["guidance"]); guidance != "" {
 			payload.Guidance = guidance
 		}
-		if action := stringValue(result["requiredAction"]); action != "" {
-			payload.RequiredAction = action
-		}
 		if code := stringValue(result["code"]); code != "" {
 			payload.Code = code
 		}
@@ -374,7 +397,7 @@ func buildToolFailedPayload(callID, name string, class agentservice.ToolClassifi
 		payload.GroupID = correction.GroupID
 		payload.Attempt = correction.Attempt
 		payload.MaxAttempts = correction.MaxAttempts
-		payload.CorrectionStatus = correction.Status
+		payload.CorrectionStatus = agentservice.NormalizeToolCorrectionStatus(correction.Status)
 	}
 	return payload
 }
@@ -389,10 +412,8 @@ func buildToolDeferredPayload(callID, name string, class agentservice.ToolClassi
 		code = agentdto.ToolDeferredApprovalDeferred
 	}
 	reason := kernel.FirstNonEmpty(stringValue(result["reason"]), class.Message, stringValue(result["message"]))
-	requiredAction := class.RequiredAction
-	if requiredAction == "" {
-		requiredAction = stringValue(result["requiredAction"])
-	}
+	rawAction := kernel.FirstNonEmpty(class.RequiredAction, stringValue(result["requiredAction"]))
+	requiredAction := agentservice.NormalizeDeferredRequiredAction(rawAction, code)
 	payload := agentdto.ToolDeferredPayload{
 		CallID: callID, Name: name, Code: code, Reason: reason, Message: class.Message,
 		RequiredAction: requiredAction, WaitingCallID: waitingID, ApprovalID: approvalID,

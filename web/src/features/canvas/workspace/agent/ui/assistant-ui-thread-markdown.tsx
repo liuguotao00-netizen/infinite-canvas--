@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { useAuiState } from "@assistant-ui/react";
 import { Streamdown } from "streamdown";
 import { StreamdownTextPrimitive, type StreamdownTextComponents } from "@assistant-ui/react-streamdown";
@@ -10,7 +10,7 @@ import {
     CollapsibleContent,
     CollapsibleTrigger,
 } from "@/features/canvas/workspace/assistant-ui/elements/collapsible-root";
-import { StreamingText, countStreamingTokens } from "@/features/canvas/workspace/assistant-ui/elements/streaming-text";
+import { StreamingText } from "@/features/canvas/workspace/assistant-ui/elements/streaming-text";
 import { collapsePanel, ShimmerLabel } from "@/features/canvas/workspace/assistant-ui/elements/surfaces";
 import { isCanvasImageNodeType } from "@/features/canvas/workspace/utils/canvas-panorama";
 import { CanvasVideoPosterThumb } from "@/features/canvas/workspace/shared/canvas-video-poster-thumb";
@@ -320,21 +320,20 @@ function isPlainText(text: string) {
     return Boolean(text) && !/[`*#[\]|]|(^|\n)\s*(?:[-+>]\s|\d+\.\s|#{1,6}\s)/.test(text);
 }
 
-export function CanvasMarkdownText({ text }: { text: string }) {
+const MARKDOWN_CONTROLS = { code: true, table: true } as const;
+
+export const CanvasMarkdownText = memo(function CanvasMarkdownText({ text }: { text: string }) {
     const { projectId, onFocusNode } = useCanvasAssistantApiContext();
     const nodeById = useContext(CanvasThreadNodeIndexContext);
     const components = useMemo(
         () => buildMarkdownComponents(nodeById, projectId, onFocusNode),
         [nodeById, onFocusNode, projectId],
     );
-    const segments = useMemo(() => [{ text }], [text]);
-    const count = useMemo(() => countStreamingTokens(segments), [segments]);
     const streaming = useAuiState((state) => state.message.status?.type === "running");
     if (isPlainText(text)) {
         return (
             <StreamingText
-                segments={segments}
-                count={count}
+                text={text}
                 streaming={streaming}
                 className="min-h-0 max-w-none break-words text-sm leading-[22px]"
             />
@@ -346,10 +345,10 @@ export function CanvasMarkdownText({ text }: { text: string }) {
             caret="block"
             containerClassName="min-w-0 break-words text-sm leading-[22px]"
             components={components}
-            controls={{ code: true, table: true }}
+            controls={MARKDOWN_CONTROLS}
         />
     );
-}
+});
 
 function reasoningPreviewLine(text: string): string {
     const firstLine = text
@@ -372,9 +371,7 @@ const REASONING_MARKDOWN_COMPONENTS: ComponentProps<typeof Streamdown>["componen
  * - 流式思考中默认展开展示，思考结束后自动折叠为带首句摘要的清爽单行；
  * - 用户点击随时展开/收起完整思考过程（无固定高度腰斩、无嵌套滚动条）。
  */
-export function ReasoningEntryContent({ text, streaming }: { text: string; streaming: boolean }) {
-    const segments = useMemo(() => [{ text }], [text]);
-    const count = useMemo(() => countStreamingTokens(segments), [segments]);
+export const ReasoningEntryContent = memo(function ReasoningEntryContent({ text, streaming }: { text: string; streaming: boolean }) {
     const preview = useMemo(() => reasoningPreviewLine(text), [text]);
     const userToggledRef = useRef(false);
     const [open, setOpen] = useState(streaming);
@@ -412,8 +409,7 @@ export function ReasoningEntryContent({ text, streaming }: { text: string; strea
                 <div className="border-foreground/10 text-muted-foreground mt-1 ms-1.5 border-s ps-3 py-0.5 whitespace-pre-wrap text-xs leading-[19px]">
                     {streaming ? (
                         <StreamingText
-                            segments={segments}
-                            count={count}
+                            text={text}
                             streaming
                             className="min-h-0 max-w-none break-words text-xs leading-[19px]"
                         />
@@ -426,4 +422,4 @@ export function ReasoningEntryContent({ text, streaming }: { text: string; strea
             </CollapsibleContent>
         </Collapsible>
     );
-}
+});

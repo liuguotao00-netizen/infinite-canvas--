@@ -182,16 +182,7 @@ func ClassifyToolResult(result map[string]any) ToolClassification {
 		out.Outcome = "deferred"
 		out.ErrorClass = ""
 		out.Retryable = false
-		if out.RequiredAction == "" {
-			switch out.Code {
-			case agentdto.ToolDeferredApprovalDeferred, agentdto.ToolDeferredSupersededByNode:
-				out.RequiredAction = agentdto.RequiredActionResend
-			case agentdto.ToolDeferredApprovalRejected, agentdto.ToolDeferredApprovalExpired, agentdto.ToolDeferredApprovalInvalid:
-				out.RequiredAction = agentdto.RequiredActionReview
-			case agentdto.ToolDeferredCancelled:
-				out.RequiredAction = agentdto.RequiredActionReportToUser
-			}
-		}
+		out.RequiredAction = NormalizeDeferredRequiredAction(out.RequiredAction, out.DeferredCode)
 		return out
 	}
 	if out.Code == agentdto.ToolDeferredTimeout && result["ok"] != true {
@@ -200,9 +191,7 @@ func ClassifyToolResult(result map[string]any) ToolClassification {
 		out.Outcome = "deferred"
 		out.ErrorClass = ""
 		out.Retryable = false
-		if out.RequiredAction == "" {
-			out.RequiredAction = agentdto.RequiredActionReportToUser
-		}
+		out.RequiredAction = NormalizeDeferredRequiredAction(out.RequiredAction, out.DeferredCode)
 		return out
 	}
 
@@ -228,9 +217,7 @@ func ClassifyToolResult(result map[string]any) ToolClassification {
 		out.Outcome = "deferred"
 		out.ErrorClass = ""
 		out.Retryable = false
-		if out.RequiredAction == "" {
-			out.RequiredAction = agentdto.RequiredActionResend
-		}
+		out.RequiredAction = NormalizeDeferredRequiredAction(out.RequiredAction, out.DeferredCode)
 		return out
 	}
 	if out.ErrorClass == agentdto.ErrorClassInternal {
@@ -240,9 +227,65 @@ func ClassifyToolResult(result map[string]any) ToolClassification {
 	if out.RequiredAction == "" || out.RequiredAction == agentdto.RequiredActionReportToUser && out.ErrorClass == agentdto.ErrorClassInvalidArguments {
 		out.RequiredAction = defaultRequiredAction(out.ErrorClass, out.Code, out.Retryable)
 	}
+	// 统一经权威白名单收敛，杜绝任何未注册字符串或 deferred 专用值（resend）落入 tool_failed。
+	out.RequiredAction = NormalizeFailedRequiredAction(out.RequiredAction, out.ErrorClass)
 	out.Correctable = isCorrectableToolError(out.Code, out.ErrorClass, result)
 	out.Status = agentdto.ToolStatusFailed
 	return out
+}
+
+// NormalizeFailedRequiredAction 是 tool_failed 事件 requiredAction 的唯一权威白名单收敛函数。
+// 与前端 Zod schema TOOL_FAILED_REQUIRED_ACTIONS 保持严格一致：仅允许 6 项稳定枚举值。
+func NormalizeFailedRequiredAction(action, errorClass string) string {
+	switch strings.TrimSpace(action) {
+	case agentdto.RequiredActionFixArguments, agentdto.RequiredActionRereadCanvas, agentdto.RequiredActionRetry,
+		agentdto.RequiredActionAskUser, agentdto.RequiredActionReportToUser, agentdto.RequiredActionReview:
+		return strings.TrimSpace(action)
+	case agentdto.RequiredActionResend:
+		return agentdto.RequiredActionReview
+	}
+	switch normalizeErrorClass(errorClass) {
+	case agentdto.ErrorClassInvalidArguments:
+		return agentdto.RequiredActionFixArguments
+	case agentdto.ErrorClassStateConflict:
+		return agentdto.RequiredActionRereadCanvas
+	case agentdto.ErrorClassPermissionViolation:
+		return agentdto.RequiredActionAskUser
+	default:
+		return agentdto.RequiredActionReportToUser
+	}
+}
+
+// NormalizeDeferredRequiredAction 是 tool_deferred 事件 requiredAction 的唯一权威白名单收敛函数。
+// approval_deferred 强制收敛为 resend；其余动作必须落在 7 项受支持枚举内，防止未知动作穿透前端严格校验。
+func NormalizeDeferredRequiredAction(action, deferredCode string) string {
+	if strings.TrimSpace(deferredCode) == agentdto.ToolDeferredApprovalDeferred {
+		return agentdto.RequiredActionResend
+	}
+	switch strings.TrimSpace(action) {
+	case agentdto.RequiredActionFixArguments, agentdto.RequiredActionRereadCanvas, agentdto.RequiredActionRetry,
+		agentdto.RequiredActionAskUser, agentdto.RequiredActionReportToUser, agentdto.RequiredActionReview,
+		agentdto.RequiredActionResend:
+		return strings.TrimSpace(action)
+	}
+	switch strings.TrimSpace(deferredCode) {
+	case agentdto.ToolDeferredSupersededByNode:
+		return agentdto.RequiredActionResend
+	case agentdto.ToolDeferredCancelled, agentdto.ToolDeferredTimeout:
+		return agentdto.RequiredActionReportToUser
+	default:
+		return agentdto.RequiredActionReview
+	}
+}
+
+// NormalizeToolCorrectionStatus 将工具参数纠偏状态收敛到 3 项稳定枚举（correcting/exhausted/recovered）。
+func NormalizeToolCorrectionStatus(status string) string {
+	switch strings.TrimSpace(status) {
+	case agentdto.ToolCorrectionCorrecting, agentdto.ToolCorrectionExhausted, agentdto.ToolCorrectionRecovered:
+		return strings.TrimSpace(status)
+	default:
+		return ""
+	}
 }
 
 func normalizeErrorClass(class string) string {
@@ -410,6 +453,7 @@ func ToolErrorResult(code, message, errorClass, requiredAction string) map[strin
 	if requiredAction == "" {
 		requiredAction = defaultRequiredAction(errorClass, code, false)
 	}
+	requiredAction = NormalizeFailedRequiredAction(requiredAction, errorClass)
 	result := map[string]any{
 		"ok": false, "code": code, "message": message,
 		"errorClass": errorClass, "errorClassLabel": agentdto.ErrorClassLabel(errorClass),

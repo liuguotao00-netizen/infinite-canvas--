@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertCircle, ChevronDown, Layers, X } from "lucide-react";
+import { AlertCircle, ChevronDown, Layers, ScanEye, X } from "lucide-react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -49,6 +49,7 @@ export function CanvasMediaBatchBar({
     onDismiss,
     onContinueBatch,
     onCancelBatch,
+    onVisualQa,
     actionsDisabled = false,
 }: {
     batch: CanvasAgentMediaBatchProgress;
@@ -56,12 +57,23 @@ export function CanvasMediaBatchBar({
     onDismiss?: () => void;
     onContinueBatch?: (batchId: string) => void;
     onCancelBatch?: (batchId: string) => void;
+    /** 批量图片完成后触发一键视觉质检，传入本次成功的成图节点 ID 列表。 */
+    onVisualQa?: (nodeIds: string[]) => void;
     actionsDisabled?: boolean;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [showFailed, setShowFailed] = useState(false);
     const summary = summarizeMediaBatchProgress(batch);
     const failedItems = batch.items.filter((item) => item.status === "failed");
+    const succeededNodeIds = batch.items
+        .filter((item) => item.status === "succeeded" && Boolean(item.nodeId))
+        .map((item) => item.nodeId);
+    const showVisualQaAction = Boolean(
+        batch.mode === "image"
+        && summary.isTerminal
+        && succeededNodeIds.length > 0
+        && onVisualQa,
+    );
     const phaseLabel = agentMediaBatchPhaseLabel(batch.phase, summary);
     const modeLabel = mediaBatchModeLabel(batch.mode);
 
@@ -187,6 +199,28 @@ export function CanvasMediaBatchBar({
                             继续生成剩余批次
                         </button>
                     ) : null}
+                </div>
+            ) : null}
+
+            {showVisualQaAction ? (
+                <div className="mt-2 flex items-center justify-between gap-2">
+                    <span className="truncate text-[11px]" style={{ color: theme.node.muted }}>
+                        已完成 {succeededNodeIds.length} 张成图，可核对细节保真
+                    </span>
+                    <button
+                        type="button"
+                        disabled={actionsDisabled}
+                        onClick={() => onVisualQa?.(succeededNodeIds)}
+                        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                        style={{
+                            borderColor: theme.node.stroke,
+                            background: theme.toolbar.itemHover,
+                            color: theme.node.text,
+                        }}
+                    >
+                        <ScanEye className="size-3" aria-hidden="true" />
+                        <span>视觉质检</span>
+                    </button>
                 </div>
             ) : null}
 

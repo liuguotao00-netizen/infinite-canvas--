@@ -22,29 +22,33 @@ type ExecContext struct {
 	PreparePayment func(agentdto.MediaTaskRequest) error
 	Preview        func(int64, []map[string]any, map[string]any) error
 	// ReadSnapshot 只供纯画布查询，写操作每次都重读实际版本。
-	ReadSnapshot       *agentdto.CanvasProjectSnapshot
-	Ctx                context.Context
-	UserID             string
-	RunID              string
-	ConversationID     string
-	ProjectID          string
-	CallID             string
-	Selection          agentdto.ModelSelection
-	AgentState         map[string]any
-	AgentTurnID        string
-	MaxCredits         float64
-	MaxSteps           int
-	MaxGenerationTasks int
-	MaxVideoSeconds    int
-	SelectedNodeIDs    []string
-	SkillPool          []agentdto.SkillCatalogEntry
-	MemoryMode         string
-	ProfileJSON        string
-	MediaBudget        *agentservice.MediaBudget
-	Model              agentdto.ResolvedModelInfo
-	PendingImageCount  int
-	ImageInspectCalls  int
-	ImageInspectCounts map[string]int
+	ReadSnapshot          *agentdto.CanvasProjectSnapshot
+	Ctx                   context.Context
+	UserID                string
+	RunID                 string
+	ConversationID        string
+	ProjectID             string
+	CallID                string
+	Selection             agentdto.ModelSelection
+	AgentState            map[string]any
+	AgentTurnID           string
+	MaxCredits            float64
+	MaxSteps              int
+	MaxGenerationTasks    int
+	MaxVideoSeconds       int
+	SelectedNodeIDs       []string
+	SkillPool             []agentdto.SkillCatalogEntry
+	KnowledgeAutoSystem   bool
+	KnowledgePreset       string
+	KnowledgePinnedIDs    []string
+	KnowledgeMentionedIDs []string
+	MemoryMode            string
+	ProfileJSON           string
+	MediaBudget           *agentservice.MediaBudget
+	Model                 agentdto.ResolvedModelInfo
+	PendingImageCount     int
+	ImageInspectCalls     int
+	ImageInspectCounts    map[string]int
 	// DisabledTools 记录当前管理员禁用的工具集合，供 apply_canvas_batch 预扫防绕过。
 	DisabledTools map[string]bool
 	// ReadOnlyReuseOnly 为 true 时，媒体工具仅允许命中已有 loading/success 节点复用，未命中则直接返回冲突不落盘。
@@ -61,13 +65,15 @@ type ExecContext struct {
 }
 
 type executeDeps struct {
-	canvas  agentdto.CanvasPort
-	catalog agentdto.CatalogPort
-	skills  agentdto.SkillPort
-	media   agentdto.MediaTaskPort
-	memory  agentdto.MemoryToolPort
-	video   VideoAnalyzer
-	prepare ImagePreparer
+	canvas    agentdto.CanvasPort
+	catalog   agentdto.CatalogPort
+	skills    agentdto.SkillPort
+	knowledge agentdto.KnowledgePort
+	media     agentdto.MediaTaskPort
+	assets    agentdto.MediaAssetPort
+	memory    agentdto.MemoryToolPort
+	video     VideoAnalyzer
+	prepare   ImagePreparer
 }
 
 func errorResult(code, message string) map[string]any {

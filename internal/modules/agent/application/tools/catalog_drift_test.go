@@ -57,6 +57,10 @@ func TestCatalogSchemasAndConditions(t *testing.T) {
 	if !reflect.DeepEqual(skillSearch.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionSkillPoolAvailable}) {
 		t.Fatalf("skill_search 运行条件错误: %+v", skillSearch.Conditions)
 	}
+	knowledgeSearch := byName["knowledge_search"]
+	if !reflect.DeepEqual(knowledgeSearch.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionKnowledgeAvailable}) {
+		t.Fatalf("knowledge_search 运行条件错误: %+v", knowledgeSearch.Conditions)
+	}
 	if analyze.Available(toolcatalog.RuntimeContext{}) || !analyze.Available(toolcatalog.RuntimeContext{EnableVideoAnalysis: true}) {
 		t.Fatal("视频分析运行条件判定错误")
 	}
@@ -66,6 +70,9 @@ func TestCatalogSchemasAndConditions(t *testing.T) {
 	if skillSearch.Available(toolcatalog.RuntimeContext{}) || !skillSearch.Available(toolcatalog.RuntimeContext{HasAvailableSkills: true}) {
 		t.Fatal("skill_search 技能池运行条件判定错误")
 	}
+	if knowledgeSearch.Available(toolcatalog.RuntimeContext{}) || !knowledgeSearch.Available(toolcatalog.RuntimeContext{HasAvailableKnowledge: true}) {
+		t.Fatal("knowledge_search 知识库运行条件判定错误")
+	}
 	inspect := byName["canvas_inspect_image"]
 	if !reflect.DeepEqual(inspect.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionVisionModel}) {
 		t.Fatalf("canvas_inspect_image 运行条件错误: %+v", inspect.Conditions)
@@ -74,7 +81,7 @@ func TestCatalogSchemasAndConditions(t *testing.T) {
 		t.Fatal("视觉模型运行条件判定错误")
 	}
 	for _, definition := range definitions {
-		if definition.Name == "analyze_video" || definition.Name == "read_skill_file" || definition.Name == "skill_search" || definition.Name == "memory_update" || definition.Name == "memory_search" || definition.Name == "canvas_inspect_image" {
+		if definition.Name == "analyze_video" || definition.Name == "read_skill_file" || definition.Name == "skill_search" || definition.Name == "knowledge_search" || definition.Name == "memory_update" || definition.Name == "memory_search" || definition.Name == "canvas_inspect_image" {
 			continue
 		}
 		if len(definition.Conditions) != 0 || !definition.Available(toolcatalog.RuntimeContext{}) {

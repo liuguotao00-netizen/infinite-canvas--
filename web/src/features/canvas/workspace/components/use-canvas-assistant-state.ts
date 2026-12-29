@@ -56,9 +56,15 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     const consumedReferenceNodeClickVersionRef = useRef(0);
     const [initialSession] = useState(() => createSession(mode));
 
-    const normalizedSessions = normalizeAssistantSessions(sessions);
-    const safeSessions = normalizedSessions.length ? normalizedSessions : [initialSession];
-    const visibleSessions = safeSessions.filter((session) => session.provider === mode);
+    const normalizedSessions = useMemo(() => normalizeAssistantSessions(sessions), [sessions]);
+    const safeSessions = useMemo(
+        () => (normalizedSessions.length ? normalizedSessions : [initialSession]),
+        [initialSession, normalizedSessions],
+    );
+    const visibleSessions = useMemo(
+        () => safeSessions.filter((session) => session.provider === mode),
+        [mode, safeSessions],
+    );
     const activeInMode = visibleSessions.find((session) => session.id === activeSessionId)?.id;
     const rememberedInMode = visibleSessions.find((session) => session.id === lastSessionIds[mode])?.id;
     const resolvedActiveSessionId = activeInMode || rememberedInMode || visibleSessions[0]?.id || null;

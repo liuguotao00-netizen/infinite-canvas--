@@ -50,6 +50,7 @@ func toolRuntimeContext(state *runState) toolcatalog.RuntimeContext {
 	ctx.MemoryEnabled = strings.TrimSpace(state.MemoryMode) != agentdto.AgentMemoryModeOff
 	ctx.SupportsVision = state.Model.SupportsImages && state.Model.MaxImages > 0
 	ctx.HasAvailableSkills = len(state.SkillPool) > 0
+	ctx.HasAvailableKnowledge = state.Knowledge.Available
 	return ctx
 }
 

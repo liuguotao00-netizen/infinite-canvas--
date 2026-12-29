@@ -1,12 +1,13 @@
-import type { CanvasAgentConfig, CanvasAgentState, CanvasAssistantReference, CanvasAssistantSession, CanvasNodeData } from "@/shared/types/canvas";
+import type { CanvasAgentConfig, CanvasAgentState, CanvasAssistantReference, CanvasAssistantSession, CanvasConnection, CanvasNodeData } from "@/shared/types/canvas";
 import type { CanvasAgentContext } from "../agent/core/canvas-agent-context";
 
 export type CanvasAssistantPanelProps = {
     canvasId: string;
     isDraftProject?: boolean;
     nodes: CanvasNodeData[];
+    connections?: CanvasConnection[];
     selectedNodeIds: Set<string>;
-    referenceNodeClick: { nodeId: string | null; version: number };
+    referenceNodeClick: { nodeId: string | null; nodeIds?: string[]; insertDirectly?: boolean; version: number };
     sessions: CanvasAssistantSession[];
     activeSessionId: string | null;
     agentConfig: CanvasAgentConfig;

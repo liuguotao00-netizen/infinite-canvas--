@@ -61,14 +61,14 @@ export function AppPreferencesPanel({ active = true, mode = "page" }: AppPrefere
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const token = useUserStore((state) => state.user?.id ?? "");
     const user = useUserStore((state) => state.user);
-    const modelConfig = { ...config, publicChannels: effectiveConfig.publicChannels, models: effectiveConfig.models };
+    const modelConfig = effectiveConfig;
     const audioConfig = {
         ...modelConfig,
-        model: config.audioModel,
-        audioModel: config.audioModel,
+        model: effectiveConfig.audioModel,
+        audioModel: effectiveConfig.audioModel,
         activeChannelId: modelConfig.audioChannelId || modelConfig.activeChannelId,
     };
-    const audioProtocol = catalogModelProtocol(audioConfig, config.audioModel, audioConfig.audioChannelId || audioConfig.activeChannelId);
+    const audioProtocol = catalogModelProtocol(audioConfig, effectiveConfig.audioModel, audioConfig.audioChannelId || audioConfig.activeChannelId);
     const useGrokVoices = audioProtocol.toLowerCase().includes("grok");
     const useMiniMaxVoices = audioProtocol.toLowerCase().includes("minimax");
     const isModal = mode === "modal";
@@ -171,7 +171,7 @@ export function AppPreferencesPanel({ active = true, mode = "page" }: AppPrefere
     const audioVoiceControl = useGrokVoices ? (
         <GrokTtsVoiceSelect
             config={audioConfig}
-            model={config.audioModel}
+            model={effectiveConfig.audioModel}
             value={config.audioVoice || "eve"}
             enabled={active}
             onChange={(value) => applyField("audioVoice", value, true)}
@@ -179,7 +179,7 @@ export function AppPreferencesPanel({ active = true, mode = "page" }: AppPrefere
     ) : useMiniMaxVoices ? (
         <MiniMaxTtsVoiceSelect
             config={audioConfig}
-            model={config.audioModel}
+            model={effectiveConfig.audioModel}
             value={config.audioVoice || "female-yujie"}
             enabled={active}
             onChange={(value) => applyField("audioVoice", value, true)}

@@ -17,6 +17,7 @@ vi.mock("@/features/canvas/services/api/agent-run", async (importOriginal) => {
 vi.mock("@/shared/runtime-bridge", () => runtimeBridge);
 
 import { ToolCall } from "@/features/canvas/workspace/assistant-ui/elements/tool-call";
+import { projectCanvasAgentToolReceipt } from "@/features/canvas/lib/canvas-agent-tool-detail";
 import type { CanvasAgentToolEvent as Event, CanvasAssistantMessage } from "@/shared/types/canvas";
 import { projectActivity } from "../core/canvas-activity";
 import { CanvasToolCall } from "./canvas-tool-call";
@@ -233,4 +234,71 @@ test("行内撤销遇到 409 冲突展示清晰中文提示并保留当前画布
     expect(onMarkToolEventUndone).not.toHaveBeenCalled();
     expect(runtimeBridge.applyRemoteAgentCanvasChange).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "撤销此步" })).toBeTruthy();
+});
+
+test("knowledge_search 走方案 A 极简单行折叠轻轨：收起态零副文预览，展开显条目，点单条就地展摘要", () => {
+    const receipt = projectCanvasAgentToolReceipt("knowledge_search", {
+        items: [
+            {
+                id: "entry-secret-1",
+                title: "淘宝 / 天猫主图安全区规范",
+                scope: "system",
+                sourceName: "平台规范库",
+                knowledgeDomain: "platform_spec",
+                domainLabel: "平台规则",
+                entryType: "rule",
+                summary: "首图优先 1:1 或 3:4；顶部与左下角留出角标安全区，卖点短句 ≤ 12 字。",
+                trustLevel: "verified",
+            },
+            {
+                id: "entry-secret-2",
+                title: "声学品牌 VI 手册",
+                scope: "user",
+                sourceName: "声学品牌 VI 手册",
+                knowledgeDomain: "brand_vi",
+                domainLabel: "我的知识库",
+                entryType: "rule",
+                summary: "无衬线主标，禁用霓虹发光，单图有效留白不低于 35%。",
+                trustLevel: "user",
+            },
+        ],
+    });
+    const event: Event = {
+        id: "call-kb-1",
+        name: "knowledge_search",
+        status: "completed",
+        outcome: "completed",
+        receipt,
+    };
+
+    const { container } = render(
+        <CanvasToolCall event={event} attempts={[event]} messageId="m-kb" onFocusNode={vi.fn()} />,
+    );
+
+    // 默认收起态：仅一行「已参考 2 条规范」，严格不显示任何副文预览或命中标题/标签
+    const toggleBtn = screen.getByRole("button", { name: /已参考 2 条规范/ });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(toggleBtn.textContent?.trim()).toBe("已参考 2 条规范");
+    expect(screen.queryByText("淘宝 / 天猫主图安全区规范")).toBeNull();
+    expect(screen.queryByText("平台规则")).toBeNull();
+    expect(screen.queryByText(/首图优先/)).toBeNull();
+    expect(container.innerHTML).not.toContain("entry-secret-");
+
+    // 展开态：显示条目列表（标题 + 右侧短分类标签），默认不展开摘要
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("淘宝 / 天猫主图安全区规范")).toBeTruthy();
+    expect(screen.getByText("平台规则")).toBeTruthy();
+    expect(screen.getByText("声学品牌 VI 手册")).toBeTruthy();
+    expect(screen.getByText("我的知识库")).toBeTruthy();
+    expect(screen.queryByText(/首图优先/)).toBeNull();
+
+    // 点击单条：就地展开 summary 摘要
+    fireEvent.click(screen.getByRole("button", { name: /淘宝 \/ 天猫主图安全区规范/ }));
+    expect(screen.getByText(/首图优先 1:1 或 3:4/)).toBeTruthy();
+    expect(screen.queryByText(/无衬线主标/)).toBeNull();
+
+    // 再次点击单条：收起摘要
+    fireEvent.click(screen.getByRole("button", { name: /淘宝 \/ 天猫主图安全区规范/ }));
+    expect(screen.queryByText(/首图优先 1:1 或 3:4/)).toBeNull();
 });

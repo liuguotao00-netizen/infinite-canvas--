@@ -173,7 +173,19 @@ func (s *Service) HandleModel(ctx context.Context, fence agentdto.RunLeaseFence,
 		trustedEstimate := true
 		estimate := prompting.EstimateModelInputUsage(prep.systemSections, messages, messageSources, prep.tools, req.ToolChoice, req.ResponseFormat, counter)
 		if estimate.Available {
-			if _, err := s.appendPureUsageEvent(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, agentservice.NewModelInputAvailable(step, attempt, agentdto.ContextUsageSourceGatewayEstimate, estimate.Tokens, estimate.Breakdown, 0, 0, 0)); errors.Is(err, ErrStaleLease) {
+			var estWindow, estMaxOutput, estBudget int64
+			// 仅当当前模型/逻辑路线已显式配置安全上下文窗口时附带输入预算，
+			// 让流式思考期间（gateway_estimate）即可稳定展示完整彩色分段进度条槽，避免生成中进度槽消失、结束后才闪烁出现。
+			if state.Model.ContextWindowConfigured && window > 0 {
+				estWindow = int64(window)
+				if reserve > 0 {
+					estMaxOutput = int64(reserve)
+				}
+				if budget, ok := agentservice.ComputeContextInputBudget(estWindow, estMaxOutput); ok {
+					estBudget = budget
+				}
+			}
+			if _, err := s.appendPureUsageEvent(ctx, runID, fence.LeaseOwner, fence.LeaseEpoch, agentservice.NewModelInputAvailable(step, attempt, agentdto.ContextUsageSourceGatewayEstimate, estimate.Tokens, estimate.Breakdown, estWindow, estMaxOutput, estBudget)); errors.Is(err, ErrStaleLease) {
 				return agentdto.BridgeModelResponse{}, err
 			}
 		}

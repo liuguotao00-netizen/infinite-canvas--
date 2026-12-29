@@ -110,7 +110,7 @@ func TestAdminToolsHandlerAuthGetAndValidation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Code != 0 {
 		t.Fatalf("bad list response: err=%v body=%s", err, rec.Body.String())
 	}
-	if envelope.Data.Revision != 2 || len(envelope.Data.Tools) != 39 || len(envelope.Data.DisabledTools) != 1 {
+	if envelope.Data.Revision != 2 || len(envelope.Data.Tools) != 40 || len(envelope.Data.DisabledTools) != 1 {
 		t.Fatalf("unexpected list payload: %+v", envelope.Data)
 	}
 	byName := map[string]agentdto.AdminToolItem{}

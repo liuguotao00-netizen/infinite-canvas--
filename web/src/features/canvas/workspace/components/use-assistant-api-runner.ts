@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type MutableRefObject 
 import { useQueryClient } from "@tanstack/react-query";
 import { nanoid } from "nanoid";
 
-import { extractSkillMentionIds } from "@/features/canvas/lib/canvas-prompt-tokens";
+import { extractPromptKnowledgeMentions, extractSkillMentionIds } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { canvasAgentUserErrorMessage } from "@/features/canvas/lib/canvas-agent-error";
 import {
     normalizeCanvasAgentLimit,
@@ -13,7 +13,9 @@ import {
 import { isAbortError } from "@/shared/lib/abort-error";
 import { catalogModelCostFor, channelIdForActiveModel } from "@/shared/lib/model-config-pure";
 import { useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
+import { useKnowledgeStore } from "@/shared/stores/use-knowledge-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
+import type { KnowledgeRunConfig } from "@/shared/types/knowledge";
 import { useCanvasStore } from "@/features/canvas";
 import { applyRemoteAgentCanvasChange, hasRemoteUserDataSyncSession } from "@/shared/runtime-bridge";
 import type { CreateCanvasAgentRunInput } from "@/features/canvas/services/api/agent-run";
@@ -78,6 +80,12 @@ type UseAssistantApiRunnerOptions = {
         messageId: string,
         patch: Partial<CanvasAssistantMessage> | ((message: CanvasAssistantMessage) => Partial<CanvasAssistantMessage>),
     ) => void;
+    updateSessionAndMessage?: (
+        sessionId: string,
+        messageId: string | undefined,
+        messagePatch: Partial<CanvasAssistantMessage> | ((message: CanvasAssistantMessage) => Partial<CanvasAssistantMessage>),
+        sessionUpdater: (session: CanvasAssistantSession) => CanvasAssistantSession,
+    ) => void;
     nodeById: Map<string, CanvasNodeData>;
     selectedNodeIds: Set<string>;
     resolveReferences: (ids: string[]) => CanvasAssistantReference[];
@@ -93,6 +101,17 @@ type UseAssistantApiRunnerOptions = {
  * 2. 刷新/重新进入时按 lastEventSeq 断线续流未终态 Run，并在卸载/切换时中止在途请求；
  * 3. 提供统一启动、发送、取消与基于原请求快照的重新生成（reloadMessage）链路。
  */
+/** 构造当前画布本轮 Agent Run 携带的知识库挂载与 `#` 点名配置（与后端 RunRequest.Knowledge 字段严格一致）。 */
+function buildKnowledgeRunConfig(projectId: string, prompt: string): KnowledgeRunConfig {
+    const pref = useKnowledgeStore.getState().getMountPref(projectId);
+    return {
+        autoSystem: pref.autoSystem,
+        preset: pref.preset,
+        pinnedSourceIds: [...pref.pinnedSourceIds],
+        mentionedSourceIds: extractPromptKnowledgeMentions(prompt),
+    };
+}
+
 export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
     const {
         canvasId,
@@ -107,6 +126,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
         setSessionAbort,
         updateSession,
         updateMessage,
+        updateSessionAndMessage,
         nodeById,
         selectedNodeIds,
         resolveReferences,
@@ -132,16 +152,35 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             || [...targetSession.messages].reverse().find((message) => message.role === "assistant" && message.runId === update.runId)?.id
             || [...targetSession.messages].reverse().find((message) => message.role === "assistant")?.id
             || "";
-        if (targetMessageId) {
-            updateMessage(update.sessionId, targetMessageId, (message) => ({
+
+        // 纯临时流式增量（agent_delta）：仅更新局部 panelStore 叠加层，零写入全局 CanvasStore，彻底避免整张画布重渲染与持久化风暴。
+        if (update.ephemeral && !update.terminal && targetMessageId) {
+            const targetMessage = targetSession.messages.find((message) => message.id === targetMessageId);
+            const patch: Partial<CanvasAssistantMessage> = {
                 ...update.patch,
-                ...(update.patch.toolEvents
-                    ? { toolEvents: preserveUndoneToolStatus(message.toolEvents, update.patch.toolEvents) }
+                ...(update.patch.toolEvents && targetMessage
+                    ? { toolEvents: preserveUndoneToolStatus(targetMessage.toolEvents, update.patch.toolEvents) }
                     : {}),
                 runId: update.runId,
-            }));
+            };
+            panelStore.getState().setEphemeralOverlay(update.sessionId, {
+                messageId: targetMessageId,
+                runId: update.runId,
+                patch,
+            });
+            return;
         }
-        updateSession(update.sessionId, (current) => {
+
+        // 权威检查点 / 终态到达：立即清空该会话的临时叠加层，并单次原子提交消息与会话状态。
+        panelStore.getState().clearEphemeralOverlay(update.sessionId);
+        const buildMessagePatch = (message: CanvasAssistantMessage): Partial<CanvasAssistantMessage> => ({
+            ...update.patch,
+            ...(update.patch.toolEvents
+                ? { toolEvents: preserveUndoneToolStatus(message.toolEvents, update.patch.toolEvents) }
+                : {}),
+            runId: update.runId,
+        });
+        const applySessionMeta = (current: CanvasAssistantSession): CanvasAssistantSession => {
             if (!isApiCanvasAgentSession(current)) return current;
             const next: ApiCanvasAssistantSession = { ...current, updatedAt: new Date().toISOString() };
             if ("runId" in update.sessionPatch) {
@@ -156,12 +195,18 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
                 else delete next.contextUsage;
             }
             return next;
-        });
+        };
+        if (updateSessionAndMessage) {
+            updateSessionAndMessage(update.sessionId, targetMessageId || undefined, buildMessagePatch, applySessionMeta);
+        } else {
+            if (targetMessageId) updateMessage(update.sessionId, targetMessageId, buildMessagePatch);
+            updateSession(update.sessionId, applySessionMeta);
+        }
         if (update.terminal) {
             setSessionAbort(update.sessionId, null);
             panelStore.getState().markSessionRunning(update.sessionId, false);
         }
-    }, [panelStore, sessionsRef, setSessionAbort, updateMessage, updateSession]);
+    }, [panelStore, sessionsRef, setSessionAbort, updateMessage, updateSession, updateSessionAndMessage]);
 
     // 所有可变 ref 同步全部移入 layoutEffect，零 render 期 mutate ref。
     useLayoutEffect(() => {
@@ -253,8 +298,9 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
     }, [canvasId, mode, activeSession?.id, activeApiRunId, resolvedActiveSessionId, panelStore, sessionAbortsRef, setSessionAbort]);
 
     const stopApiSessionLocal = useCallback((sessionId: string) => {
+        panelStore.getState().clearEphemeralOverlay(sessionId);
         if (runControllerRef.current?.isActive(sessionId)) runControllerRef.current.stopLocal(sessionId);
-    }, []);
+    }, [panelStore]);
 
     /** API Run 唯一启动入口：按 sessionId 维护运行互斥，支持复用前置同步阶段登记的 AbortController。 */
     const launchApiRun = async (
@@ -392,6 +438,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
             conversationId: session.id,
             projectId: targetCanvasId,
             retry: retryContext,
+            knowledge: buildKnowledgeRunConfig(targetCanvasId, text),
             expectedRevision: revision,
             idempotencyKey: nanoid(),
         });
@@ -524,6 +571,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
                 conversationId: current.id,
                 projectId: targetCanvasId,
                 retry,
+                knowledge: buildKnowledgeRunConfig(targetCanvasId, retry.prompt),
                 expectedRevision: revision,
                 idempotencyKey: nanoid(),
             });

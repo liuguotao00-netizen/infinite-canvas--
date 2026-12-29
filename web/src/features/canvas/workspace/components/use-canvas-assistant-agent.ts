@@ -63,7 +63,7 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         getAgentContext,
         cleanupImages,
     } = state;
-    const { commitSessions, updateSession, appendMessage, updateMessage } = sessionActions;
+    const { commitSessions, updateSession, appendMessage, updateMessage, updateSessionAndMessage } = sessionActions;
 
     const sendingSessionIdsRef = useRef(new Set<string>());
     const mountedRef = useRef(true);
@@ -94,6 +94,7 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         setSessionAbort,
         updateSession,
         updateMessage,
+        updateSessionAndMessage,
         nodeById,
         selectedNodeIds,
         resolveReferences,

@@ -27,24 +27,25 @@ type messageSource = prompting.MessageSource
 
 // runState 是持久化在 agent_runs.state_json 的可恢复运行状态（非模型上下文权威）。
 type runState struct {
-	Prompt              string                       `json:"prompt,omitempty"`
-	References          []agentdto.Reference         `json:"references,omitempty"`
-	SelectedNodeIDs     []string                     `json:"selectedNodeIds,omitempty"`
-	SkillPool           []agentdto.SkillCatalogEntry `json:"skillPool,omitempty"`
-	PinnedSkillIDs      []string                     `json:"pinnedSkillIds,omitempty"`
-	MentionedSkillIDs   []string                     `json:"mentionedSkillIds,omitempty"`
-	SkillHints          string                       `json:"skillHints,omitempty"`
-	AgentState          map[string]any               `json:"agentState,omitempty"`
-	EnableVideoAnalysis bool                         `json:"enableVideoAnalysis,omitempty"`
-	MemoryMode          string                       `json:"memoryMode,omitempty"`
-	Step                int                          `json:"step,omitempty"`
-	InFlightStep        int                          `json:"inFlightStep,omitempty"`
-	Attempt             int                          `json:"attempt,omitempty"`
-	TriedRouteIDs       []string                     `json:"triedRouteIds,omitempty"`
-	RouteID             string                       `json:"routeId,omitempty"`
-	ThinkingLevel       string                       `json:"thinkingLevel,omitempty"`
-	UserThinkingLevel   string                       `json:"userThinkingLevel,omitempty"`
-	Model               agentdto.ResolvedModelInfo   `json:"model,omitempty"`
+	Prompt              string                         `json:"prompt,omitempty"`
+	References          []agentdto.Reference           `json:"references,omitempty"`
+	SelectedNodeIDs     []string                       `json:"selectedNodeIds,omitempty"`
+	SkillPool           []agentdto.SkillCatalogEntry   `json:"skillPool,omitempty"`
+	PinnedSkillIDs      []string                       `json:"pinnedSkillIds,omitempty"`
+	MentionedSkillIDs   []string                       `json:"mentionedSkillIds,omitempty"`
+	SkillHints          string                         `json:"skillHints,omitempty"`
+	Knowledge           prompting.FrozenKnowledgeState `json:"knowledge,omitempty"`
+	AgentState          map[string]any                 `json:"agentState,omitempty"`
+	EnableVideoAnalysis bool                           `json:"enableVideoAnalysis,omitempty"`
+	MemoryMode          string                         `json:"memoryMode,omitempty"`
+	Step                int                            `json:"step,omitempty"`
+	InFlightStep        int                            `json:"inFlightStep,omitempty"`
+	Attempt             int                            `json:"attempt,omitempty"`
+	TriedRouteIDs       []string                       `json:"triedRouteIds,omitempty"`
+	RouteID             string                         `json:"routeId,omitempty"`
+	ThinkingLevel       string                         `json:"thinkingLevel,omitempty"`
+	UserThinkingLevel   string                         `json:"userThinkingLevel,omitempty"`
+	Model               agentdto.ResolvedModelInfo     `json:"model,omitempty"`
 	// 与任务游标同事务保存是否越过单字符分隔符，恢复时仍屏蔽后续 JSON。
 	TextFence                bool                               `json:"textFence,omitempty"`
 	ReasoningFence           bool                               `json:"reasoningFence,omitempty"`

@@ -11,11 +11,12 @@ import (
 	"mfncanvas/internal/platform/observability"
 )
 
-// ExecutionPorts 聚合文本模型步、Token 估算、技能与运行策略端口。
+// ExecutionPorts 聚合文本模型步、Token 估算、技能、知识库与运行策略端口。
 type ExecutionPorts struct {
 	ModelStep     agentdto.ModelStepPort
 	TokenCounter  agentservice.TokenCounter
 	Skills        agentdto.SkillPort
+	Knowledge     agentdto.KnowledgePort
 	RuntimePolicy agentdto.RuntimePolicyPort
 }
 
@@ -26,10 +27,11 @@ type WorkspacePorts struct {
 	ImagePrepare agentdto.ImagePreparePort
 }
 
-// MediaPorts 聚合模型目录、付费媒体任务与轮次用量端口。
+// MediaPorts 聚合模型目录、付费媒体任务、素材库幂等登记与轮次用量端口。
 type MediaPorts struct {
 	Catalog          agentdto.CatalogPort
 	Media            agentdto.MediaTaskPort
+	Assets           agentdto.MediaAssetPort
 	ActiveTaskBudget agentdto.ActiveTaskBudgetPort
 	Usage            agentdto.TurnUsagePort
 }

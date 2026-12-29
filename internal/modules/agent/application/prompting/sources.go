@@ -12,6 +12,8 @@ import (
 	_ "image/png"
 	"strings"
 
+	_ "golang.org/x/image/webp"
+
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 )
@@ -28,10 +30,12 @@ type PromptSectionSpan struct {
 	Length   int    `json:"length"`
 }
 
-// MessageSource 记录一条 canonical 消息的归属分类；Sections 非空时按子片段分别计量。
+// MessageSource 记录一条 canonical 消息的归属分类；Sections 非空时按子片段分别计量，
+// MediaByLocator 透传服务端已知的外部/资源媒体尺寸（按 url 或 storageKey 索引），仅用于本地上下文估算，不污染上游协议载荷。
 type MessageSource struct {
-	Category string
-	Sections []PromptSection
+	Category       string
+	Sections       []PromptSection
+	MediaByLocator map[string]agentservice.ContextMediaPart
 }
 
 // JoinPromptSections 按原顺序拼接互斥提示词片段。
@@ -255,7 +259,7 @@ func EstimateModelInputUsage(
 			}
 			continue
 		}
-		text, media := ExtractMessageCountingContent(message)
+		text, media := extractMessageCountingContent(message, source.MediaByLocator)
 		if text != "" {
 			sections = append(sections, agentservice.ContextSection{Category: source.Category, Text: text, Media: media})
 		} else if len(media) > 0 {
@@ -278,8 +282,8 @@ func EstimateModelInputUsage(
 	return agentservice.EstimateContextUsage(sections, counter)
 }
 
-// ExtractMessageCountingContent 从单条 canonical 消息提取用于上下文预算统计的文本与媒体分片。
-func ExtractMessageCountingContent(message map[string]any) (string, []agentservice.ContextMediaPart) {
+// extractMessageCountingContent 从单条 canonical 消息提取用于上下文预算统计的文本与媒体分片。
+func extractMessageCountingContent(message map[string]any, mediaByLocator map[string]agentservice.ContextMediaPart) (string, []agentservice.ContextMediaPart) {
 	if message == nil {
 		return "", nil
 	}
@@ -305,7 +309,7 @@ func ExtractMessageCountingContent(message map[string]any) (string, []agentservi
 						texts = append(texts, text)
 					}
 				case "image_url", "image", "input_image":
-					media = append(media, imageMediaPart(part))
+					media = append(media, imageMediaPart(part, mediaByLocator))
 				case "video_url", "video", "input_video", "audio_url", "audio", "input_audio":
 					media = append(media, agentservice.ContextMediaPart{Kind: strings.TrimSuffix(kind, "_url")})
 				default:
@@ -376,17 +380,29 @@ func encodeForCounting(value any) string {
 	return string(raw)
 }
 
-func imageMediaPart(part map[string]any) agentservice.ContextMediaPart {
+func imageMediaPart(part map[string]any, mediaByLocator map[string]agentservice.ContextMediaPart) agentservice.ContextMediaPart {
 	rawURL := ""
+	storageKey := ""
 	switch typed := part["image_url"].(type) {
 	case string:
 		rawURL = typed
 	case map[string]any:
 		rawURL = strVal(typed["url"])
+		storageKey = strVal(typed["storageKey"])
 	}
 	if data, mimeType, ok := decodeImageDataURL(rawURL); ok && strings.HasPrefix(mimeType, "image/") {
 		if config, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && config.Width > 0 && config.Height > 0 {
 			return agentservice.ContextMediaPart{Kind: "image", Width: config.Width, Height: config.Height, Bytes: int64(len(data)), HasMetadata: true}
+		}
+	}
+	if len(mediaByLocator) > 0 {
+		for _, key := range []string{strings.TrimSpace(storageKey), strings.TrimSpace(rawURL)} {
+			if key == "" {
+				continue
+			}
+			if meta, ok := mediaByLocator[key]; ok && meta.HasMetadata && meta.Width > 0 && meta.Height > 0 {
+				return meta
+			}
 		}
 	}
 	return agentservice.ContextMediaPart{Kind: "image"}
