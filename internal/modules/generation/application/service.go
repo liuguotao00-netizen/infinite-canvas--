@@ -204,7 +204,7 @@ type ChannelDeps struct {
 	GetChannelModelByID                   func(store *gorm.DB, id string) (ChannelModel, bool, error)
 	AttachChannelModelPriceTiers          func(store *gorm.DB, row *ChannelModel) error
 	ResolveStoredChannelModelCapability   func(store *gorm.DB, row ChannelModel) (*channelsservice.ModelCapabilityConfig, error)
-	ResolveLogicalModelSelection          func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation string) (map[string]any, *channelsservice.RoutedModel, error)
+	ResolveLogicalModelSelection          func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation, requiredRouteID string) (map[string]any, *channelsservice.RoutedModel, error)
 	ResolveLogicalModelSelectionExcluding func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation string, excludeRouteIDs []string) (map[string]any, *channelsservice.RoutedModel, error)
 	RecordRouteUpstreamFailure            func(ctx context.Context, channelID, channelModelID string, statusCode int, retryAfter time.Duration)
 	SelectModelChannel                    func(modelKey, channelID string) (channelsdto.ChannelRuntime, error)
@@ -290,10 +290,13 @@ type RuntimeDeps struct {
 	DetachedProviderPollDelay time.Duration
 	Wake                      func()
 	NotifyTerminal            func(taskID string, terminal bool)
-	TryMedia                  func() func()
-	RunWorker                 func(ctx context.Context, claim func() func()) error
-	ProtocolRegistry          func() (*protocol.Registry, error)
-	Pool                      OutboundPool
+	// OnTaskTerminal 在任务进入终态（succeeded/failed/cancelled）且数据库事务提交成功后触发，
+	// 供跨模块观察者（如 Agent 媒体等待唤醒）零轮询即时感知终态；严禁在数据库事务内调用。
+	OnTaskTerminal   func(taskID string, status taskstate.TaskStatus)
+	TryMedia         func() func()
+	RunWorker        func(ctx context.Context, claim func() func()) error
+	ProtocolRegistry func() (*protocol.Registry, error)
+	Pool             OutboundPool
 }
 
 // AdminDeps 承载 Admin 领域的窄能力端口。
@@ -331,6 +334,57 @@ func (svc Service) recordTaskTransition(taskType string, from, to taskstate.Task
 
 func New(store *gorm.DB, deps Deps) Service {
 	return Service{store: store, deps: deps, metrics: deps.Metrics}
+}
+
+// WithContext 返回绑定指定请求上下文的浅拷贝 Service，确保下游数据库读写响应调用方取消。
+func (svc Service) WithContext(ctx context.Context) Service {
+	if svc.store == nil || ctx == nil {
+		return svc
+	}
+	svc.store = svc.store.WithContext(ctx)
+	return svc
+}
+
+// afterTaskTerminalCommit 是任务进入终态且数据库事务提交成功后的唯一后置收口：
+// 统一记录状态迁移指标（from 非空时）并触发跨模块终态回调（OnTaskTerminal）。
+// 严禁在数据库事务内调用，避免持锁回调或事务回滚后发出假终态信号。
+func (svc Service) afterTaskTerminalCommit(taskID, taskType string, from, to taskstate.TaskStatus) {
+	if from != "" {
+		svc.recordTaskTransition(taskType, from, to)
+	}
+	svc.notifyTaskTerminal(taskID, to)
+}
+
+// notifyTaskTerminal 在任务终态事务提交成功后通知外部观察者（如 Agent 零轮询唤醒）。
+// 严禁在数据库事务内调用，避免持锁回调或回滚后发出假终态信号。
+func (svc Service) notifyTaskTerminal(taskID string, status taskstate.TaskStatus) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || svc.deps.Runtime.OnTaskTerminal == nil {
+		return
+	}
+	switch status {
+	case taskstate.TaskStatusSucceeded, taskstate.TaskStatusFailed, taskstate.TaskStatusCancelled:
+		svc.deps.Runtime.OnTaskTerminal(taskID, status)
+	}
+}
+
+// ActiveMediaTaskCount 返回指定用户当前在途（queued/running）媒体生成任务数，供 Agent 批量并发流控使用。
+// 直接走纯 SELECT COUNT(*) 索引计数，避免拉回完整任务行。
+func (svc Service) ActiveMediaTaskCount(ctx context.Context, userID string) (int64, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return 0, nil
+	}
+	if svc.store == nil {
+		return 0, nil
+	}
+	activeStatuses := taskstate.ActiveTaskStatuses()
+	statuses := make([]string, 0, len(activeStatuses))
+	for _, st := range activeStatuses {
+		statuses = append(statuses, string(st))
+	}
+	mediaTypes := []string{"canvas_image", "canvas_video", "video", "canvas_audio"}
+	return generationrepository.NewStore(svc.store).CountUserTasksByTypesAndStatuses(ctx, userID, mediaTypes, statuses)
 }
 
 // detachedProviderPollDelay 返回当前实例配置的异步上游回查间隔。

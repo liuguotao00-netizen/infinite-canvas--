@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TaskTextEvents 影策同构：SSE 推送 canvas_text 增量；?after=sequence 续传。
+// TaskTextEvents SSE 推送 canvas_text 增量；?after=sequence 续传。
 func (endpoints Endpoints) TaskTextEvents(w http.ResponseWriter, r *http.Request, id string) {
 	if r.Method != http.MethodGet {
 		httpx.FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")

@@ -22,50 +22,93 @@ import (
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
-func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.CreateTaskRequest, input map[string]any) error {
+func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.CreateTaskRequest, input map[string]any) (*generationsvc.TaskProtocolBinding, error) {
 	metadata, _ := input["metadata"].(map[string]any)
 	if metadata == nil {
 		metadata = map[string]any{}
 		input["metadata"] = metadata
 	}
+	if err := channelsvc.ValidateVideoProviderOptions(metadata); err != nil {
+		return nil, err
+	}
 	delete(metadata, "videoDraftProviderTaskId")
 	delete(metadata, "videoDraftRouteId")
-	sourceID := strings.TrimSpace(fmt.Sprint(metadata["videoDraftSourceTaskId"]))
-	if sourceID == "<nil>" {
-		sourceID = ""
+	draft, err := channelsvc.ParseVideoDraftMetadata(metadata)
+	if err != nil {
+		return nil, err
 	}
-	creating, _ := metadata["videoDraft"].(bool)
-	if !creating && sourceID == "" {
-		return nil
+	if draft == nil {
+		delete(metadata, "videoDraftReferenceOnly")
+		return nil, nil
 	}
+	creating := draft.Create
+	sourceID := strings.TrimSpace(draft.TaskID)
 	projectID := strings.TrimSpace(req.SourceID)
 	taskType := strings.TrimSpace(req.Type)
 	mode := strings.TrimSpace(fmt.Sprint(input["mode"]))
 	if (taskType != "canvas_video" && taskType != "video") || mode != "video" || projectID == "" || (creating && sourceID != "") || taskInputUsesWorkflowProvider(input) {
-		return kernel.BadRequest("视频样片请求无效")
+		return nil, kernel.BadRequest("视频样片请求无效")
 	}
 	if creating {
-		return nil
+		// 创建样片清理旧 capabilityOptions 中残留的 UI 分辨率（如 1080p），避免污染选路与价档绑定；
+		// 同时保留调用方仅放在 capabilityOptions 中的非 vquality 创作选项。
+		if options, ok := input["capabilityOptions"].(map[string]any); ok {
+			config, _ := input["config"].(map[string]any)
+			if config == nil {
+				config = map[string]any{}
+				input["config"] = config
+			}
+			for key, value := range options {
+				canonical := channelsvc.CanonicalModelOptionName("video", key)
+				if canonical == "vquality" || !channelsvc.IsCapabilityOptionFor("video", canonical) {
+					continue
+				}
+				if existing, exists := config[canonical]; !exists || existing == nil || strings.TrimSpace(fmt.Sprint(existing)) == "" {
+					config[canonical] = value
+				}
+			}
+		}
+		delete(input, "capabilityOptions")
+		if refOnly, ok := metadata["videoDraftReferenceOnly"].(bool); ok && refOnly {
+			metadata["videoDraftReferenceOnly"] = true
+		} else {
+			delete(metadata, "videoDraftReferenceOnly")
+		}
+		return nil, nil
 	}
+	delete(metadata, "videoDraft")
+	delete(metadata, "videoDraftReferenceOnly")
 	source, found, err := generationrepository.NewStore(store).GetTaskForUser(actor.ID, sourceID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !found || (source.Type != "canvas_video" && source.Type != "video") || source.Status != taskstate.TaskStatusSucceeded || source.ProjectID != projectID || strings.TrimSpace(source.ProviderRequestID) == "" {
-		return kernel.BadRequest("找不到当前画布中已完成的样片任务")
+		return nil, kernel.BadRequest("找不到当前画布中已完成的样片任务")
 	}
 	var originalFields map[string]any
 	if json.Unmarshal([]byte(source.InputJSON), &originalFields) != nil || strings.TrimSpace(fmt.Sprint(originalFields["mode"])) != "video" {
-		return kernel.BadRequest("原样片任务数据无效")
+		return nil, kernel.BadRequest("原样片任务数据无效")
 	}
 	originalMetadata, _ := originalFields["metadata"].(map[string]any)
 	if draft, _ := originalMetadata["videoDraft"].(bool); !draft {
-		return kernel.BadRequest("原任务没有使用当前协议创建样片，请重新生成样片")
+		return nil, kernel.BadRequest("原任务没有使用当前协议创建样片，请重新生成样片")
+	}
+	binding, err := generationsvc.DecodeTaskProtocolBinding(source.ProtocolBindingJSON)
+	if err != nil {
+		return nil, kernel.BadRequest("原样片缺少渠道和协议版本记录")
+	}
+	sourceLogicalID := strings.TrimSpace(source.LogicalModelID)
+	if sourceLogicalID != strings.TrimSpace(req.LogicalModelID) {
+		return nil, kernel.BadRequest("生成成片必须使用原样片的模型")
+	}
+	sourceRouteID := strings.TrimSpace(source.RouteID)
+	if sourceLogicalID != "" && sourceRouteID == "" {
+		return nil, kernel.BadRequest("原样片缺少路由记录，请重新生成样片")
 	}
 	config, _ := input["config"].(map[string]any)
 	originalConfig, _ := originalFields["config"].(map[string]any)
 	if config == nil || originalConfig == nil {
-		return channelsvc.InvalidModelSelection("缺少模型配置")
+		return nil, channelsvc.InvalidModelSelection("缺少模型配置")
 	}
 	for _, key := range []string{"size", "videoSeconds", "videoGenerateAudio", "videoWatermark"} {
 		delete(config, key)
@@ -84,9 +127,28 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 		req.Operation = source.Operation
 	}
 	metadata["videoEditOperation"] = source.Operation
-	metadata["videoDraftProviderTaskId"] = source.ProviderRequestID
-	metadata["videoDraftRouteId"] = source.RouteID
+	metadata["videoDraftProviderTaskId"] = strings.TrimSpace(source.ProviderRequestID)
+	metadata["videoDraftRouteId"] = sourceRouteID
+	return &binding, nil
+}
+
+// requireSameVideoDraftBinding 强校验升成片任务与原样片任务的渠道、渠道模型、协议摘要、连接凭据及上游模型完全一致，
+// 防止跨渠道、更换模型或修改协议版本后拿失效的 providerRequestId 误提交扣费。
+func requireSameVideoDraftBinding(original generationsvc.TaskProtocolBinding, currentJSON string) error {
+	current, err := generationsvc.DecodeTaskProtocolBinding(currentJSON)
+	if err != nil || !sameVideoDraftBinding(original, current) {
+		return channelsvc.InvalidModelSelection("原样片的渠道、模型或协议版本已变化，请重新生成样片")
+	}
 	return nil
+}
+
+func sameVideoDraftBinding(original, current generationsvc.TaskProtocolBinding) bool {
+	return current.ChannelID == original.ChannelID &&
+		current.ChannelModelID == original.ChannelModelID &&
+		current.ProviderID == original.ProviderID &&
+		current.Digest == original.Digest &&
+		current.ConnectionRef == original.ConnectionRef &&
+		current.UpstreamModel == original.UpstreamModel
 }
 
 func (svc Service) captureTaskProtocolBinding(store *gorm.DB, input map[string]any, selected *ChannelModel) (string, error) {
@@ -227,26 +289,6 @@ func referenceVideoUsageFromTaskInput(input, billInput map[string]any) generatio
 		return usage
 	}
 	return referenceVideoUsageFromInput(billInput)
-}
-
-func countTaskBillingImageInputs(input map[string]any) int64 {
-	if input == nil {
-		return 0
-	}
-	count := int64(0)
-	switch images := input["referenceImages"].(type) {
-	case []any:
-		count += int64(len(images))
-	}
-	if mask, ok := input["mask"]; ok && mask != nil {
-		if text, isString := mask.(string); !isString || strings.TrimSpace(text) != "" {
-			count++
-		}
-	}
-	if count > 0 {
-		return count
-	}
-	return generationsvc.CountBillingImageInputs(input)
 }
 
 func referenceVideoUsageFromSlice(raw []any) generationsvc.ReferenceVideoUsage {

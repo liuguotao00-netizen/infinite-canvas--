@@ -95,7 +95,8 @@ func (svc Service) createTask(ctx context.Context, actor Actor, req generationsv
 	}
 	generationsvc.EnsureTaskInputConfig(&input)
 	req.Input = input
-	if err := prepareVideoDraftTask(store, actor, &req, input); err != nil {
+	draftBinding, err := prepareVideoDraftTask(store, actor, &req, input)
+	if err != nil {
 		return nil, false, err
 	}
 	// 先将站内参考视频的 durationMs / 宽高覆写为服务端 resources 权威值，杜绝选模及视频处理准入读取客户端伪造时长。
@@ -154,6 +155,18 @@ func (svc Service) createTask(ctx context.Context, actor Actor, req generationsv
 	}
 	if err := svc.deps.Channels.AttachChannelModelPriceTiers(store, &row); err != nil {
 		return nil, false, err
+	}
+	if draftBinding != nil {
+		if workflowExec {
+			return nil, false, kernel.BadRequest("视频样片请求无效")
+		}
+		currentBinding, _, hasBinding, bindErr := svc.captureTaskProtocolBindingStruct(store, input, &channel, &row)
+		if bindErr != nil {
+			return nil, false, bindErr
+		}
+		if !hasBinding || !sameVideoDraftBinding(*draftBinding, currentBinding) {
+			return nil, false, channelsvc.InvalidModelSelection("原样片的渠道、模型或协议版本已变化，请重新生成样片")
+		}
 	}
 	modelKey := strings.TrimSpace(row.ModelKey)
 	profile, err := svc.resolveStoredChannelModelCapability(store, row)
@@ -320,7 +333,7 @@ func (svc Service) createTask(ctx context.Context, actor Actor, req generationsv
 				orderID := reserved.OrderID
 				created, enqueueErr := svc.enqueueUnifiedGenerationTaskWithStore(tx, enqueueTaskInput{
 					Ctx: ctx, Actor: actor, Req: req, TaskType: taskType, Mode: mode, ModelKey: modelKey, OrderID: orderID,
-					Channel: channel, Row: row, Input: input, Routed: routedSelection, RequestHash: requestHash,
+					Channel: channel, Row: row, Input: input, Routed: routedSelection, DraftBinding: draftBinding, RequestHash: requestHash,
 					AgentTurnID: trustedTurn.TurnID, VideoSeconds: videoSeconds,
 				})
 				if enqueueErr != nil {
@@ -491,6 +504,7 @@ type enqueueTaskInput struct {
 	Row          ChannelModel
 	Input        map[string]any
 	Routed       *generationsvc.RoutedTaskSelection
+	DraftBinding *generationsvc.TaskProtocolBinding
 	RequestHash  string
 	AgentTurnID  string
 	VideoSeconds int
@@ -556,7 +570,24 @@ func (svc Service) enqueueUnifiedGenerationTaskWithStore(store *gorm.DB, in enqu
 		return nil, kernel.BadRequest("任务参数无效")
 	}
 	binding := ""
-	if !isWorkflowProviderProtocol(in.Row.Protocol) {
+	if in.DraftBinding != nil {
+		// 升成片必须在事务内经当前 tx 重新读取最新 channel_models 与渠道连接指纹，
+		// 彻底消除事务外预检与事务内落库之间的 TOCTOU 窗口。
+		freshRow, reloadErr := svc.reloadChannelModelInTx(store, channelID, in.Row)
+		if reloadErr != nil {
+			return nil, reloadErr
+		}
+		if isWorkflowProviderProtocol(freshRow.Protocol) {
+			return nil, channelsvc.InvalidModelSelection("原样片的渠道、模型或协议版本已变化，请重新生成样片")
+		}
+		binding, err = svc.captureTaskProtocolBinding(store, in.Input, &freshRow)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireSameVideoDraftBinding(*in.DraftBinding, binding); err != nil {
+			return nil, err
+		}
+	} else if !isWorkflowProviderProtocol(in.Row.Protocol) {
 		binding, err = svc.captureTaskProtocolBinding(store, in.Input, &in.Row)
 		if err != nil {
 			return nil, err
@@ -619,4 +650,28 @@ func (svc Service) enqueueUnifiedGenerationTaskWithStore(store *gorm.DB, in enqu
 		}
 	}
 	return task, nil
+}
+
+// reloadChannelModelInTx 在建单事务内经当前 tx 重新加载最新渠道模型行，消除升成片绑定复核的 TOCTOU 窗口。
+func (svc Service) reloadChannelModelInTx(tx *gorm.DB, channelID string, snapshot ChannelModel) (ChannelModel, error) {
+	var (
+		fresh ChannelModel
+		found bool
+		err   error
+	)
+	switch {
+	case svc.deps.Channels.GetChannelModelByID != nil && strings.TrimSpace(snapshot.ID) != "":
+		fresh, found, err = svc.deps.Channels.GetChannelModelByID(tx, snapshot.ID)
+	case svc.deps.Channels.GetChannelModel != nil:
+		fresh, found, err = svc.deps.Channels.GetChannelModel(tx, channelID, snapshot.ModelKey)
+	default:
+		return ChannelModel{}, errors.New("渠道查询能力未配置")
+	}
+	if err != nil {
+		return ChannelModel{}, err
+	}
+	if !found || !fresh.Enabled || strings.TrimSpace(fresh.ChannelID) != strings.TrimSpace(channelID) {
+		return ChannelModel{}, channelsvc.InvalidModelSelection("原样片的渠道、模型或协议版本已变化，请重新生成样片")
+	}
+	return fresh, nil
 }

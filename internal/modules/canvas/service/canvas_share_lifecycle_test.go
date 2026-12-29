@@ -242,3 +242,147 @@ func TestPublicCanvasProjectRetainsConnectionStyleAndGroupMetadata(t *testing.T)
 		t.Fatalf("omitted connectionStyle should not appear in JSON: %s", plainRaw)
 	}
 }
+
+// TestPublicCanvasProjectStaticParamsAndVideoDraftBadge 验证 P1-1 公开分享白名单补全与只读样片徽标投影：
+//  1. 保留无敏感性的静态创作参数（imageResolution/imageParameters/imageOutputFormat/mode/negativePrompt/multiShot/shotType/cameraControl/videoReferenceMode/videoEditOperation）；
+//  2. 仅对已就绪样片投影只读 videoDraft: true + videoDraftStage: "draft_ready"，
+//     绝不投影 final_generating / draft_generating / final_ready / videoDraftError / videoDraftSourceTaskId / taskBackend。
+func TestPublicCanvasProjectStaticParamsAndVideoDraftBadge(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	project := canvasmodel.CanvasProject{
+		OwnerKey:  "owner-share-params",
+		ID:        "proj-share-params",
+		Revision:  1,
+		CreatedAt: now,
+		UpdatedAt: now,
+		ProjectData: `{
+			"id":"proj-share-params",
+			"title":"静态参数与样片徽标",
+			"nodes":[
+				{
+					"id":"img-1",
+					"type":"image",
+					"title":"生图节点",
+					"metadata":{
+						"storageKey":"resource:res-img-1",
+						"imageResolution":"2k",
+						"imageParameters":"{\"style\":\"vivid\"}",
+						"imageOutputFormat":"webp",
+						"negativePrompt":"blurry",
+						"generationType":"edit",
+						"references":["ref-node-1"]
+					}
+				},
+				{
+					"id":"vid-draft-ready",
+					"type":"video",
+					"title":"已就绪样片",
+					"metadata":{
+						"storageKey":"resource:res-vid-1",
+						"mode":"std",
+						"negativePrompt":"flicker",
+						"multiShot":"true",
+						"shotType":"close-up",
+						"cameraControl":{"enabled":true,"camera":"ARRI","lens":"35mm","focalLength":35,"aperture":2.8},
+						"videoReferenceMode":"omni",
+						"videoEditOperation":"extend",
+						"videoDraft":true,
+						"videoDraftStage":"draft_ready",
+						"videoDraftSourceTaskId":"task-draft-secret",
+						"videoDraftError":"should-not-leak-err",
+						"videoDraftResolution":"1080p",
+						"videoDraftReferenceOnly":true,
+						"taskBackend":"account"
+					}
+				},
+				{
+					"id":"vid-legacy-ready",
+					"type":"video",
+					"title":"无stage已就绪样片",
+					"metadata":{
+						"storageKey":"resource:res-vid-2",
+						"videoDraft":true
+					}
+				},
+				{
+					"id":"vid-final-gen",
+					"type":"video",
+					"title":"升成片中视频",
+					"metadata":{
+						"storageKey":"resource:res-vid-3",
+						"videoDraft":true,
+						"videoDraftStage":"final_generating",
+						"videoDraftSourceTaskId":"task-final-secret",
+						"videoDraftError":"prev-timeout"
+					}
+				},
+				{
+					"id":"vid-draft-gen",
+					"type":"video",
+					"title":"样片生成中",
+					"metadata":{
+						"videoDraft":true,
+						"videoDraftStage":"draft_generating"
+					}
+				}
+			],
+			"connections":[]
+		}`,
+	}
+
+	view, _, err := PublicCanvasProject(project, "tok-share-params")
+	if err != nil {
+		t.Fatalf("PublicCanvasProject failed: %v", err)
+	}
+	byID := map[string]map[string]any{}
+	for _, n := range view.Nodes {
+		byID[canvasStringValue(n.ID)] = n.Metadata
+	}
+
+	imgMeta := byID["img-1"]
+	if imgMeta["imageResolution"] != "2k" || imgMeta["imageParameters"] != `{"style":"vivid"}` ||
+		imgMeta["imageOutputFormat"] != "webp" || imgMeta["negativePrompt"] != "blurry" {
+		t.Fatalf("image static params missing: %#v", imgMeta)
+	}
+	if _, leaked := imgMeta["references"]; leaked {
+		t.Fatalf("references must remain stripped in public share: %#v", imgMeta)
+	}
+
+	readyMeta := byID["vid-draft-ready"]
+	for k, want := range map[string]any{
+		"mode":               "std",
+		"negativePrompt":     "flicker",
+		"multiShot":          "true",
+		"shotType":           "close-up",
+		"videoReferenceMode": "omni",
+		"videoEditOperation": "extend",
+		"videoDraft":         true,
+		"videoDraftStage":    "draft_ready",
+	} {
+		if readyMeta[k] != want {
+			t.Fatalf("vid-draft-ready[%s] = %#v, want %#v", k, readyMeta[k], want)
+		}
+	}
+	if cam, ok := readyMeta["cameraControl"].(map[string]any); !ok || cam["camera"] != "ARRI" {
+		t.Fatalf("cameraControl missing: %#v", readyMeta["cameraControl"])
+	}
+	for _, forbidden := range []string{"videoDraftSourceTaskId", "videoDraftError", "videoDraftResolution", "videoDraftReferenceOnly", "taskBackend"} {
+		if _, leaked := readyMeta[forbidden]; leaked {
+			t.Fatalf("vid-draft-ready leaked %q: %#v", forbidden, readyMeta)
+		}
+	}
+
+	legacyMeta := byID["vid-legacy-ready"]
+	if legacyMeta["videoDraft"] != true || legacyMeta["videoDraftStage"] != "draft_ready" {
+		t.Fatalf("legacy ready draft should project readonly badge: %#v", legacyMeta)
+	}
+
+	for _, id := range []string{"vid-final-gen", "vid-draft-gen"} {
+		m := byID[id]
+		for _, forbidden := range []string{"videoDraft", "videoDraftStage", "videoDraftSourceTaskId", "videoDraftError"} {
+			if _, exists := m[forbidden]; exists {
+				t.Fatalf("%s must not project %q in public share: %#v", id, forbidden, m)
+			}
+		}
+	}
+}

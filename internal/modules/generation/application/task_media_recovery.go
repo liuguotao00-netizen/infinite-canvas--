@@ -92,7 +92,7 @@ func (svc Service) handleMediaRecoveryTerminalFailure(store *gorm.DB, task *gene
 	evidence.Summary = "上游已成功但作品保存未完成"
 	evidenceJSON := billingdto.EncodeSettlementEvidence(evidence)
 	task.SettlementEvidenceJSON = evidenceJSON
-	return store.Transaction(func(tx *gorm.DB) error {
+	txErr := store.Transaction(func(tx *gorm.DB) error {
 		if lockErr := svc.lockTaskSettlementAccountTx(tx, task.BillingOrderID); lockErr != nil {
 			return lockErr
 		}
@@ -104,4 +104,9 @@ func (svc Service) handleMediaRecoveryTerminalFailure(store *gorm.DB, task *gene
 			Review: true, ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
 		})
 	})
+	if txErr != nil {
+		return txErr
+	}
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	return nil
 }

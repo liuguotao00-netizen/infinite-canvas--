@@ -98,7 +98,7 @@ func (store *Store) LockTaskForRouteSwitchInTx(tx *gorm.DB, taskID, owner, expec
 	return &out, nil
 }
 
-// SwitchTaskRouteInTx 在调用方事务内锁定任务并同步切换线路（对齐影策模型）：
+// SwitchTaskRouteInTx 在调用方事务内锁定任务并同步切换线路：
 // 仅当任务仍由当前 worker 持有运行租约、未取得上游任务号且提交状态仍为未发送时原地更新线路并保持 running + 当前租约，
 // 供当前 worker 立刻同步执行下一候选线路；同时追加原线路失败尝试记录；任一条件不满足返回 ErrTaskStateConflict 回滚。
 func (store *Store) SwitchTaskRouteInTx(tx *gorm.DB, taskID string, update TaskRouteSwitch) (*generationdto.Task, error) {

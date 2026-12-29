@@ -28,7 +28,7 @@ type resultRewrite struct {
 
 // taskResultReferencesOnly 把将要写入 result_json 的结果收成 http(s)、站内文件地址或存储键。
 // data URL / base64 会先交给存储；存不下就失败，不能原样落库。
-// 落库后把 width/height/bytes/mimeType/durationMs 写回结果图（对齐影策 persistGeneratedMedia）。
+// 落库后把 width/height/bytes/mimeType/durationMs 写回结果图。
 func taskResultReferencesOnly(ctx context.Context, task *generationdto.Task, result map[string]any, store generationsvc.ResultMediaStore) (map[string]any, error) {
 	if result == nil {
 		return map[string]any{}, nil

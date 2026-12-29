@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	channelsservice "mfncanvas/internal/modules/channels/service"
 )
 
 // AgentMediaRef 是 Agent 发起媒体生成任务时的单个参考素材定位。
@@ -61,6 +63,7 @@ func BuildAgentMediaTaskRequest(req AgentMediaCommandInput) (CreateTaskRequest, 
 		return CreateTaskRequest{}, errors.New("媒体任务缺少已预检的模型选择")
 	}
 	config, options, operation := map[string]any{}, req.Options, strings.TrimSpace(req.Operation)
+	explicitVideoOp := ""
 	switch mode {
 	case "image":
 		if operation == "" {
@@ -82,17 +85,15 @@ func BuildAgentMediaTaskRequest(req AgentMediaCommandInput) (CreateTaskRequest, 
 			config["imageParameters"] = params
 		}
 	case "video":
-		if operation == "" || operation == "video" {
-			switch {
-			case len(req.ReferenceVideos) > 0 || len(req.ReferenceImages) > 2:
-				operation = "reference_to_video"
-			case len(req.ReferenceImages) > 0:
-				operation = "image_to_video"
-			case len(req.ReferenceAudios) > 0:
-				operation = "audio_to_video"
-			default:
-				operation = "text_to_video"
-			}
+		if validOp, ok := normalizeAgentVideoOperation(operation); ok {
+			explicitVideoOp = validOp
+		} else if validOp, ok := normalizeAgentVideoOperation(agentCommandString(options["videoOperation"])); ok {
+			explicitVideoOp = validOp
+		}
+		if explicitVideoOp != "" {
+			operation = explicitVideoOp
+		} else {
+			operation = inferAgentVideoOperation(len(req.ReferenceImages), len(req.ReferenceVideos), len(req.ReferenceAudios))
 		}
 		config["operation"] = operation
 		if seconds, ok := agentCommandNumber(options["seconds"]); ok {
@@ -123,7 +124,7 @@ func BuildAgentMediaTaskRequest(req AgentMediaCommandInput) (CreateTaskRequest, 
 		if audioMode == "" {
 			audioMode = "tts"
 		}
-		if err := ValidateAudioModeAdmission(audioMode, len(req.ReferenceAudios)); err != nil {
+		if err := channelsservice.ValidateAudioModeAdmission(audioMode, len(req.ReferenceAudios)); err != nil {
 			return CreateTaskRequest{}, err
 		}
 		config["audioMode"] = audioMode
@@ -146,12 +147,21 @@ func BuildAgentMediaTaskRequest(req AgentMediaCommandInput) (CreateTaskRequest, 
 	} else {
 		config["channelId"], config["model"] = strings.TrimSpace(selection.ChannelID), strings.TrimSpace(selection.ModelKey)
 	}
+	metadata := map[string]any{"projectId": req.ProjectID, "nodeId": req.NodeID, "source": "agent", "agentRunId": req.RunID}
+	if mode == "video" {
+		if explicitVideoOp != "" {
+			metadata["videoOperation"] = explicitVideoOp
+			metadata["videoEditOperation"] = explicitVideoOp
+		} else if operation == "reference_to_video" && len(req.ReferenceImages) > 0 && len(req.ReferenceAudios) > 0 {
+			metadata["videoEditOperation"] = operation
+		}
+	}
 	inputMap := map[string]any{
 		"mode": mode, "operation": operation, "prompt": req.Prompt, "config": config,
 		"referenceImages": agentMediaRefsToMaps(req.ReferenceImages),
 		"referenceVideos": agentMediaRefsToMaps(req.ReferenceVideos),
 		"referenceAudios": agentMediaRefsToMaps(req.ReferenceAudios),
-		"metadata":        map[string]any{"projectId": req.ProjectID, "nodeId": req.NodeID, "source": "agent", "agentRunId": req.RunID},
+		"metadata":        metadata,
 	}
 	return CreateTaskRequest{
 		LogicalModelID: logicalModelID, Type: taskType, Operation: operation, Prompt: req.Prompt, Input: inputMap,
@@ -190,6 +200,34 @@ func agentMediaRefsToMaps(refs []AgentMediaRef) []map[string]any {
 func agentCommandString(value any) string {
 	text, _ := value.(string)
 	return strings.TrimSpace(text)
+}
+
+// normalizeAgentVideoOperation 校验并标准化显式指定的视频操作类型；
+// 占位值（如 "video"、"std"、"normal"、"draft"）或非法字符串返回 false，交由自动推导处理。
+func normalizeAgentVideoOperation(raw string) (string, bool) {
+	op := strings.ToLower(strings.TrimSpace(raw))
+	switch op {
+	case "text_to_video", "image_to_video", "audio_to_video", "reference_to_video", "extend", "enhance", "depth":
+		return op, true
+	default:
+		return "", false
+	}
+}
+
+// inferAgentVideoOperation 按参考素材组合推导视频生成操作：
+// 存在参考视频、参考图超过 2 张、或参考图与参考音频同时存在时统一归入全能参考 reference_to_video；
+// 仅 1-2 张参考图归入 image_to_video；仅参考音频归入 audio_to_video；无参考素材归入 text_to_video。
+func inferAgentVideoOperation(imageCount, videoCount, audioCount int) string {
+	switch {
+	case videoCount > 0 || imageCount > 2 || (imageCount > 0 && audioCount > 0):
+		return "reference_to_video"
+	case imageCount > 0:
+		return "image_to_video"
+	case audioCount > 0:
+		return "audio_to_video"
+	default:
+		return "text_to_video"
+	}
 }
 
 func agentCommandNumber(value any) (float64, bool) {

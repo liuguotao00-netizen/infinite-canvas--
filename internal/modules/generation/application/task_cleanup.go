@@ -405,7 +405,11 @@ func (svc Service) failStaleAgentDraft(task generationdto.Task, now time.Time) {
 			ProviderRequestID: task.ProviderRequestID, Evidence: evidence,
 		})
 	})
-	if err != nil && !errors.Is(err, generationrepository.ErrTaskStateConflict) {
-		slog.Warn("fail stale agent draft failed", "task", task.ID, "err", err)
+	if err != nil {
+		if !errors.Is(err, generationrepository.ErrTaskStateConflict) {
+			slog.Warn("fail stale agent draft failed", "task", task.ID, "err", err)
+		}
+		return
 	}
+	svc.afterTaskTerminalCommit(task.ID, task.Type, task.Status, taskstate.TaskStatusFailed)
 }

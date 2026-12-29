@@ -409,7 +409,7 @@ func TestCanvasSyncRejectsLockedNodeWritesAndKeepsRevision(t *testing.T) {
 	}
 }
 
-// TestApplyCanvasOperationsConcurrentLeafFieldMerge 验证影策式叶子路径字段级并发合并：
+// TestApplyCanvasOperationsConcurrentLeafFieldMerge 验证叶子路径字段级并发合并：
 // 双并发基于同一 BaseRevision 分别修改不同节点与同一节点的不同叶子字段时全部零冲突合并成功并递增 Revision；
 // 仅当修改到同一节点的同一冲突字段时返回 canvas_field_conflict。
 func TestApplyCanvasOperationsConcurrentLeafFieldMerge(t *testing.T) {
@@ -579,7 +579,7 @@ func TestCanvasLoadAndSaveRepairsPurgedMediaReferences(t *testing.T) {
 		return map[string]string{}, nil
 	}
 
-	// 1) 打开旧画布（GET）：严格对齐影策，不做内存改写，确保客户端基线与服务端落库快照一致、避免后续操作 409。
+	// 1) 打开旧画布（GET）：，不做内存改写，确保客户端基线与服务端落库快照一致、避免后续操作 409。
 	loaded, _, err := projects.CurrentUserCanvasProject(ctx, canvasID)
 	if err != nil {
 		t.Fatalf("load canvas after media purge failed: %v", err)
@@ -734,7 +734,7 @@ func TestCanvasSaveRebindsDeletedSharedAssetAndClearsOrphanAssetID(t *testing.T)
 
 // TestCanvasMutationReceiptLightweightAndExpiredCleanup 验证 H-C2：
 // 1) canvas_mutation_receipts.result_json 仅存轻量 Summary，绝不含整份画布文档正文；
-// 2) 解码保持向后兼容旧格式回执；
+// 2) DecodeCanvasOperationsReceipt 严格仅解码权威 summary 信封并拒绝旧裸回执格式；
 // 3) CleanupExpiredCanvasMutationReceipts 准确删除超过 7 天的过期回执并保留 7 天内新回执。
 func TestCanvasMutationReceiptLightweightAndExpiredCleanup(t *testing.T) {
 	store := testdb.OpenTestDB(t)
@@ -768,13 +768,17 @@ func TestCanvasMutationReceiptLightweightAndExpiredCleanup(t *testing.T) {
 		t.Fatalf("receipt result_json must store lightweight summary envelope: %s", receipt.ResultJSON)
 	}
 
-	// 向后兼容旧格式回执解码。
-	var legacyDecoded canvassvc.CanvasOperationsResult
-	if err := canvassvc.DecodeCanvasOperationsReceipt(`{"revision":9,"mutationId":"legacy-m","project":{"id":"c1"}}`, &legacyDecoded); err != nil {
-		t.Fatalf("legacy decode failed: %v", err)
+	// 严格信封解码：合法 summary 信封正确还原，裸旧格式回执必须被拒绝。
+	var decoded canvassvc.CanvasOperationsResult
+	if err := canvassvc.DecodeCanvasOperationsReceipt(receipt.ResultJSON, &decoded); err != nil {
+		t.Fatalf("envelope decode failed: %v", err)
 	}
-	if legacyDecoded.Revision != 9 || legacyDecoded.MutationID != "legacy-m" || len(legacyDecoded.Project) == 0 {
-		t.Fatalf("unexpected legacy decode result: %+v", legacyDecoded)
+	if decoded.Revision != res.Revision || decoded.MutationID != "mut-lite-1" || len(decoded.Project) != 0 {
+		t.Fatalf("unexpected envelope decode result: %+v", decoded)
+	}
+	var legacyDecoded canvassvc.CanvasOperationsResult
+	if err := canvassvc.DecodeCanvasOperationsReceipt(`{"revision":9,"mutationId":"legacy-m","project":{"id":"c1"}}`, &legacyDecoded); err == nil {
+		t.Fatalf("legacy bare receipt must be rejected, got: %+v", legacyDecoded)
 	}
 
 	// 写入一条 8 天前的过期回执，清理 worker 应精准删除过期回执、保留当次新回执。

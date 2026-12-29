@@ -23,7 +23,7 @@ type nodeReferenceFixtureCase struct {
 
 // TestApplyOperationsRejectsDeletingReferencedTargetsByContract 逐类验证节点引用契约：
 // 单删任一被引用节点返回字段冲突；同批删除引用者与被引用者在两种输入顺序下都成功；
-// 仅溯源引用（versionOfNodeId/copiedFromNodeId）不阻止删除。
+// 仅溯源引用（copiedFromNodeId）不阻止删除。
 func TestApplyOperationsRejectsDeletingReferencedTargetsByContract(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "contract", "testdata", "node_reference_cases.json"))
 	if err != nil {

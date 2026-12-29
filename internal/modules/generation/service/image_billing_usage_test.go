@@ -72,3 +72,96 @@ func TestBuildImageBillingUsagePreservesRealDimensionsOverAspectRatioSize(t *tes
 		t.Fatalf("respUsage = %#v, want 1536x1536", respUsage)
 	}
 }
+
+func TestCountBillingImageInputsAndSettlementCountsTopLevelReferencesAndMask(t *testing.T) {
+	// 1. 顶层 referenceImages ([]any) + mask 对象 → 合计 3 张输入图。
+	topLevel := map[string]any{
+		"mode": "image",
+		"referenceImages": []any{
+			map[string]any{"storageKey": "resource:img-1"},
+			map[string]any{"storageKey": "resource:img-2"},
+		},
+		"mask":   map[string]any{"storageKey": "resource:mask-1"},
+		"config": map[string]any{"size": "1024x1024", "count": "1"},
+	}
+	if got := CountBillingImageInputs(topLevel); got != 3 {
+		t.Fatalf("CountBillingImageInputs(top-level) = %d, want 3", got)
+	}
+
+	// 2. 内存构造 []map[string]any（如 Agent 建单路径）+ 空白字符串 mask（不计数）→ 2 张输入图。
+	typedMaps := map[string]any{
+		"referenceImages": []map[string]any{{"storageKey": "resource:a"}, {"storageKey": "resource:b"}},
+		"mask":            "   ",
+	}
+	if got := CountBillingImageInputs(typedMaps); got != 2 {
+		t.Fatalf("CountBillingImageInputs([]map[string]any) = %d, want 2", got)
+	}
+
+	// 3. 顶层缺失时才回落检查 config 内字段。
+	configFallback := map[string]any{
+		"config": map[string]any{
+			"referenceImages": []any{map[string]any{"storageKey": "resource:c"}},
+			"mask":            "resource:m",
+		},
+	}
+	if got := CountBillingImageInputs(configFallback); got != 2 {
+		t.Fatalf("CountBillingImageInputs(config fallback) = %d, want 2", got)
+	}
+
+	// 4. 结算 BuildImageBillingUsageFromTask 对顶层 referenceImages + mask 必须如实统计 InputImages=3，绝不能漏计为 0。
+	task := &generationdto.Task{
+		ID:   "task-img-inputs-settle",
+		Type: "canvas_image",
+		InputJSON: `{
+			"mode":"image",
+			"referenceImages":[{"storageKey":"resource:ref-1"},{"storageKey":"resource:ref-2"}],
+			"mask":{"storageKey":"resource:mask-1"},
+			"config":{"size":"1024x1024","count":"1"}
+		}`,
+		ResultJSON: `{
+			"mode":"image",
+			"media":[{"mediaType":"image","url":"https://example.test/out.png","width":1024,"height":1024}]
+		}`,
+	}
+	usage := BuildImageBillingUsageFromTask(task, 1)
+	if usage == nil || usage.InputImages != 3 {
+		t.Fatalf("settlement usage = %#v, want InputImages=3", usage)
+	}
+
+	// 5. 空 mask 对象 {} 与全空字段 mask 对象不计 +1（预占与结算口径一致）。
+	for _, emptyMask := range []any{
+		map[string]any{},
+		map[string]any{"url": "", "storageKey": "   ", "dataUrl": nil},
+		map[string]any{"role": "mask"},
+		"",
+		"   ",
+		nil,
+	} {
+		inputWithEmptyMask := map[string]any{
+			"mode":            "image",
+			"referenceImages": []any{map[string]any{"storageKey": "resource:img-1"}},
+			"mask":            emptyMask,
+		}
+		if got := CountBillingImageInputs(inputWithEmptyMask); got != 1 {
+			t.Fatalf("CountBillingImageInputs(empty mask=%#v) = %d, want 1", emptyMask, got)
+		}
+	}
+	emptyMaskTask := &generationdto.Task{
+		ID:   "task-img-empty-mask",
+		Type: "canvas_image",
+		InputJSON: `{
+			"mode":"image",
+			"referenceImages":[{"storageKey":"resource:ref-1"}],
+			"mask":{},
+			"config":{"size":"1024x1024","count":"1"}
+		}`,
+		ResultJSON: `{
+			"mode":"image",
+			"media":[{"mediaType":"image","url":"https://example.test/out.png","width":1024,"height":1024}]
+		}`,
+	}
+	emptyMaskUsage := BuildImageBillingUsageFromTask(emptyMaskTask, 1)
+	if emptyMaskUsage == nil || emptyMaskUsage.InputImages != 1 {
+		t.Fatalf("settlement with empty mask = %#v, want InputImages=1", emptyMaskUsage)
+	}
+}

@@ -26,9 +26,7 @@ type DirectTextMessage struct {
 	ResponseItems    []map[string]any     `json:"responseItems,omitempty"`
 }
 
-// DirectTextStepRequest 是 Agent 同步流式文本步（不创建 tasks / task_text_delta 行）的入参契约。
-// 优先使用顶层强类型字段（SystemPrompt/Messages/Tools/TextOptions/ResponseFormat 等）直接构造执行输入，
-// 避免调用方组装无类型 map 后在内部反复 JSON 序列化往返；Input 仅作为未迁移调用方的兼容入口。
+// DirectTextStepRequest 是 Agent 同步流式文本步（不创建 tasks / task_text_delta 行）的强类型入参契约。
 type DirectTextStepRequest struct {
 	// IdempotencyKey 绑定账单幂等键（(user_id, idempotency_key) 唯一），防止并发或重放双扣。
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
@@ -44,36 +42,36 @@ type DirectTextStepRequest struct {
 	MaxCreditsMicrocredits int64 `json:"maxCreditsMicrocredits,omitempty"`
 	// LogicalModelID 逻辑模型 ID（前台模型模式选路与同价备线故障转移使用）。
 	LogicalModelID string `json:"logicalModelId,omitempty"`
-	// Model 渠道模型 Key（系统渠道直选时可选填，为空时从 Config/Input.config.model 读取）。
+	// Model 渠道模型 Key（系统渠道直选时可选填，为空时从 Config.model 读取）。
 	Model string `json:"model,omitempty"`
-	// ChannelID 系统渠道 ID（系统渠道直选时可选填，为空时从 Config/Input.config.channelId 读取）。
+	// ChannelID 系统渠道 ID（系统渠道直选时可选填，为空时从 Config.channelId 读取）。
 	ChannelID string `json:"channelId,omitempty"`
 	// ThinkingLevel 思考深度档位（如 "off"/"low"/"medium"/"high"），非空时覆盖 TextOptions.ThinkingLevel。
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
-	// Prompt 规范主提示词（强类型直传，优先于 Input["prompt"]）。
+	// Prompt 规范主提示词。
 	Prompt string `json:"prompt,omitempty"`
-	// SystemPrompt 系统提示词（强类型直传，优先于 Input["systemPrompt"]）。
+	// SystemPrompt 系统提示词。
 	SystemPrompt string `json:"systemPrompt,omitempty"`
-	// Messages 强类型对话消息历史（优先于 Input["messages"]）。
+	// Messages 强类型对话消息历史。
 	Messages []DirectTextMessage `json:"messages,omitempty"`
-	// Tools 工具定义列表（优先于 Input["tools"]）。
+	// Tools 工具定义列表。
 	Tools []map[string]any `json:"tools,omitempty"`
-	// ToolChoice 工具选择策略（优先于 Input["toolChoice"]）。
+	// ToolChoice 工具选择策略。
 	ToolChoice any `json:"toolChoice,omitempty"`
-	// ResponseFormat 结构化输出 JSON Schema（优先于 Input["responseFormat"]）。
+	// ResponseFormat 结构化输出 JSON Schema。
 	ResponseFormat map[string]any `json:"responseFormat,omitempty"`
-	// TextOptions 文本生成选项（优先于 Input["textOptions"]）。
+	// TextOptions 文本生成选项。
 	TextOptions *DirectTextOptions `json:"textOptions,omitempty"`
-	// PromptCacheKey 提示词缓存键（优先于 Input["promptCacheKey"]）。
+	// PromptCacheKey 提示词缓存键。
 	PromptCacheKey string `json:"promptCacheKey,omitempty"`
 	// MaxOutputTokens 本步期望最大输出 Token（正数生效，且受服务端单步上限裁剪）。
 	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
-	// Metadata 扩展元数据（优先于 Input["metadata"]）。
+	// BoostOutputBudget 为 true 时（仅用于空输出升级重试）放宽单步输出上限至安全硬顶内；单步超时严禁开启。
+	BoostOutputBudget bool `json:"boostOutputBudget,omitempty"`
+	// Metadata 扩展元数据。
 	Metadata map[string]any `json:"metadata,omitempty"`
-	// Config 模型/路由控制面配置（如 count 等，优先于 Input["config"]）。
+	// Config 模型/路由控制面配置（如 count 等）。
 	Config map[string]any `json:"config,omitempty"`
-	// Input 兼容旧无类型 map 入参；入口处一次性提取至强类型结构，不再做整包深拷贝或 JSON 往返。
-	Input map[string]any `json:"input,omitempty"`
 }
 
 // DirectTextStepResult 是 Agent 同步流式文本步的执行输出与账单/诊断投影。

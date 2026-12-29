@@ -774,3 +774,111 @@ func TestApplyOperationsUpdateConnectionReconnectAndConflict(t *testing.T) {
 		t.Fatalf("missing connection expected 409 canvas_object_missing, got %v", err)
 	}
 }
+
+// TestVideoDraftRuntimePersistenceVsClonedReset 验证 P0-1 区分语义：
+//  1. 普通画布保存（ApplyOperations）仅剥离 fileUploadProgress / progress，
+//     完整保留已就绪样片的 videoDraft / videoDraftStage: "draft_ready" / videoDraftSourceTaskId / taskBackend；
+//  2. 克隆/回滚/语义撤销复用的 ResetClonedNodeRuntimeState 必须清除 taskBackend 与全部 videoDraft* 键，
+//     防止残留 videoDraftStage: "final_generating" / "draft_generating" 永久锁死或无源任务误露升级条。
+func TestVideoDraftRuntimePersistenceVsClonedReset(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"id":          json.RawMessage(`"canvas-video-draft"`),
+		"nodes":       json.RawMessage(`[]`),
+		"connections": json.RawMessage(`[]`),
+	}
+	draftReadyNode := json.RawMessage(`{
+		"id": "v-draft-ready",
+		"type": "video",
+		"metadata": {
+			"status": "success",
+			"storageKey": "resource:res-draft-1",
+			"content": "/api/resources/res-draft-1/file",
+			"progress": 100,
+			"fileUploadProgress": 100,
+			"taskId": "task-draft-1",
+			"taskBackend": "account",
+			"videoDraft": true,
+			"videoDraftStage": "draft_ready",
+			"videoDraftSourceTaskId": "task-draft-1",
+			"videoDraftResolution": "480p",
+			"videoDraftReferenceOnly": true
+		}
+	}`)
+	if err := ApplyOperations(payload, []Operation{{Type: "create_node", Node: draftReadyNode}}); err != nil {
+		t.Fatalf("create draft ready node: %v", err)
+	}
+	var nodes []map[string]any
+	if err := json.Unmarshal(payload["nodes"], &nodes); err != nil {
+		t.Fatal(err)
+	}
+	savedMeta := nodes[0]["metadata"].(map[string]any)
+	if _, exists := savedMeta["progress"]; exists {
+		t.Fatalf("normal save must strip progress: %#v", savedMeta)
+	}
+	if _, exists := savedMeta["fileUploadProgress"]; exists {
+		t.Fatalf("normal save must strip fileUploadProgress: %#v", savedMeta)
+	}
+	if savedMeta["videoDraft"] != true || savedMeta["videoDraftStage"] != "draft_ready" ||
+		savedMeta["videoDraftSourceTaskId"] != "task-draft-1" || savedMeta["videoDraftResolution"] != "480p" ||
+		savedMeta["videoDraftReferenceOnly"] != true || savedMeta["taskBackend"] != "account" {
+		t.Fatalf("normal save must preserve draft_ready upgrade bindings, got %#v", savedMeta)
+	}
+
+	// 复制/回滚/语义撤销场景：即使节点处于 final_generating 或 draft_generating，复位后均不得残留任何 videoDraft* / taskBackend。
+	for _, tc := range []struct {
+		name       string
+		meta       map[string]any
+		wantStatus string
+	}{
+		{
+			name: "final_generating_with_media",
+			meta: map[string]any{
+				"status":                  "loading",
+				"storageKey":              "resource:res-draft-1",
+				"content":                 "/api/resources/res-draft-1/file",
+				"prompt":                  "保留提示词",
+				"taskId":                  "task-final-1",
+				"taskBackend":             "account",
+				"videoDraft":              true,
+				"videoDraftStage":         "final_generating",
+				"videoDraftSourceTaskId":  "task-draft-1",
+				"videoDraftResolution":    "1080p",
+				"videoDraftError":         "上次超时",
+				"videoDraftReferenceOnly": true,
+			},
+			wantStatus: "success",
+		},
+		{
+			name: "draft_generating_without_media",
+			meta: map[string]any{
+				"status":                 "loading",
+				"prompt":                 "保留提示词",
+				"taskId":                 "task-draft-2",
+				"taskBackend":            "workflow",
+				"videoDraft":             true,
+				"videoDraftStage":        "draft_generating",
+				"videoDraftSourceTaskId": "task-draft-2",
+				"videoDraftError":        "排队失败",
+			},
+			wantStatus: "idle",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ResetClonedNodeRuntimeState(tc.meta)
+			if tc.meta["status"] != tc.wantStatus {
+				t.Fatalf("status = %v, want %s", tc.meta["status"], tc.wantStatus)
+			}
+			if tc.meta["prompt"] != "保留提示词" {
+				t.Fatalf("prompt should be preserved, got %#v", tc.meta)
+			}
+			for _, cleared := range []string{
+				"taskId", "taskBackend", "videoDraft", "videoDraftStage",
+				"videoDraftSourceTaskId", "videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly",
+			} {
+				if _, exists := tc.meta[cleared]; exists {
+					t.Fatalf("ResetClonedNodeRuntimeState must clear %q, meta=%#v", cleared, tc.meta)
+				}
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	canvasdoc "mfncanvas/internal/modules/canvas/document"
 	storageservice "mfncanvas/internal/modules/storage/service"
 	sharedassets "mfncanvas/internal/shared/assets"
 
@@ -28,7 +29,7 @@ type ActiveAssetsLoader func(tx *gorm.DB, userID string, ids []string) (map[stri
 
 // RepairPurgedCanvasMediaOnSave 在保存/同步已有画布前温和剥离已不存在于 resources 表的历史断链引用，
 // 并在原 assetId 已删除但底层 resource 仍属本人 ready 状态时自动重绑至同用户另一关联素材（或清除陈旧 assetId）。
-// 安全边界（对齐影策）：仅允许修复在服务端已持久化旧文档（before）相同路径上原本就存在的失效引用；
+// 安全边界：仅允许修复在服务端已持久化旧文档（before）相同路径上原本就存在的失效引用；
 // 本次写入新引入或移动路径的无效/跨用户资源引用绝不静默剥离或重绑，仍由 validateMediaTx 严格拒绝。
 func RepairPurgedCanvasMediaOnSave(tx *gorm.DB, ownerKey string, before, candidate json.RawMessage, activeAssets ...ActiveAssetsLoader) (json.RawMessage, error) {
 	if tx == nil || len(before) == 0 || len(candidate) == 0 {
@@ -119,7 +120,7 @@ func RepairPurgedCanvasMediaOnSaveDoc(
 	return workingDoc, repaired, ready, nil
 }
 
-// rebindDeletedCanvasAssetsDoc 对齐影策：当画布节点已持久化的 assetId 已被删除（或不再指向该资源），
+// rebindDeletedCanvasAssetsDoc 当画布节点已持久化的 assetId 已被删除（或不再指向该资源），
 // 但底层 resource 仍属本人 ready 状态时，优先自动重绑到同一用户的另一关联活跃素材；
 // 若已无其他活跃素材行引用该资源，则清除陈旧 metadata.assetId 并保留有效 resource，解除 409 锁死。
 func rebindDeletedCanvasAssetsDoc(
@@ -462,17 +463,14 @@ func resetPurgedCanvasNodeTaskBindings(document, previousDocument any, stale map
 				delete(metadata, field)
 			}
 		}
+		// 非瞬态媒体绑定键：主媒体已被强删且无替代媒体时必须清除资产绑定，并将节点状态复位为 idle。
 		delete(metadata, "assetId")
-		delete(metadata, "agentGenerationContinuation")
 		metadata["status"] = "idle"
-		for _, field := range []string{
-			"taskId", "taskClientOperationId", "retryOf", "attemptGroupId", "taskStatus", "taskProgress",
-			"taskStage", "taskMediaStage", "taskCanRecoverMedia", "taskProvider", "taskStartedAt",
-			"taskCompletedAt", "taskDurationMs", "taskErrorCode", "taskOfficialStatus", "taskReceiptRecorded",
-			"taskCreatedAt", "taskUpdatedAt", "generationOutputCount", "errorDetails", "generationErrorCode",
-			"resourceReloadAvailable", "failedPromptFingerprint",
-		} {
-			delete(metadata, field)
+		// 所有运行态/瞬态任务与交付键统一复用 document.IsRuntimeTransientNodeMetadataKey 单源清单，避免漂移。
+		for key := range metadata {
+			if canvasdoc.IsRuntimeTransientNodeMetadataKey(key) {
+				delete(metadata, key)
+			}
 		}
 	}
 }

@@ -5,12 +5,18 @@ import (
 	"context"
 	"errors"
 	"image/jpeg"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	goredis "github.com/redis/go-redis/v9"
+	"mfncanvas/internal/platform/config"
 )
 
 // realFFmpegBinary 定位真实 FFmpeg：优先使用 CANVAS_VIDEO_FFMPEG_PATH，其次 PATH 中的 ffmpeg。
@@ -359,5 +365,146 @@ func TestCanvasVideoDurationProbeTimeoutDoesNotLeak(t *testing.T) {
 	}
 	if v.lookup("cleanup", analysis.ID) != nil {
 		t.Fatal("timed out real session still visible")
+	}
+}
+
+func TestCappedBufferTruncatesAtLimitWithoutShortWrite(t *testing.T) {
+	buf := &cappedBuffer{max: 16}
+	n, err := buf.Write([]byte("0123456789"))
+	if err != nil || n != 10 {
+		t.Fatalf("first write = (%d, %v), want (10, nil)", n, err)
+	}
+	n, err = buf.Write([]byte("abcdefghijkl"))
+	if err != nil || n != 12 {
+		t.Fatalf("second write = (%d, %v), want (12, nil)", n, err)
+	}
+	if got := buf.String(); got != "0123456789abcdef" || len(got) != 16 {
+		t.Fatalf("capped content = %q (len=%d), want len=16", got, len(got))
+	}
+	n, err = buf.Write([]byte("overflow"))
+	if err != nil || n != 8 || buf.String() != "0123456789abcdef" {
+		t.Fatalf("overflow write = (%d, %v) content=%q", n, err, buf.String())
+	}
+}
+
+func TestVideoAnalysesCloseInterruptsInflightStartAndReleasesReservedTempBytes(t *testing.T) {
+	startedOpen := make(chan struct{}, 1)
+	v := NewVideoAnalyses(
+		func(context.Context) (string, error) { return "/bin/true", nil },
+		func(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+			select {
+			case startedOpen <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	)
+	v.tempRoot = t.TempDir()
+	v.maxInputBytes = 1024
+	v.maxTempBytes = 4096
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := v.Start(context.Background(), "owner-close", nil, "https://example.com/v.mp4", nil)
+		errCh <- err
+	}()
+	select {
+	case <-startedOpen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start did not enter open")
+	}
+	v.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Start err after Close = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start did not abort on Close")
+	}
+	v.mu.Lock()
+	reserved := v.reservedTempBytes
+	v.mu.Unlock()
+	if reserved != 0 {
+		t.Fatalf("reservedTempBytes = %d after aborted Start, want 0", reserved)
+	}
+}
+
+func TestVideoAnalysesRehydrateSingleflightIsolatesFirstCallerCancel(t *testing.T) {
+	prevDataDir := config.Cfg.DataDir
+	tempDataDir := t.TempDir()
+	t.Setenv("DATA_DIR", tempDataDir)
+	config.Cfg.DataDir = tempDataDir
+	t.Cleanup(func() { config.Cfg.DataDir = prevDataDir })
+
+	mr := miniredis.RunT(t)
+	redisClient := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = redisClient.Close() })
+
+	script := writeFakeCanvasVideoFFmpeg(t)
+	openEntered := make(chan struct{}, 1)
+	releaseOpen := make(chan struct{})
+	v := NewVideoAnalyses(
+		func(context.Context) (string, error) { return script, nil },
+		func(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+			select {
+			case openEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseOpen:
+				return io.NopCloser(strings.NewReader("video-payload")), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	)
+	v.SetRedisClient(redisClient)
+	t.Cleanup(v.Close)
+
+	sessionID := "sess-sf-iso"
+	v.saveSessionToRedis(sessionID, &canvasVideoAnalysis{
+		owner: "owner-sf", durationMs: 5000, sourceURL: "https://example.com/video.mp4",
+		expiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var err1, err2 error
+	var task1, task2 *canvasVideoAnalysis
+	go func() {
+		defer wg.Done()
+		task1, err1 = v.rehydrateFromRedis(ctx1, "owner-sf", sessionID)
+	}()
+	select {
+	case <-openEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("rehydrate did not enter open")
+	}
+	// 第二个并发调用方加入同一个 singleflight，随后取消第一个调用方。
+	go func() {
+		defer wg.Done()
+		task2, err2 = v.rehydrateFromRedis(context.Background(), "owner-sf", sessionID)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	cancel1()
+	time.Sleep(30 * time.Millisecond)
+	close(releaseOpen)
+	wg.Wait()
+
+	if err1 != nil || task1 == nil {
+		t.Fatalf("first caller failed: task=%v err=%v", task1, err1)
+	}
+	if err2 != nil || task2 == nil || task2.durationMs != 5000 {
+		t.Fatalf("second caller must not be broken by first caller cancel: task=%v err=%v", task2, err2)
+	}
+	v.End("owner-sf", sessionID)
+	v.mu.Lock()
+	reserved := v.reservedTempBytes
+	v.mu.Unlock()
+	if reserved != 0 {
+		t.Fatalf("reservedTempBytes = %d after End, want 0", reserved)
 	}
 }

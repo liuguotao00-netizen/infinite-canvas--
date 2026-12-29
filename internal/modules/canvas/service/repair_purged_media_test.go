@@ -221,3 +221,79 @@ func TestCanvasAssetGuardDetectsTextNodeEmbeddedResourcesAndRepairStripsOnlyPurg
 		t.Fatalf("multi-URL text repair mismatch:\n got: %q\nwant: %q", gotContent, wantContent)
 	}
 }
+
+// TestResetPurgedCanvasNodeTaskBindingsClearsAllRuntimeTransientKeys 验证主媒体被强删保存修复时，
+// 通过 document.IsRuntimeTransientNodeMetadataKey 单源清单清除全部运行态/瞬态键（含此前遗漏的 10 个键），
+// 同时保留非瞬态用户创作配置字段。
+func TestResetPurgedCanvasNodeTaskBindingsClearsAllRuntimeTransientKeys(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	const owner = "owner-repair-all-transient"
+
+	allTransientKeys := []string{
+		"fileUploadProgress", "progress", "startedAt", "fileUpload",
+		"taskId", "taskBackend", "taskStatus", "taskError", "taskErrorCode", "taskProgress",
+		"taskStage", "taskMediaStage", "taskCanRecoverMedia", "taskProvider",
+		"taskStartedAt", "taskCompletedAt", "taskDurationMs", "taskOfficialStatus",
+		"taskReceiptRecorded", "taskCreatedAt", "taskUpdatedAt", "taskClientOperationId",
+		"clientTaskId", "deliveryReceipt", "retryOf", "attemptGroupId",
+		"error", "errorDetails", "generationErrorCode", "generationOutputCount",
+		"generationFailure", "generationEffectKeys",
+		"failedPromptFingerprint", "resourceReloadAvailable", "agentGenerationContinuation",
+		"videoDraft", "videoDraftStage", "videoDraftSourceTaskId",
+		"videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly",
+	}
+
+	meta := map[string]any{
+		"storageKey":     "resource:res-purged-all",
+		"content":        "/api/resources/res-purged-all/file",
+		"previewContent": "/api/resources/res-purged-all/file",
+		"assetId":        "asset-purged-all",
+		"status":         "loading",
+		"prompt":         "保留的用户提示词",
+		"size":           "1024x1024",
+	}
+	for _, key := range allTransientKeys {
+		meta[key] = "transient-value-" + key
+	}
+	meta["videoDraft"] = true
+	meta["videoDraftStage"] = "final_generating"
+	meta["videoDraftReferenceOnly"] = true
+
+	docRaw, err := json.Marshal(map[string]any{
+		"id":    "canvas-all-transient",
+		"title": "瞬态键全清测试",
+		"nodes": []any{
+			map[string]any{
+				"id":       "n-purged-all",
+				"type":     "video",
+				"title":    "带完整运行态与样片键的被删视频",
+				"metadata": meta,
+			},
+		},
+		"connections": []any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	repaired, err := RepairPurgedCanvasMediaOnSave(store, owner, docRaw, docRaw)
+	if err != nil {
+		t.Fatalf("RepairPurgedCanvasMediaOnSave failed: %v", err)
+	}
+	var gotDoc map[string]any
+	if err := json.Unmarshal(repaired, &gotDoc); err != nil {
+		t.Fatalf("unmarshal repaired: %v", err)
+	}
+	gotMeta := gotDoc["nodes"].([]any)[0].(map[string]any)["metadata"].(map[string]any)
+	for _, key := range append([]string{"storageKey", "content", "previewContent", "assetId"}, allTransientKeys...) {
+		if _, exists := gotMeta[key]; exists {
+			t.Fatalf("purged node must clear transient/binding key %q, remaining=%#v", key, gotMeta)
+		}
+	}
+	if gotMeta["status"] != "idle" {
+		t.Fatalf("purged node status = %v, want idle", gotMeta["status"])
+	}
+	if gotMeta["prompt"] != "保留的用户提示词" || gotMeta["size"] != "1024x1024" {
+		t.Fatalf("non-transient user config must be preserved, got %#v", gotMeta)
+	}
+}

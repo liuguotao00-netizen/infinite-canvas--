@@ -236,3 +236,125 @@ func TestCanvasMediaVersionCandidatesPersistAndValidate(t *testing.T) {
 		t.Fatalf("expected candidate resource retained by version reference, got %+v", refs)
 	}
 }
+
+// TestCanvasMediaVersionRejectsForeignOrMissingResourcesInAllFiveJSONFields 验证 P1-2 安全修复：
+// CreateCanvasMediaVersion 使用与仓储层 100% 同源的资源提取规则校验全部 5 个 JSON 字段
+// （media/candidates/generation/inputSnapshot/receipt），拦截填他人或不存在 resource:<id> 阻断他人资源 GC 的漏洞。
+func TestCanvasMediaVersionRejectsForeignOrMissingResourcesInAllFiveJSONFields(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	projects := newCanvasSyncTestProjects(store)
+	const attacker = "user-ver-sec-attacker"
+	const victim = "user-ver-sec-victim"
+	const canvasID = "canvas-ver-sec"
+	ctx := canvasSyncTestContext(attacker)
+	createSyncTestCanvas(t, projects, ctx, canvasID)
+	seedCanvasNodeForVersion(t, projects, ctx, canvasID, "n1", 1)
+
+	now := time.Now().UTC()
+	for _, seed := range []struct {
+		id    string
+		owner string
+	}{
+		{"res-own-main", attacker},
+		{"res-own-cand", attacker},
+		{"res-own-gen", attacker},
+		{"res-own-snap", attacker},
+		{"res-own-rcpt", attacker},
+		{"res-victim-secret", victim},
+	} {
+		if err := store.Table("resources").Create(map[string]any{
+			"id": seed.id, "user_id": seed.owner, "kind": "image", "status": "ready",
+			"provider": "local", "object_key": "sec/" + seed.id + ".png", "mime_type": "image/png", "size": 16,
+			"created_at": now, "updated_at": now,
+		}).Error; err != nil {
+			t.Fatalf("seed resource %s: %v", seed.id, err)
+		}
+	}
+
+	validMedia := json.RawMessage(`{"storageKey":"resource:res-own-main","content":"/api/resources/res-own-main/file"}`)
+
+	attackCases := []struct {
+		name string
+		req  canvassvc.CanvasMediaVersionCreateRequest
+	}{
+		{
+			name: "foreign_resource_in_media_nested_field",
+			req: canvassvc.CanvasMediaVersionCreateRequest{
+				ID: "atk-media", NodeID: "n1", Source: "generate",
+				Media: json.RawMessage(`{"storageKey":"resource:res-own-main","extra":{"ref":"resource:res-victim-secret"}}`),
+			},
+		},
+		{
+			name: "foreign_resource_in_candidates",
+			req: canvassvc.CanvasMediaVersionCreateRequest{
+				ID: "atk-cand", NodeID: "n1", Source: "generate",
+				Media:      validMedia,
+				Candidates: json.RawMessage(`[{"outputIndex":0,"media":{"storageKey":"resource:res-own-cand","note":"/api/resources/res-victim-secret/file"}}]`),
+			},
+		},
+		{
+			name: "foreign_resource_in_generation",
+			req: canvassvc.CanvasMediaVersionCreateRequest{
+				ID: "atk-gen", NodeID: "n1", Source: "generate",
+				Media:      validMedia,
+				Generation: json.RawMessage(`{"prompt":"看图 resource:res-victim-secret","model":"m1"}`),
+			},
+		},
+		{
+			name: "foreign_resource_in_input_snapshot_resourceId",
+			req: canvassvc.CanvasMediaVersionCreateRequest{
+				ID: "atk-snap-id", NodeID: "n1", Source: "generate",
+				Media:         validMedia,
+				InputSnapshot: json.RawMessage(`{"fingerprint":"fp","entries":[{"role":"reference","resourceId":"res-victim-secret"}]}`),
+			},
+		},
+		{
+			name: "missing_resource_in_input_snapshot",
+			req: canvassvc.CanvasMediaVersionCreateRequest{
+				ID: "atk-snap-missing", NodeID: "n1", Source: "generate",
+				Media:         validMedia,
+				InputSnapshot: json.RawMessage(`{"fingerprint":"fp","entries":[{"role":"mask","text":"resource:res-does-not-exist"}]}`),
+			},
+		},
+		{
+			name: "foreign_resource_in_receipt_resourceKey",
+			req: canvassvc.CanvasMediaVersionCreateRequest{
+				ID: "atk-rcpt", NodeID: "n1", Source: "generate",
+				Media:   validMedia,
+				Receipt: json.RawMessage(`{"receiptKey":"rk1","resourceKey":"res-victim-secret"}`),
+			},
+		},
+	}
+
+	for _, tc := range attackCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := projects.CreateCanvasMediaVersion(ctx, canvasID, tc.req)
+			var appErr *kernel.AppError
+			if !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasResourcesMissing {
+				t.Fatalf("%s: expected canvas_resources_missing, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// 确认受害者资源绝未被恶意写入 resource_references 阻断 GC。
+	victimRefs, err := storagesvc.ListStructuredStorageReferencesBatch(store, []string{"res-victim-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(victimRefs["res-victim-secret"]) != 0 {
+		t.Fatalf("victim resource must have zero references from attacker versions, got %+v", victimRefs["res-victim-secret"])
+	}
+
+	// 全部 5 个字段引用本用户 ready 资源时应登记成功。
+	okRec, err := projects.CreateCanvasMediaVersion(ctx, canvasID, canvassvc.CanvasMediaVersionCreateRequest{
+		ID: "ver-own-all-5", NodeID: "n1", Source: "generate",
+		Media:         validMedia,
+		Candidates:    json.RawMessage(`[{"outputIndex":0,"media":{"storageKey":"resource:res-own-cand"}}]`),
+		Generation:    json.RawMessage(`{"prompt":"ref resource:res-own-gen"}`),
+		InputSnapshot: json.RawMessage(`{"entries":[{"resourceId":"res-own-snap"}]}`),
+		Receipt:       json.RawMessage(`{"resourceKey":"res-own-rcpt"}`),
+	})
+	if err != nil || okRec.ID != "ver-own-all-5" {
+		t.Fatalf("valid owned resources across all 5 fields should succeed: rec=%+v err=%v", okRec, err)
+	}
+}

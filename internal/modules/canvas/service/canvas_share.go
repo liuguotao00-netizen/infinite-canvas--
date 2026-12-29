@@ -74,11 +74,15 @@ type PublicCanvasShare struct {
 }
 
 // isPublicCanvasMetadataKey 判断节点 metadata 字段是否允许出现在公开分享中。
+// 样片字段（videoDraft / videoDraftStage）不走无条件透传，由 projectPublicVideoDraftBadge
+// 严格仅对已就绪样片投影只读徽标，绝不暴露进行中态、错误或源任务 ID。
 func isPublicCanvasMetadataKey(key string) bool {
 	switch key {
 	case "content", "previewContent", "videoPreview", "richText", "textFormat", "composerContent", "prompt", "status", "fontSize",
 		"generationMode", "generationType", "model", "size", "quality", "transparentBackground",
-		"count", "seconds", "vquality", "generateAudio", "watermark",
+		"imageResolution", "imageParameters", "imageOutputFormat",
+		"count", "seconds", "vquality", "mode", "negativePrompt", "generateAudio", "watermark",
+		"multiShot", "shotType", "cameraControl", "videoReferenceMode", "videoEditOperation",
 		"audioVoice", "audioFormat", "audioSpeed", "audioInstructions",
 		"naturalWidth", "naturalHeight", "freeResize", "isBatchRoot",
 		"batchRootId", "batchChildIds", "batchUsesReferenceImages", "primaryImageId",
@@ -95,8 +99,9 @@ func isPublicCanvasMetadataKey(key string) bool {
 // isPublicCanvasForbiddenKey 判断公开分享时需要剥离的敏感字段。
 func isPublicCanvasForbiddenKey(key string) bool {
 	switch key {
-	case "apiKey", "assetId", "storageKey", "taskId", "taskStatus", "taskProgress",
+	case "apiKey", "assetId", "storageKey", "taskId", "taskBackend", "taskStatus", "taskProgress",
 		"taskStage", "taskCreatedAt", "taskUpdatedAt",
+		"videoDraftSourceTaskId", "videoDraftError",
 		"errorDetails", "references":
 		return true
 	default:
@@ -213,6 +218,7 @@ func publicCanvasNode(value any, token string, allowedResources map[string]bool)
 		}
 	}
 	rewritePublicCanvasPreviewMetadata(metadata, publicMetadata, token, allowedResources)
+	projectPublicVideoDraftBadge(nodeType, metadata, publicMetadata)
 	delete(publicMetadata, "storageKey")
 	delete(publicMetadata, "resourceKey")
 	// 收集已通过白名单净化的公开 metadata 中内嵌的全部合法资源 ID（如多 URL Markdown、richText 内 resourceKey/resourceId），
@@ -222,6 +228,28 @@ func publicCanvasNode(value any, token string, allowedResources map[string]bool)
 	}
 	result.Metadata = publicMetadata
 	return result, true
+}
+
+// projectPublicVideoDraftBadge 在公开分享视图中仅为已就绪视频样片投影只读徽标字段，
+// 绝不透传 draft_generating / final_generating / final_ready、videoDraftError 或 videoDraftSourceTaskId。
+func projectPublicVideoDraftBadge(nodeType string, rawMeta, publicMeta map[string]any) {
+	if strings.ToLower(strings.TrimSpace(nodeType)) != "video" || rawMeta == nil || publicMeta == nil {
+		return
+	}
+	rawDraft, _ := rawMeta["videoDraft"].(bool)
+	rawStage := strings.TrimSpace(canvasStringValue(rawMeta["videoDraftStage"]))
+	switch rawStage {
+	case "draft_ready":
+		if rawDraft {
+			publicMeta["videoDraft"] = true
+			publicMeta["videoDraftStage"] = "draft_ready"
+		}
+	case "":
+		if rawDraft && strings.TrimSpace(canvasStringValue(publicMeta["content"])) != "" {
+			publicMeta["videoDraft"] = true
+			publicMeta["videoDraftStage"] = "draft_ready"
+		}
+	}
 }
 
 // rewritePublicCanvasPreviewMetadata 将视频封面字段（previewContent / videoPreview）中的站内资源引用重写为公开分享资源 URL，

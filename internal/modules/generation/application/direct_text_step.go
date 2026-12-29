@@ -162,10 +162,7 @@ func (svc Service) ExecuteDirectTextStep(
 	if operation == "" {
 		operation = "agent_text"
 	}
-	resolvedInput, err := resolveDirectTextInput(req, operation)
-	if err != nil {
-		return nil, err
-	}
+	resolvedInput := resolveDirectTextInput(req, operation)
 	if err := svc.requireSystemChannelForTaskInput(resolvedInput.toRouteInputMap(false)); err != nil {
 		return nil, err
 	}
@@ -234,7 +231,7 @@ func (svc Service) ExecuteDirectTextStep(
 		attemptCtx = generationsvc.WithProviderLogSource(attemptCtx, "agent")
 		attemptCtx = withDirectDispatchTracker(attemptCtx, tracker)
 
-		out, usageBody, execErr := svc.runDirectTextAttempt(store, attemptCtx, actor.ID, resolvedInput, current, stepMaxOutputTokens, tracker, onDelta)
+		out, usageBody, execErr := svc.runDirectTextAttempt(store, attemptCtx, actor.ID, resolvedInput, current, stepMaxOutputTokens, req.BoostOutputBudget, tracker, onDelta)
 		if execErr == nil {
 			finalOut, finalUsageBody, runErr = out, usageBody, nil
 			break
@@ -340,11 +337,6 @@ func (svc Service) finalizeDirectTextRouteSelection(
 	routed *channelsvc.RoutedModel,
 	logicalModelID string,
 ) (*directTextRouteSelection, error) {
-	if resolvedMap["referenceImages"] != nil || resolvedMap["referenceVideos"] != nil || resolvedMap["referenceAudios"] != nil || resolvedMap["mask"] != nil {
-		if err := channelsvc.NormalizeTaskInputReferences(resolvedMap); err != nil {
-			return nil, err
-		}
-	}
 	if err := svc.requireSystemChannelForTaskInput(resolvedMap); err != nil {
 		return nil, err
 	}
@@ -444,7 +436,7 @@ func (svc Service) resolveDirectTextModelSelection(
 	}
 	logicalModelID = strings.TrimSpace(logicalModelID)
 	if logicalModelID != "" && !generationsvc.TaskInputUsesSystemChannel(input) && svc.deps.Channels.ResolveLogicalModelSelection != nil {
-		resolved, routed, err := svc.deps.Channels.ResolveLogicalModelSelection(store, actor, logicalModelID, input, "canvas_text", operation)
+		resolved, routed, err := svc.deps.Channels.ResolveLogicalModelSelection(store, actor, logicalModelID, input, "canvas_text", operation, "")
 		if err != nil {
 			return nil, input, err
 		}
@@ -515,7 +507,7 @@ func directTextQuoteRequest(userID string, sel *directTextRouteSelection) (billi
 		return billingsvc.QuoteRequest{}, channelsvc.ModelPriceNotConfigured("当前模型尚未配置所选规格的用户积分价格")
 	}
 	billInput := generationsvc.GenerationInputForBilling(sel.routeInput)
-	usage := billingsvc.DeriveBillingUsage(sel.routeCtx.row.Capability, billInput, countTaskBillingImageInputs(sel.routeInput), 0, 0, priceTierID)
+	usage := billingsvc.DeriveBillingUsage(sel.routeCtx.row.Capability, billInput, generationsvc.CountBillingImageInputs(sel.routeInput), 0, 0, priceTierID)
 	quoteReq := billingsvc.QuoteRequestFromUsage(userID, strings.TrimSpace(sel.routeCtx.row.ModelKey), sel.routeCtx.channel.ID, usage)
 	if sel.routed != nil {
 		quoteReq.LogicalModelID = sel.routed.LogicalModel.ID
@@ -537,6 +529,7 @@ func (svc Service) runDirectTextAttempt(
 	resolvedInput *directTextResolvedInput,
 	sel *directTextRouteSelection,
 	stepMaxOutputTokens int64,
+	boostOutputBudget bool,
 	tracker *directDispatchTracker,
 	onDelta func(kind, delta string),
 ) (map[string]any, []byte, error) {
@@ -548,9 +541,11 @@ func (svc Service) runDirectTextAttempt(
 	if genInput.ReleaseWithdrawn {
 		return nil, nil, kernel.BadRequest("当前渠道协议插件已撤下，无法发起请求").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 	}
-	if stepMaxOutputTokens > 0 && (genInput.MaxOutputTokens <= 0 || int64(genInput.MaxOutputTokens) > stepMaxOutputTokens) {
-		genInput.MaxOutputTokens = int(stepMaxOutputTokens)
+	modelCap := 0
+	if genInput.Config.CapabilityConfig != nil && genInput.Config.CapabilityConfig.Text != nil {
+		modelCap = genInput.Config.CapabilityConfig.Text.MaxOutputTokens
 	}
+	genInput.MaxOutputTokens = generationsvc.ResolveEffectiveStepMaxOutputTokens(genInput.MaxOutputTokens, stepMaxOutputTokens, modelCap, boostOutputBudget)
 	if svc.deps.Channels.ChannelMediaTransport != nil || directTextInputHasMedia(genInput) {
 		if err := svc.prepareCanvasGenerationMedia(store, ctx, userID, &genInput); err != nil {
 			return nil, nil, err
@@ -593,11 +588,8 @@ func bindDirectTextCallbacks(input *channelsvc.Input, tracker *directDispatchTra
 }
 
 func directTextInputHasMedia(input channelsvc.Input) bool {
-	if len(input.ReferenceImages) > 0 || len(input.ReferenceVideos) > 0 || len(input.ReferenceAudios) > 0 || input.Mask != nil {
-		return true
-	}
 	for _, msg := range input.Messages {
-		parts, ok := msg.Content.([]any)
+		parts, ok := contentMediaParts(msg.Content)
 		if !ok {
 			continue
 		}

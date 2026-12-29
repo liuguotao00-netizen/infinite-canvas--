@@ -124,7 +124,7 @@ func (svc Service) handleExecutionFailure(store *gorm.DB, task *generationdto.Ta
 		if txErr != nil {
 			return txErr
 		}
-		svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusCancelled)
+		svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusCancelled)
 		return nil
 	}
 
@@ -169,7 +169,7 @@ func (svc Service) handleExecutionFailure(store *gorm.DB, task *generationdto.Ta
 	if txErr != nil {
 		return errors.Join(cause, txErr)
 	}
-	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
 	return cause
 }
 
@@ -210,7 +210,7 @@ func (svc Service) handleCancelledResult(store *gorm.DB, task generationdto.Task
 	if err != nil {
 		return fmt.Errorf("丢弃已生成结果后的计费收尾失败：%w", err)
 	}
-	svc.recordTaskTransition(task.Type, taskstate.TaskStatusSucceeded, taskstate.TaskStatusCancelled)
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusSucceeded, taskstate.TaskStatusCancelled)
 	return nil
 }
 
@@ -253,13 +253,13 @@ func (svc Service) markPreparationFailure(store *gorm.DB, task *generationdto.Ta
 		}); err != nil {
 			return errors.Join(cause, err)
 		}
-		svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+		svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
 		return cause
 	}
 	if err := generationsvc.MarkTerminalState(store, task); err != nil {
 		return errors.Join(cause, err)
 	}
-	svc.recordTaskTransition(task.Type, taskstate.TaskStatusQueued, taskstate.TaskStatusFailed)
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusQueued, taskstate.TaskStatusFailed)
 	return cause
 }
 
@@ -311,7 +311,7 @@ func (svc Service) failUnifiedTaskForPersistence(task *generationdto.Task, owner
 	if txErr != nil {
 		return errors.Join(cause, txErr)
 	}
-	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
 	return cause
 }
 
@@ -456,7 +456,7 @@ func (svc Service) finishUnifiedTaskWithEvidence(ctx context.Context, task *gene
 	task.ResultJSON = string(raw)
 	task.SettlementEvidenceJSON = evidenceJSON
 	task.Progress = progress
-	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusSucceeded)
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusSucceeded)
 	return nil
 }
 
@@ -495,7 +495,7 @@ func (svc Service) finalizeFailedUnifiedTask(task *generationdto.Task, owner, me
 	task.Status = taskstate.TaskStatusFailed
 	task.Stage = "失败"
 	task.Error = message
-	svc.recordTaskTransition(task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusRunning, taskstate.TaskStatusFailed)
 	return nil
 }
 

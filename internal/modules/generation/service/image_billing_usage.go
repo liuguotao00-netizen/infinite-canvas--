@@ -15,20 +15,56 @@ import (
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
-// CountBillingImageInputs 从已准入的创作输入统计参考图，不解析上游 body。
-func CountBillingImageInputs(input map[string]any) int64 {
-	bill := GenerationInputForBilling(input)
-	count := int64(0)
-	switch images := bill["referenceImages"].(type) {
+func countImageInputsInMap(source map[string]any) int64 {
+	if source == nil {
+		return 0
+	}
+	var count int64
+	switch images := source["referenceImages"].(type) {
 	case []any:
 		count += int64(len(images))
+	case []map[string]any:
+		count += int64(len(images))
 	}
-	if mask, ok := bill["mask"]; ok && mask != nil {
-		if text, isString := mask.(string); !isString || strings.TrimSpace(text) != "" {
-			count++
-		}
+	if hasEffectiveMaskValue(source["mask"]) {
+		count++
 	}
 	return count
+}
+
+// hasEffectiveMaskValue 判断输入中的 mask 是否承载有效资源定位或媒体负载；
+// nil、空白字符串、空对象 {} 或全空字段对象不计入输入张数。
+func hasEffectiveMaskValue(mask any) bool {
+	if mask == nil {
+		return false
+	}
+	switch typed := mask.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case map[string]any:
+		for _, key := range []string{"storageKey", "url", "dataUrl"} {
+			if value, ok := typed[key]; ok && value != nil {
+				if text, isStr := value.(string); isStr && strings.TrimSpace(text) != "" {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// CountBillingImageInputs 从已准入的创作输入统计参考图与蒙版数量（预占与结算共用唯一权威实现）：
+// 优先统计顶层 input["referenceImages"] 与 input["mask"]；仅顶层未携带时回落检查 config 内创作参数。
+func CountBillingImageInputs(input map[string]any) int64 {
+	if input == nil {
+		return 0
+	}
+	if count := countImageInputsInMap(input); count > 0 {
+		return count
+	}
+	return countImageInputsInMap(GenerationInputForBilling(input))
 }
 
 // BuildImageBillingUsageFromTask 从统一图片任务构造结算用量（普通画布图片任务）。

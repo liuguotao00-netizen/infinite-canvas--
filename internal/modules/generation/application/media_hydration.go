@@ -232,6 +232,22 @@ func textMessageMediaKind(partType string) (string, bool) {
 	}
 }
 
+// contentMediaParts 统一解包多模态消息分片，同时支持 JSON 解码得到的 []any 与 Go 内存直传的 []map[string]any。
+func contentMediaParts(content any) ([]any, bool) {
+	switch typed := content.(type) {
+	case []any:
+		return typed, true
+	case []map[string]any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = item
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
 func messagePartString(value any) string {
 	text, ok := value.(string)
 	if !ok {
@@ -361,7 +377,7 @@ func (svc Service) hydrateTextMessageMedia(ctx context.Context, store *gorm.DB, 
 	}
 	counts := map[string]int{}
 	for messageIndex := range input.Messages {
-		parts, ok := input.Messages[messageIndex].Content.([]any)
+		parts, ok := contentMediaParts(input.Messages[messageIndex].Content)
 		if !ok {
 			continue
 		}

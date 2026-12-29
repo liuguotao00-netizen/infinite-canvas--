@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
+	"mfncanvas/internal/shared/billingrules"
 	"strconv"
 	"strings"
 )
@@ -212,20 +213,30 @@ func workflowRoundToStep(value float64, step int) int {
 	return int(math.Round(value/float64(step))) * step
 }
 
+// workflowVideoResolutionPixels 按全仓唯一视频分辨率规则 billingrules.CanonicalVideoResolution
+// 推导工作流目标短边像素高度：支持 <digits>p（含纯数字）与 2k/4k，auto/default 回落 720；
+// 已移除 low/medium/high 旧别名，无法识别的标记返回 0。
 func workflowVideoResolutionPixels(value string) int {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	switch normalized {
-	case "low":
-		return 480
-	case "auto", "default", "medium", "high":
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	switch trimmed {
+	case "auto", "default":
 		return 720
+	}
+	canonical := strings.ToLower(billingrules.CanonicalVideoResolution(value))
+	switch canonical {
+	case "":
+		return 0
 	case "2k":
 		return 1440
 	case "4k":
 		return 2160
 	}
-	parsed, err := strconv.Atoi(strings.TrimSuffix(normalized, "p"))
-	if err != nil || parsed <= 0 {
+	if !strings.HasSuffix(canonical, "p") {
+		return 0
+	}
+	bare := strings.TrimSuffix(canonical, "p")
+	parsed, err := strconv.Atoi(bare)
+	if err != nil || parsed <= 0 || strconv.Itoa(parsed) != bare {
 		return 0
 	}
 	return parsed

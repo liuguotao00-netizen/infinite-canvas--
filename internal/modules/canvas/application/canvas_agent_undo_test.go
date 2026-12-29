@@ -232,7 +232,7 @@ func TestUndoCanvasSemanticSnapshotConflictLeaseAndTamperProtection(t *testing.T
 	}); err != nil {
 		t.Fatalf("manual move: %v", err)
 	}
-	if _, err := projects.UndoCanvasSemanticSnapshot(ctx, owner, canvasID, snap.AfterSnapshotHash, snap.BeforeSnapshotHash, snap.BeforeSemanticJSON, nil); !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != canvassvc.ReasonCanvasSnapshotConflict {
+	if _, err := projects.UndoCanvasSemanticSnapshot(ctx, owner, canvasID, snap.AfterSnapshotHash, snap.BeforeSnapshotHash, snap.BeforeSemanticJSON, nil); !errors.As(err, &appErr) || appErr.Status != http.StatusConflict || appErr.Reason != kernel.ReasonCanvasSnapshotConflict {
 		t.Fatalf("concurrent manual edit must return 409 canvas_snapshot_conflict, got %v", err)
 	}
 	loaded, _, err := projects.CurrentUserCanvasProject(ctx, canvasID)

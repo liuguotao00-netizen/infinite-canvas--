@@ -87,7 +87,7 @@ func TestNodeReferenceFieldsAreComplete(t *testing.T) {
 		if field.Shape == NodeReferenceShapeRecords && len(field.Keys) == 0 {
 			t.Errorf("%s: records 必须声明 Keys", field.Path)
 		}
-		provenance := field.Path == "metadata.versionOfNodeId" || field.Path == "metadata.copiedFromNodeId"
+		provenance := field.Path == "metadata.copiedFromNodeId"
 		if !field.BlocksDelete && !field.DependsOn && !provenance {
 			t.Errorf("%s: 引用字段必须参与删除保护或依赖分析（仅溯源字段可例外）", field.Path)
 		}

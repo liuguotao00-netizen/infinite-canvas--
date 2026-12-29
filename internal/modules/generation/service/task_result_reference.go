@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// resultMediaStore 把内联生成结果落成 durable 引用，并带回规格元数据（影策同构）。
+// resultMediaStore 把内联生成结果落成 durable 引用，并带回规格元数据。
 type ResultMediaStore func(ctx context.Context, task *generationdto.Task, mime string, data []byte, meta ResultMediaMeta) (StoredResultRef, error)
 
 type ResultMediaMeta struct {
@@ -29,7 +29,7 @@ type StoredResultRef struct {
 	DurationMs int64
 }
 
-// applyStoredMediaMeta 对齐影策：落库后把规格写回结果项，供前端角标 / 素材 / 台账使用。
+// applyStoredMediaMeta 落库后把规格写回结果项，供前端角标 / 素材 / 台账使用。
 func ApplyStoredMediaMeta(item map[string]any, ref StoredResultRef) {
 	if ref.Bytes > 0 {
 		item["bytes"] = ref.Bytes

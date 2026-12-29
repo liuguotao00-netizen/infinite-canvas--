@@ -72,7 +72,7 @@ func (svc Service) buildRouteSwitchCandidate(store *gorm.DB, task *generationdto
 		if strings.TrimSpace(generationsvc.TaskConfigString(config, "interfaceType")) == "" && protocolID != "" {
 			config["interfaceType"] = protocolID
 		}
-		if err := channelsvc.ApplyVideoProcessingAdmission(resolvedInput, config, profile); err != nil {
+		if err := channelsvc.ApplyVideoProcessingAdmission(resolvedInput, config, profile, channelsvc.VideoProcessingAdmissionExecute); err != nil {
 			return nil, err
 		}
 	}
@@ -129,7 +129,7 @@ func (svc Service) buildRouteSwitchCandidate(store *gorm.DB, task *generationdto
 			return nil, kernel.BadRequest("候选线路开启参考视频计费，但缺少有效参考视频时长")
 		}
 	}
-	usage := billingsvc.DeriveBillingUsage(capability, billInput, countTaskBillingImageInputs(resolvedInput), refUsage.Count, refUsage.Seconds, priceTierID)
+	usage := billingsvc.DeriveBillingUsage(capability, billInput, generationsvc.CountBillingImageInputs(resolvedInput), refUsage.Count, refUsage.Seconds, priceTierID)
 	if strings.EqualFold(capability, "video") && usage.BusinessQuantity <= 0 {
 		return nil, errors.New("候选线路缺少视频计费时长")
 	}

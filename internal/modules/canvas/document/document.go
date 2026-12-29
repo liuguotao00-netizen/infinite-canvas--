@@ -10,7 +10,7 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
-// Operation 影策同构操作（journal 增量）。
+// Operation 操作（journal 增量）。
 type Operation struct {
 	Type        string                     `json:"type"`
 	ID          string                     `json:"id,omitempty"`
@@ -78,19 +78,25 @@ func StripTransientNodeMetadata(metadata map[string]any) {
 	delete(metadata, "progress")
 }
 
-// IsRuntimeTransientNodeMetadataKey 标记节点 metadata 中不应被复制到副本、跨账号克隆或历史回滚的
-// 运行态、瞬态进度与交付回执键（全后端唯一权威清单）。
+// IsRuntimeTransientNodeMetadataKey 标记节点 metadata 中不应被复制到副本、跨账号克隆、
+// 历史回滚、Agent 语义撤销或主媒体强删复位的运行态、瞬态进度、任务绑定与交付回执键（全后端唯一权威清单）。
+// 注意：普通画布保存（ApplyOperationsParsed）仅调用 StripTransientNodeMetadata 剥离纯前端进度键，
+// 不触碰此清单，确保已就绪样片的 videoDraft / videoDraftStage: "draft_ready" / videoDraftSourceTaskId 完整落库保留；
+// 而克隆/回滚/撤销/强删主媒体因 taskId 已清除，必须一并清空 taskBackend 与全部 videoDraft* 字段，
+// 防止残留 videoDraftStage="final_generating"/"draft_generating" 永久锁死或无源任务误露升级条。
 func IsRuntimeTransientNodeMetadataKey(key string) bool {
 	switch key {
 	case "fileUploadProgress", "progress", "startedAt", "fileUpload",
-		"taskId", "taskStatus", "taskError", "taskErrorCode", "taskProgress",
+		"taskId", "taskBackend", "taskStatus", "taskError", "taskErrorCode", "taskProgress",
 		"taskStage", "taskMediaStage", "taskCanRecoverMedia", "taskProvider",
 		"taskStartedAt", "taskCompletedAt", "taskDurationMs", "taskOfficialStatus",
 		"taskReceiptRecorded", "taskCreatedAt", "taskUpdatedAt", "taskClientOperationId",
 		"clientTaskId", "deliveryReceipt", "retryOf", "attemptGroupId",
 		"error", "errorDetails", "generationErrorCode", "generationOutputCount",
 		"generationFailure", "generationEffectKeys",
-		"failedPromptFingerprint", "resourceReloadAvailable", "agentGenerationContinuation":
+		"failedPromptFingerprint", "resourceReloadAvailable", "agentGenerationContinuation",
+		"videoDraft", "videoDraftStage", "videoDraftSourceTaskId",
+		"videoDraftResolution", "videoDraftError", "videoDraftReferenceOnly":
 		return true
 	default:
 		return false

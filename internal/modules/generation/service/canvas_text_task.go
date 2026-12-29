@@ -91,7 +91,7 @@ func TextUsageBody(out map[string]interface{}) []byte {
 	return raw
 }
 
-// enrichCanvasTextUsage 影策硬切：流式用量只在 SSE data 帧里，绝不能把整段响应当 JSON。
+// enrichCanvasTextUsage 流式用量只在 SSE data 帧里，绝不能把整段响应当 JSON。
 func enrichCanvasTextUsage(out map[string]interface{}, upstream []byte) {
 	if out == nil {
 		return
@@ -104,13 +104,13 @@ func enrichCanvasTextUsage(out map[string]interface{}, upstream []byte) {
 	}
 }
 
-// canvasTextDeliver 影策硬切交付：结构化 out + 仅含 usage 的计费体；上游 SSE/原文不再回传。
+// canvasTextDeliver 交付结构化 out + 仅含 usage 的计费体；上游 SSE/原文不再回传。
 func CanvasTextDeliver(out map[string]interface{}, upstream []byte) (map[string]interface{}, []byte, error) {
 	enrichCanvasTextUsage(out, upstream)
 	return out, TextUsageBody(out), nil
 }
 
-// canvasTextResultPayload 任务 result_json 只写结构化字段（与影策 delivered 同形）。
+// canvasTextResultPayload 任务 result_json 只写结构化字段。
 func CanvasTextResultPayload(out map[string]interface{}) map[string]any {
 	result := map[string]any{}
 	if out == nil {

@@ -97,7 +97,7 @@ func EnsureTaskInputConfig(input *map[string]any) {
 
 // TaskResultReferencesOnly 等辅助保持任务创建输入准入规则集中在 service 层。
 
-// generationInputForBilling 计费用量只读 config 中的创作参数（与影策准入后写回一致）。
+// generationInputForBilling 计费用量只读 config 中的创作参数。
 func GenerationInputForBilling(input map[string]any) map[string]any {
 	out := map[string]any{}
 	config, _ := input["config"].(map[string]any)
@@ -119,28 +119,5 @@ func IsVideoTaskType(taskType string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-// ValidateAudioModeAdmission 强校验音频任务的模式与参考音频约束：
-//   - tts 模式严禁携带参考音频；
-//   - unified_edit 模式必须携带至少一段参考音频。
-func ValidateAudioModeAdmission(audioMode string, referenceAudioCount int) error {
-	mode := strings.ToLower(strings.TrimSpace(audioMode))
-	switch mode {
-	case "":
-		return nil
-	case "tts":
-		if referenceAudioCount > 0 {
-			return kernel.BadRequest("TTS 模式（tts）不支持携带参考音频，如需参考音频请使用 unified_edit 模式")
-		}
-		return nil
-	case "unified_edit":
-		if referenceAudioCount == 0 {
-			return kernel.BadRequest("音频编辑模式（unified_edit）必须携带参考音频")
-		}
-		return nil
-	default:
-		return kernel.BadRequest("音频模式无效，仅支持 tts 或 unified_edit")
 	}
 }

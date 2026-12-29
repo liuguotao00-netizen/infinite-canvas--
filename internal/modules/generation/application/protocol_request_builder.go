@@ -94,11 +94,45 @@ func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest
 		Resolution: request.Resolution, Quality: request.Quality, GenerateAudio: request.GenerateAudio,
 		Watermark: request.Watermark, Format: input.Config.AudioFormat,
 	}
+	if input.Mode == "video" {
+		creatingDraft, _ := input.Metadata["videoDraft"].(bool)
+		draftTaskID := generationsvc.MetadataString(input.Metadata, "videoDraftProviderTaskId")
+		if draftTaskID != "" {
+			creatingDraft = false
+		}
+		if creatingDraft || draftTaskID != "" {
+			request.VideoDraft = &protocol.VideoDraftRequest{Create: creatingDraft, TaskID: draftTaskID}
+			if creatingDraft {
+				if referenceOnly, _ := input.Metadata["videoDraftReferenceOnly"].(bool); referenceOnly {
+					// 仅参考素材生样片时清空前端占位提示词，避免污染上游画面。
+					request.Prompt = ""
+				}
+			}
+			if draftTaskID != "" {
+				// 样片升成片仅透传 Model、Resolution、Output.Resolution 与 VideoDraft.TaskID，
+				// 裁剪原样片提示词、参考素材、时长、画幅及开关，对齐火山方舟 Seedance 2.5 协议校验。
+				request.Prompt = ""
+				request.Inputs = nil
+				request.Images = nil
+				request.Videos = nil
+				request.Audios = nil
+				request.Duration = 0
+				request.AspectRatio = ""
+				request.GenerateAudio = false
+				request.Watermark = false
+				request.Output = protocol.OutputOptions{Resolution: request.Resolution}
+				delete(request.Extra, "videoSeconds")
+			}
+		}
+	}
 	request.ProviderOptions = make(map[string]map[string]any)
 	if configured, ok := input.Metadata["providerOptions"].(map[string]any); ok && input.ImageParameters == nil {
 		for namespace, raw := range configured {
 			if options, ok := raw.(map[string]any); ok {
-				request.ProviderOptions[strings.TrimSpace(namespace)] = options
+				sanitized := cloneSanitizedProviderOptions(options)
+				if len(sanitized) > 0 {
+					request.ProviderOptions[strings.TrimSpace(namespace)] = sanitized
+				}
 			}
 		}
 	}
@@ -135,6 +169,40 @@ func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest
 		}
 	}
 	return request
+}
+
+// cloneSanitizedProviderOptions 深拷贝单协议 namespace 选项，避免原地变异元数据，
+// 并兜底剔除 draft / draft_task_id，确保样片控制权严格归属宿主 request.VideoDraft 单源。
+func cloneSanitizedProviderOptions(options map[string]any) map[string]any {
+	out := make(map[string]any, len(options))
+	for key, value := range options {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "draft", "draft_task_id":
+			continue
+		default:
+			out[key] = deepCloneOptionValue(value)
+		}
+	}
+	return out
+}
+
+func deepCloneOptionValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		copied := make(map[string]any, len(typed))
+		for k, v := range typed {
+			copied[k] = deepCloneOptionValue(v)
+		}
+		return copied
+	case []any:
+		copied := make([]any, len(typed))
+		for i, item := range typed {
+			copied[i] = deepCloneOptionValue(item)
+		}
+		return copied
+	default:
+		return value
+	}
 }
 
 func protocolTextMessageContent(content any) (any, bool) {

@@ -313,7 +313,7 @@ func newDirectTextTestHarness(
 			ResolveStoredChannelModelCapability: func(_ *gorm.DB, row ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 				return channelsvc.ResolveModelCapabilityConfigForProtocol(row.Protocol, row.Capability, []byte(row.CapabilityConfigJSON), row.ModelKey)
 			},
-			ResolveLogicalModelSelection: func(_ *gorm.DB, _ Actor, logicalModelID string, input map[string]any, _, _ string) (map[string]any, *channelsvc.RoutedModel, error) {
+			ResolveLogicalModelSelection: func(_ *gorm.DB, _ Actor, logicalModelID string, input map[string]any, _, _, _ string) (map[string]any, *channelsvc.RoutedModel, error) {
 				for _, r := range h.routes {
 					if r.logicalModelID == logicalModelID && r.enabled {
 						resolved, routed := routedFromSpec(r, input)
@@ -501,12 +501,10 @@ func TestDirectTextStepStreamsInMemoryWithoutCreatingTaskOrDeltas(t *testing.T) 
 		AgentTurnID:    "turn-stream-1",
 		LogicalModelID: "lm-stream",
 		ThinkingLevel:  "high",
-		Input: map[string]any{
-			"config":       map[string]any{"count": "1000"},
-			"systemPrompt": "你是画布助手",
-			"messages":     []any{map[string]any{"role": "user", "content": "打个招呼"}},
-			"tools":        []any{map[string]any{"type": "function", "function": map[string]any{"name": "inspect_canvas"}}},
-		},
+		SystemPrompt:   "你是画布助手",
+		Messages:       []generationdto.DirectTextMessage{{Role: "user", Content: "打个招呼"}},
+		Tools:          []map[string]any{{"type": "function", "function": map[string]any{"name": "inspect_canvas"}}},
+		Config:         map[string]any{"count": "1000"},
 	}, func(kind, delta string) {
 		deltas = append(deltas, deltaEvent{kind: kind, delta: delta})
 		if kind == "reasoning" {
@@ -578,10 +576,8 @@ func TestDirectTextStepBillingReserveSettleAndSamePriceFailover(t *testing.T) {
 			AgentTurnID:            "turn-tok-1",
 			MaxCreditsMicrocredits: 5_000_000,
 			LogicalModelID:         "lm-tok",
-			Input: map[string]any{
-				"config":   map[string]any{"count": "5000"},
-				"messages": []any{map[string]any{"role": "user", "content": "hi"}},
-			},
+			Messages:               []generationdto.DirectTextMessage{{Role: "user", Content: "hi"}},
+			Config:                 map[string]any{"count": "5000"},
 		}
 		res, err := h.svc.ExecuteDirectTextStep(context.Background(), Actor{ID: "u-tok"}, req, nil)
 		if err != nil || res.ErrorCode != "" || res.Text != "done" {
@@ -652,10 +648,8 @@ func TestDirectTextStepBillingReserveSettleAndSamePriceFailover(t *testing.T) {
 			IdempotencyKey: "idem-fo-1",
 			Operation:      "agent_text",
 			LogicalModelID: "lm-fo",
-			Input: map[string]any{
-				"config":   map[string]any{"count": "5000"},
-				"messages": []any{map[string]any{"role": "user", "content": "retry route"}},
-			},
+			Messages:       []generationdto.DirectTextMessage{{Role: "user", Content: "retry route"}},
+			Config:         map[string]any{"count": "5000"},
 		}, func(kind, delta string) {
 			if kind == "text" {
 				streamed.WriteString(delta)
@@ -706,7 +700,7 @@ func TestDirectTextStepBillingReserveSettleAndSamePriceFailover(t *testing.T) {
 			IdempotencyKey: "idem-rf-1",
 			Operation:      "agent_text",
 			LogicalModelID: "lm-rf",
-			Input:          map[string]any{"messages": []any{map[string]any{"role": "user", "content": "fail cleanly"}}},
+			Messages:       []generationdto.DirectTextMessage{{Role: "user", Content: "fail cleanly"}},
 		}, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -760,10 +754,8 @@ func TestDirectTextStepBillingReserveSettleAndSamePriceFailover(t *testing.T) {
 			IdempotencyKey: "idem-ru-1",
 			Operation:      "agent_text",
 			LogicalModelID: "lm-ru",
-			Input: map[string]any{
-				"messages": []any{map[string]any{"role": "user", "content": "stream abort"}},
-				"tools":    []any{map[string]any{"type": "function", "function": map[string]any{"name": "noop"}}},
-			},
+			Messages:       []generationdto.DirectTextMessage{{Role: "user", Content: "stream abort"}},
+			Tools:          []map[string]any{{"type": "function", "function": map[string]any{"name": "noop"}}},
 		}, func(kind, delta string) {
 			if kind == "text" {
 				gotPartial.WriteString(delta)
@@ -884,18 +876,16 @@ func TestDirectTextStepMultimodalAndStructuredOutput(t *testing.T) {
 		Operation:      "video_analysis",
 		LogicalModelID: "lm-va",
 		ThinkingLevel:  "off",
-		Input: map[string]any{
-			"systemPrompt":   "请逐帧观察视频并返回 JSON",
-			"responseFormat": responseFormat,
-			"messages": []any{map[string]any{
-				"role": "user",
-				"content": []any{
-					map[string]any{"type": "text", "text": "分析 0ms-4000ms 的画面"},
-					map[string]any{"type": "image_url", "image_url": map[string]any{"url": inlineFrame1}},
-					map[string]any{"type": "image_url", "image_url": map[string]any{"url": "resource:res-frame-2"}},
-				},
-			}},
-		},
+		SystemPrompt:   "请逐帧观察视频并返回 JSON",
+		ResponseFormat: responseFormat,
+		Messages: []generationdto.DirectTextMessage{{
+			Role: "user",
+			Content: []any{
+				map[string]any{"type": "text", "text": "分析 0ms-4000ms 的画面"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": inlineFrame1}},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "resource:res-frame-2"}},
+			},
+		}},
 	}, nil)
 	if err != nil {
 		t.Fatalf("ExecuteDirectTextStep: %v", err)
@@ -979,7 +969,7 @@ func TestDirectTextStepTypedRequestAvoidsRepeatedDBLookups(t *testing.T) {
 		return origAttachTiers(store, row)
 	}
 
-	// 纯强类型字段请求（不传 req.Input map），验证零 JSON 往返、GetModelChannel 仅 1 次、不重复查 ChannelModel/PriceTiers。
+	// 强类型字段请求，验证零 JSON 往返、GetModelChannel 仅 1 次、不重复查 ChannelModel/PriceTiers。
 	res, err := h.svc.ExecuteDirectTextStep(context.Background(), Actor{ID: "u-typed"}, generationdto.DirectTextStepRequest{
 		IdempotencyKey: "idem-typed-1",
 		LogicalModelID: "lm-typed",

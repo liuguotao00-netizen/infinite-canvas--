@@ -17,6 +17,7 @@ import (
 	storageservice "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/kernel"
+	sharedassets "mfncanvas/internal/shared/assets"
 )
 
 // 画布媒体版本用例：按账号/画布/节点持久化不可变版本与分支，分页读取并校验权限、父链与资源保留。
@@ -159,19 +160,14 @@ func (projects CanvasDocumentService) CreateCanvasMediaVersion(ctx context.Conte
 				return err
 			}
 
-			if err := projects.validateCanvasMediaVersionMediaTx(tx, ownerKey, req.Media); err != nil {
+			mediaJSON := compactCanvasVersionJSON(req.Media)
+			candidatesJSON := compactCanvasVersionJSON(req.Candidates)
+			generationJSON := compactCanvasVersionJSON(req.Generation)
+			inputSnapshotJSON := compactCanvasVersionJSON(req.InputSnapshot)
+			receiptJSON := compactCanvasVersionJSON(req.Receipt)
+
+			if err := projects.validateCanvasMediaVersionPayloadTx(tx, ownerKey, req, mediaJSON, candidatesJSON, generationJSON, inputSnapshotJSON, receiptJSON); err != nil {
 				return err
-			}
-			if len(req.Candidates) > 0 {
-				candidateMedia, err := canvasservice.CanvasMediaVersionCandidateMedia(req.Candidates)
-				if err != nil {
-					return err
-				}
-				for _, media := range candidateMedia {
-					if err := projects.validateCanvasMediaVersionMediaTx(tx, ownerKey, media); err != nil {
-						return err
-					}
-				}
 			}
 
 			number, err := repo.CanvasMediaVersionNextNumberTx(tx, ownerKey, canvasID, req.NodeID)
@@ -182,8 +178,8 @@ func (projects CanvasDocumentService) CreateCanvasMediaVersion(ctx context.Conte
 				ID: versionID, OwnerKey: ownerKey, CanvasID: canvasID, NodeID: req.NodeID,
 				VersionNumber: number, ParentVersionID: req.ParentVersionID, Source: req.Source,
 				DedupKey: req.DedupKey, MediaFingerprint: canvasservice.CanvasMediaVersionFingerprint(req.Media, req.Source),
-				MediaJSON: compactCanvasVersionJSON(req.Media), CandidatesJSON: compactCanvasVersionJSON(req.Candidates), GenerationJSON: compactCanvasVersionJSON(req.Generation),
-				InputSnapshotJSON: compactCanvasVersionJSON(req.InputSnapshot), ReceiptJSON: compactCanvasVersionJSON(req.Receipt),
+				MediaJSON: mediaJSON, CandidatesJSON: candidatesJSON, GenerationJSON: generationJSON,
+				InputSnapshotJSON: inputSnapshotJSON, ReceiptJSON: receiptJSON,
 				CreatedAt: now,
 			}
 			if err := projects.admitCanvasVersionSaveTx(tx, ownerKey, version); err != nil {
@@ -359,12 +355,58 @@ func (projects CanvasDocumentService) admitCanvasVersionSaveTx(tx *gorm.DB, owne
 	return admit()
 }
 
-// validateCanvasMediaVersionMediaTx 校验版本媒体不内嵌 data URL，且引用的资源/素材属于当前账号。
-func (projects CanvasDocumentService) validateCanvasMediaVersionMediaTx(tx *gorm.DB, ownerKey string, media json.RawMessage) error {
-	if projects.ContainsInlineMedia != nil && projects.ContainsInlineMedia(media) {
-		return kernel.BadRequest("版本媒体包含内嵌媒体，请先上传到资源存储")
+// validateCanvasMediaVersionPayloadTx 统一校验版本载荷：
+//  1. 拒绝任意内嵌 data URL 媒体；
+//  2. 使用与仓储层 CreateCanvasMediaVersionTx 100% 同源的 sharedassets.ExtractResourceIDsFromTexts
+//     从全部 5 个 JSON 字段（media/candidates/generation/inputSnapshot/receipt）提取资源 ID，
+//     批量校验所有资源归属当前账号且处于 ready 状态，封堵填他人 resource:<id> 阻断 GC 的越权漏洞；
+//  3. 校验主媒体与候选媒体引用的素材 ID 归属当前账号活跃素材。
+func (projects CanvasDocumentService) validateCanvasMediaVersionPayloadTx(
+	tx *gorm.DB,
+	ownerKey string,
+	req canvasservice.CanvasMediaVersionCreateRequest,
+	mediaJSON, candidatesJSON, generationJSON, inputSnapshotJSON, receiptJSON string,
+) error {
+	if projects.ContainsInlineMedia != nil {
+		for _, raw := range []json.RawMessage{req.Media, req.Candidates, req.Generation, req.InputSnapshot, req.Receipt} {
+			if len(raw) > 0 && projects.ContainsInlineMedia(raw) {
+				return kernel.BadRequest("版本媒体包含内嵌媒体，请先上传到资源存储")
+			}
+		}
 	}
-	resourceIDs := canvasservice.CanvasMediaVersionResourceIDs(media)
+	mediaPayloads := []json.RawMessage{req.Media}
+	if len(req.Candidates) > 0 {
+		candidateMedia, err := canvasservice.CanvasMediaVersionCandidateMedia(req.Candidates)
+		if err != nil {
+			return err
+		}
+		mediaPayloads = append(mediaPayloads, candidateMedia...)
+	}
+	resourceIDSet := make(map[string]struct{})
+	resourceIDs := make([]string, 0)
+	addResourceID := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, exists := resourceIDSet[id]; !exists {
+			resourceIDSet[id] = struct{}{}
+			resourceIDs = append(resourceIDs, id)
+		}
+	}
+	for _, id := range sharedassets.ExtractResourceIDsFromTexts(
+		mediaJSON,
+		candidatesJSON,
+		generationJSON,
+		inputSnapshotJSON,
+		receiptJSON,
+	) {
+		addResourceID(id)
+	}
+	for _, media := range mediaPayloads {
+		for _, id := range canvasservice.CanvasMediaVersionResourceIDs(media) {
+			addResourceID(id)
+		}
+	}
 	if len(resourceIDs) > 0 {
 		ready, err := storageservice.ReadyResourceIDs(tx, ownerKey, resourceIDs)
 		if err != nil {
@@ -380,15 +422,26 @@ func (projects CanvasDocumentService) validateCanvasMediaVersionMediaTx(tx *gorm
 			return canvasservice.CanvasResourcesMissingError(missing)
 		}
 	}
-	assetIDs := canvasservice.CanvasMediaVersionMediaAssetIDs(media)
-	if len(assetIDs) > 0 && projects.ActiveAssets != nil {
-		assets, err := projects.ActiveAssets(tx, ownerKey, assetIDs)
-		if err != nil {
-			return err
+	if projects.ActiveAssets != nil {
+		seen := make(map[string]struct{})
+		assetIDs := make([]string, 0)
+		for _, media := range mediaPayloads {
+			for _, assetID := range canvasservice.CanvasMediaVersionMediaAssetIDs(media) {
+				if _, ok := seen[assetID]; !ok {
+					seen[assetID] = struct{}{}
+					assetIDs = append(assetIDs, assetID)
+				}
+			}
 		}
-		for _, assetID := range assetIDs {
-			if _, exists := assets[assetID]; !exists {
-				return canvasservice.CanvasMediaAssetsPendingError()
+		if len(assetIDs) > 0 {
+			assets, err := projects.ActiveAssets(tx, ownerKey, assetIDs)
+			if err != nil {
+				return err
+			}
+			for _, assetID := range assetIDs {
+				if _, exists := assets[assetID]; !exists {
+					return canvasservice.CanvasMediaAssetsPendingError()
+				}
 			}
 		}
 	}

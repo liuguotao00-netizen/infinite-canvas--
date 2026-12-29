@@ -10,7 +10,7 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
-// Operation 影策同构操作（journal 增量）。
+// Operation 操作（journal 增量）。
 // NewConflictError 是画布域唯一的冲突构造器：reason 仅通过顶层字段输出，
 // 供 document 与 service 两层共用，避免重复构造与 data.errorCode 残留。
 func NewConflictError(reason kernel.ErrorReason, message string) *kernel.AppError {

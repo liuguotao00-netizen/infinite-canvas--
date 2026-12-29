@@ -417,7 +417,7 @@ func (svc Service) cancelTaskWithBilling(userID, id, actorID string) error {
 		return kernel.BadRequest("任务不存在")
 	}
 	if changed {
-		svc.recordTaskTransition(task.Type, previousStatus, taskstate.TaskStatusCancelled)
+		svc.afterTaskTerminalCommit(task.ID, task.Type, previousStatus, taskstate.TaskStatusCancelled)
 		if class == taskstate.SubmissionSubmitted {
 			cancelCtx, cancel := kernel.BoundedContext(20 * time.Second)
 			defer cancel()

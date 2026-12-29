@@ -98,7 +98,9 @@ func (svc Service) resolveTaskModelSelection(store *gorm.DB, actor Actor, input 
 		if svc.deps.Channels.ResolveLogicalModelSelection == nil {
 			return nil, input, errors.New("逻辑模型路由能力未配置")
 		}
-		resolved, routed, err := svc.deps.Channels.ResolveLogicalModelSelection(store, actor, logicalModelID, input, taskType, operation)
+		metadata, _ := input["metadata"].(map[string]any)
+		requiredRouteID := generationsvc.MetadataString(metadata, "videoDraftRouteId")
+		resolved, routed, err := svc.deps.Channels.ResolveLogicalModelSelection(store, actor, logicalModelID, input, taskType, operation, requiredRouteID)
 		if err != nil {
 			return nil, input, err
 		}
@@ -121,10 +123,6 @@ func (svc Service) isDeclarativeProtocol(protocolID string) (bool, error) {
 	if svc.deps.Channels.IsDeclarativeProtocol != nil {
 		return svc.deps.Channels.IsDeclarativeProtocol(protocolID)
 	}
-	protocolID = strings.TrimSpace(protocolID)
-	if protocolID == "" {
-		return false, nil
-	}
 	if svc.deps.Runtime.ProtocolRegistry == nil {
 		return false, errors.New("协议注册表不可用")
 	}
@@ -132,19 +130,19 @@ func (svc Service) isDeclarativeProtocol(protocolID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	adapter, ok := registry.Resolve(protocolID)
-	if !ok || adapter.Metadata().Execution != "declarative" {
-		return false, nil
-	}
-	return true, nil
+	return channelsvc.IsDeclarativeProtocolInRegistry(registry, protocolID), nil
 }
 
 func (svc Service) resolveStoredChannelModelCapability(store *gorm.DB, row ChannelModel) (*channelsvc.ModelCapabilityConfig, error) {
 	if svc.deps.Channels.ResolveStoredChannelModelCapability != nil {
 		return svc.deps.Channels.ResolveStoredChannelModelCapability(store, row)
 	}
-	protocolID := strings.TrimSpace(row.Protocol)
-	if protocolID != "" && !isWorkflowProviderProtocol(protocolID) {
+	dtoRow := channelsdto.ChannelModel{
+		ID: row.ID, ChannelID: row.ChannelID, ModelKey: row.ModelKey, ProviderModelKey: row.ProviderModelKey,
+		Capability: row.Capability, Protocol: row.Protocol, ProtocolRelease: row.ProtocolRelease,
+		CapabilityConfigJSON: row.CapabilityConfigJSON,
+	}
+	if strings.TrimSpace(row.Protocol) != "" && !isWorkflowProviderProtocol(row.Protocol) {
 		if svc.deps.Runtime.ProtocolRegistry == nil {
 			return nil, errors.New("协议注册表不可用")
 		}
@@ -152,15 +150,9 @@ func (svc Service) resolveStoredChannelModelCapability(store *gorm.DB, row Chann
 		if err != nil {
 			return nil, err
 		}
-		if _, err := channelsvc.SelectModelRelease(registry, protocolID, row.ProtocolRelease); err != nil {
-			return nil, err
-		}
+		return channelsvc.ResolveStoredChannelModelCapabilityWithRegistry(registry, dtoRow)
 	}
-	identity := strings.TrimSpace(row.ProviderModelKey)
-	if identity == "" {
-		identity = strings.TrimSpace(row.ModelKey)
-	}
-	return channelsvc.ResolveModelCapabilityConfigForProtocol(protocolID, row.Capability, []byte(row.CapabilityConfigJSON), identity)
+	return channelsvc.ResolveStoredChannelModelCapabilityWithRegistry(nil, dtoRow)
 }
 
 // ValidateTaskCapability 委托渠道域的唯一能力准入规则，生成层不重复实现。

@@ -16,6 +16,7 @@ import (
 	storagerepository "mfncanvas/internal/modules/storage/repository"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/config"
+	taskstate "mfncanvas/internal/shared/taskstate"
 	"strings"
 	"testing"
 	"time"
@@ -74,21 +75,6 @@ func TestHydrateMaskForcesBytes(t *testing.T) {
 	}
 	if input.Mask.URL != "" || !strings.HasPrefix(input.Mask.DataURL, "data:image/png;base64,") {
 		t.Fatalf("mask = %#v", input.Mask)
-	}
-}
-
-func TestApplyGenerationStyleProfile(t *testing.T) {
-	input := channelsservice.Input{
-		Mode: "image", Prompt: "一只猫", Config: channelsservice.Config{Model: "demo"},
-		Metadata: map[string]interface{}{
-			"styleProfileJson": `{"schemaVersion":1,"presetId":"ink","title":"水墨","prompt":"水墨晕染","assets":[]}`,
-		},
-	}
-	if err := ApplyGenerationStyleProfile(&input); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(input.Prompt, "【项目画风执行规范】") || !strings.Contains(input.Prompt, "水墨晕染") {
-		t.Fatalf("prompt = %q", input.Prompt)
 	}
 }
 
@@ -225,4 +211,88 @@ func seedCloudResource(store *gorm.DB, t *testing.T, resourceID string) storaged
 	}
 	t.Cleanup(func() { _ = storagerepository.NewStore(store).DeleteResourceRow(resourceID) })
 	return *resource
+}
+
+func TestContentMediaPartsAndTypedSliceHydration(t *testing.T) {
+	typedParts := []map[string]any{
+		{"type": "text", "text": "describe image"},
+		{"type": "image_url", "image_url": map[string]any{"url": "resource:img-1"}},
+	}
+	parts, ok := contentMediaParts(typedParts)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("contentMediaParts([]map[string]any) = (%v, %v), want len=2", parts, ok)
+	}
+	input := channelsservice.Input{
+		Mode: "text",
+		Messages: []channelsservice.TextMessage{
+			{Role: "user", Content: typedParts},
+		},
+	}
+	if !directTextInputHasMedia(input) {
+		t.Fatal("directTextInputHasMedia must detect []map[string]any media parts")
+	}
+
+	clonedRaw := shallowCloneMediaPartsIfNeeded(typedParts)
+	clonedParts, ok := clonedRaw.([]any)
+	if !ok || len(clonedParts) != 2 {
+		t.Fatalf("shallowCloneMediaPartsIfNeeded returned %T, want []any len=2", clonedRaw)
+	}
+	clonedImg := clonedParts[1].(map[string]any)["image_url"].(map[string]any)
+	clonedImg["url"] = "https://mutated.example/img.png"
+	if got := typedParts[1]["image_url"].(map[string]any)["url"]; got != "resource:img-1" {
+		t.Fatalf("shallowCloneMediaPartsIfNeeded mutated caller map: got %v", got)
+	}
+
+	svc := New(nil, Deps{})
+	ops := generationsvc.GenerationMediaOps{
+		Load: func(_, resourceID string) (generationsvc.GenerationMediaObject, error) {
+			return generationsvc.GenerationMediaObject{
+				ID: resourceID, Ready: true, MimeType: "image/png", Size: 8,
+			}, nil
+		},
+		Open: func(_ context.Context, _ generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A})), nil
+		},
+		ByteLimit: func() (int64, error) { return 1 << 20, nil },
+	}
+	if err := svc.hydrateTextMessageMedia(context.Background(), nil, "u1", &input, generationsvc.ProviderMediaHydrationPolicy{}, ops); err != nil {
+		t.Fatalf("hydrateTextMessageMedia failed: %v", err)
+	}
+	hydratedParts, ok := input.Messages[0].Content.([]any)
+	if !ok || len(hydratedParts) != 2 {
+		t.Fatalf("hydrated content = %T, want []any", input.Messages[0].Content)
+	}
+	hydratedURL := hydratedParts[1].(map[string]any)["image_url"].(map[string]any)["url"].(string)
+	if !strings.HasPrefix(hydratedURL, "data:image/png;base64,") {
+		t.Fatalf("hydrated url = %q, want data:image/png;base64,...", hydratedURL)
+	}
+}
+
+func TestNotifyTaskTerminalOnlyFiresForTerminalStatuses(t *testing.T) {
+	type call struct {
+		id     string
+		status taskstate.TaskStatus
+	}
+	var got []call
+	svc := New(nil, Deps{
+		Runtime: RuntimeDeps{
+			OnTaskTerminal: func(taskID string, status taskstate.TaskStatus) {
+				got = append(got, call{id: taskID, status: status})
+			},
+		},
+	})
+	svc.notifyTaskTerminal("", taskstate.TaskStatusSucceeded)
+	svc.notifyTaskTerminal("t-run", taskstate.TaskStatusRunning)
+	svc.notifyTaskTerminal("t-q", taskstate.TaskStatusQueued)
+	svc.notifyTaskTerminal(" t-ok ", taskstate.TaskStatusSucceeded)
+	svc.notifyTaskTerminal("t-fail", taskstate.TaskStatusFailed)
+	svc.notifyTaskTerminal("t-cancel", taskstate.TaskStatusCancelled)
+	if len(got) != 3 {
+		t.Fatalf("got %d callbacks (%+v), want 3", len(got), got)
+	}
+	if got[0] != (call{id: "t-ok", status: taskstate.TaskStatusSucceeded}) ||
+		got[1] != (call{id: "t-fail", status: taskstate.TaskStatusFailed}) ||
+		got[2] != (call{id: "t-cancel", status: taskstate.TaskStatusCancelled}) {
+		t.Fatalf("unexpected callbacks: %+v", got)
+	}
 }

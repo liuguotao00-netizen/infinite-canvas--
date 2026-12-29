@@ -410,7 +410,15 @@ func (svc Service) finishWorkflowTaskWithReview(ctx context.Context, store *gorm
 	if txErr != nil {
 		return txErr
 	}
-	if !changed || completion == nil || len(captures) > 0 && captures[0] == nil {
+	if !changed || completion == nil {
+		return nil
+	}
+	terminalStatus := taskstate.TaskStatusFailed
+	if succeeded {
+		terminalStatus = taskstate.TaskStatusSucceeded
+	}
+	svc.notifyTaskTerminal(taskID, terminalStatus)
+	if len(captures) > 0 && captures[0] == nil {
 		return nil
 	}
 	finishedAt := time.Now()

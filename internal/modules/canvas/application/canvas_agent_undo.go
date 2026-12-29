@@ -147,7 +147,7 @@ func (projectsService CanvasDocumentService) UndoCanvasSemanticSnapshot(
 			}
 			currentHash := canvascap.SnapshotHash(existingDoc)
 			if currentHash != expectedHash {
-				return canvasservice.ConflictReason(canvasservice.ReasonCanvasSnapshotConflict, "画布已有后续变更，无法撤销此步骤")
+				return canvasservice.ConflictReason(kernel.ReasonCanvasSnapshotConflict, "画布已有后续变更，无法撤销此步骤")
 			}
 
 			// 先深拷贝独立 candidateDoc 再合并语义快照，避免原地修改 existingDoc 引发共享 map 污染；

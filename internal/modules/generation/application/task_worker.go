@@ -116,7 +116,7 @@ func (svc Service) processClaimedUnifiedTask(parent context.Context, task *gener
 	return svc.processCanvasGenerationTask(ctx, task, owner)
 }
 
-// processCanvasGenerationTask 是画布统一任务的执行壳（对齐影策同步自动切线模型）：
+// processCanvasGenerationTask 是画布统一任务的执行壳：
 // 在同一次 worker 租约内执行还原输入、钉扎协议发行包、提交或回查；若明确未提交上游且有可用备用线路，
 // 触发分布式熔断并原地同步切换至下一候选线路继续执行，最多尝试 maxRouteSwitchAttempts 次；
 // 无法切线、超原授权上限或余额不足时保留原始失败原因并收敛终态退款，绝不进入暂停确认态。
@@ -203,9 +203,6 @@ func (svc Service) executeCanvasGenerationAttempt(ctx context.Context, task *gen
 	}
 	if strings.TrimSpace(task.ProviderRequestID) != "" {
 		return true, svc.pollUnifiedTaskUpstream(ctx, task, owner, channel, exec, mode, input)
-	}
-	if err := ApplyGenerationStyleProfile(&input); err != nil {
-		return false, err
 	}
 	if err := svc.prepareCanvasGenerationMedia(svc.store, ctx, task.UserID, &input); err != nil {
 		return false, err

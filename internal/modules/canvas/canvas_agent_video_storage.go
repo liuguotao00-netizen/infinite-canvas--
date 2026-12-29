@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 const (
 	canvasVideoTempSubdirPrefix = "session-"
 	canvasVideoRedisOpTimeout   = 3 * time.Second
+	canvasVideoRehydrateTimeout = 60 * time.Second
 )
 
 type canvasVideoSessionRecord struct {
@@ -70,6 +73,177 @@ func (v *VideoAnalyses) tempBudgetLimit() int64 {
 		return v.maxTempBytes
 	}
 	return DefaultMaxCanvasVideoTempBytes
+}
+
+func (v *VideoAnalyses) effectiveMaxInputBytes() int64 {
+	if v.maxInputBytes > 0 {
+		return v.maxInputBytes
+	}
+	return MaxCanvasAnalysisVideoBytes
+}
+
+func (v *VideoAnalyses) rootShutdownCtx() context.Context {
+	if v != nil && v.shutdownCtx != nil {
+		return v.shutdownCtx
+	}
+	return context.Background()
+}
+
+// evictExpiredSessions 按最旧优先淘汰已过期的内存会话，释放磁盘空间与预占账本。
+func (v *VideoAnalyses) evictExpiredSessions() int {
+	type candidate struct {
+		id        string
+		task      *canvasVideoAnalysis
+		createdAt time.Time
+	}
+	now := time.Now().UTC()
+	v.mu.Lock()
+	expired := make([]candidate, 0)
+	for id, task := range v.entries {
+		if task == nil {
+			continue
+		}
+		if task.ctx.Err() != nil || (!task.expiresAt.IsZero() && !now.Before(task.expiresAt)) {
+			expired = append(expired, candidate{id: id, task: task, createdAt: task.createdAt})
+		}
+	}
+	v.mu.Unlock()
+	sort.Slice(expired, func(i, j int) bool {
+		return expired[i].createdAt.Before(expired[j].createdAt)
+	})
+	for _, item := range expired {
+		v.remove(item.id, item.task)
+	}
+	return len(expired)
+}
+
+// canvasVideoTempBudgetFullError 构造临时存储配额满的可重试业务错误：
+// errors.Is(err, ErrCanvasVideoTempBudgetFull) 为 true，且不与单会话取帧锁冲突 ErrCanvasVideoAnalysisBusy 混用。
+func canvasVideoTempBudgetFullError() error {
+	appErr := kernel.NewBusinessErrorWithCause(
+		kernel.ReasonCanvasVideoAnalysisBusy,
+		ErrCanvasVideoTempBudgetFull.Error(),
+		ErrCanvasVideoTempBudgetFull,
+	)
+	appErr.Retryable = true
+	return appErr
+}
+
+// knownVideoContentLength 提取视频输入流已知且合法的字节长度；未知或无法确认时返回 0。
+func knownVideoContentLength(r io.Reader) int64 {
+	if r == nil {
+		return 0
+	}
+	switch typed := r.(type) {
+	case SizedReader:
+		if n := typed.ContentLength(); n > 0 {
+			return n
+		}
+	case *multipart.Part:
+		if raw := strings.TrimSpace(typed.Header.Get("Content-Length")); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	case interface{ Size() int64 }:
+		if n := typed.Size(); n > 0 {
+			return n
+		}
+	case interface{ Len() int }:
+		if n := typed.Len(); n > 0 {
+			return int64(n)
+		}
+	case interface{ Stat() (os.FileInfo, error) }:
+		if info, err := typed.Stat(); err == nil && info != nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return info.Size()
+		}
+	}
+	return 0
+}
+
+// reserveTempBudget 在视频下载落盘前预占临时目录配额：
+// 已知合法 Content-Length 时按实际体积预占（恢复小视频并发准备吞吐）；
+// 仅在未知长度时才按单文件上限（默认 100 MB）悲观预占，防止并发写穿总磁盘预算。
+func (v *VideoAnalyses) reserveTempBudget(expectedBytes int64) (int64, error) {
+	limit := v.tempBudgetLimit()
+	if limit <= 0 {
+		return 0, nil
+	}
+	maxInput := v.effectiveMaxInputBytes()
+	planned := expectedBytes
+	if planned <= 0 || planned > maxInput {
+		planned = maxInput
+	}
+	if planned > limit {
+		planned = limit
+	}
+	tryReserve := func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if v.reservedTempBytes+planned <= limit {
+			v.reservedTempBytes += planned
+			return true
+		}
+		return false
+	}
+	if tryReserve() {
+		return planned, nil
+	}
+	v.CleanupOrphanDirs(v.orphanMaxAge)
+	v.evictExpiredSessions()
+	if tryReserve() {
+		return planned, nil
+	}
+	return 0, canvasVideoTempBudgetFullError()
+}
+
+// adjustTempBudget 在视频落盘后将预占字节修正为实际写入字节；若增额超限则保持原预占并返回配额满错误。
+func (v *VideoAnalyses) adjustTempBudget(prevReserved, actualBytes int64) (int64, error) {
+	limit := v.tempBudgetLimit()
+	if limit <= 0 {
+		return 0, nil
+	}
+	tryAdjust := func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		next := v.reservedTempBytes - prevReserved + actualBytes
+		if next < 0 {
+			next = 0
+		}
+		if next <= limit {
+			v.reservedTempBytes = next
+			return true
+		}
+		return false
+	}
+	if tryAdjust() {
+		return actualBytes, nil
+	}
+	v.CleanupOrphanDirs(v.orphanMaxAge)
+	v.evictExpiredSessions()
+	if tryAdjust() {
+		return actualBytes, nil
+	}
+	return prevReserved, canvasVideoTempBudgetFullError()
+}
+
+func (v *VideoAnalyses) releaseTempBudget(bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	v.mu.Lock()
+	v.releaseTempBudgetLocked(bytes)
+	v.mu.Unlock()
+}
+
+func (v *VideoAnalyses) releaseTempBudgetLocked(bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	v.reservedTempBytes -= bytes
+	if v.reservedTempBytes < 0 {
+		v.reservedTempBytes = 0
+	}
 }
 
 func (v *VideoAnalyses) sessionTimeout() time.Duration {
@@ -164,7 +338,7 @@ func measureTempDirBytes(root string) int64 {
 }
 
 // ensureTempBudget 校验受控临时目录总占用是否超出硬上限（默认 1 GiB）；
-// 超限时先清理超龄孤儿目录并按最旧优先淘汰已过期会话，仍超限则返回 ErrCanvasVideoAnalysisBusy。
+// 超限时先清理超龄孤儿目录并按最旧优先淘汰已过期会话，仍超限则返回 ErrCanvasVideoTempBudgetFull。
 func (v *VideoAnalyses) ensureTempBudget(incomingBytes int64) error {
 	limit := v.tempBudgetLimit()
 	if limit <= 0 {
@@ -207,7 +381,7 @@ func (v *VideoAnalyses) ensureTempBudget(incomingBytes int64) error {
 		}
 	}
 	if measureTempDirBytes(root)+incomingBytes > limit {
-		return ErrCanvasVideoAnalysisBusy
+		return canvasVideoTempBudgetFullError()
 	}
 	return nil
 }
@@ -345,16 +519,39 @@ func (v *VideoAnalyses) rehydrateFromRedis(ctx context.Context, owner, id string
 				v.release(owner)
 			}
 		}()
-		if err := v.ensureTempBudget(1); err != nil {
-			return nil, err
-		}
-		ffmpeg, err := v.prepare(ctx)
+		// 绑定实例级 shutdownCtx 派生独立 60s 超时上下文，杜绝首个请求断连取消 singleflight 连坐并发方。
+		rehydrateCtx, cancelRehydrate := context.WithTimeout(v.rootShutdownCtx(), canvasVideoRehydrateTimeout)
+		defer cancelRehydrate()
+
+		ffmpeg, err := v.prepare(rehydrateCtx)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if rehydrateCtx.Err() != nil {
+				return nil, rehydrateCtx.Err()
 			}
 			return nil, fmt.Errorf("%w: %v", ErrCanvasVideoNoDecoder, err)
 		}
+		source, err := v.open(rehydrateCtx, owner, record.SourceURL)
+		if err != nil {
+			return nil, err
+		}
+		defer source.Close()
+		stop := context.AfterFunc(rehydrateCtx, func() { _ = source.Close() })
+		defer stop()
+
+		knownBytes := knownVideoContentLength(source)
+		if knownBytes > v.effectiveMaxInputBytes() {
+			return nil, ErrCanvasVideoTooLarge
+		}
+		reservedBytes, err := v.reserveTempBudget(knownBytes)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !published {
+				v.releaseTempBudget(reservedBytes)
+			}
+		}()
+
 		dir, err := v.createSessionTempDir()
 		if err != nil {
 			return nil, errors.New("无法创建视频分析临时目录")
@@ -364,16 +561,13 @@ func (v *VideoAnalyses) rehydrateFromRedis(ctx context.Context, owner, id string
 				_ = os.RemoveAll(dir)
 			}
 		}()
-		source, err := v.open(ctx, owner, record.SourceURL)
+
+		input := filepath.Join(dir, "input.media")
+		writtenBytes, err := v.writeVideoTempInput(rehydrateCtx, input, source, record.SourceURL)
 		if err != nil {
 			return nil, err
 		}
-		defer source.Close()
-		stop := context.AfterFunc(ctx, func() { _ = source.Close() })
-		defer stop()
-
-		input := filepath.Join(dir, "input.media")
-		writtenBytes, err := v.writeVideoTempInput(ctx, input, source, record.SourceURL)
+		reservedBytes, err = v.adjustTempBudget(reservedBytes, writtenBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -382,7 +576,7 @@ func (v *VideoAnalyses) rehydrateFromRedis(ctx context.Context, owner, id string
 		}
 		durationMs := record.DurationMs
 		if durationMs <= 0 {
-			probeCtx, cancelProbe := context.WithDeadline(ctx, time.Now().Add(canvasVideoAnalysisDefaultTimeout))
+			probeCtx, cancelProbe := context.WithDeadline(rehydrateCtx, time.Now().Add(canvasVideoAnalysisDefaultTimeout))
 			probed, probeErr := readCanvasVideoDuration(probeCtx, ffmpeg, input)
 			cancelProbe()
 			if probeErr != nil {
@@ -397,8 +591,8 @@ func (v *VideoAnalyses) rehydrateFromRedis(ctx context.Context, owner, id string
 		}
 		task := &canvasVideoAnalysis{
 			owner: owner, dir: dir, input: input, ffmpeg: ffmpeg, sourceURL: record.SourceURL,
-			durationMs: durationMs, sizeBytes: writtenBytes, createdAt: time.Now().UTC(), expiresAt: expiresAt,
-			ctx: taskCtx, cancel: cancel,
+			durationMs: durationMs, sizeBytes: writtenBytes, reservedBytes: reservedBytes,
+			createdAt: time.Now().UTC(), expiresAt: expiresAt, ctx: taskCtx, cancel: cancel,
 		}
 		v.mu.Lock()
 		if v.closed {

@@ -13,12 +13,6 @@
       "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
     },
     {
-      "name": "region-mask",
-      "node": { "id": "consumer", "type": "image", "metadata": { "regionMaskNodeId": "src" } },
-      "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
-      "contains": { "target": "src", "all": true, "delete": true, "dependency": true }
-    },
-    {
       "name": "reference-audio",
       "node": { "id": "consumer", "type": "audio", "metadata": { "referenceAudioNodeId": "src" } },
       "expected": { "all": ["src"], "delete": ["src"], "dependency": ["src"] },
@@ -161,9 +155,9 @@
       "node": {
         "id": "consumer",
         "type": "image",
-        "metadata": { "versionOfNodeId": "src", "copiedFromNodeId": "origin" }
+        "metadata": { "copiedFromNodeId": "origin" }
       },
-      "expected": { "all": ["src", "origin"], "delete": [], "dependency": [] },
+      "expected": { "all": ["origin"], "delete": [], "dependency": [] },
       "contains": { "target": "origin", "all": true, "delete": false, "dependency": false }
     },
     {

@@ -5,9 +5,6 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
-// ReasonCanvasSnapshotConflict 表示 Agent 语义撤销时画布已被后续变更修改，双哈希 CAS 失配（HTTP 409）。
-const ReasonCanvasSnapshotConflict kernel.ErrorReason = "canvas_snapshot_conflict"
-
 // ConflictReason 构造画布域 409 冲突错误：错误原因只通过顶层 reason 输出，
 // 不再向 data 内复制 errorCode/reason。
 func ConflictReason(reason kernel.ErrorReason, message string) *kernel.AppError {

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"mfncanvas/internal/testutil/testdb"
 
 	generationdto "mfncanvas/internal/modules/generation/dto"
@@ -80,5 +81,45 @@ func TestSumUserTaskBytesCountsUTF8BytesInSQLite(t *testing.T) {
 	want := int64(len(task.Prompt) + len(task.InputJSON) + len(task.ResultJSON) + len(task.Error) + len(task.TextDraft))
 	if stored.StorageBytes != want {
 		t.Fatalf("sqlite storage bytes should count UTF-8 bytes: got %d want %d", stored.StorageBytes, want)
+	}
+}
+
+func TestCountUserTasksByTypesAndStatuses(t *testing.T) {
+	store := NewStore(testdb.OpenTestDB(t))
+	now := time.Now().UTC()
+	userID := "user-count-idx"
+
+	rows := []generationdto.Task{
+		{ID: "c-1", UserID: userID, Type: "canvas_image", Status: taskstate.TaskStatusQueued, CreatedAt: now, UpdatedAt: now, CreatedAtEpoch: now.Unix()},
+		{ID: "c-2", UserID: userID, Type: "canvas_video", Status: taskstate.TaskStatusRunning, CreatedAt: now, UpdatedAt: now, CreatedAtEpoch: now.Unix()},
+		{ID: "c-3", UserID: userID, Type: "canvas_audio", Status: taskstate.TaskStatusRunning, CreatedAt: now, UpdatedAt: now, CreatedAtEpoch: now.Unix()},
+		{ID: "c-4", UserID: userID, Type: "canvas_text", Status: taskstate.TaskStatusRunning, CreatedAt: now, UpdatedAt: now, CreatedAtEpoch: now.Unix()},
+		{ID: "c-5", UserID: userID, Type: "canvas_image", Status: taskstate.TaskStatusSucceeded, CreatedAt: now, UpdatedAt: now, CreatedAtEpoch: now.Unix()},
+		{ID: "c-6", UserID: "other-user", Type: "canvas_image", Status: taskstate.TaskStatusQueued, CreatedAt: now, UpdatedAt: now, CreatedAtEpoch: now.Unix()},
+	}
+	for i := range rows {
+		if err := store.CreateTask(&rows[i]); err != nil {
+			t.Fatalf("create task %s: %v", rows[i].ID, err)
+		}
+	}
+
+	mediaTypes := []string{"canvas_image", "canvas_video", "video", "canvas_audio"}
+	activeStatuses := []string{string(taskstate.TaskStatusQueued), string(taskstate.TaskStatusRunning)}
+	got, err := store.CountUserTasksByTypesAndStatuses(context.Background(), userID, mediaTypes, activeStatuses)
+	if err != nil {
+		t.Fatalf("CountUserTasksByTypesAndStatuses err=%v", err)
+	}
+	if got != 3 {
+		t.Fatalf("got count=%d, want 3", got)
+	}
+
+	allRunning, err := store.CountUserTasksByTypesAndStatuses(context.Background(), userID, nil, []string{string(taskstate.TaskStatusRunning)})
+	if err != nil || allRunning != 3 {
+		t.Fatalf("allRunning=(%d, %v), want (3, nil)", allRunning, err)
+	}
+
+	emptyUser, err := store.CountUserTasksByTypesAndStatuses(context.Background(), " ", mediaTypes, activeStatuses)
+	if err != nil || emptyUser != 0 {
+		t.Fatalf("emptyUser=(%d, %v), want (0, nil)", emptyUser, err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"mfncanvas/internal/platform/kernel"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -15,6 +16,7 @@ import (
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	"mfncanvas/internal/modules/workflows"
 	outbound "mfncanvas/internal/platform/outbound"
+	taskstate "mfncanvas/internal/shared/taskstate"
 	userprincipal "mfncanvas/internal/shared/userprincipal"
 )
 
@@ -177,6 +179,10 @@ type Deps struct {
 	// FinalizeTaskOutcomeInTx 统一调用 billing 终态事务入口（任务终态与账单终态同事务收敛）。
 	FinalizeTaskOutcomeInTx func(tx *gorm.DB, orderID string, outcome WorkflowBillingOutcome) error
 
+	// OnTaskTerminal 在工作流任务进入终态（succeeded/failed/cancelled）且数据库事务提交成功后触发，
+	// 供跨模块观察者（如 Agent 媒体等待唤醒）零轮询即时感知终态；严禁在数据库事务内调用。
+	OnTaskTerminal func(taskID string, status taskstate.TaskStatus)
+
 	// generation result persistence / logs
 	StoreTaskResultMedia     func(ctx context.Context, store *gorm.DB, record generationsvc.WorkflowTaskRecord, mime string, data []byte, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error)
 	StoreTaskResultMediaFile func(ctx context.Context, store *gorm.DB, record generationsvc.WorkflowTaskRecord, mime, filePath string, size int64, meta generationsvc.ResultMediaMeta) (generationsvc.StoredResultRef, error)
@@ -191,14 +197,61 @@ type WorkflowAgentSettings struct {
 	SystemPrompt string
 }
 
+// taskTerminalHook 为按值传递的 Service 提供线程安全、跨浅拷贝共享的终态回调迟绑定槽位。
+type taskTerminalHook struct {
+	mu sync.RWMutex
+	fn func(taskID string, status taskstate.TaskStatus)
+}
+
 // Service 承载创作工作流、任务编排、RunningHub/Comfy 桥接与工作流插件能力。
 type Service struct {
-	store *gorm.DB
-	deps  Deps
+	store        *gorm.DB
+	deps         Deps
+	terminalHook *taskTerminalHook
 }
 
 func New(store *gorm.DB, deps Deps) Service {
-	return Service{store: store, deps: deps}
+	return Service{
+		store:        store,
+		deps:         deps,
+		terminalHook: &taskTerminalHook{fn: deps.OnTaskTerminal},
+	}
+}
+
+// SetOnTaskTerminal 线程安全地迟绑定工作流任务终态通知回调；
+// 通过共享堆槽位确保 bootstrap 阶段绑定后，所有已按值传递的 Service 浅拷贝立即可见。
+func (svc Service) SetOnTaskTerminal(fn func(taskID string, status taskstate.TaskStatus)) {
+	if svc.terminalHook == nil {
+		return
+	}
+	svc.terminalHook.mu.Lock()
+	svc.terminalHook.fn = fn
+	svc.terminalHook.mu.Unlock()
+}
+
+// notifyTaskTerminal 在工作流任务终态事务提交成功后通知外部观察者（如 Agent 零轮询唤醒）。
+// 严禁在数据库事务内调用，避免持锁回调或回滚后发出假终态信号。
+func (svc Service) notifyTaskTerminal(taskID string, status taskstate.TaskStatus) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	var fn func(taskID string, status taskstate.TaskStatus)
+	if svc.terminalHook != nil {
+		svc.terminalHook.mu.RLock()
+		fn = svc.terminalHook.fn
+		svc.terminalHook.mu.RUnlock()
+	}
+	if fn == nil {
+		fn = svc.deps.OnTaskTerminal
+	}
+	if fn == nil {
+		return
+	}
+	switch status {
+	case taskstate.TaskStatusSucceeded, taskstate.TaskStatusFailed, taskstate.TaskStatusCancelled:
+		fn(taskID, status)
+	}
 }
 
 func (svc Service) currentUser(ctx context.Context) (Actor, bool) {

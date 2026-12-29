@@ -50,7 +50,6 @@ func nodeReferenceFields() []NodeReferenceField {
 	return []NodeReferenceField{
 		{Path: "metadata.firstFrameNodeId", Shape: NodeReferenceShapeValue, DependsOn: true, BlocksDelete: true},
 		{Path: "metadata.lastFrameNodeId", Shape: NodeReferenceShapeValue, DependsOn: true, BlocksDelete: true},
-		{Path: "metadata.regionMaskNodeId", Shape: NodeReferenceShapeValue, DependsOn: true, BlocksDelete: true},
 		{Path: "metadata.referenceAudioNodeId", Shape: NodeReferenceShapeValue, DependsOn: true, BlocksDelete: true},
 		{Path: "metadata.videoFrameSourceNodeId", Shape: NodeReferenceShapeValue, DependsOn: true, BlocksDelete: true},
 		{Path: "metadata.references", Shape: NodeReferenceShapeList, DependsOn: true, BlocksDelete: true},
@@ -71,7 +70,6 @@ func nodeReferenceFields() []NodeReferenceField {
 		{Path: "metadata.prompt", Shape: NodeReferenceShapeMentions, DependsOn: true, BlocksDelete: true},
 		{Path: "metadata.composerContent", Shape: NodeReferenceShapeMentions, DependsOn: true, BlocksDelete: true},
 		{Path: "metadata.generationSpec.prompt", Shape: NodeReferenceShapeMentions, DependsOn: true, BlocksDelete: true},
-		{Path: "metadata.versionOfNodeId", Shape: NodeReferenceShapeValue, DependsOn: false, BlocksDelete: false},
 		{Path: "metadata.copiedFromNodeId", Shape: NodeReferenceShapeValue, DependsOn: false, BlocksDelete: false},
 	}
 }

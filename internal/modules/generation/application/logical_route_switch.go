@@ -21,7 +21,7 @@ import (
 const maxRouteSwitchAttempts = 4
 
 // canAttemptTaskRouteSwitch 仅允许确认未提交上游的标准逻辑模型任务同步切换备用线路（含免单逻辑模型任务）：
-// 已取得上游任务号、提交状态未知/已受理、媒体恢复中或非运行租约任务一律不自动换线。
+// 已取得上游任务号、提交状态未知/已受理、媒体恢复中、视频样片升成片或非运行租约任务一律不自动换线。
 func canAttemptTaskRouteSwitch(task *generationdto.Task) bool {
 	if task == nil || task.Status != taskstate.TaskStatusRunning {
 		return false
@@ -32,8 +32,23 @@ func canAttemptTaskRouteSwitch(task *generationdto.Task) bool {
 	if strings.TrimSpace(task.ProviderRequestID) != "" || strings.TrimSpace(task.MediaRecoveryJSON) != "" {
 		return false
 	}
+	if isVideoDraftFinalizeTask(task) {
+		return false
+	}
 	dispatchState := strings.TrimSpace(task.ProviderDispatchState)
 	return dispatchState == "" || dispatchState == generationdto.ProviderDispatchPending
+}
+
+// isVideoDraftFinalizeTask 判断是否为视频样片升成片任务：
+// 样片任务 ID 严格绑定原渠道，绝不允许跨渠道自动切换备用线路。
+func isVideoDraftFinalizeTask(task *generationdto.Task) bool {
+	if task == nil || strings.TrimSpace(task.InputJSON) == "" {
+		return false
+	}
+	input := generationsvc.ParseTaskInputMap(task.InputJSON)
+	metadata, _ := input["metadata"].(map[string]any)
+	return generationsvc.MetadataString(metadata, "videoDraftProviderTaskId") != "" ||
+		generationsvc.MetadataString(metadata, "videoDraftSourceTaskId") != ""
 }
 
 // isFatalRouteSwitchError 判断是否为账号级/系统级致命错误（如账号停用、5xx、取消），遇到后必须立即终止探测。
@@ -87,7 +102,7 @@ func (svc Service) recordRouteUpstreamFailure(ctx context.Context, channelID, ch
 	}
 }
 
-// trySwitchFailedTaskRoute 在任务确认未提交上游且原线路失败时同步自动切换下一候选可用线路（对齐影策模型）：
+// trySwitchFailedTaskRoute 在任务确认未提交上游且原线路失败时同步自动切换下一候选可用线路：
 //   - 事务外依次探测最多 4 条未试且未熔断的候选线路，不持有任何行锁；
 //   - 开启唯一一次数据库事务，严格遵守全局锁序（活跃用户行 → 算力账户 → 任务 → 账单）依次尝试直切：
 //   - unified 模式：锁定用户售价不变，仅更新供应商成本快照、路由/协议绑定与尝试；

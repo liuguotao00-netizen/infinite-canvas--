@@ -297,7 +297,7 @@ func (svc Service) finishAgentDraft(store *gorm.DB, task *generationdto.Task, or
 	} else if task != nil && strings.TrimSpace(task.BillingOrderID) != "" {
 		lockOrderID = strings.TrimSpace(task.BillingOrderID)
 	}
-	return store.Transaction(func(tx *gorm.DB) error {
+	txErr := store.Transaction(func(tx *gorm.DB) error {
 		// 统一锁序：先锁账单归属的算力账户，再以 CAS 更新 tasks 终态，最后收敛账单终态。
 		if err := svc.lockTaskSettlementAccountTx(tx, lockOrderID); err != nil {
 			return err
@@ -346,6 +346,11 @@ func (svc Service) finishAgentDraft(store *gorm.DB, task *generationdto.Task, or
 			Status: outcomeStatus, Reason: failure, Review: review, Evidence: evidence,
 		})
 	})
+	if txErr != nil {
+		return txErr
+	}
+	svc.notifyTaskTerminal(task.ID, taskstate.TaskStatus(status))
+	return nil
 }
 
 func (svc Service) draftResponseFromTask(task *generationdto.Task, requestHash string, allowProcessing bool) (workflowssvc.WorkflowAgentDraftResponse, error) {

@@ -27,5 +27,5 @@ func (svc Service) enforceVideoProcessingSourceAuthority(tx *gorm.DB, userID str
 		config = map[string]any{}
 		input["config"] = config
 	}
-	return channelsvc.ApplyVideoProcessingAdmission(input, config, profile)
+	return channelsvc.ApplyVideoProcessingAdmission(input, config, profile, channelsvc.VideoProcessingAdmissionExecute)
 }

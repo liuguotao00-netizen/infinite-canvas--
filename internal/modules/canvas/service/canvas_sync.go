@@ -104,21 +104,22 @@ func CanvasOperationsDigest(req CanvasOperationsRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// DecodeCanvasOperationsReceipt 解码画布变更回执：优先解析新格式轻量 Summary，
-// 同时向后兼容读取历史回执中的旧格式 CanvasOperationsResult。
+// DecodeCanvasOperationsReceipt 严格解码画布变更轻量摘要回执（仅接受 canvasMutationReceiptEnvelope 格式）。
 func DecodeCanvasOperationsReceipt(raw string, result *CanvasOperationsResult) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return errors.New("canvas mutation receipt requires a committed result")
 	}
 	var envelope canvasMutationReceiptEnvelope
-	if err := json.Unmarshal([]byte(trimmed), &envelope); err == nil &&
-		(envelope.Summary.ID != "" || envelope.Summary.Revision > 0 || envelope.Summary.MutationID != "") {
-		result.Revision = envelope.Summary.Revision
-		result.MutationID = envelope.Summary.MutationID
-		result.CreatedAt = envelope.Summary.CreatedAt
-		result.UpdatedAt = envelope.Summary.UpdatedAt
-		return nil
+	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
+		return err
 	}
-	return json.Unmarshal([]byte(trimmed), result)
+	if envelope.Summary.ID == "" && envelope.Summary.Revision <= 0 && envelope.Summary.MutationID == "" {
+		return errors.New("canvas mutation receipt requires a valid summary envelope")
+	}
+	result.Revision = envelope.Summary.Revision
+	result.MutationID = envelope.Summary.MutationID
+	result.CreatedAt = envelope.Summary.CreatedAt
+	result.UpdatedAt = envelope.Summary.UpdatedAt
+	return nil
 }

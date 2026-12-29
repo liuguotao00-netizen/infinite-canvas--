@@ -219,6 +219,7 @@ func (svc Service) completeRecoveredTask(ctx context.Context, actor Actor, task 
 	task.Progress = 100
 	task.CompletedAt = &now
 	task.UpdatedAt = now
+	svc.afterTaskTerminalCommit(task.ID, task.Type, taskstate.TaskStatusFailed, taskstate.TaskStatusSucceeded)
 	if !hasOrder {
 		return true, nil
 	}

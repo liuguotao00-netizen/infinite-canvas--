@@ -200,7 +200,7 @@ func (svc Service) reserveTaskBillingInTx(tx *gorm.DB, txNow time.Time, params t
 	if priceTierID == "" {
 		return taskBillingReserveResult{}, channelsvc.ModelPriceNotConfigured("当前模型尚未配置所选规格的用户积分价格")
 	}
-	usage := billingsvc.DeriveBillingUsage(params.Row.Capability, billInput, countTaskBillingImageInputs(params.Input), refUsage.Count, refUsage.Seconds, priceTierID)
+	usage := billingsvc.DeriveBillingUsage(params.Row.Capability, billInput, generationsvc.CountBillingImageInputs(params.Input), refUsage.Count, refUsage.Seconds, priceTierID)
 	if usage.BusinessQuantity <= 0 && strings.TrimSpace(params.Row.Capability) == "video" {
 		return taskBillingReserveResult{}, kernel.BadRequest("缺少视频时长（videoSeconds）")
 	}

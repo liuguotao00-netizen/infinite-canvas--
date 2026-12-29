@@ -289,7 +289,7 @@ func (projectsService CanvasDocumentService) applyCanvasOperationsCore(
 			if req.BaseRevision <= 0 {
 				return kernel.BadRequest("画布写入缺少基础版本 baseRevision")
 			}
-			// 叶子路径字段级并发合并（对齐影策）：不再因 BaseRevision != currentRevision 一刀切拒绝，
+			// 叶子路径字段级并发合并：不再因 BaseRevision != currentRevision 一刀切拒绝，
 			// 在行锁保护下直接把操作基于 before/beforeValue 合并到服务端当前最新文档；
 			// 不同节点或同节点不同字段自动合并成功并递增 Revision，仅同字段基线变化时返回 canvas_field_conflict。
 			for _, operation := range req.Operations {

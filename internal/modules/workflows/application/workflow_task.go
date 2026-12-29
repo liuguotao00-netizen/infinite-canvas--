@@ -324,6 +324,7 @@ func (svc Service) RecoverStalePreparedWorkflowTasks(ctx context.Context, create
 			}
 			if changed {
 				recovered++
+				svc.notifyTaskTerminal(row.ID, taskstate.TaskStatusFailed)
 			}
 		}
 		if len(rows) < 100 {

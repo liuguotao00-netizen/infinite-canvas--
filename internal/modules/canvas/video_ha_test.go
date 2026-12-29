@@ -81,9 +81,9 @@ func TestVideoAnalysisTempDirBudgetEvictsExpiredThenRejectsBusy(t *testing.T) {
 	}
 	firstDir := videoAnalysesDir(v, first.ID)
 
-	// 第二个会话写入 20 字节将使总占用达 40 > 32，且不存在过期会话 -> 必须返回 ErrCanvasVideoAnalysisBusy，且不泄漏配额和目录。
-	if _, err := v.Start(ctx, "owner-budget", strings.NewReader(strings.Repeat("b", 20)), "", nil); !errors.Is(err, ErrCanvasVideoAnalysisBusy) {
-		t.Fatalf("over temp budget err=%v, want ErrCanvasVideoAnalysisBusy", err)
+	// 第二个会话写入 20 字节将使总占用达 40 > 32，且不存在过期会话 -> 必须返回独立的 ErrCanvasVideoTempBudgetFull，且不泄漏配额和目录。
+	if _, err := v.Start(ctx, "owner-budget", strings.NewReader(strings.Repeat("b", 20)), "", nil); !errors.Is(err, ErrCanvasVideoTempBudgetFull) || errors.Is(err, ErrCanvasVideoAnalysisBusy) {
+		t.Fatalf("over temp budget err=%v, want ErrCanvasVideoTempBudgetFull (and not ErrCanvasVideoAnalysisBusy)", err)
 	}
 	active, ownerCount, entries := videoAnalysesCounts(v, "owner-budget")
 	if active != 1 || ownerCount != 1 || entries != 1 {
@@ -191,4 +191,110 @@ func TestVideoAnalysisRedisMetadataAndCrossInstanceRehydrate(t *testing.T) {
 	if _, err := nodeB.Frames(ctx, "owner-ha", analysis.ID, CanvasVideoFrameWindow{StartMs: 0, EndMs: 1000}); !errors.Is(err, ErrCanvasVideoAnalysisNotFound) {
 		t.Fatalf("frames after End err=%v, want ErrCanvasVideoAnalysisNotFound", err)
 	}
+}
+
+type blockingSizedReader struct {
+	data    []byte
+	offset  int
+	length  int64
+	started chan struct{}
+	release chan struct{}
+	once    atomic.Bool
+}
+
+func (r *blockingSizedReader) ContentLength() int64 { return r.length }
+
+func (r *blockingSizedReader) Read(p []byte) (int, error) {
+	if r.once.CompareAndSwap(false, true) && r.started != nil {
+		close(r.started)
+	}
+	if r.release != nil {
+		<-r.release
+	}
+	if r.offset >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.offset:])
+	r.offset += n
+	return n, nil
+}
+
+type opaqueReader struct {
+	r io.Reader
+}
+
+func (o *opaqueReader) Read(p []byte) (int, error) { return o.r.Read(p) }
+
+// TestVideoAnalysisContentLengthBudgetReservation 验证：
+//  1. 已知合法 Content-Length 时按实际文件大小预占（支持多个小视频并发准备，不再被 maxInputBytes 悲观串行阻塞）；
+//  2. 未知长度流仍按 maxInputBytes 悲观预占；
+//  3. 谎报小长度但实际写超预算时，adjustTempBudget 准确拦截并返回 ErrCanvasVideoTempBudgetFull 且零泄漏。
+func TestVideoAnalysisContentLengthBudgetReservation(t *testing.T) {
+	prevDataDir := config.Cfg.DataDir
+	tempDataDir := t.TempDir()
+	t.Setenv("DATA_DIR", tempDataDir)
+	config.Cfg.DataDir = tempDataDir
+	t.Cleanup(func() { config.Cfg.DataDir = prevDataDir })
+
+	v, _ := newFakeVideoAnalyses(t)
+	v.maxInputBytes = 1000
+	v.maxTempBytes = 1000
+	ctx := context.Background()
+
+	// 1. 两个并发小视频各自声明 Content-Length=100 字节（总预算 1000，单文件上限 1000）。
+	// 第一个在写入中阻塞时，仅预占 100 字节；第二个同时并发进入，也仅预占 100 字节，必须并发成功！
+	r1 := &blockingSizedReader{
+		data:    []byte(strings.Repeat("x", 100)),
+		length:  100,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	errCh := make(chan error, 1)
+	var first CanvasVideoAnalysis
+	go func() {
+		var err error
+		first, err = v.Start(ctx, "owner-small-1", r1, "", nil)
+		errCh <- err
+	}()
+	<-r1.started
+
+	v.mu.Lock()
+	reservedDuringFirst := v.reservedTempBytes
+	v.mu.Unlock()
+	if reservedDuringFirst != 100 {
+		t.Fatalf("expected reservedTempBytes=100 for known Content-Length, got %d", reservedDuringFirst)
+	}
+
+	second, err := v.Start(ctx, "owner-small-2", strings.NewReader(strings.Repeat("y", 100)), "", nil)
+	if err != nil {
+		close(r1.release)
+		t.Fatalf("concurrent small video with known Content-Length should succeed, got err=%v", err)
+	}
+	close(r1.release)
+	if err := <-errCh; err != nil {
+		t.Fatalf("first concurrent small video failed: %v", err)
+	}
+
+	// 2. 未知长度流（纯 opaqueReader）按 maxInputBytes=1000 悲观预占；此时已占 200，剩余 800 < 1000，必须触发 ErrCanvasVideoTempBudgetFull。
+	if _, err := v.Start(ctx, "owner-unknown", &opaqueReader{r: strings.NewReader("tiny")}, "", nil); !errors.Is(err, ErrCanvasVideoTempBudgetFull) || errors.Is(err, ErrCanvasVideoAnalysisBusy) {
+		t.Fatalf("unknown length stream over budget err=%v, want ErrCanvasVideoTempBudgetFull", err)
+	}
+
+	// 3. 谎报小 Content-Length=10 字节但实际写入 900 字节（200+900=1100 > 1000）→ adjustTempBudget 拦截且零泄漏。
+	lying := &blockingSizedReader{
+		data:   []byte(strings.Repeat("z", 900)),
+		length: 10,
+	}
+	if _, err := v.Start(ctx, "owner-lying", lying, "", nil); !errors.Is(err, ErrCanvasVideoTempBudgetFull) {
+		t.Fatalf("lying Content-Length over budget err=%v, want ErrCanvasVideoTempBudgetFull", err)
+	}
+	v.mu.Lock()
+	reservedAfterReject := v.reservedTempBytes
+	v.mu.Unlock()
+	if reservedAfterReject != 200 {
+		t.Fatalf("rejected lying stream leaked temp budget: reserved=%d, want 200", reservedAfterReject)
+	}
+
+	v.End("owner-small-1", first.ID)
+	v.End("owner-small-2", second.ID)
 }

@@ -449,6 +449,7 @@ func buildSharedClonedCanvasPayload(
 				continue
 			}
 			document.ResetClonedNodeRuntimeState(meta)
+			sanitizeClonedSharedNodeGenerationMetadata(meta)
 			normalizeClonedMissingMediaNode(node, meta, missingIDs)
 			syncClonedMediaNodeBindings(node, meta)
 		}
@@ -598,6 +599,36 @@ func restorePublicShareResourceURLsInAny(value any, publicPrefix string) any {
 	default:
 		return value
 	}
+}
+
+// sanitizeClonedSharedNodeGenerationMetadata 清理跨账号克隆副本中失去上游支撑的生成字段：
+// 公开分享白名单已剥离 references 与 mask，若残留 generationType="edit" 会导致克隆用户点击重试必报「参考图片已丢失」；
+// 同时样片运行态与绑定键（videoDraft* / taskBackend）已由 document.ResetClonedNodeRuntimeState 统一清除，此处不再重复定义清单。
+func sanitizeClonedSharedNodeGenerationMetadata(meta map[string]any) {
+	if meta == nil {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(canvasStringValue(meta["generationType"])), "edit") && !hasNonEmptyMetadataRefs(meta["references"]) {
+		delete(meta, "generationType")
+	}
+}
+
+func hasNonEmptyMetadataRefs(raw any) bool {
+	switch items := raw.(type) {
+	case []string:
+		for _, item := range items {
+			if strings.TrimSpace(item) != "" {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range items {
+			if strings.TrimSpace(canvasStringValue(item)) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // syncClonedMediaNodeBindings 保证克隆后媒体节点的 storageKey 与 content URL 保持一致。
