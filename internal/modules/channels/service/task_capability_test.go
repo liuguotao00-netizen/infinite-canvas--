@@ -162,6 +162,36 @@ func TestValidateTextTaskCountsStructuredMessageMedia(t *testing.T) {
 	}
 }
 
+func TestValidateTextTaskAllowsLongMessagesCompactionWhileGuardingSinglePrompt(t *testing.T) {
+	profile := &ModelCapabilityConfig{
+		Version: 1,
+		Text: &TextCapabilityConfig{
+			References: TextReferenceConfig{PromptMaxChars: 32000, MaxImages: 1, MaxVideos: 0},
+		},
+	}
+	longPrompt := strings.Repeat("历", 36000)
+
+	// 单提示词（无 Messages）仍严格受 PromptMaxChars 限制。
+	single := &Input{Mode: "text", Prompt: longPrompt, Config: Config{CapabilityConfig: profile}}
+	if err := ValidateTaskAgainstCapability(single); err == nil || !strings.Contains(err.Error(), "32000") {
+		t.Fatalf("expected single prompt > 32000 chars to be rejected, got err=%v", err)
+	}
+
+	// 携带 Messages 的多轮对话 / Compaction 摘要不受单框 32000 字符上限误杀。
+	compaction := &Input{
+		Mode:   "text",
+		Prompt: longPrompt,
+		Messages: []TextMessage{
+			{Role: "system", Content: "请总结以下多轮历史"},
+			{Role: "user", Content: longPrompt},
+		},
+		Config: Config{CapabilityConfig: profile},
+	}
+	if err := ValidateTaskAgainstCapability(compaction); err != nil {
+		t.Fatalf("long messages compaction should not be blocked by single-prompt PromptMaxChars: %v", err)
+	}
+}
+
 func TestValidateVideoTaskModeImageLimitIsIntersection(t *testing.T) {
 	durationSupported := false
 	profile := &VideoCapabilityConfig{

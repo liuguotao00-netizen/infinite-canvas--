@@ -179,8 +179,13 @@ func validateTextTask(input *Input) error {
 	if err := ValidateThinkingLevelRequest(input.TextOptions.ThinkingLevel); err != nil {
 		return err
 	}
-	if limit := text.References.PromptMaxChars; limit > 0 && utf8.RuneCountInString(input.Prompt) > limit {
-		return fmt.Errorf("提示词超过当前文字模型 %d 字符上限", limit)
+	// 单框无 Messages 的普通文本生成沿用 PromptMaxChars 字符上限；
+	// 携带完整 Messages 的多轮对话、Agent 思考步与 Compaction 上下文压缩统一由模型 Token 上下文窗口治理，
+	// 避免将合并多轮历史的压缩摘要误当作单条短提示词截断（引发连续压缩失败与上下文溢出）。
+	if len(input.Messages) == 0 {
+		if limit := text.References.PromptMaxChars; limit > 0 && utf8.RuneCountInString(input.Prompt) > limit {
+			return fmt.Errorf("提示词超过当前文字模型 %d 字符上限", limit)
+		}
 	}
 	imageCount := len(input.ReferenceImages) + textMessageMediaCount(input.Messages, "image")
 	videoCount := len(input.ReferenceVideos) + textMessageMediaCount(input.Messages, "video")

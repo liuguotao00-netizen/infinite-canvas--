@@ -11,3 +11,4 @@ func (User) TableName() string             { return "users" }
 func (UserConfig) TableName() string       { return "user_configs" }
 func (UserGroup) TableName() string        { return "user_groups" }
 func (UserGroupChannel) TableName() string { return "user_group_channels" }
+func (UserVoice) TableName() string        { return "user_voices" }

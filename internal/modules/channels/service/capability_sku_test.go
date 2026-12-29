@@ -195,3 +195,45 @@ func TestSkuSelectorForIntentVideoOperations(t *testing.T) {
 		t.Fatalf("reference_to_video with image input should match tier-ref, got %#v", tier)
 	}
 }
+
+func TestAudioOperationPriceTierMatchAndFallback(t *testing.T) {
+	// 1. 仅配置 voice_design 专属价档 + 默认通用价档时：
+	//    voice_design 命中专属价档，voice_clone 与 text_to_speech 优雅回退默认通用价档。
+	cmPartial := channelsdto.ChannelModel{
+		Capability: "audio",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{
+			{ID: "tier-audio-default", Enabled: true, PriceConfigured: true, SelectorJSON: `{}`},
+			{ID: "tier-voice-design", Enabled: true, PriceConfigured: true, SelectorJSON: `{"operation":"voice_design"}`},
+		},
+	}
+	if tier := ChannelModelPriceTierForIntent(cmPartial, ModelRequestIntent{
+		Capability: "audio", Operation: "voice_design",
+	}); tier == nil || tier.ID != "tier-voice-design" {
+		t.Fatalf("voice_design should match dedicated tier, got %#v", tier)
+	}
+	if tier := ChannelModelPriceTierForIntent(cmPartial, ModelRequestIntent{
+		Capability: "audio", Operation: "voice_clone",
+	}); tier == nil || tier.ID != "tier-audio-default" {
+		t.Fatalf("voice_clone without dedicated tier should fallback to default tier, got %#v", tier)
+	}
+	if tier := ChannelModelPriceTierForIntent(cmPartial, ModelRequestIntent{
+		Capability: "audio", Operation: "text_to_speech",
+	}); tier == nil || tier.ID != "tier-audio-default" {
+		t.Fatalf("text_to_speech should fallback to default tier, got %#v", tier)
+	}
+
+	// 2. 同时配置 voice_design 与 voice_clone 专属价档时各自精准命中、互不串档。
+	cmFull := channelsdto.ChannelModel{
+		Capability: "audio",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{
+			{ID: "tier-audio-default", Enabled: true, PriceConfigured: true, SelectorJSON: `{}`},
+			{ID: "tier-voice-design", Enabled: true, PriceConfigured: true, SelectorJSON: `{"operation":"voice_design"}`},
+			{ID: "tier-voice-clone", Enabled: true, PriceConfigured: true, SelectorJSON: `{"operation":"voice_clone"}`},
+		},
+	}
+	if tier := ChannelModelPriceTierForIntent(cmFull, ModelRequestIntent{
+		Capability: "audio", Operation: "voice_clone",
+	}); tier == nil || tier.ID != "tier-voice-clone" {
+		t.Fatalf("voice_clone should match dedicated clone tier, got %#v", tier)
+	}
+}

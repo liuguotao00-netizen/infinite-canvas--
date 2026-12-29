@@ -16,6 +16,7 @@ type Endpoints struct {
 	UserAssetsUseCases UserAssetsUseCases
 	UserDataUseCases   UserDataUseCases
 	UserGroupsUseCases UserGroupsUseCases
+	UserVoicesUseCases UserVoicesUseCases
 }
 
 type AssetsUseCases struct {
@@ -48,4 +49,11 @@ type UserGroupsUseCases struct {
 	CreateUserGroup func(actor userprincipal.Actor, req userssvc.UserGroupRequest) (*userssvc.UserGroupView, error)
 	UpdateUserGroup func(actor userprincipal.Actor, id string, req userssvc.UserGroupRequest) (*userssvc.UserGroupView, error)
 	DeleteUserGroup func(actor userprincipal.Actor, id string) error
+}
+
+type UserVoicesUseCases struct {
+	ListUserVoices  func(ctx context.Context, actor AuthUser) ([]usersdto.UserVoice, error)
+	CreateUserVoice func(ctx context.Context, actor AuthUser, req usersdto.CreateUserVoiceRequest) (usersdto.UserVoice, error)
+	UpdateUserVoice func(ctx context.Context, actor AuthUser, id string, req usersdto.UpdateUserVoiceRequest) (usersdto.UserVoice, error)
+	DeleteUserVoice func(ctx context.Context, actor AuthUser, id string) error
 }

@@ -32,5 +32,9 @@ func bindGenerationHTTP(app generationapp.Service, runtime *genmod.Runtime) gene
 			TaskSummaryForOutput: app.TaskSummaryForOutput,
 			CancelTask:           app.CancelTask,
 		},
+		VoiceStudioUseCases: generationhandler.VoiceStudioUseCases{
+			ExecuteDirectVoiceDesign: app.ExecuteDirectVoiceDesign,
+			ExecuteDirectVoiceClone:  app.ExecuteDirectVoiceClone,
+		},
 	}
 }

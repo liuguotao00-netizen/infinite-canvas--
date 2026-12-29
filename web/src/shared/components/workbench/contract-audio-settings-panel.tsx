@@ -1,8 +1,12 @@
+import { useEffect, useState } from "react";
 import { InputNumber, Radio, Select } from "antd";
+import { SlidersHorizontal, Star } from "lucide-react";
 
+import { listUserVoices, type UserVoiceItem } from "@/shared/api/user-voices";
 import { GrokTtsVoiceSelect } from "@/shared/components/workbench/grok-tts-voice-select";
 import { MiniMaxTtsVoiceSelect } from "@/shared/components/workbench/minimax-tts-voice-select";
 import { ImageSettingsTheme } from "@/shared/components/workbench/image-settings-panel";
+import { UserVoiceLibraryModal } from "@/shared/components/workbench/user-voice-library-modal";
 import {
     audioFormatOptions,
     audioVoiceOptions,
@@ -60,6 +64,29 @@ export function ContractAudioSettingsPanel({
     const referenceVoice = audioMode === "unified_edit" && Boolean(referenceAudioLabels?.length);
     const audioReferences = references.filter((item) => item.kind === "audio");
     const characterReferences = references.filter((item) => item.kind === "character" || item.kind === "image");
+    const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+    const [personalVoices, setPersonalVoices] = useState<UserVoiceItem[]>([]);
+
+    useEffect(() => {
+        let cancelled = false;
+        void listUserVoices()
+            .then((items) => {
+                if (!cancelled) setPersonalVoices(items);
+            })
+            .catch(() => {
+                // 未登录或离线状态下静默忽略个人音色库拉取失败，不影响渠道内置音色选择。
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const applyPersonalVoice = (item: UserVoiceItem) => {
+        if (item.voiceId) onConfigChange("audioVoice", item.voiceId);
+        if (item.description && item.sourceType === "designed") {
+            onConfigChange("audioInstructions", item.description);
+        }
+    };
 
     return (
         <ImageSettingsTheme theme={theme}>
@@ -101,16 +128,58 @@ export function ContractAudioSettingsPanel({
                     </div>
                 ) : null}
                 <div className="space-y-2">
-                    <div className="text-sm opacity-70">声音</div>
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="text-sm opacity-70">声音</div>
+                        <button
+                            type="button"
+                            onClick={() => setVoiceModalOpen(true)}
+                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs opacity-75 transition-opacity hover:opacity-100"
+                            style={{ color: theme.node.text }}
+                        >
+                            <SlidersHorizontal className="size-3" />
+                            <span>管理音色</span>
+                        </button>
+                    </div>
                     {referenceVoice ? (
                         <p className="text-xs leading-5 opacity-70">当前使用参考音色：{referenceAudioLabels!.join("、")}。本次不使用音色 ID。</p>
                     ) : useGrokVoices ? (
                         <GrokTtsVoiceSelect config={config} model={model} value={config.audioVoice || "eve"} onChange={(value) => onConfigChange("audioVoice", value)} />
                     ) : useMiniMaxVoices ? (
-                        <MiniMaxTtsVoiceSelect config={config} model={model} value={config.audioVoice || "female-yujie"} onChange={(value) => onConfigChange("audioVoice", value)} />
+                        <MiniMaxTtsVoiceSelect
+                            config={config}
+                            model={model}
+                            value={config.audioVoice || "female-yujie"}
+                            onChange={(value) => onConfigChange("audioVoice", value)}
+                            personalVoices={personalVoices}
+                            onVoicesChanged={setPersonalVoices}
+                        />
                     ) : (
                         <Select className="w-full" showSearch optionFilterProp="label" value={voice} options={audioVoiceOptions} onChange={(value) => onConfigChange("audioVoice", value)} />
                     )}
+                    {!referenceVoice && personalVoices.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {personalVoices.slice(0, 6).map((item) => {
+                                const selected = Boolean(item.voiceId && item.voiceId === (config.audioVoice || ""));
+                                return (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => applyPersonalVoice(item)}
+                                        className="inline-flex max-w-[140px] items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+                                        style={{
+                                            borderColor: selected ? theme.node.activeStroke : theme.node.stroke,
+                                            background: selected ? theme.toolbar.activeBg : "transparent",
+                                            color: theme.node.text,
+                                        }}
+                                        title={item.description || item.voiceId || item.name}
+                                    >
+                                        {item.isFavorite ? <Star className="size-2.5 shrink-0 fill-amber-400 text-amber-400" /> : null}
+                                        <span className="truncate">{item.name}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    ) : null}
                 </div>
                 <div className="space-y-2">
                     <div className="text-sm opacity-70">格式</div>
@@ -170,6 +239,18 @@ export function ContractAudioSettingsPanel({
                     />
                 </div>
             </div>
+            <UserVoiceLibraryModal
+                open={voiceModalOpen}
+                onClose={() => setVoiceModalOpen(false)}
+                theme={theme}
+                config={config}
+                activeModel={model}
+                activeVoiceId={config.audioVoice || ""}
+                defaultProvider={useMiniMaxVoices ? "minimax" : useGrokVoices ? "grok" : ""}
+                referenceAudioOptions={audioReferences.map((item) => ({ label: item.label }))}
+                onApplyVoice={applyPersonalVoice}
+                onVoicesChanged={setPersonalVoices}
+            />
         </ImageSettingsTheme>
     );
 }

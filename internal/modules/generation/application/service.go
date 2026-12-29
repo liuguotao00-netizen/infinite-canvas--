@@ -213,6 +213,7 @@ type ChannelDeps struct {
 	ResolveSystemChannelModelSelection    func(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation string) (map[string]any, error)
 	ValidateTaskCapability                func(store *gorm.DB, input map[string]any) error
 	ChannelMediaTransport                 func(store *gorm.DB, channelID string) (*channelsservice.ReferenceMediaTransport, error)
+	ApplyChannelModelOutboundAuth         func(req *http.Request, channel channelsdto.ChannelRuntime, modelKey string) error
 }
 
 // WorkflowDeps 承载 Workflows 领域的窄能力端口。

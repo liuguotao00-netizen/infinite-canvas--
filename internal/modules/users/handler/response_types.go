@@ -38,3 +38,11 @@ type moveAssetsToFolderResponse struct {
 	AssetIDs []string `json:"assetIds"`
 	FolderID string   `json:"folderId"`
 }
+
+type userVoicesResponse struct {
+	Voices []usersdto.UserVoice `json:"voices"`
+}
+
+type userVoiceResponse struct {
+	Voice usersdto.UserVoice `json:"voice"`
+}

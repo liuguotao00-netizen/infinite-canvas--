@@ -15,6 +15,7 @@ type Endpoints struct {
 	ShutdownCh             <-chan struct{}
 	TaskTextEventsUseCases TaskTextEventsUseCases
 	TasksUseCases          TasksUseCases
+	VoiceStudioUseCases    VoiceStudioUseCases
 }
 
 type TaskTextEventsUseCases struct {
@@ -33,4 +34,9 @@ type TasksUseCases struct {
 	RecoverTaskMedia     func(userID string, id string) (*generationdto.Task, error)
 	TaskSummaryForOutput func(task *generationdto.Task) generationsvc.TaskSummary
 	CancelTask           func(actor userprincipal.Actor, id string) error
+}
+
+type VoiceStudioUseCases struct {
+	ExecuteDirectVoiceDesign func(ctx context.Context, actor userprincipal.Actor, req generationdto.DirectVoiceDesignRequest) (*generationdto.DirectVoiceStudioResult, error)
+	ExecuteDirectVoiceClone  func(ctx context.Context, actor userprincipal.Actor, req generationdto.DirectVoiceCloneRequest) (*generationdto.DirectVoiceStudioResult, error)
 }

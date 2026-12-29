@@ -431,7 +431,21 @@ func validatePriceTierSelector(capability string, raw json.RawMessage, selector 
 		if text, ok := specific(selector["imageResolution"]); ok && profile.Image.Resolution.Supported && len(profile.Image.Resolution.Values) > 0 && !channelssvc.ContainsString(profile.Image.Resolution.Values, text) {
 			return kernel.BadRequest("价格档分辨率 " + text + " 不在当前图片能力中")
 		}
-	case "text", "audio":
+	case "audio":
+		// 音频模型支持按 operation 细分定价（默认通用 / text_to_speech / voice_design / voice_clone）。
+		for key := range selector {
+			if key != "operation" {
+				return kernel.BadRequest("价格档条件键 " + key + " 不受支持（音频仅允许 operation）")
+			}
+		}
+		if text, ok := specific(selector["operation"]); ok {
+			switch text {
+			case "text_to_speech", "voice_design", "voice_clone":
+			default:
+				return kernel.BadRequest("音频价格档 operation 仅支持 text_to_speech、voice_design 或 voice_clone")
+			}
+		}
+	case "text":
 		for key := range selector {
 			return kernel.BadRequest("价格档条件键 " + key + " 不受支持（" + capability + " 价档不使用选择器条件）")
 		}

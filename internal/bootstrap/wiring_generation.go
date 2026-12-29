@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -197,6 +198,9 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			},
 			ValidateTaskCapability: cfg.channelsApp.ValidateTaskCapability,
 			ChannelMediaTransport:  channelssvc.ChannelRuntimeMediaTransport,
+			ApplyChannelModelOutboundAuth: func(req *http.Request, channel channelsdto.ChannelRuntime, modelKey string) error {
+				return cfg.channelsApp.ApplyChannelModelOutboundAuth(req, channelssvc.ModelChannelFromRuntime(channel), modelKey)
+			},
 		},
 		Workflows: generationapp.WorkflowDeps{
 			PrepareWorkflow: func(tx *gorm.DB, ctx context.Context, actor generationapp.Actor, channel channelsdto.ChannelRuntime, row generationapp.ChannelModel, entry generationapp.WorkflowEntry, input generationapp.WorkflowRunInput, billingOrderID string, credits float64) (generationapp.WorkflowPreparation, error) {
