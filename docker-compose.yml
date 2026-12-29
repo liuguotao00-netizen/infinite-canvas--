@@ -105,7 +105,7 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # 独立无状态 Agent Node/Pi 运行时容器（对齐影策 yingce-agent）：只读根文件系统 + 独立内存/CPU/PID 配额。
+  # 独立无状态 Agent Node/Pi 运行时容器：只读根文件系统 + 独立内存/CPU/PID 配额。
   agent-runner:
     image: mfncanvas-agent-runner:latest
     build:

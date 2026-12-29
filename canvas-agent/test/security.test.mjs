@@ -16,7 +16,10 @@ import {
     isPublicVideoAddress,
     openCanvas,
     openRemoteVideoStream,
+    parseCliOrigins,
     parseRemoteVideoURL,
+    prepareFFmpeg,
+    readBoundedResponseBuffer,
     validateFFmpegAssetBaseUrl,
 } from "../index.mjs";
 
@@ -185,9 +188,14 @@ test("GET /config 收紧：拒绝未授权跨站探测与无凭据探测，仅�
         assert.equal(evilWithToken.status, 403);
         assert.equal(evilWithToken.headers.get("access-control-allow-origin"), null);
 
-        // 3) 无 Origin 且无 Token：拒绝未鉴权探测
+        // 3) 无 Origin 且无 Token：本机健康探测仅返回最小非敏感存活状态（绝不泄露 token/origins/url）
         const noOriginNoToken = await fetch(`${agent.baseUrl}/config`);
-        assert.equal(noOriginNoToken.status, 401);
+        assert.equal(noOriginNoToken.status, 200);
+        const healthBody = await noOriginNoToken.json();
+        assert.deepEqual(healthBody, { running: true, hasToken: true });
+        assert.equal("token" in healthBody, false);
+        assert.equal("origins" in healthBody, false);
+        assert.equal("url" in healthBody, false);
 
         // 4) 无 Origin + 合法 Token：本机 CLI/MCP 放行
         const cliRes = await fetch(`${agent.baseUrl}/config`, {
@@ -638,4 +646,205 @@ test("IPv6 映射/隧道/私网 SSRF 拦截：彻底阻断 [::ffff:7f00:1]、[::
     assert.equal(isPublicVideoAddress("2001:4860:4860::8888"), true);
     assert.equal(isPublicVideoAddress("93.184.216.34"), true);
     assert.equal(parseRemoteVideoURL("https://[2606:2800:220:1:248:1893:25c8:1946]/clip.mp4").hostname, "[2606:2800:220:1:248:1893:25c8:1946]");
+});
+
+test("GET /tools 与 POST /tools/call 严格拦截携带 Origin 的浏览器请求返回 403", async () => {
+    const agent = await startTestAgent({ explicitOrigins: [ALLOWED_ORIGIN_A] });
+    try {
+        agent.instance.sessions.set("client-tools", {
+            clientId: "client-tools",
+            origin: ALLOWED_ORIGIN_A,
+            canvasId: "canvas-1",
+            events: { write: () => true, end: () => undefined },
+            tools: [{ name: "ping", description: "ping", inputSchema: { type: "object" } }],
+            toolsPending: new Map(),
+            videoAnalyses: new Map(),
+            codexGeneration: 0,
+            lastActivityAt: Date.now(),
+        });
+
+        // 即使携带白名单 Origin + 合法 Token，也必须 403 拒绝。
+        const toolsBrowser = await fetch(`${agent.baseUrl}/tools?clientId=client-tools`, {
+            headers: { Origin: ALLOWED_ORIGIN_A, "x-canvas-agent-token": TEST_TOKEN },
+        });
+        assert.equal(toolsBrowser.status, 403);
+
+        const callBrowser = await fetch(`${agent.baseUrl}/tools/call`, {
+            method: "POST",
+            headers: { Origin: ALLOWED_ORIGIN_A, "Content-Type": "application/json", "x-canvas-agent-token": TEST_TOKEN },
+            body: JSON.stringify({ clientId: "client-tools", name: "ping", arguments: {} }),
+        });
+        assert.equal(callBrowser.status, 403);
+
+        // 无 Origin 的本机 MCP 客户端正常放行。
+        const toolsMcp = await fetch(`${agent.baseUrl}/tools?clientId=client-tools`, {
+            headers: { "x-canvas-agent-token": TEST_TOKEN },
+        });
+        assert.equal(toolsMcp.status, 200);
+        assert.deepEqual((await toolsMcp.json()).map((t) => t.name), ["ping"]);
+    } finally {
+        await agent.close();
+    }
+});
+
+test("parseCliOrigins 解析多个 --origin 并校验合法 HTTP(S) Origin", () => {
+    assert.deepEqual(
+        parseCliOrigins(["--origin", "https://a.example.com", "--other", "x", "--origin=http://127.0.0.1:5173"]),
+        ["https://a.example.com", "http://127.0.0.1:5173"],
+    );
+    assert.throws(() => parseCliOrigins(["--origin"]), /无效的 --origin/);
+    assert.throws(() => parseCliOrigins(["--origin", "ftp://a.example.com"]), /无效的 --origin/);
+    assert.throws(() => parseCliOrigins(["--origin=https://a.example.com/path"]), /无效的 --origin/);
+    assert.throws(() => parseCliOrigins(["--origin=null"]), /无效的 --origin/);
+});
+
+test("readBoundedResponseBuffer 按字节上限流式读取并在超限时立即取消底层流", async () => {
+    // 1. 正常范围内流式拼接返回完整 Buffer。
+    const okStream = new ReadableStream({
+        start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+            controller.enqueue(new Uint8Array([4, 5]));
+            controller.close();
+        },
+    });
+    const okBuf = await readBoundedResponseBuffer(new Response(okStream), 5);
+    assert.deepEqual([...okBuf], [1, 2, 3, 4, 5]);
+
+    // 2. 实际流字节数超限时立即取消 reader 并抛错。
+    let cancelled = false;
+    let pulled = 0;
+    const bigStream = new ReadableStream({
+        pull(controller) {
+            pulled += 1;
+            controller.enqueue(new Uint8Array(6));
+        },
+        cancel() {
+            cancelled = true;
+        },
+    });
+    await assert.rejects(
+        () => readBoundedResponseBuffer(new Response(bigStream), 8),
+        /超过限制/,
+    );
+    assert.equal(cancelled, true);
+    assert.equal(pulled, 2);
+});
+
+test("POST /result 视频读取失败在未发响应头时返回 400 JSON，且缺 body 时各路由返回 400 不崩溃", async () => {
+    const originStore = createOriginStore({ explicitOrigins: [ALLOWED_ORIGIN_A] });
+    const instance = createCanvasAgentApp({
+        expressLib: createNodeExpressShim(),
+        port: 0,
+        token: TEST_TOKEN,
+        serviceId: "svc-err-test",
+        originStore,
+        sweepIntervalMs: 0,
+        videoFrameReader: async () => {
+            throw new Error("模拟视频解码失败");
+        },
+    });
+    const server = http.createServer(instance.app);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    instance.setPort(port);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+        let rejectedError;
+        const timer = setTimeout(() => undefined, 10_000);
+        instance.sessions.set("client-v", {
+            clientId: "client-v",
+            origin: ALLOWED_ORIGIN_A,
+            canvasId: "canvas-v",
+            events: { write: () => true, end: () => undefined },
+            tools: [],
+            toolsPending: new Map([
+                [
+                    "req-v",
+                    {
+                        resolve: () => undefined,
+                        reject: (err) => { rejectedError = err; },
+                        timer,
+                        source: "external",
+                        video: { nodeId: "n1", analysisId: "an1" },
+                        videoController: new AbortController(),
+                    },
+                ],
+            ]),
+            videoAnalyses: new Map(),
+            codexGeneration: 0,
+            lastActivityAt: Date.now(),
+        });
+
+        // 视频读取失败且尚未调用 acknowledge()，/result 必须返回 400 JSON 而非 200 { ok: true }。
+        const res = await fetch(`${baseUrl}/result`, {
+            method: "POST",
+            headers: { Origin: ALLOWED_ORIGIN_A, "Content-Type": "application/json", "x-canvas-agent-token": TEST_TOKEN },
+            body: JSON.stringify({ clientId: "client-v", requestId: "req-v", videoUrl: "https://cdn.example.com/v.mp4" }),
+        });
+        assert.equal(res.status, 400);
+        assert.match((await res.json()).error, /模拟视频解码失败/);
+        assert.match(String(rejectedError?.message), /模拟视频解码失败/);
+
+        // 无 Content-Type（req.body === undefined）访问 POST /connect 不应抛 TypeError，安全返回 400。
+        const noBodyRes = await fetch(`${baseUrl}/connect`, {
+            method: "POST",
+            headers: { Origin: ALLOWED_ORIGIN_A, "x-canvas-agent-token": TEST_TOKEN },
+        });
+        assert.equal(noBodyRes.status, 400);
+    } finally {
+        instance.closeAllSessions();
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("prepareFFmpeg 在 macOS 等无预编译包平台或未配下载源时回退系统 PATH ffmpeg，未安装时给出清晰引导", async () => {
+    // 1. macOS（darwin/arm64）探测到系统 ffmpeg 时直接返回 "ffmpeg"。
+    let probed = 0;
+    const darwinOk = await prepareFFmpeg(undefined, {
+        platform: "darwin",
+        arch: "arm64",
+        env: {},
+        probeSystem: () => {
+            probed += 1;
+            return true;
+        },
+    });
+    assert.equal(darwinOk, "ffmpeg");
+    assert.equal(probed, 1);
+
+    // 2. macOS（darwin/x64）系统未安装 ffmpeg 时给出包含平台与安装指引的清晰报错。
+    await assert.rejects(
+        () => prepareFFmpeg(undefined, {
+            platform: "darwin",
+            arch: "x64",
+            env: {},
+            probeSystem: () => false,
+        }),
+        /darwin\/x64.*ffmpeg/i,
+    );
+
+    // 3. Linux/x64 本地缓存未命中且未配置 MFNCANVAS_ASSET_BASE_URL 时，若系统已装 ffmpeg 同样回退返回 "ffmpeg"。
+    const emptyCache = await mkdtemp(join(tmpdir(), "canvas-ffmpeg-empty-cache-"));
+    try {
+        const linuxFallback = await prepareFFmpeg(undefined, {
+            platform: "linux",
+            arch: "x64",
+            env: { XDG_CACHE_HOME: emptyCache },
+            probeSystem: () => true,
+        });
+        assert.equal(linuxFallback, "ffmpeg");
+
+        // 系统未装 ffmpeg 且未配下载源时，依然走清晰报错。
+        await assert.rejects(
+            () => prepareFFmpeg(undefined, {
+                platform: "linux",
+                arch: "x64",
+                env: { XDG_CACHE_HOME: emptyCache },
+                probeSystem: () => false,
+            }),
+            /MFNCANVAS_ASSET_BASE_URL/,
+        );
+    } finally {
+        await rm(emptyCache, { recursive: true, force: true });
+    }
 });

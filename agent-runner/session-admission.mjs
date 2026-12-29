@@ -1,4 +1,4 @@
-// 并发准入控制器：对齐影策 yingce-agent/session-admission.mjs。
+// 并发准入控制器
 // 限制单实例同时运行的 Node/Pi 子进程数量，提供有界等待队列、排队超时与客户端取消感知。
 
 export class AdmissionError extends Error {

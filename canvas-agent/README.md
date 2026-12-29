@@ -9,22 +9,22 @@
 安装 Node.js 22+ 后，在终端执行唯一推荐启动命令，npx 会从 npm 获取服务及依赖：
 
 ```sh
-npx -y @mfncanvas/canvas-agent@latest
+npx -y @mfncanvas/canvas-agent@latest --origin <当前站点Origin>
 ```
 
-首次启动自动生成 Token，保存在当前用户的 `~/.mfncanvas/codex-agent.json`；下次启动复用。终端显示 `Local URL` 和 `Connect token`，默认地址为 `http://127.0.0.1:3210`。网页与服务在同一台电脑运行，不需要克隆仓库或手工创建 `.env`；正确 Token 连接后自动记录网站来源。
+首次启动自动生成 Token，保存在当前用户的 `~/.mfncanvas/codex-agent.json`；下次启动复用。终端显示 `Local URL` 和 `Connect token`，默认地址为 `http://127.0.0.1:3210`。网页与服务在同一台电脑运行，不需要克隆仓库或手工创建 `.env`；手动启动需通过 `--origin <当前站点Origin>`（或环境变量 `CANVAS_AGENT_ORIGINS`）显式授权站点来源，插件自动打开时会自动完成来源授权。
 
-网页连接面板展示的启动命令应与此保持一致（`npx -y @mfncanvas/canvas-agent@latest`）；从插件自动连接时无需手工执行该命令。
+网页连接面板“方式二”自动生成的手动启动命令与此保持一致（`npx -y @mfncanvas/canvas-agent@latest --origin <当前站点Origin>`）；从插件自动连接时由插件通过一次性本机跳转自动授权站点 Origin，无需手工执行该命令。
 
 Codex 尚未登录时执行 `npx -y @openai/codex@0.169.1 login` 并完成登录，已有登录态会直接复用。该版本与 `package.json` 的 `@openai/codex` 依赖一致。
 
 ## Token 与本地存储策略
 
 - 服务 Token：首次启动用 `crypto.randomBytes(32)` 生成十六进制 Token；持久化在 `~/.mfncanvas/codex-agent.json`（写入权限 `0600`），仅当前系统用户可读；可通过 `CANVAS_AGENT_TOKEN`（至少 32 字符）覆盖。
-- 服务只监听 `127.0.0.1`（默认端口 `3210`，可用 `CANVAS_AGENT_PORT` 覆盖），不对外网暴露；`GET /config` 只返回 `{ url, hasToken }`，只有 `npx -y @mfncanvas/canvas-agent@latest config` 子命令会输出 `{ url, token, origins }`，请勿分享。
-- HTTP/SSE 请求必须携带 `x-canvas-agent-token`（SSE 可用 `?token=`），并使用常量时间等值比较；未正确携带 Token 返回 401。
-- 网站来源：`CANVAS_AGENT_ORIGINS`（逗号分隔）可预置允许来源；未预置时，仅在 Token 校验通过后记录首个连接来源。
-- 视频分析：优先由网页上传 Blob；仅在必须传远程 URL 时才由本地 Agent 下载，且只允许 http/https 公网地址（拒绝回环/私网/链路本地/CGNAT/IPv6 本地地址）、禁止重定向，单文件最大 256MB，防止被网页诱导访问本机或内网资源。
+- 服务只监听 `127.0.0.1`（默认端口 `3210`，可用 `CANVAS_AGENT_PORT` 覆盖），不对外网暴露；授权 Origin 或持 Token 调用 `GET /config` 返回 `{ url, hasToken }`，无 Origin 且无 Token 的本机存活探测仅返回最小非敏感状态 `{ running: true, hasToken }`（绝不泄露 `url`/`token`/`origins`）；只有 `npx -y @mfncanvas/canvas-agent@latest config` 子命令会输出 `{ url, token, origins }`，请勿分享。
+- 所有 HTTP/SSE 请求均必须通过 `x-canvas-agent-token` 请求头携带 Token（禁止通过 URL query `?token=` 传递敏感凭证），并使用常量时间等值比较；未正确携带 Token 返回 401。
+- 网站来源与本机端点隔离：实行强 Origin 白名单前置拦截，未授权的浏览器 Origin 在 Token 校验前即直接返回 403（且不反射 CORS/PNA 响应头），必须通过插件自动打开（本机 `/bootstrap` 一次性跳转签发）或在启动时传入 `--origin <origin>` / `CANVAS_AGENT_ORIGINS`（逗号分隔）显式授权。`GET /tools` 与 `POST /tools/call` 均严格拦截任何携带 `Origin` 请求头的浏览器请求（一律返回 403），仅允许无 `Origin` 的本机 MCP 进程调用。
+- 视频分析：优先由网页上传 Blob；仅在必须传远程 URL 时才由本地 Agent 下载，且只允许 http/https 公网地址（拒绝回环/私网/链路本地/CGNAT/IPv6 本地地址）、禁止重定向，单文件最大 256MB，防止被网页诱导访问本机或内网资源；解码器在 Linux/Windows 优先使用内置精简 FFmpeg，在 macOS（`darwin/arm64`、`darwin/x64`）或未配置精简 FFmpeg 下载源时自动探测并回退至系统 PATH 中已安装的 `ffmpeg`（如 `brew install ffmpeg`）。
 - 浏览器/网页侧：站点账号登录态只由 HttpOnly Cookie（`mfncanvas_access` / `mfncanvas_refresh`）承载；本地 Agent Token 仅用于连接本机 `127.0.0.1` 服务，与站点会话 Cookie 相互独立。插件打开画布时会通过 URL hash 传入 `agentUrl` / `agentToken`，页面消费后立即从地址栏移除，不写入 `localStorage`（网页端仅保留当前会话内存连接信息）。
 - 断开连接会结束对应 Codex 进程，已提交的生成任务仍由现有画布流程处理。
 - 网页删除 Codex 会话时分别执行平台 Agent 会话清理（幂等）与本地 `thread/archive` 归档：未连接本机服务或线程属于其他本地服务时归档显式失败，网页保留该会话并允许重试，不伪装删除成功；删除前会先停止该会话的在途 turn。

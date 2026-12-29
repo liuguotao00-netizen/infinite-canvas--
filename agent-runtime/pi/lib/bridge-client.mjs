@@ -7,6 +7,26 @@ import {
     setBoundedMap,
 } from "./protocol.mjs";
 
+// Bridge HTTP 协议错误：保留 status 与服务端业务码，用于识别不可伪造回执的致命态（401/403/409、stale_lease、run_closed）。
+export class BridgeHttpError extends Error {
+    constructor(status, code, message) {
+        super(message || `Bridge HTTP ${status}`);
+        this.name = "BridgeHttpError";
+        this.status = status;
+        this.code = code || `bridge_http_${status}`;
+    }
+}
+
+// 鉴权失效、租约过期或 Run 已关闭时绝不能伪造工具回执继续跑，必须直接抛出终止进程。
+export function isFatalBridgeHttpError(error) {
+    if (!(error instanceof BridgeHttpError)) return false;
+    return error.status === 401
+        || error.status === 403
+        || error.status === 409
+        || error.code === "stale_lease"
+        || error.code === "run_closed";
+}
+
 // 创建 Bridge HTTP 客户端、有界事件队列与有界校验去重缓存。
 export function createBridgeClient({
     bridgeUrl,
@@ -30,7 +50,9 @@ export function createBridgeClient({
     const forward = async (endpoint, body, signal) => {
         const result = await bridgePost(endpoint, body, signal);
         if (!result.ok) {
-            throw new Error(result.payload?.message || result.payload?.msg || `Bridge ${endpoint} HTTP ${result.status}`);
+            const code = String(result.payload?.code || result.payload?.reason || `bridge_http_${result.status}`);
+            const message = result.payload?.message || result.payload?.msg || `Bridge ${endpoint} HTTP ${result.status}`;
+            throw new BridgeHttpError(result.status, code, message);
         }
         return result.payload;
     };
@@ -156,7 +178,7 @@ export function createBridgeClient({
         try {
             payload = await forward("/tool-validation", requestBody, activeSignal);
         } catch (error) {
-            if (isAbortError(error, activeSignal)) throw error;
+            if (isAbortError(error, activeSignal) || isFatalBridgeHttpError(error)) throw error;
             const message = error instanceof Error ? error.message : String(error);
             const details = {
                 ok: false, code: "tool_validation_failed", reason: "invalid_tool_arguments", taskSubmitted: false,

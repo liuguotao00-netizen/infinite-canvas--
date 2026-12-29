@@ -108,7 +108,6 @@ export function registerBridgeProvider({
                             systemPrompt: String(request.systemPrompt || ""),
                             messages: transcriptContext.messages || [],
                             tools: openAITools,
-                            step: Number(request.step || 0) || undefined,
                         },
                         combinedSignal,
                     );

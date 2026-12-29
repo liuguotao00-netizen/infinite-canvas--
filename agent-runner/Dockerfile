@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
-# 独立无状态 Agent Node/Pi 运行时镜像（对齐影策 yingce-agent）。
-# 与 Go 主服务彻底分离，支持独立内存/CPU/PID 配额与水平扩容。
+# 独立 Agent Node/Pi 运行时镜像。
+# 与 Go 主服务彻底分离，支持独立内存/CPU/PID 配额。
+# 注意：活跃子进程句柄（activeRuns）与 POST /v1/runs/:id/cancel 绑定在实例进程内存内，
+# 推荐单副本部署；如需多副本扩容，必须在负载均衡层按 runId 配置粘性会话路由。
 
 FROM node:22-alpine
 

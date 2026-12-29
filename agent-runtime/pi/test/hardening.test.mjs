@@ -17,7 +17,8 @@ import {
     recordToolCallMeta,
 } from "../lib/protocol.mjs";
 import { validateToolArguments } from "../lib/schema-validator.mjs";
-import { createBridgeClient } from "../lib/bridge-client.mjs";
+import { BridgeHttpError, createBridgeClient } from "../lib/bridge-client.mjs";
+import { extractActivePendingToolCalls, openOrRestoreSession } from "../lib/session-restore.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const runtimeScript = path.resolve(scriptDir, "..", "agent-runtime.mjs");
@@ -245,4 +246,295 @@ test("isAbortError 正确覆盖 runAbortController 组合信号中止", () => {
     controller.abort();
     assert.equal(isAbortError(new Error("network reset"), controller.signal), true);
     assert.equal(isAbortError(new DOMException("aborted", "AbortError"), undefined), true);
+});
+
+test("BridgeHttpError 与 reportValidationFailure：401/403/409（stale_lease/run_closed）绝不伪造回执或写缓存", async () => {
+    let statusToReturn = 409;
+    let bodyToReturn = { code: "stale_lease", message: "lease expired" };
+    const server = http.createServer((req, res) => {
+        res.statusCode = statusToReturn;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(bodyToReturn));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        const client = createBridgeClient({
+            bridgeUrl: `http://127.0.0.1:${server.address().port}`,
+            bearer: "token",
+            runId: "run-fatal-http",
+            eventPostTimeoutMs: 5000,
+            eventFlushTimeoutMs: 200,
+            runAbortController: new AbortController(),
+        });
+        const tool = { name: "get_node", parameters: { type: "object", required: ["nodeId"] } };
+        const issues = [{ field: "nodeId", issue: "missing_required" }];
+
+        for (const [status, code] of [[401, "unauthorized"], [403, "forbidden"], [409, "stale_lease"], [409, "run_closed"]]) {
+            statusToReturn = status;
+            bodyToReturn = { code, message: `err-${code}` };
+            await assert.rejects(
+                () => client.reportValidationFailure(tool, `call-${status}-${code}`, {}, issues, null, undefined),
+                (err) => err instanceof BridgeHttpError && err.status === status && err.code === code,
+            );
+            assert.equal(client.validationReportCount(), 0, "致命 Bridge HTTP 错误不得写入校验缓存");
+        }
+    } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("extractActivePendingToolCalls 仅沿活跃 parentId 链并跳过最新 compaction 之前节点", () => {
+    const entries = [
+        { type: "session", version: 3, id: "sess-1", timestamp: "2026-01-01T00:00:00.000Z" },
+        // compaction 之前的未答工具调用，应被跳过。
+        {
+            type: "message", id: "m1", parentId: null, timestamp: "2026-01-01T00:00:01.000Z",
+            message: { role: "assistant", content: [{ type: "toolCall", id: "old-before-compact", name: "get_node", arguments: {} }] },
+        },
+        { type: "compaction", id: "c1", parentId: "m1", timestamp: "2026-01-01T00:00:02.000Z", summary: "compacted" },
+        // 非活跃旁枝上的未答工具调用，应被忽略。
+        {
+            type: "message", id: "branch-dead", parentId: "c1", timestamp: "2026-01-01T00:00:03.000Z",
+            message: { role: "assistant", content: [{ type: "toolCall", id: "dead-branch-call", name: "get_node", arguments: {} }] },
+        },
+        // 活跃主干上的两条调用，其中 call-answered 已有 toolResult，仅 call-pending 待恢复。
+        {
+            type: "message", id: "m2", parentId: "c1", timestamp: "2026-01-01T00:00:04.000Z",
+            message: {
+                role: "assistant",
+                content: [
+                    { type: "toolCall", id: "call-answered", name: "get_node", arguments: {} },
+                    { type: "toolCall", id: "call-pending", name: "get_node", arguments: {} },
+                ],
+            },
+        },
+        {
+            type: "message", id: "m3", parentId: "m2", timestamp: "2026-01-01T00:00:05.000Z",
+            message: { role: "toolResult", toolCallId: "call-answered", toolName: "get_node", content: [{ type: "text", text: "{}" }] },
+        },
+    ];
+    const pending = extractActivePendingToolCalls(entries);
+    assert.deepEqual(pending.map((item) => item.id), ["call-pending"]);
+});
+
+test("openOrRestoreSession 透传网络 AbortError/409 stale_lease 且首个 terminate 立即 break", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-restore-test-"));
+    const sessionDir = path.join(cwd, ".pi-sessions");
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const sessionJsonl = [
+        JSON.stringify({ type: "session", version: 3, id: "sess-restore-1", timestamp: "2026-01-01T00:00:00.000Z" }),
+        JSON.stringify({
+            type: "message", id: "m1", parentId: null, timestamp: "2026-01-01T00:00:01.000Z",
+            message: {
+                role: "assistant",
+                content: [
+                    { type: "toolCall", id: "call-1", name: "tool_a", arguments: {} },
+                    { type: "toolCall", id: "call-2", name: "tool_b", arguments: {} },
+                ],
+            },
+        }),
+    ].join("\n");
+
+    const baseArgs = {
+        cwd,
+        sessionDir,
+        request: {
+            sessionJsonl,
+            tools: [
+                { name: "tool_a", parameters: { type: "object", properties: {} } },
+                { name: "tool_b", parameters: { type: "object", properties: {} } },
+            ],
+        },
+        runId: "run-restore",
+        toolCallMeta: new Map(),
+        reportValidationFailure: async () => { throw new Error("unexpected validation failure"); },
+    };
+
+    // 1. 网络 AbortError 必须原样透传，不得包装成“Pi 会话快照损坏”。
+    await assert.rejects(
+        () => openOrRestoreSession({
+            ...baseArgs,
+            runAbortController: new AbortController(),
+            forward: async () => { throw new DOMException("aborted", "AbortError"); },
+        }),
+        (err) => err?.name === "AbortError" && !String(err.message).includes("会话快照损坏"),
+    );
+
+    // 2. 409 stale_lease 必须原样透传 BridgeHttpError，不得伪造回执或包装成“会话快照损坏”。
+    await assert.rejects(
+        () => openOrRestoreSession({
+            ...baseArgs,
+            runAbortController: new AbortController(),
+            forward: async () => { throw new BridgeHttpError(409, "stale_lease", "lease lost"); },
+        }),
+        (err) => err instanceof BridgeHttpError && err.status === 409 && err.code === "stale_lease",
+    );
+
+    // 3. 首个未答工具调用返回 terminate: true 后立即 break，不得继续执行 call-2。
+    const calledIds = [];
+    const restored = await openOrRestoreSession({
+        ...baseArgs,
+        runAbortController: new AbortController(),
+        forward: async (_endpoint, body) => {
+            calledIds.push(body.callId);
+            return {
+                terminate: true,
+                content: [{ type: "text", text: JSON.stringify({ ok: false, code: "waiting_approval" }) }],
+                details: { ok: false, code: "waiting_approval" },
+                isError: false,
+            };
+        },
+    });
+    assert.deepEqual(calledIds, ["call-1"]);
+    assert.equal(restored.recoveredPendingToolCalls, 1);
+    assert.equal(restored.recoveredPendingTerminate, true);
+
+    fs.rmSync(cwd, { recursive: true, force: true });
+});
+
+test("bridge-provider 发往 /model 的请求体不再携带死字段 step", async () => {
+    let capturedModelBody = null;
+    const server = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (chunk) => chunks.push(chunk));
+        req.on("end", () => {
+            const payload = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+            res.setHeader("Content-Type", "application/json");
+            if (req.url === "/model") {
+                capturedModelBody = payload;
+                res.end(JSON.stringify({ text: "ok", toolCalls: [] }));
+                return;
+            }
+            res.end(JSON.stringify({ ok: true }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        const result = await runRuntime({
+            protocolVersion: 1,
+            runId: "run-no-step",
+            bridgeUrl: `http://127.0.0.1:${server.address().port}`,
+            bearerToken: "token",
+            model: { provider: "canvas-bridge", id: "m1", name: "M1", reasoning: false },
+            thinkingLevel: "off",
+            systemPrompt: "test",
+            prompt: "hi",
+            step: 99,
+            tools: [],
+        });
+        assert.equal(result.code, 0);
+        assert.ok(capturedModelBody, "应调用 /model");
+        assert.equal("step" in capturedModelBody, false, "发往 /model 的请求体不得包含死字段 step");
+    } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("恢复期 openOrRestoreSession 收到 SIGTERM 中止返回 aborted（exit 0）而非 runtime_fatal", async () => {
+    let toolStartedResolve;
+    let toolAbortedResolve;
+    const toolStarted = new Promise((resolve) => { toolStartedResolve = resolve; });
+    const toolAborted = new Promise((resolve) => { toolAbortedResolve = resolve; });
+    const heldResponses = [];
+
+    const server = http.createServer((req, res) => {
+        if (req.url === "/tool") {
+            req.on("close", () => {
+                if (!res.writableEnded) toolAbortedResolve(true);
+            });
+            heldResponses.push(res);
+            toolStartedResolve(true);
+            return;
+        }
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-restore-abort-test-"));
+    const home = path.join(cwd, "home");
+    fs.mkdirSync(home, { recursive: true });
+
+    const sessionJsonl = [
+        JSON.stringify({ type: "session", version: 3, id: "sess-restore-abort", timestamp: "2026-01-01T00:00:00.000Z" }),
+        JSON.stringify({
+            type: "message",
+            id: "m1",
+            parentId: null,
+            timestamp: "2026-01-01T00:00:01.000Z",
+            message: {
+                role: "assistant",
+                content: [
+                    { type: "toolCall", id: "call-restore-1", name: "tool_slow", arguments: {} },
+                ],
+            },
+        }),
+    ].join("\n");
+
+    try {
+        const child = spawn(process.execPath, ["--max-old-space-size=128", runtimeScript], {
+            cwd,
+            env: {
+                PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+                HOME: home,
+                TMPDIR: cwd,
+                PI_OFFLINE: "1",
+                PI_AGENT_DIR: path.join(cwd, ".pi-agent"),
+            },
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+        child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+        const closed = new Promise((resolve, reject) => {
+            child.on("error", reject);
+            child.on("close", (code, signal) => resolve({ code, signal }));
+        });
+
+        child.stdin.write(JSON.stringify({
+            protocolVersion: 1,
+            runId: "run-restore-sigterm",
+            bridgeUrl: `http://127.0.0.1:${server.address().port}`,
+            bearerToken: "token",
+            model: { provider: "canvas-bridge", id: "m1", name: "M1", reasoning: false },
+            thinkingLevel: "off",
+            systemPrompt: "test",
+            prompt: "",
+            sessionJsonl,
+            tools: [{ name: "tool_slow", parameters: { type: "object", properties: {} } }],
+        }) + "\n");
+        child.stdin.end();
+
+        await Promise.race([
+            toolStarted,
+            new Promise((_, reject) => setTimeout(() => reject(new Error("恢复期未触发 /tool 回放")), 5000)),
+        ]);
+
+        child.kill("SIGTERM");
+
+        const aborted = await Promise.race([
+            toolAborted,
+            new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
+        ]);
+        assert.equal(aborted, true, "恢复期 SIGTERM 应中止挂起中的 /tool 回放请求");
+
+        const exitInfo = await Promise.race([
+            closed,
+            new Promise((_, reject) => setTimeout(() => reject(new Error("SIGTERM 后进程未及时退出")), 3000)),
+        ]);
+        const lines = stdout.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => JSON.parse(line));
+        assert.equal(exitInfo.code, 0, `期望正常退出 0，实际 code=${exitInfo.code} signal=${exitInfo.signal} lines=${JSON.stringify(lines)} stderr=${stderr}`);
+        const errorLine = lines.find((line) => line.type === "runtime_error");
+        assert.ok(errorLine, `缺少 runtime_error 输出: ${JSON.stringify(lines)}`);
+        assert.equal(errorLine.code, "aborted", `恢复期中止应返回 aborted 而非 runtime_fatal: ${JSON.stringify(lines)}`);
+        assert.equal(lines.some((line) => line.code === "runtime_fatal"), false, "不得输出 runtime_fatal");
+    } finally {
+        for (const res of heldResponses.splice(0)) res.destroy();
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+        fs.rmSync(cwd, { recursive: true, force: true });
+    }
 });

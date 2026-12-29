@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from "node:http";
 import https from "node:https";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createWriteStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -40,6 +40,30 @@ export function normalizeOrigin(raw) {
     if (parsed.username || parsed.password) return null;
     if (parsed.origin !== trimmed) return null;
     return parsed.origin;
+}
+
+/** 校验并提取 CLI 传入的全部 --origin 参数（支持 --origin <url> 与 --origin=<url>）。 */
+export function parseCliOrigins(argv = process.argv.slice(2)) {
+    const origins = [];
+    if (!Array.isArray(argv)) return origins;
+    for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i];
+        let raw = null;
+        if (arg === "--origin") {
+            raw = argv[i + 1];
+            i += 1;
+        } else if (typeof arg === "string" && arg.startsWith("--origin=")) {
+            raw = arg.slice("--origin=".length);
+        } else {
+            continue;
+        }
+        const normalized = normalizeOrigin(raw);
+        if (!normalized) {
+            throw new Error("无效的 --origin 参数：" + String(raw ?? ""));
+        }
+        origins.push(normalized);
+    }
+    return origins;
 }
 
 /** 维护有界允许 Origin 集合（上限默认 32），优先保留显式配置源并按 FIFO 淘汰动态源。 */
@@ -735,25 +759,79 @@ export function validateFFmpegAssetBaseUrl(raw) {
     return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
-async function prepareFFmpeg(signal) {
-    const asset = assets[process.platform + "/" + process.arch];
-    if (!asset) throw new Error("精简 FFmpeg 暂不支持当前系统和架构");
+/** 按字节上限流式读取 fetch Response 体，超过 maxBytes 立即取消底层流，防止大响应 OOM。 */
+export async function readBoundedResponseBuffer(response, maxBytes) {
+    const declaredSize = Number(response.headers?.get?.("content-length"));
+    if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw new Error("精简 FFmpeg 下载大小超过限制");
+    }
+    const reader = response.body?.getReader?.();
+    if (!reader) {
+        const binary = Buffer.from(await response.arrayBuffer());
+        if (binary.length > maxBytes) throw new Error("精简 FFmpeg 下载大小超过限制");
+        return binary;
+    }
+    const chunks = [];
+    let total = 0;
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const buf = Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            total += buf.length;
+            if (total > maxBytes) {
+                await reader.cancel().catch(() => undefined);
+                throw new Error("精简 FFmpeg 下载大小超过限制");
+            }
+            chunks.push(buf);
+        }
+    } finally {
+        reader.releaseLock?.();
+    }
+    return Buffer.concat(chunks, total);
+}
+
+function probeSystemFFmpeg() {
+    try {
+        execFileSync("ffmpeg", ["-version"], { stdio: "ignore", timeout: 3000, windowsHide: true });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 准备可用的 FFmpeg 可执行路径：不支持精简预编译包（如 macOS）或未配置下载源时自动回退探测系统 PATH 中的 ffmpeg。 */
+export async function prepareFFmpeg(signal, {
+    platform = process.platform,
+    arch = process.arch,
+    env = process.env,
+    probeSystem = probeSystemFFmpeg,
+} = {}) {
+    const platformKey = platform + "/" + arch;
+    const asset = assets[platformKey];
+    if (!asset) {
+        if (probeSystem()) return "ffmpeg";
+        throw new Error("精简 FFmpeg 暂不支持当前系统和架构（" + platformKey + "），请先安装系统 ffmpeg（例如 macOS 可执行 brew install ffmpeg）并确保其在 PATH 中可用");
+    }
     const [suffix, size, digest] = asset;
     const name = "ffmpeg-6.1.4-" + suffix;
-    const cache = process.platform === "win32"
-        ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
-        : process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
+    const cache = platform === "win32"
+        ? env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+        : env.XDG_CACHE_HOME || join(homedir(), ".cache");
     const directory = join(cache, "mfncanvas", "ffmpeg");
     const target = join(directory, name);
     const info = await stat(target).catch(() => null);
     if (!(info?.isFile() && info.size === size && sha256(await readFile(target)) === digest)) {
-        const assetBaseUrl = validateFFmpegAssetBaseUrl(process.env.MFNCANVAS_ASSET_BASE_URL || "");
+        const rawAssetBaseUrl = String(env.MFNCANVAS_ASSET_BASE_URL || "").trim();
+        if (!rawAssetBaseUrl && probeSystem()) return "ffmpeg";
+        const assetBaseUrl = validateFFmpegAssetBaseUrl(rawAssetBaseUrl);
         const downloadSignal = signal
             ? AbortSignal.any([signal, AbortSignal.timeout(FFMPEG_DOWNLOAD_TIMEOUT_MS)])
             : AbortSignal.timeout(FFMPEG_DOWNLOAD_TIMEOUT_MS);
         const response = await fetch(assetBaseUrl + "/" + name, { signal: downloadSignal, redirect: "error" });
         if (!response.ok) throw new Error("下载精简 FFmpeg 失败，HTTP " + response.status);
-        const binary = Buffer.from(await response.arrayBuffer());
+        const binary = await readBoundedResponseBuffer(response, size);
         if (binary.length !== size || sha256(binary) !== digest) throw new Error("精简 FFmpeg 校验失败");
         await mkdir(directory, { recursive: true });
         const temporary = target + "." + randomUUID();
@@ -767,7 +845,7 @@ async function prepareFFmpeg(signal) {
             await rm(temporary, { force: true });
         }
     }
-    if (process.platform !== "win32") await chmod(target, 0o700);
+    if (platform !== "win32") await chmod(target, 0o700);
     return target;
 }
 
@@ -1017,7 +1095,8 @@ export function createCanvasAgentApp({
                 return res.json({ url: runtime.endpoint, hasToken: Boolean(token) });
             }
             if (!hasValidToken) {
-                return res.status(401).json({ error: "缺少认证凭证" });
+                // 无 Origin 的本机健康探测（如 curl http://127.0.0.1:3210/config）仅返回最小非敏感存活状态，绝不泄露 token/origins/url。
+                return res.json({ running: true, hasToken: Boolean(token) });
             }
             return res.json({ url: runtime.endpoint, hasToken: Boolean(token) });
         }
@@ -1034,7 +1113,8 @@ export function createCanvasAgentApp({
         if (req.headers.origin) {
             return res.status(403).json({ error: "仅允许本机 CLI 签发一次性连接链接" });
         }
-        const target = parseCanvasTargetUrl(req.body?.targetUrl);
+        const body = req.body ?? {};
+        const target = parseCanvasTargetUrl(body.targetUrl);
         originStore.add(target.origin);
         const now = Date.now();
         pruneBootstrapTickets(bootstrapTickets, now, MAX_BOOTSTRAP_TICKETS - 1);
@@ -1046,7 +1126,8 @@ export function createCanvasAgentApp({
         });
     });
     app.post("/connect", (req, res) => {
-        const { clientId, canvasId, tools, videoMedia } = req.body;
+        const body = req.body ?? {};
+        const { clientId, canvasId, tools, videoMedia } = body;
         if (typeof clientId !== "string" || !clientId || typeof canvasId !== "string" || !canvasId || !Array.isArray(tools)) {
             return res.status(400).json({ error: "连接参数不完整" });
         }
@@ -1101,14 +1182,16 @@ export function createCanvasAgentApp({
         });
     });
     app.post("/rpc", async (req, res) => {
-        const { clientId, method, params, generation } = req.body;
+        const body = req.body ?? {};
+        const { clientId, method, params, generation } = body;
         const session = findSession(sessions, clientId);
         if (session.origin !== req.headers.origin) return res.status(403).json({ error: "连接来源不匹配" });
         touchSession(session);
         res.json(await executeRpc(session, method, params, generation).finally(() => res.setHeader("x-canvas-agent-generation", String(session.codexGeneration))));
     });
     app.post("/reply", (req, res) => {
-        const { clientId, id, result, error, generation } = req.body;
+        const body = req.body ?? {};
+        const { clientId, id, result, error, generation } = body;
         const session = findSession(sessions, clientId);
         if (session.origin !== req.headers.origin) return res.status(403).json({ error: "连接来源不匹配" });
         touchSession(session);
@@ -1117,9 +1200,10 @@ export function createCanvasAgentApp({
     });
     app.post("/result", async (req, res) => {
         const binary = req.is("application/octet-stream");
-        const videoUrl = req.body?.videoUrl;
+        const body = req.body ?? {};
+        const videoUrl = body.videoUrl;
         if (binary || typeof videoUrl === "string") {
-            const { clientId, requestId } = binary ? req.query : req.body;
+            const { clientId, requestId } = binary ? req.query : body;
             const session = sessions.get(clientId);
             const pending = session?.toolsPending.get(requestId);
             if (!pending?.video || pending.receivingVideo || session.origin !== req.headers.origin) {
@@ -1139,6 +1223,10 @@ export function createCanvasAgentApp({
                 pending.resolve({ content });
             } catch (error) {
                 pending.reject(error);
+                if (!res.destroyed && !res.writableEnded && !res.headersSent) {
+                    res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+                }
+                return;
             } finally {
                 clearTimeout(pending.timer);
                 session.toolsPending.delete(requestId);
@@ -1146,7 +1234,7 @@ export function createCanvasAgentApp({
             acknowledge();
             return;
         }
-        const { clientId, requestId, result, error } = req.body;
+        const { clientId, requestId, result, error } = body;
         if (typeof clientId !== "string" || !clientId) {
             return res.status(400).json({ error: "缺少连接标识" });
         }
@@ -1166,13 +1254,18 @@ export function createCanvasAgentApp({
         res.json({ ok: true });
     });
     app.get("/tools", (req, res) => {
+        // 严格拒绝任何携带 Origin 的浏览器跨站请求，/tools 仅限本机 MCP 进程访问。
+        if (req.headers.origin) return res.status(403).json({ error: "仅允许本机 MCP 客户端访问工具列表" });
         const session = findSession(sessions, req.query.clientId);
         if (!session.canvasId) throw new Error("请先在网页连接画布");
         touchSession(session);
         res.json(session.tools);
     });
     app.post("/tools/call", async (req, res) => {
-        const { clientId, name, arguments: args, source, generation } = req.body;
+        // 严格拒绝任何携带 Origin 的浏览器跨站请求，/tools/call 仅限本机 MCP 进程调用。
+        if (req.headers.origin) return res.status(403).json({ error: "仅允许本机 MCP 客户端调用工具" });
+        const body = req.body ?? {};
+        const { clientId, name, arguments: args, source, generation } = body;
         const session = findSession(sessions, clientId);
         touchSession(session);
         if (name !== videoTool.name) return res.json(await callTool(session, name, args, source === "codex" ? "codex" : "external", generation, res));
@@ -1209,7 +1302,7 @@ export function createCanvasAgentApp({
     };
 }
 
-function createRuntimeFromEnv(mode) {
+function createRuntimeFromEnv(mode, argv = process.argv.slice(2)) {
     const savedConfig = readConfig();
     if (!savedConfig && ["config", "open"].includes(mode)) throw new Error("请先启动本地 Canvas Agent 服务");
     const serviceId = savedConfig?.serviceId || randomUUID();
@@ -1219,9 +1312,11 @@ function createRuntimeFromEnv(mode) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("本地服务端口无效");
     const endpoint = "http://127.0.0.1:" + port;
     const workspace = dirname(entry);
-    const explicitOrigins = process.env.CANVAS_AGENT_ORIGINS
+    const envOrigins = process.env.CANVAS_AGENT_ORIGINS
         ? process.env.CANVAS_AGENT_ORIGINS.split(",").map((value) => value.trim()).filter(Boolean)
         : [];
+    const cliOrigins = parseCliOrigins(argv);
+    const explicitOrigins = [...envOrigins, ...cliOrigins];
     let persister;
     const originStore = createOriginStore({
         explicitOrigins,

@@ -63,7 +63,9 @@ function suggestions(text) {
 function cleanItem(item) {
     if (item?.type === "agentMessage" && typeof item.text === "string") item.text = body(item.text);
     if (item?.type === "reasoning") {
-        for (const k of ["summary", "content"]) if (Array.isArray(item[k])) item[k] = item[k].map(body);
+        for (const k of ["summary", "content"]) {
+            if (Array.isArray(item[k])) item[k] = item[k].map((v) => (typeof v === "string" ? body(v) : v));
+        }
     }
 }
 

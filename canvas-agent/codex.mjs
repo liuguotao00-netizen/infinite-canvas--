@@ -80,13 +80,18 @@ export class CodexClient {
     constructor(emit, options = {}) {
         const spawnProcess = options.spawnProcess ?? spawn;
         const binary = options.binaryPath ?? resolveCodexBinary();
+        this.platform = options.platform ?? process.platform;
+        this.killProcess = options.killProcess ?? ((pid, sig) => process.kill(pid, sig));
+        this.killGraceMs = options.killGraceMs ?? 2_000;
         this.emit = emit;
         this.child = spawnProcess(process.execPath, [binary, "app-server", "--disable", "image_generation"], {
             stdio: ["pipe", "pipe", "pipe"],
+            detached: this.platform !== "win32",
             windowsHide: true,
-            env: buildCodexEnv(options.env ?? process.env),
+            env: buildCodexEnv(options.env ?? process.env, this.platform),
         });
-        createInterface({ input: this.child.stdout }).on("line", (line) => {
+        this.rl = createInterface({ input: this.child.stdout });
+        this.rl.on("line", (line) => {
             try {
                 const message = JSON.parse(line);
                 if (!message || typeof message !== "object") return;
@@ -164,10 +169,45 @@ export class CodexClient {
         this.approvals.clear();
         // 流关闭时清理所有未完成轮次缓存，防止长时间运行累积内存。
         this.replies.close();
-        if (process.platform === "win32" && this.child?.pid && this.child.exitCode === null && this.child.signalCode === null) {
+        this.rl?.close();
+        this.child?.stdin?.destroy?.();
+        this.child?.stdout?.destroy?.();
+        this.child?.stderr?.destroy?.();
+        const isAlive = this.child?.pid && this.child.exitCode === null && this.child.signalCode === null;
+        if (this.platform === "win32" && isAlive) {
             spawn("taskkill", ["/PID", String(this.child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
                 .on("error", () => this.child?.kill?.());
-        } else this.child?.kill?.();
+        } else if (this.platform !== "win32" && isAlive) {
+            // 非 Windows 对进程组（-pid）先发 SIGTERM，2s 宽限期后升级 SIGKILL，防止孙进程孤儿泄漏。
+            const pgid = -this.child.pid;
+            let groupSignaled = false;
+            try {
+                this.killProcess(pgid, "SIGTERM");
+                groupSignaled = true;
+            } catch (err) {
+                if (err?.code !== "ESRCH") {
+                    try { this.child?.kill?.("SIGTERM"); } catch { /* ignore */ }
+                } else {
+                    try { this.child?.kill?.("SIGTERM"); } catch { /* ignore */ }
+                }
+            }
+            if (groupSignaled) {
+                const forceTimer = setTimeout(() => {
+                    if (this.child?.exitCode !== null || this.child?.signalCode !== null) return;
+                    try {
+                        this.killProcess(pgid, "SIGKILL");
+                    } catch (err) {
+                        if (err?.code !== "ESRCH") {
+                            try { this.child?.kill?.("SIGKILL"); } catch { /* ignore */ }
+                        }
+                    }
+                }, this.killGraceMs);
+                forceTimer.unref?.();
+                this.child?.once?.("exit", () => clearTimeout(forceTimer));
+            }
+        } else {
+            this.child?.kill?.();
+        }
         this.emit("rpc", { method: "bridge/disconnected", params: { message: disconnectError.message } });
     }
 }

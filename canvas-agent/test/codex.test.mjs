@@ -158,3 +158,37 @@ test("CodexClient 仅透传最小 env 白名单，绝不继承宿主机敏感环
 
     client.close();
 });
+
+test("CodexClient 非 Windows 设 detached: true，close 对 -pid 发 SIGTERM 并升级 SIGKILL 且关闭 readline 与 stdio", async () => {
+    const child = createFakeChild();
+    let capturedOptions;
+    const signals = [];
+    const client = new CodexClient(() => undefined, {
+        spawnProcess: (_cmd, _args, opts) => {
+            capturedOptions = opts;
+            return child;
+        },
+        binaryPath: "mock-codex.js",
+        platform: "linux",
+        killGraceMs: 40,
+        killProcess: (pid, sig) => {
+            signals.push({ pid, sig });
+        },
+    });
+    child.sendLine({ id: 1, result: { ok: true } });
+    await client.ready;
+
+    assert.equal(capturedOptions.detached, true);
+
+    client.close(new Error("test close"));
+    assert.deepEqual(signals, [{ pid: -424242, sig: "SIGTERM" }]);
+    assert.equal(child.stdin.destroyed, true);
+    assert.equal(child.stdout.destroyed, true);
+    assert.equal(child.stderr.destroyed, true);
+
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    assert.deepEqual(signals, [
+        { pid: -424242, sig: "SIGTERM" },
+        { pid: -424242, sig: "SIGKILL" },
+    ]);
+});

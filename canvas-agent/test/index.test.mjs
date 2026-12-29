@@ -235,9 +235,10 @@ test("HTTP 核心路由：/config、/connect、/tools、/tools/call 与 /result 
         },
     });
     try {
-        // 1. /config 鉴权与 /events 参数缺失校验
+        // 1. /config 本机健康探测返回最小非敏感状态，持 Token 返回完整配置，/events 校验参数
         const noAuthConfig = await fetch(`${server.baseUrl}/config`);
-        assert.equal(noAuthConfig.status, 401);
+        assert.equal(noAuthConfig.status, 200);
+        assert.deepEqual(await noAuthConfig.json(), { running: true, hasToken: true });
 
         const okConfig = await fetch(`${server.baseUrl}/config`, {
             headers: { "x-canvas-agent-token": TEST_TOKEN },

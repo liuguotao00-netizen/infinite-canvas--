@@ -132,3 +132,22 @@ test("turns Map 超过容量上限按 LRU 淘汰，并在流关闭或断开事�
     stream.close();
     assert.equal(stream.turns.size, 0);
 });
+
+test("cleanItem 遇到 reasoning 非字符串元素时不崩溃并仅清洗字符串元素", () => {
+    const stream = new ReplyStream();
+    const history = {
+        thread: {
+            turns: [{
+                items: [{
+                    type: "reasoning",
+                    summary: ["摘要␞尾部", null, 42, { type: "text", text: "保留对象" }],
+                    content: [{ kind: "block" }, "思考␞泄露", undefined],
+                }],
+            }],
+        },
+    };
+    stream.cleanHistory(history);
+    const item = history.thread.turns[0].items[0];
+    assert.deepEqual(item.summary, ["摘要", null, 42, { type: "text", text: "保留对象" }]);
+    assert.deepEqual(item.content, [{ kind: "block" }, "思考", undefined]);
+});

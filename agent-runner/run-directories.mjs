@@ -1,4 +1,4 @@
-// 单 Run 隔离临时目录管理与孤儿回收：对齐影策 yingce-agent/run-directories.mjs。
+// 单 Run 隔离临时目录管理与孤儿回收
 // 每次 Run 分配独立 run-* 根目录及 home/tmp/agent/work 子目录，写入 .agent-run.json 标记，
 // 启动及定时扫描清理已退出进程且超 TTL 的孤儿目录。
 

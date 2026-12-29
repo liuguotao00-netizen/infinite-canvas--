@@ -12,11 +12,12 @@ import {
     PROTOCOL_VERSION,
     emitStdout,
     hasInjectedResumeStage,
+    isAbortError,
     normalizeThinkingLevel,
     readStdinJson,
     sha256Hex,
 } from "./lib/protocol.mjs";
-import { createBridgeClient } from "./lib/bridge-client.mjs";
+import { BridgeHttpError, createBridgeClient } from "./lib/bridge-client.mjs";
 import { registerBridgeProvider } from "./lib/bridge-provider.mjs";
 import {
     createCustomTools,
@@ -180,16 +181,34 @@ async function main() {
     const { settingsManager, resourceLoader } = createRuntimeManagers(cwd, agentDir, request.systemPrompt);
     await resourceLoader.reload();
 
-    const { sessionManager, recoveredPendingToolCalls, recoveredPendingTerminate } = await openOrRestoreSession({
-        cwd,
-        sessionDir,
-        request,
-        runId,
-        toolCallMeta,
-        runAbortController,
-        forward: bridge.forward,
-        reportValidationFailure: bridge.reportValidationFailure,
-    });
+    let sessionManager;
+    let recoveredPendingToolCalls = 0;
+    let recoveredPendingTerminate = false;
+    try {
+        if (runAbortController.signal.aborted) {
+            throw new DOMException("Agent 已取消", "AbortError");
+        }
+        ({ sessionManager, recoveredPendingToolCalls, recoveredPendingTerminate } = await openOrRestoreSession({
+            cwd,
+            sessionDir,
+            request,
+            runId,
+            toolCallMeta,
+            runAbortController,
+            forward: bridge.forward,
+            reportValidationFailure: bridge.reportValidationFailure,
+        }));
+    } catch (error) {
+        // 恢复期（如回放崩溃前未答工具调用时）收到 SIGTERM / AbortError，按正常取消收尾退出 0，不误报 runtime_fatal。
+        if (isAbortError(error, runAbortController.signal)) {
+            process.removeListener("SIGINT", abortHandler);
+            process.removeListener("SIGTERM", abortHandler);
+            await bridge.flushEvents();
+            emitStdout({ type: "runtime_error", code: "aborted", message: "Agent 已取消" });
+            return;
+        }
+        throw error;
+    }
 
     const customTools = createCustomTools({
         tools: request.tools,
@@ -218,11 +237,14 @@ async function main() {
 
     let finished = false;
     let finishPromise = null;
+    let timedOut = false;
     let timeoutTimer = null;
+    let timeoutForceTimer = null;
     let snapshotTimer = null;
     let usageTimer = null;
     let lastSentUsageKey = "";
     let lastPublishedSnapshotHash = "";
+    let finalPayload = null;
 
     const readSessionSnapshot = () => {
         try {
@@ -332,6 +354,10 @@ async function main() {
                 clearTimeout(timeoutTimer);
                 timeoutTimer = null;
             }
+            if (timeoutForceTimer) {
+                clearTimeout(timeoutForceTimer);
+                timeoutForceTimer = null;
+            }
             if (snapshotTimer) {
                 clearTimeout(snapshotTimer);
                 snapshotTimer = null;
@@ -347,28 +373,36 @@ async function main() {
 
     if (limits.timeoutMs > 0) {
         timeoutTimer = setTimeout(() => {
-            // 先中止在途模型/工具调用与 Pi 会话，再触发收尾刷盘，避免超时竞态。
+            // 超时仅标记 timedOut 并触发 abort()，由主 finally 统一执行 unsubscribe() -> finish()，
+            // 避免与主流程并发收尾竞态；附加 2s 强制兜底防止底层 SDK 忽略 abort 卡死。
+            timedOut = true;
             runAbortController.abort(new DOMException("Run 执行超时", "AbortError"));
             void session.abort().catch(() => undefined);
-            void finish({ type: "runtime_error", code: "run_timeout", message: "Run 执行超时" });
+            timeoutForceTimer = setTimeout(() => {
+                if (finished) return;
+                try { unsubscribe(); } catch { /* ignore */ }
+                void finish({ type: "runtime_error", code: "run_timeout", message: "Run 执行超时" })
+                    .finally(() => process.exit(1));
+            }, 2_000);
+            timeoutForceTimer.unref?.();
         }, limits.timeoutMs);
         timeoutTimer.unref?.();
     }
 
     try {
         if (runAbortController.signal.aborted) {
-            throw new DOMException("Agent 已取消", "AbortError");
+            throw new DOMException(timedOut ? "Run 执行超时" : "Agent 已取消", "AbortError");
         }
         const resume = request.resume && typeof request.resume === "object" ? request.resume : null;
         if (resume) {
             const stageKey = String(resume.details?.stageKey || "").trim();
             const content = typeof resume.content === "string" ? resume.content.trim() : "";
             if (!stageKey || !content) {
-                await finish({
+                finalPayload = {
                     type: "runtime_error",
                     code: "resume_payload_invalid",
                     message: "恢复请求缺少稳定阶段标识或真实结果内容，拒绝盲目注入",
-                });
+                };
                 return;
             }
             const customType = String(resume.customType || "waiting_call_result");
@@ -395,34 +429,46 @@ async function main() {
             await session.prompt(String(request.prompt || ""), { expandPromptTemplates: false });
         }
 
+        if (timedOut) {
+            finalPayload = { type: "runtime_error", code: "run_timeout", message: "Run 执行超时" };
+            return;
+        }
         if (runAbortController.signal.aborted) {
-            await finish({ type: "runtime_error", code: "aborted", message: "Agent 已取消" });
+            finalPayload = { type: "runtime_error", code: "aborted", message: "Agent 已取消" };
             return;
         }
         const lastAssistant = [...(session.messages || [])].reverse().find((message) => message.role === "assistant");
         if (lastAssistant && lastAssistant.stopReason === "error") {
             const message = lastAssistant.errorMessage || lastError?.message || "模型调用失败";
-            await finish({ type: "runtime_error", code: lastError?.code || "model_error", message });
+            finalPayload = { type: "runtime_error", code: lastError?.code || "model_error", message };
             return;
         }
         if (lastAssistant && lastAssistant.stopReason === "aborted") {
-            await finish({ type: "runtime_error", code: "aborted", message: "Agent 已取消" });
+            finalPayload = { type: "runtime_error", code: "aborted", message: "Agent 已取消" };
             return;
         }
-        await finish({ type: "settled", aborted: false, modelFallbackMessage: modelFallbackMessage || undefined });
+        finalPayload = { type: "settled", aborted: false, modelFallbackMessage: modelFallbackMessage || undefined };
     } catch (error) {
-        const aborted = runAbortController.signal.aborted || error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("abort");
-        await finish({
-            type: "runtime_error",
-            code: aborted ? "aborted" : (lastError?.code || "runtime_error"),
-            message: aborted ? "Agent 已取消" : (lastError?.message || (error instanceof Error ? error.message : String(error))),
-        });
+        if (timedOut) {
+            finalPayload = { type: "runtime_error", code: "run_timeout", message: "Run 执行超时" };
+        } else {
+            const aborted = runAbortController.signal.aborted || error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("abort");
+            const errCode = error instanceof BridgeHttpError ? error.code : (lastError?.code || "runtime_error");
+            finalPayload = {
+                type: "runtime_error",
+                code: aborted ? "aborted" : errCode,
+                message: aborted ? "Agent 已取消" : (lastError?.message || (error instanceof Error ? error.message : String(error))),
+            };
+        }
     } finally {
         unsubscribe();
         process.removeListener("SIGINT", abortHandler);
         process.removeListener("SIGTERM", abortHandler);
         activeSession = null;
-        if (finishPromise) await finishPromise;
+        const payloadToEmit = finalPayload || (timedOut
+            ? { type: "runtime_error", code: "run_timeout", message: "Run 执行超时" }
+            : { type: "runtime_error", code: "aborted", message: "Agent 已取消" });
+        await finish(payloadToEmit);
         session.dispose();
     }
 }

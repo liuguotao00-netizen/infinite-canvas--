@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -26,6 +27,7 @@ async function startTestRunner(t, stubCode, opts = {}) {
     maxQueue: opts.maxQueue ?? 2,
     waitTimeout: opts.waitTimeout ?? 5000,
     killGrace: opts.killGrace ?? 200,
+    stderrWriter: opts.stderrWriter,
   });
   await new Promise(resolve => service.server.listen(0, "127.0.0.1", resolve));
   const { port } = service.server.address();
@@ -396,4 +398,81 @@ test("真实进程收到 SIGTERM 进入关停收尾期间 /healthz 立刻返回 
   await reader.cancel().catch(() => {});
   const exitResult = await exited;
   assert.equal(exitResult.code, 0, `SIGTERM 后应以 0 优雅退出，stderr=${stderr}`);
+});
+
+test("畸形请求 URL 返回 400 且不触发 unhandledRejection", async t => {
+  const { service } = await startTestRunner(t, `process.exit(0);`);
+  const { port } = service.server.address();
+  // 通过原始 TCP 发送畸形 request-target（http://[::1 触发 new URL 抛出 TypeError），验证服务端返回 400 且继续可用。
+  const rawResponse = await new Promise((resolveRaw, rejectRaw) => {
+    const socket = net.connect(port, "127.0.0.1", () => {
+      socket.write("GET http://[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    });
+    let data = "";
+    socket.on("data", chunk => { data += chunk.toString("utf8"); });
+    socket.on("end", () => resolveRaw(data));
+    socket.on("error", rejectRaw);
+  });
+  assert.match(rawResponse, /^HTTP\/1\.1 400 /);
+  assert.match(rawResponse.toLowerCase(), /connection:\s*close/);
+
+  const healthRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+  assert.equal(healthRes.status, 200);
+});
+
+test("child.stdin 遇到 EPIPE 时不掐断 stdout，完整保留末行错误输出", async t => {
+  const epipeStub = `
+    import fs from "node:fs";
+    // 不消费 stdin 直接写 stdout 后退出，配合大请求体在父进程写入 stdin 时触发 EPIPE。
+    fs.writeSync(1, JSON.stringify({ type: "runtime_error", code: "early_exit", message: "bye" }) + "\\n");
+    process.exit(0);
+  `;
+  const { baseURL } = await startTestRunner(t, epipeStub);
+  const res = await fetch(`${baseURL}/v1/runs`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TEST_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ runId: "run-epipe", padding: "x".repeat(512 * 1024) }),
+  });
+  assert.equal(res.status, 200);
+  const lines = (await res.text()).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].type, "runtime_error");
+  assert.equal(lines[0].code, "early_exit");
+});
+
+test("stdout 未以换行结尾时 sendError 先补换行防 JSON 粘行，且 stderr 输出带 runId 的结构化 16KB 截断日志", async t => {
+  const stderrLogs = [];
+  const stub = `
+    import fs from "node:fs";
+    let raw = "";
+    for await (const chunk of process.stdin) raw += chunk;
+    fs.writeSync(2, "short stderr line\\n" + "E".repeat(20 * 1024) + "\\n");
+    // 故意输出不含尾随换行的半行数据后非零退出，触发 sendError headersSent 分支。
+    fs.writeSync(1, '{"type":"partial_without_newline"}');
+    process.exit(3);
+  `;
+  const { baseURL } = await startTestRunner(t, stub, {
+    stderrWriter: line => stderrLogs.push(line),
+  });
+  const res = await fetch(`${baseURL}/v1/runs`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TEST_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ runId: "run-newline-stderr" }),
+  });
+  assert.equal(res.status, 200);
+  const rawBody = await res.text();
+  const lines = rawBody.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(lines.length, 2, `期望两行独立 JSON，实际输出: ${rawBody}`);
+  assert.equal(lines[0].type, "partial_without_newline");
+  assert.equal(lines[1].type, "runtime_error");
+  assert.equal(lines[1].code, "runner_error");
+
+  // 校验结构化 stderr 日志含 runId 且超 16KB 行被截断。
+  const parsedLogs = stderrLogs.map(entry => JSON.parse(entry));
+  assert.equal(parsedLogs.length, 2);
+  assert.equal(parsedLogs[0].runId, "run-newline-stderr");
+  assert.equal(parsedLogs[0].line, "short stderr line");
+  assert.equal(parsedLogs[1].runId, "run-newline-stderr");
+  assert.equal(parsedLogs[1].truncated, true);
+  assert.ok(Buffer.byteLength(parsedLogs[1].line, "utf8") <= 16 * 1024 + 8);
 });
