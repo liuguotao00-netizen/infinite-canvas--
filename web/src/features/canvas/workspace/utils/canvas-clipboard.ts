@@ -9,7 +9,25 @@ export type CanvasClipboard = {
 };
 
 export const CANVAS_CLIPBOARD_TYPE = "application/x-mfncanvas-nodes";
+const CANVAS_CLIPBOARD_TEXT_MARKER_PREFIX = "mfncanvas-clipboard:";
 export const CANVAS_CLIPBOARD_MAX_ITEMS = 500;
+
+/** 生成写入系统剪贴板纯文本通道的不透明节点复制标记（兼容右键菜单复制后按 ⌘V）。 */
+export function formatCanvasClipboardMarker(token: string) {
+    return `${CANVAS_CLIPBOARD_TEXT_MARKER_PREFIX}${token}`;
+}
+
+/** 从系统剪贴板提取画布内部复制 token；外部截图或普通文字返回 null。 */
+export function parseCanvasClipboardToken(data: Pick<DataTransfer, "getData">): string | null {
+    const customToken = data.getData(CANVAS_CLIPBOARD_TYPE).trim();
+    if (customToken) return customToken;
+    const plain = data.getData("text/plain").trim();
+    if (plain.startsWith(CANVAS_CLIPBOARD_TEXT_MARKER_PREFIX)) {
+        const token = plain.slice(CANVAS_CLIPBOARD_TEXT_MARKER_PREFIX.length).trim();
+        if (token) return token;
+    }
+    return null;
+}
 
 function copiedSelectionIds(nodes: CanvasNodeData[], selectedIds: Set<string>) {
     const copiedIds = new Set(selectedIds);
@@ -30,7 +48,7 @@ export function canvasClipboardSelectionSize(nodes: CanvasNodeData[], connection
     return nodeCount + connectionCount;
 }
 
-/** 从选中节点（含分组子节点）构建剪贴板数据；剥离任务/版本/执行身份与临时媒体。 */
+/** 从选中节点（含分组子节点）构建剪贴板数据；保留持久化媒体，剥离任务/版本/草稿/编辑蒙版。 */
 export function buildCanvasClipboard(nodes: CanvasNodeData[], connections: CanvasConnection[], selectedIds: Set<string>, token: string): CanvasClipboard | null {
     if (!selectedIds.size) return null;
     const copiedIds = copiedSelectionIds(nodes, selectedIds);
@@ -48,16 +66,30 @@ export function buildCanvasClipboard(nodes: CanvasNodeData[], connections: Canva
     };
 }
 
-/** 把剪贴板节点重新映射到画布中心并生成新的节点/连线。 */
+type PastedCanvasTargetContext = {
+    nodes?: ReadonlyArray<CanvasNodeData>;
+    connections?: ReadonlyArray<CanvasConnection>;
+};
+
+/** 把剪贴板节点重新映射到目标位置并生成新的节点/连线。 */
 type PastedCanvasNodesResult = {
     pastedNodes: CanvasNodeData[];
     nextConnections: CanvasConnection[];
-    /** 选区外/无法解析的绑定已剥离并列出原因，禁止粘回旧画布节点 ID。 */
+    /** 选区外且目标画布也不存在的悬空绑定已剥离并列出原因，禁止粘回旧画布节点 ID。 */
     unresolvedReferences: string[];
 };
 
-/** 把剪贴板节点重新映射到画布中心并生成新的节点/连线；跨节点引用先在闭包内解析，外部绑定明确剥离。 */
-export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Position): PastedCanvasNodesResult {
+/**
+ * 把剪贴板节点重新映射到目标位置并生成新的节点/连线：
+ * - 完整保留已持久化媒体内容（不把图片/视频/音频清空为空节点）；
+ * - 闭包内引用映射为新 ID；同画布中仍存在的上游参考节点保留引用并恢复入边；跨画布缺失节点明确剥离并提示；
+ * - 标题按目标画布已有节点 + 本批已分配标题严格递增 `_copyN`，`copiedFromNodeId` 始终指向源节点 ID。
+ */
+export function buildPastedCanvasNodes(
+    clipboard: CanvasClipboard,
+    center: Position,
+    targetCanvas?: PastedCanvasTargetContext,
+): PastedCanvasNodesResult {
     if (clipboard.nodes.length + clipboard.connections.length > CANVAS_CLIPBOARD_MAX_ITEMS) {
         return { pastedNodes: [], nextConnections: [], unresolvedReferences: [`待粘贴内容超过 ${CANVAS_CLIPBOARD_MAX_ITEMS} 条，请拆小选区后重试`] };
     }
@@ -78,27 +110,54 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
     clipboard.nodes.forEach((node, index) => {
         idMap.set(node.id, `${node.type}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`);
     });
-    const existingTitles = clipboard.nodes.map((node) => node.title);
+    const copiedSourceIds = new Set(clipboard.nodes.map((node) => node.id));
+    const targetCanvasNodes = targetCanvas?.nodes || [];
+    const targetCanvasNodeIds = new Set(targetCanvasNodes.map((node) => node.id));
+    const reservedTitles = new Set<string>([
+        ...targetCanvasNodes.map((node) => node.title),
+        ...clipboard.nodes.map((node) => node.title),
+    ]);
     const mappedIds = new Set(idMap.values());
-    const resolveMappedRef = (reference: string) => (mappedIds.has(reference) ? reference : idMap.get(reference));
+    // 优先使用闭包内新 ID；若引用指向当前目标画布上真实存在的上游节点（同画布粘贴），保留原引用。
+    const resolveMappedRef = (reference: string, allowTargetCanvas = true) => {
+        if (mappedIds.has(reference)) return reference;
+        const innerMapped = idMap.get(reference);
+        if (innerMapped) return innerMapped;
+        if (allowTargetCanvas && targetCanvasNodeIds.has(reference)) return reference;
+        return undefined;
+    };
     const unresolvedReferences: string[] = [];
     const noteUnresolved = (node: CanvasNodeData, detail: string) => {
         const message = `节点「${node.title || node.id}」${detail}`;
         if (!unresolvedReferences.includes(message)) unresolvedReferences.push(message);
     };
+
     const pastedNodes = clipboard.nodes.map((node) => {
         const id = idMap.get(node.id)!;
-        const draft = { ...node, id, position: { x: node.position.x + dx, y: node.position.y + dy } };
-        let metadata = node.metadata ? isolateCopiedNodeMetadata(draft, idMap, { clearMediaResult: true }) : undefined;
-        if (!metadata) return { ...draft, title: nextCopiedNodeTitle(node.title, existingTitles), metadata };
-        const next: CanvasNodeMetadata = { ...metadata };
+        const title = nextCopiedNodeTitle(node.title, reservedTitles);
+        reservedTitles.add(title);
+        const position = { x: node.position.x + dx, y: node.position.y + dy };
+        // 传入源节点 `node` 而非改过 ID 的副本，确保 `copiedFromNodeId` 始终指向源节点且保留持久化媒体。
+        const isolated = node.metadata ? isolateCopiedNodeMetadata(node, idMap, { stripEditMask: true }) : undefined;
+        if (!isolated) return { ...node, id, title, position, metadata: undefined };
+        const next: CanvasNodeMetadata = { ...isolated };
         delete next.inputSnapshot;
         delete next.deliveryReceipt;
         delete next.previewContent;
+        const isMediaNode =
+            node.type === CanvasNodeType.Image ||
+            node.type === CanvasNodeType.Panorama ||
+            node.type === CanvasNodeType.Video ||
+            node.type === CanvasNodeType.Audio;
+        if (isMediaNode && !next.storageKey && typeof next.content === "string" && next.content.startsWith("blob:")) {
+            delete next.content;
+            next.status = "idle";
+        }
         for (const key of ["groupId", "firstFrameNodeId", "lastFrameNodeId", "referenceAudioNodeId"] as const) {
             const reference = next[key];
             if (!reference) continue;
-            const mapped = resolveMappedRef(reference);
+            // groupId 只在复制闭包内重映射，避免把独立粘贴的节点强行塞回原分组框造成位置错乱。
+            const mapped = resolveMappedRef(reference, key !== "groupId");
             if (mapped) (next as Record<string, unknown>)[key] = mapped;
             else {
                 delete (next as Record<string, unknown>)[key];
@@ -115,7 +174,7 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
         if (typeof composerContent === "string" && composerContent) {
             next.composerContent = composerContent
                 .replace(CONFIG_REFERENCE_PATTERN, (_, referenceId: string) => {
-                    const mapped = idMap.get(referenceId);
+                    const mapped = resolveMappedRef(referenceId, true);
                     if (mapped) return `@[node:${mapped}]`;
                     noteUnresolved(node, `的提示词引用 @[node:${referenceId}] 来自选区外，已移除`);
                     return "";
@@ -132,7 +191,7 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
                     const binding = { ...(rawBinding as Record<string, unknown>) };
                     const nodeId = typeof binding.nodeId === "string" ? binding.nodeId : "";
                     if (nodeId) {
-                        const mapped = idMap.get(nodeId);
+                        const mapped = resolveMappedRef(nodeId, true);
                         if (!mapped) {
                             noteUnresolved(node, "的生成引用绑定来自选区外，已移除");
                             continue;
@@ -149,10 +208,10 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
             }
             next.generationSpec = spec as CanvasNodeMetadata["generationSpec"];
         }
-        return { ...draft, title: nextCopiedNodeTitle(node.title, existingTitles), metadata: next };
+        return { ...node, id, title, position, metadata: next };
     });
 
-    const nextConnections = clipboard.connections.flatMap((connection, index) => {
+    const nextConnections: CanvasConnection[] = clipboard.connections.flatMap((connection, index) => {
         const fromNodeId = idMap.get(connection.fromNodeId);
         const toNodeId = idMap.get(connection.toNodeId);
         if (!fromNodeId || !toNodeId) return [];
@@ -166,9 +225,27 @@ export function buildPastedCanvasNodes(clipboard: CanvasClipboard, center: Posit
         ];
     });
 
+    // 同画布粘贴时：若原节点挂有未参与复制的上游参考入边且上游仍在当前画布中，为副本补挂同一入边。
+    if (targetCanvas?.connections?.length && targetCanvasNodeIds.size) {
+        const edgeKeys = new Set(nextConnections.map((edge) => `${edge.fromNodeId}->${edge.toNodeId}`));
+        targetCanvas.connections.forEach((connection, index) => {
+            if (!copiedSourceIds.has(connection.toNodeId) || copiedSourceIds.has(connection.fromNodeId)) return;
+            if (!targetCanvasNodeIds.has(connection.fromNodeId)) return;
+            const toNodeId = idMap.get(connection.toNodeId);
+            if (!toNodeId) return;
+            const edgeKey = `${connection.fromNodeId}->${toNodeId}`;
+            if (edgeKeys.has(edgeKey)) return;
+            edgeKeys.add(edgeKey);
+            nextConnections.push({
+                ...connection,
+                id: `conn-${Date.now()}-ext-${index}-${Math.random().toString(36).slice(2, 7)}`,
+                toNodeId,
+            });
+        });
+    }
+
     return { pastedNodes, nextConnections, unresolvedReferences };
 }
-
 
 type ClipboardUrlMedia = { kind: "image" | "video" | "share"; url: string };
 

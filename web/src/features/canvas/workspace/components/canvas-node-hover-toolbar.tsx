@@ -3,7 +3,7 @@ import { Dropdown, Modal, Segmented } from "antd";
 import { canRetryGeneration, summarizeBatch } from "../../generation/domain/batch";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
-import { Camera, ChevronDown, ChevronRight, Download, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, RefreshCw, Scissors, Settings2, SlidersHorizontal, Sparkles, Upload, Video, Wrench, AudioLines } from "lucide-react";
+import { Camera, ChevronDown, ChevronRight, Download, FastForward, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, RefreshCw, Scissors, Settings2, SlidersHorizontal, Sparkles, Upload, Video, Volume2, Wrench, AudioLines } from "lucide-react";
 
 import { type CanvasColorTheme, canvasGlassFrostedSurface, CANVAS_GLASS_FROSTED_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/shared/lib/image-utils";
@@ -49,6 +49,7 @@ type CanvasNodeHoverToolbarProps = {
     onToggleDialog: (node: CanvasNodeData) => void;
     onOpenTextEditor: (node: CanvasNodeData) => void;
     onGenerateImage: (node: CanvasNodeData) => void;
+    onGenerateAudio?: (node: CanvasNodeData) => void;
     onUpload: (node: CanvasNodeData) => void;
     onExtractAudio: (node: CanvasNodeData) => void;
     onTrimAudio: (node: CanvasNodeData) => void;
@@ -59,8 +60,12 @@ type CanvasNodeHoverToolbarProps = {
     onTextEdit: (node: CanvasNodeData) => void;
     onAnnotation: (node: CanvasNodeData) => void;
     onAnnotationEdit: (node: CanvasNodeData) => void;
+    onSketchBoard?: (node: CanvasNodeData) => void;
+    onCompareSource?: (node: CanvasNodeData) => void;
+    onRemoveBackground?: (node: CanvasNodeData) => void;
     onLayerDecomposition: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
+    onOutpaint?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onQuickSplit?: (node: CanvasNodeData, params: GridSplitSize) => void;
     onUpscale: (node: CanvasNodeData) => void;
@@ -79,6 +84,8 @@ type CanvasNodeHoverToolbarProps = {
     videoToolReasons?: Partial<Record<VideoToolId, string>>;
     onExtractVideoFrames?: (node: CanvasNodeData) => void;
     onTrimVideoSegment?: (node: CanvasNodeData) => void;
+    onExtendVideo?: (node: CanvasNodeData) => void;
+    onExtractVideoAudioSample?: (node: CanvasNodeData) => void;
     onEnhanceVideo?: (node: CanvasNodeData) => void;
     onDepthVideo?: (node: CanvasNodeData) => void;
     onDownloadSubtitles?: (node: CanvasNodeData) => void;
@@ -111,7 +118,7 @@ type HoverToolbarView = ToolbarTool & {
 
 const SECONDARY_PRIORITY_TOOL_IDS = new Set([
     "reversePrompt", "regionEdit", "annotationEdit", "textEdit", "layerDecomposition", "upscale", "angle", "lighting",
-    "extractAudio", "separateAudio", "trimAudio", "editText", "generateImage",
+    "extractAudio", "separateAudio", "trimAudio", "editText", "generateImage", "generateAudio",
     "enhance", "depth", "subtitles", "saveAsset", "download", "preview",
     "uploadImage", "uploadVideo", "uploadAudio",
 ]);
@@ -229,6 +236,7 @@ export function CanvasNodeHoverToolbar({
     onToggleDialog,
     onOpenTextEditor,
     onGenerateImage,
+    onGenerateAudio,
     onUpload,
     onExtractAudio,
     onTrimAudio,
@@ -239,8 +247,12 @@ export function CanvasNodeHoverToolbar({
     onTextEdit,
     onAnnotation,
     onAnnotationEdit,
+    onSketchBoard,
+    onCompareSource,
+    onRemoveBackground,
     onLayerDecomposition,
     onCrop,
+    onOutpaint,
     onSplit,
     onQuickSplit,
     onUpscale,
@@ -259,6 +271,8 @@ export function CanvasNodeHoverToolbar({
     videoToolReasons = {},
     onExtractVideoFrames,
     onTrimVideoSegment,
+    onExtendVideo,
+    onExtractVideoAudioSample,
     onEnhanceVideo,
     onDepthVideo,
     onDownloadSubtitles,
@@ -301,7 +315,7 @@ export function CanvasNodeHoverToolbar({
         const imageAdjustSubmenuIdSet = new Set<string>(IMAGE_ADJUST_SUBMENU_IDS);
         const imageToolsSubmenuIdSet = new Set<string>(IMAGE_TOOLS_SUBMENU_IDS);
         const imageAngleSubmenuIdSet = new Set<string>(IMAGE_ANGLE_SUBMENU_IDS);
-        const imageTools = buildImageToolbarTools(node, { onUpload, onRegionEdit, onTextEdit, onAnnotation, onAnnotationEdit, onLayerDecomposition, onCrop, onSplit, onUpscale, onAngle, onPanorama, onLighting, onEmotion, onPortraitTexture, onViewImage, onReversePrompt, onRotateImage, imageToolReasons }).filter((tool) => !isPanorama || (tool.id !== "replace" && tool.id !== "rotateClockwise" && tool.id !== "rotateCounterclockwise" && tool.id !== "restoreImageOrientation"));
+        const imageTools = buildImageToolbarTools(node, { onUpload, onRegionEdit, onTextEdit, onAnnotation, onAnnotationEdit, onSketchBoard, onCompareSource, onRemoveBackground, onLayerDecomposition, onCrop, onOutpaint, onSplit, onUpscale, onAngle, onPanorama, onLighting, onEmotion, onPortraitTexture, onViewImage, onReversePrompt, onRotateImage, imageToolReasons }).filter((tool) => !isPanorama || (tool.id !== "replace" && tool.id !== "sketchBoard" && tool.id !== "outpaint" && tool.id !== "removeBackground" && tool.id !== "rotateClockwise" && tool.id !== "rotateCounterclockwise" && tool.id !== "restoreImageOrientation"));
         const imageAdjustSubmenu = imageTools.filter((tool) => imageAdjustSubmenuIdSet.has(tool.id));
         const imageToolsSubmenu = imageTools.filter((tool) => imageToolsSubmenuIdSet.has(tool.id));
         const imageAngleSubmenu = imageTools.filter((tool) => imageAngleSubmenuIdSet.has(tool.id));
@@ -315,7 +329,9 @@ export function CanvasNodeHoverToolbar({
 
         const videoTools: ToolbarTool[] = isVideo ? [
             ...(onExtractVideoFrames ? [{ id: "frames", title: videoToolReasons.frames || "提取一个或多个视频画面", label: "提取画面", icon: <Images className="size-4" />, onClick: () => onExtractVideoFrames(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
+            ...(onExtendVideo ? [{ id: "extend", title: videoToolReasons.frames || "自动提取尾帧并在右侧创建续写视频节点", label: "延长视频", icon: <FastForward className="size-4" />, onClick: () => onExtendVideo(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
             ...(onTrimVideoSegment ? [{ id: "segment", title: videoToolReasons.segment || "选择用于生成的参考片段", label: "参考片段", icon: <Scissors className="size-4" />, onClick: () => onTrimVideoSegment(node), disabled: Boolean(videoToolReasons.segment), disabledReason: videoToolReasons.segment }] : []),
+            ...(onExtractVideoAudioSample ? [{ id: "audioSample", title: "按起止时间从视频提取声音样本（WAV），用于配音或音色参考", label: "提取声音样本", icon: <AudioLines className="size-4" />, onClick: () => onExtractVideoAudioSample(node) }] : []),
             ...(onEnhanceVideo ? [{ id: "enhance", title: videoToolReasons.enhance || "画质增强：提升视频分辨率与细节，生成新视频节点", label: "画质增强", icon: <Sparkles className="size-4" />, onClick: () => onEnhanceVideo(node), disabled: Boolean(videoToolReasons.enhance), disabledReason: videoToolReasons.enhance }] : []),
             ...(onDepthVideo ? [{ id: "depth", title: videoToolReasons.depth || "生成逐帧相对深度视频，用于动作与运镜参考", label: "相对深度", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node), disabled: Boolean(videoToolReasons.depth), disabledReason: videoToolReasons.depth }] : []),
         ] : [];
@@ -328,11 +344,12 @@ export function CanvasNodeHoverToolbar({
             ...(hasAudio ? [{ id: "trimAudio", title: "截取音频", label: "截取", icon: <Scissors />, onClick: () => onTrimAudio(node) }] : []),
             ...(editableText ? [{ id: "editText", title: "放大编辑文本", label: "放大编辑", icon: <Maximize2 />, onClick: () => onOpenTextEditor(node) }] : []),
             ...(editableText ? [{ id: "generateImage", title: "用文本生图", label: "生图", icon: <ImageIcon />, onClick: () => onGenerateImage(node) }] : []),
+            ...(editableText && onGenerateAudio ? [{ id: "generateAudio", title: "用文本生成语音朗读", label: "转语音", icon: <Volume2 />, onClick: () => onGenerateAudio(node) }] : []),
             ...(showGenerationToolbarEntry ? [{
                 id: "config",
-                title: isText ? "调用文本模型生成内容" : isConfig ? "生成配置" : "生成设置",
-                label: isText ? "文本生成" : isConfig ? "生成配置" : "生成设置",
-                icon: <Settings2 />,
+                title: isText ? "调用文本模型生成内容" : isConfig ? "生成配置" : isAudio ? "输入台词并配置音色生成音频" : "生成设置",
+                label: isText ? "文本生成" : isConfig ? "生成配置" : isAudio ? "文本朗读" : "生成设置",
+                icon: isAudio ? <Volume2 /> : <Settings2 />,
                 onClick: () => onToggleDialog(node),
             }] : []),
             ...(isImage && !isPanorama && !hasImage ? [{ id: "uploadImage", title: "上传图片", label: "上传图片", icon: <Upload />, onClick: () => onUpload(node) }] : []),
@@ -363,7 +380,7 @@ export function CanvasNodeHoverToolbar({
                 : item,
         );
         const imageToolsSubmenuLocked = imageToolsSubmenu.map((item) =>
-            mutatingBlocked && item.id !== "view"
+            mutatingBlocked && item.id !== "view" && item.id !== "compareSource"
                 ? { ...item, disabled: true, disabledReason: item.disabledReason || NODE_LOCKED_REASON }
                 : item,
         );

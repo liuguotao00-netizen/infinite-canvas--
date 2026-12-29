@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
     AtSign,
+    AudioLines,
     BetweenHorizontalStart,
     BookmarkPlus,
     ChevronRight,
@@ -18,12 +19,16 @@ import {
     LayoutTemplate,
     Link2,
     Maximize2,
+    PenTool,
+    PersonStanding,
     Plus,
     Redo2,
     Scan,
+    Scissors,
     Trash2,
     Undo2,
     Upload,
+    Volume2,
 } from "lucide-react";
 
 import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
@@ -54,6 +59,7 @@ export function CanvasNodeContextMenu({
     selectedCount = 0,
     downloadableSelectionCount = 0,
     isNodeInMultiSelection = false,
+    isNodeLocked = false,
     canUndo = false,
     canRedo = false,
     canPaste = false,
@@ -65,6 +71,8 @@ export function CanvasNodeContextMenu({
     onCreateNode,
     onUploadHere,
     onOpenAssetLibrary,
+    onOpenPoseLibrary,
+    onOpenDrawingBoard,
     onUndo,
     onRedo,
     onPaste,
@@ -78,7 +86,10 @@ export function CanvasNodeContextMenu({
     onCopyMediaUrl,
     onCopyTextContent,
     onGenerateImageFromText,
+    onGenerateAudioFromText,
     onCaptureVideoFrame,
+    onSeparateAudio,
+    onTrimAudio,
     onDuplicate,
     onCreateVariant,
     onDelete,
@@ -93,6 +104,7 @@ export function CanvasNodeContextMenu({
     selectedCount?: number;
     downloadableSelectionCount?: number;
     isNodeInMultiSelection?: boolean;
+    isNodeLocked?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
     canPaste?: boolean;
@@ -104,6 +116,8 @@ export function CanvasNodeContextMenu({
     onCreateNode?: (type: CanvasNodeType, worldPosition: { x: number; y: number }) => void;
     onUploadHere?: (worldPosition: { x: number; y: number }) => void;
     onOpenAssetLibrary?: (worldPosition: { x: number; y: number }) => void;
+    onOpenPoseLibrary?: (worldPosition: { x: number; y: number }) => void;
+    onOpenDrawingBoard?: (worldPosition: { x: number; y: number }) => void;
     onUndo?: () => void;
     onRedo?: () => void;
     onPaste?: () => void;
@@ -117,7 +131,10 @@ export function CanvasNodeContextMenu({
     onCopyMediaUrl?: () => void;
     onCopyTextContent?: () => void;
     onGenerateImageFromText?: () => void;
+    onGenerateAudioFromText?: () => void;
     onCaptureVideoFrame: (position: VideoFramePosition) => void;
+    onSeparateAudio?: () => void;
+    onTrimAudio?: () => void;
     onDuplicate: () => void;
     onCreateVariant?: () => void;
     onDelete: () => void;
@@ -269,6 +286,12 @@ export function CanvasNodeContextMenu({
                         {onOpenAssetLibrary ? (
                             <MenuButton icon={<FolderOpen className="size-4" />} label="从素材库插入" onClick={() => runAction(() => onOpenAssetLibrary(menu.worldPosition))} />
                         ) : null}
+                        {onOpenPoseLibrary ? (
+                            <MenuButton icon={<PersonStanding className="size-4" />} label="姿势参考" onClick={() => runAction(() => onOpenPoseLibrary(menu.worldPosition))} />
+                        ) : null}
+                        {onOpenDrawingBoard ? (
+                            <MenuButton icon={<PenTool className="size-4" />} label="草图画板" onClick={() => runAction(() => onOpenDrawingBoard(menu.worldPosition))} />
+                        ) : null}
                         <MenuDivider color={theme.toolbar.border} />
                         <MenuButton icon={<Undo2 className="size-4" />} label="撤销" shortcut="⌘Z" disabled={!canUndo || !onUndo} onClick={() => runAction(onUndo)} />
                         <MenuButton icon={<Redo2 className="size-4" />} label="重做" shortcut="⇧⌘Z" disabled={!canRedo || !onRedo} onClick={() => runAction(onRedo)} />
@@ -318,6 +341,29 @@ export function CanvasNodeContextMenu({
                                 <MenuDivider color={theme.toolbar.border} />
                             </>
                         ) : null}
+                        {onSeparateAudio || onTrimAudio ? (
+                            <>
+                                {onSeparateAudio ? (
+                                    <MenuButton
+                                        commandId="separateAudio"
+                                        icon={<AudioLines className="size-4" />}
+                                        label="人声 / 伴奏分离"
+                                        disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined}
+                                        onClick={() => runAction(onSeparateAudio)}
+                                    />
+                                ) : null}
+                                {onTrimAudio ? (
+                                    <MenuButton
+                                        commandId="trimAudio"
+                                        icon={<Scissors className="size-4" />}
+                                        label="截取音频"
+                                        disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined}
+                                        onClick={() => runAction(onTrimAudio)}
+                                    />
+                                ) : null}
+                                <MenuDivider color={theme.toolbar.border} />
+                            </>
+                        ) : null}
                         {onViewMedia ? <MenuButton icon={<Maximize2 className="size-4" />} label="全屏预览" onClick={() => runAction(onViewMedia)} /> : null}
                         {onOpenVersions ? (
                             <MenuButton
@@ -331,10 +377,13 @@ export function CanvasNodeContextMenu({
                         {onGenerateImageFromText ? (
                             <MenuButton icon={<ImageIcon className="size-4" />} label="用文本生图" onClick={() => runAction(onGenerateImageFromText)} />
                         ) : null}
+                        {onGenerateAudioFromText ? (
+                            <MenuButton icon={<Volume2 className="size-4" />} label="用文本转语音" onClick={() => runAction(onGenerateAudioFromText)} />
+                        ) : null}
                         {onSendToAgent ? <MenuButton icon={<AtSign className="size-4" />} label="发送到 Agent" onClick={() => runAction(onSendToAgent)} /> : null}
-                        {onDecomposeLayers ? <MenuButton commandId="layerDecomposition" icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} disabledReason={decomposeLayersDisabledReason} /> : null}
-                        {onRegionEdit ? <MenuButton commandId="regionEdit" icon={<Scan className="size-4" />} label="区域标注" onClick={onRegionEdit} /> : null}
-                        {(onViewMedia || onOpenVersions || onOpenTextEditor || onGenerateImageFromText || onSendToAgent || onDecomposeLayers || onRegionEdit) ? (
+                        {onDecomposeLayers ? <MenuButton commandId="layerDecomposition" icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : decomposeLayersDisabledReason} /> : null}
+                        {onRegionEdit ? <MenuButton commandId="regionEdit" icon={<Scan className="size-4" />} label="区域标注" onClick={onRegionEdit} disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined} /> : null}
+                        {(onViewMedia || onOpenVersions || onOpenTextEditor || onGenerateImageFromText || onGenerateAudioFromText || onSendToAgent || onDecomposeLayers || onRegionEdit) ? (
                             <MenuDivider color={theme.toolbar.border} />
                         ) : null}
                         {onCopyNode ? <MenuButton icon={<Copy className="size-4" />} label="复制节点" shortcut="⌘C" onClick={() => runAction(onCopyNode)} /> : null}
@@ -348,7 +397,7 @@ export function CanvasNodeContextMenu({
                             <MenuButton commandId="copyConfig" icon={<Layers3 className="size-4" />} label="创建参数变体" shortcut="⌘D" onClick={onCreateVariant} />
                         ) : null}
                         <MenuDivider color={theme.toolbar.border} />
-                        <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />
+                        <MenuButton commandId="delete" icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined} danger />
                     </>
                 )}
             </div>

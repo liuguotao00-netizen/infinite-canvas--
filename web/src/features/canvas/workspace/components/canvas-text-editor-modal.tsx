@@ -51,11 +51,11 @@ export function CanvasTextEditorModal({ node, open = true, readOnly: readOnlyPro
     }, []);
     const readOnlyRef = useRef(readOnly);
     readOnlyRef.current = readOnly;
-    const draftRef = useRef({ node, title, markdownContent, onChange });
-    draftRef.current = { node, title, markdownContent, onChange };
+    const draftRef = useRef({ node, title, markdownContent, onChange, textLease });
+    draftRef.current = { node, title, markdownContent, onChange, textLease };
     const publish = (content: string, richText: Record<string, unknown>, nextTitle = draftRef.current.title) => {
         const current = draftRef.current;
-        if (!current.node || readOnlyRef.current) return;
+        if (!current.node || readOnlyRef.current || current.textLease.blocked) return;
         void Promise.resolve()
             .then(() => current.onChange(current.node!.id, nextTitle, content, richText))
             .catch((error) => {

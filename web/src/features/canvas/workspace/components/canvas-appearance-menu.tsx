@@ -1,8 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { CircleDot, Grid2x2, Info, Moon, Palette, Square, Sun } from "lucide-react";
+import { CircleDashed, CircleDot, Grid2x2, Info, Moon, Palette, Square, Sun } from "lucide-react";
 import { Segmented, Switch, Tooltip } from "antd";
 
+import {
+    CANVAS_CONNECTION_STYLE_OPTIONS,
+    normalizeCanvasConnectionStyle,
+    type CanvasConnectionStyle,
+} from "@/features/canvas/lib/canvas-connection-geometry";
 import { CANVAS_DOCK_BUTTON_CLASS, CANVAS_GLASS_BACKDROP_CLASS, canvasDockActiveStyle, canvasGlassSurface, canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { AnimatedThemeToggler } from "@/shared/components/ui/animated-theme-toggler";
@@ -12,9 +17,22 @@ type CanvasAppearanceMenuProps = {
     showImageInfo: boolean;
     onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
     onShowImageInfoChange: (show: boolean) => void;
+    hideNodeConnections?: boolean;
+    onHideNodeConnectionsChange?: (hide: boolean) => void;
+    connectionStyle?: CanvasConnectionStyle;
+    onConnectionStyleChange?: (style: CanvasConnectionStyle) => void;
 };
 
-export function CanvasAppearanceMenu({ backgroundMode, showImageInfo, onBackgroundModeChange, onShowImageInfoChange }: CanvasAppearanceMenuProps) {
+export function CanvasAppearanceMenu({
+    backgroundMode,
+    showImageInfo,
+    onBackgroundModeChange,
+    onShowImageInfoChange,
+    hideNodeConnections = false,
+    onHideNodeConnectionsChange,
+    connectionStyle = "bezier",
+    onConnectionStyleChange,
+}: CanvasAppearanceMenuProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const theme = canvasThemes[colorTheme];
@@ -23,6 +41,7 @@ export function CanvasAppearanceMenu({ backgroundMode, showImageInfo, onBackgrou
     const dialogRef = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
     const [dialogPos, setDialogPos] = useState({ left: 0, bottom: 0 });
+    const resolvedConnectionStyle = normalizeCanvasConnectionStyle(connectionStyle);
 
     useLayoutEffect(() => {
         if (!open) return;
@@ -127,18 +146,72 @@ export function CanvasAppearanceMenu({ backgroundMode, showImageInfo, onBackgrou
                             },
                         ]}
                     />
-                    <div className="mt-3 flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
-                        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
-                            <Info className="size-3.5" />
-                            图片信息
-                        </span>
-                        <Switch size="small" checked={showImageInfo} onChange={onShowImageInfoChange} />
+                    {onConnectionStyleChange ? (
+                        <>
+                            <div className="mt-3 px-1 pb-1.5 text-[11px] font-medium opacity-50">连线样式</div>
+                            <Segmented
+                                aria-label="连线样式"
+                                data-canvas-connection-style={resolvedConnectionStyle}
+                                className="w-full !p-1 [&_.ant-segmented-group]:!flex [&_.ant-segmented-item]:!min-h-8 [&_.ant-segmented-item]:!flex-1 [&_.ant-segmented-item-label]:!min-h-8 [&_.ant-segmented-item-label]:!leading-8"
+                                value={resolvedConnectionStyle}
+                                disabled={hideNodeConnections}
+                                onChange={(value) => onConnectionStyleChange(value as CanvasConnectionStyle)}
+                                options={CANVAS_CONNECTION_STYLE_OPTIONS.map((option) => ({
+                                    value: option.value,
+                                    label: (
+                                        <span className="inline-flex items-center gap-1">
+                                            <ConnectionStyleIcon style={option.value} />
+                                            <span>{option.label}</span>
+                                        </span>
+                                    ),
+                                }))}
+                            />
+                        </>
+                    ) : null}
+                    <div className="mt-3 space-y-0.5">
+                        {onHideNodeConnectionsChange ? (
+                            <div className="flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
+                                <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
+                                    <CircleDashed className="size-3.5" />
+                                    隐藏连线
+                                </span>
+                                <Switch
+                                    size="small"
+                                    aria-label="隐藏连线"
+                                    checked={hideNodeConnections}
+                                    onChange={(checked) => onHideNodeConnectionsChange(checked)}
+                                />
+                            </div>
+                        ) : null}
+                        <div className="flex items-center justify-between gap-3 rounded-lg px-1.5 py-1">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-medium opacity-65">
+                                <Info className="size-3.5" />
+                                图片信息
+                            </span>
+                            <Switch size="small" checked={showImageInfo} onChange={(checked) => onShowImageInfoChange(checked)} />
+                        </div>
                     </div>
                 </div>,
                 document.body,
             )
             : null}
         </div>
+    );
+}
+
+function ConnectionStyleIcon({ style }: { style: CanvasConnectionStyle }) {
+    const pathD =
+        style === "straight"
+            ? "M 5 18 L 19 6"
+            : style === "step"
+              ? "M 5 18 H 10 Q 12 18 12 16 V 8 Q 12 6 14 6 H 19"
+              : "M 5 18 C 12 18, 12 6, 19 6";
+    return (
+        <svg viewBox="0 0 24 24" className="size-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={pathD} />
+            <circle cx="4.5" cy="18" r="1.75" fill="currentColor" stroke="none" />
+            <circle cx="19.5" cy="6" r="1.75" fill="currentColor" stroke="none" />
+        </svg>
     );
 }
 

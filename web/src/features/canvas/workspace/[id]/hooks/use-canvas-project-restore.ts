@@ -389,15 +389,24 @@ export function useCanvasProjectRestore(page: CanvasProjectRestoreDeps) {
             const taskId = node.metadata?.taskId;
             if (!taskId || !node.metadata?.content || node.metadata.status !== NODE_STATUS_SUCCESS || (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio && !isCanvasImageNodeType(node.type)))
                 return;
+            // 服务端/先前流程已权威落库并绑定 assetId 的生成节点，打开画布时不再逐个重跑补登记写流程；
+            // 其只读预热由下方 subscribeRemoteUserDataReady 的单次批量 loadAssetsForUse 统一完成。
+            if (node.metadata.assetId?.trim() && !node.metadata.imageLayerGroup) return;
             const saveKey = `${taskId}:${node.id}${node.metadata.imageLayerGroup ? `:${node.metadata.storageKey}` : ""}`;
             if (autoSavedTaskIdsRef.current.has(saveKey)) return;
             autoSavedTaskIdsRef.current.add(saveKey);
             void retryCanvasAssetSyncAfterRateLimit(async () => {
                 await saveGeneratedAsset(node, taskId);
             }).catch((error) => {
-                autoSavedTaskIdsRef.current.delete(saveKey);
-                if (error instanceof Error && error.name === "AbortError") return;
+                if (error instanceof Error && error.name === "AbortError") {
+                    autoSavedTaskIdsRef.current.delete(saveKey);
+                    return;
+                }
                 const detail = error instanceof Error ? error.message : "未知错误";
+                // 确定性阻断（如显式删除墓碑）不再移除去重键，避免画布重渲染时反复弹窗风暴。
+                if (!detail.includes("不会自动复活")) {
+                    autoSavedTaskIdsRef.current.delete(saveKey);
+                }
                 message.warning(hasRemoteUserDataSyncSession() ? `成片已保留，素材同步失败：${detail}` : `成片已保留在本地，登录后可同步素材：${detail}`);
             });
         });

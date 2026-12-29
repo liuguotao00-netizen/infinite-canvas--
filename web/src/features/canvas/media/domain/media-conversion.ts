@@ -19,6 +19,8 @@ export function createDefaultMediaConversionState(): CanvasMediaConversionState 
     return {
         operation: "edge-canny",
         status: "idle",
+        edgeSensitivity: 50,
+        maxDimension: 1024,
     };
 }
 
@@ -60,13 +62,14 @@ export function transformMediaPixels(
     height: number,
     operation: CanvasMediaConversionOperation,
     signal?: AbortSignal,
+    options?: { edgeSensitivity?: number },
 ): Uint8ClampedArray {
     if (source.length !== width * height * 4) {
         throw new Error("图片像素尺寸不匹配");
     }
     if (operation === "grayscale") return grayscalePixels(source, width, height, signal);
     if (operation === "sobel") return sobelSketchPixels(source, width, height, signal);
-    return cannyPixels(source, width, height, operation === "invert-edge", signal);
+    return cannyPixels(source, width, height, operation === "invert-edge", signal, options?.edgeSensitivity);
 }
 
 function grayscalePixels(source: Uint8ClampedArray, width: number, height: number, signal?: AbortSignal) {
@@ -188,7 +191,14 @@ function nonMaximumSuppression(magnitude: Float32Array, direction: Float32Array,
     return output;
 }
 
-function cannyPixels(source: Uint8ClampedArray, width: number, height: number, invert: boolean, signal?: AbortSignal) {
+function cannyPixels(
+    source: Uint8ClampedArray,
+    width: number,
+    height: number,
+    invert: boolean,
+    signal?: AbortSignal,
+    edgeSensitivity = 50,
+) {
     const blurred = gaussianBlur3x3(toLuminance(source, width, height, signal), width, height, signal);
     const magnitude = new Float32Array(width * height);
     const direction = new Float32Array(width * height);
@@ -207,7 +217,10 @@ function cannyPixels(source: Uint8ClampedArray, width: number, height: number, i
     }
 
     const thinned = nonMaximumSuppression(magnitude, direction, width, height, signal);
-    const high = maximum * 0.28;
+    // 灵敏度 1..100（默认 50 -> 0.28）：灵敏度越高阈值越低，线稿细节越丰富。
+    const clampedSensitivity = Math.max(1, Math.min(100, Number.isFinite(edgeSensitivity) ? edgeSensitivity : 50));
+    const highRatio = Math.max(0.08, Math.min(0.55, 0.28 + (50 - clampedSensitivity) * 0.004));
+    const high = maximum * highRatio;
     const low = high * 0.45;
     const edges = new Uint8Array(width * height);
     const stack: number[] = [];

@@ -59,31 +59,33 @@ export function LoadingContent({ node, theme, now }: Pick<NodeContentRendererPro
             <div className="flex h-full w-full flex-col justify-between overflow-hidden p-4" style={{ color: theme.node.text }}>
                 <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
                     <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-                    <div className="text-sm font-semibold" style={{ color: theme.node.activeStroke }}>
-                        {stopLabel || `正在创作 ${progress}%`}
+                    <div className="text-sm font-medium" style={{ color: theme.node.text }}>
+                        {stopLabel || (progress > 0 ? `生成中 ${progress}%` : "生成中")}
                     </div>
-                    <span className="rounded-full px-2 py-1 text-xs" style={{ background: theme.toolbar.panel, color: theme.node.text }}>
+                    <span className="rounded-full px-2.5 py-0.5 text-xs tabular-nums" style={{ background: theme.toolbar.panel, color: theme.node.muted }}>
                         {formatDuration(elapsedMs)}
                     </span>
                 </div>
-                <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]" style={{ color: theme.node.muted }}>
-                        <span>当前创作进度</span>
-                        <span>{progress}%</span>
+                {progress > 0 ? (
+                    <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                            <span>进度</span>
+                            <span>{progress}%</span>
+                        </div>
+                        <div className="h-1.5 overflow-hidden rounded-full" style={{ background: theme.node.stroke }}>
+                            <div className="h-full rounded-full transition-all" style={{ width: `${progress}%`, background: theme.node.activeStroke }} />
+                        </div>
                     </div>
-                    <div className="h-1.5 overflow-hidden rounded-full" style={{ background: theme.node.stroke }}>
-                        <div className="h-full rounded-full transition-all" style={{ width: `${progress}%`, background: theme.node.activeStroke }} />
-                    </div>
-                </div>
+                ) : null}
             </div>
         );
     }
 
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.text }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">{stopLabel || (progress > 0 ? `生成中 ${progress}%` : "生成中")}</span>
-            <span className="rounded-full border px-2 py-1 text-xs tracking-normal" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
+            <span className="text-xs font-medium">{stopLabel || (progress > 0 ? `生成中 ${progress}%` : "生成中")}</span>
+            <span className="rounded-full border px-2.5 py-0.5 text-xs tabular-nums" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                 {formatDuration(elapsedMs)}
             </span>
             {progress > 0 ? (
@@ -98,7 +100,7 @@ export function LoadingContent({ node, theme, now }: Pick<NodeContentRendererPro
 export function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry">) {
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || "生成失败"}</div>
+            <div className="text-xs leading-5 text-red-600 dark:text-red-300">{node.metadata?.errorDetails || "生成失败"}</div>
             {canRetryGeneration(node) && <button
                 type="button"
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"

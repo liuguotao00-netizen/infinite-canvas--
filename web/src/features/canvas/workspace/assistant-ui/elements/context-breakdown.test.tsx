@@ -43,6 +43,14 @@ test("无预算只展示数值，真实零显示 0，无明细显示分类暂不
     cleanup();
     const noBreakdown = render(<ContextBreakdown segments={[]} tokens={800} limit={1000} statusText="分类暂不可用" />);
     expect(noBreakdown.container.textContent).toContain("分类暂不可用");
+    const fallbackMeter = screen.getByRole("meter", { name: "总上下文占输入预算比例" });
+    expect(fallbackMeter.getAttribute("aria-valuenow")).toBe("80");
+    expect(fallbackMeter.getAttribute("style")).toContain("width: 80%");
+
+    cleanup();
+    const highPressureNoBreakdown = render(<ContextBreakdown segments={[]} tokens={960} limit={1000} statusText="分类暂不可用" />);
+    expect(highPressureNoBreakdown.container.textContent).toContain("分类暂不可用");
+    expect(screen.getByRole("meter", { name: "总上下文占输入预算比例" }).className).toContain("bg-amber-500/75");
 
     cleanup();
     const empty = render(<ContextBreakdown segments={[]} statusText="暂未获取用量" />);

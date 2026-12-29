@@ -2,7 +2,6 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router";
 
-import "antd/dist/reset.css";
 import "@/app/globals.css";
 import { bindAccountSession, createClientRuntime } from "@/features/runtime";
 import { ClientRuntimeProvider, installClientRuntime } from "@/shared/runtime-bridge";

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Tooltip } from "antd";
-import { Images, Upload, X } from "lucide-react";
+import { Images, PenTool, PersonStanding, Upload, X } from "lucide-react";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassFrostedSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -252,6 +252,95 @@ export function ConnectionCreateOption({
     );
 }
 
+/** 复用的「生成 / 工具 / 资源」分组添加节点清单（供双击画布菜单与左侧悬浮栏 `+` 入口共用，零双轨）。 */
+export function NodeCreateMenuList({
+    onCreate,
+    onUpload,
+    onOpenAssetLibrary,
+    onOpenPoseLibrary,
+    onOpenDrawingBoard,
+}: {
+    onCreate: (type: CanvasNodeType) => void;
+    onUpload: () => void;
+    onOpenAssetLibrary: () => void;
+    onOpenPoseLibrary?: () => void;
+    onOpenDrawingBoard?: () => void;
+}) {
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
+    const generateSpecs = [
+        ...CANVAS_GENERATE_SUBMENU_SPECS,
+        ...CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => GENERATE_NODE_TYPES.has(spec.type)),
+    ];
+    const toolSpecs = CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => !GENERATE_NODE_TYPES.has(spec.type));
+
+    return (
+        <div className="flex flex-col gap-0.5">
+            <MenuSectionLabel label="生成" color={theme.node.faint} />
+            {generateSpecs.map((spec) => (
+                <ConnectionCreateOption
+                    key={spec.type}
+                    theme={theme}
+                    icon={renderCreateMenuIcon(spec.type)}
+                    title={spec.createMenu.title}
+                    description={compactHintFor(spec)}
+                    onClick={() => onCreate(spec.type)}
+                />
+            ))}
+            {toolSpecs.length || onOpenDrawingBoard ? (
+                <>
+                    <MenuDivider color={theme.node.stroke} />
+                    <MenuSectionLabel label="工具" color={theme.node.faint} />
+                    {toolSpecs.map((spec) => (
+                        <ConnectionCreateOption
+                            key={spec.type}
+                            theme={theme}
+                            icon={renderCreateMenuIcon(spec.type)}
+                            title={spec.createMenu.title}
+                            description={compactHintFor(spec)}
+                            onClick={() => onCreate(spec.type)}
+                        />
+                    ))}
+                    {onOpenDrawingBoard ? (
+                        <ConnectionCreateOption
+                            theme={theme}
+                            icon={<PenTool className="size-[14px]" strokeWidth={1.8} />}
+                            title="涂鸦草图"
+                            description="自由构图 / 线稿"
+                            onClick={onOpenDrawingBoard}
+                        />
+                    ) : null}
+                </>
+            ) : null}
+            <MenuDivider color={theme.node.stroke} />
+            <MenuSectionLabel label="资源" color={theme.node.faint} />
+            <ConnectionCreateOption
+                theme={theme}
+                icon={<Upload className="size-[14px]" strokeWidth={1.8} />}
+                title="上传"
+                description="图 / 视 / 音"
+                onClick={onUpload}
+            />
+            <ConnectionCreateOption
+                theme={theme}
+                icon={<Images className="size-[14px]" strokeWidth={1.8} />}
+                title="从素材库选择"
+                description="已有素材"
+                onClick={onOpenAssetLibrary}
+            />
+            {onOpenPoseLibrary ? (
+                <ConnectionCreateOption
+                    theme={theme}
+                    icon={<PersonStanding className="size-[14px]" strokeWidth={1.8} />}
+                    title="姿势参考库"
+                    description="人像 / 动作"
+                    onClick={onOpenPoseLibrary}
+                />
+            ) : null}
+        </div>
+    );
+}
+
 /** 画布「添加节点」菜单（Linear 极简紧凑单列：彻底取消二级 hover 子菜单，按生成/工具/资源分组一键直达）。 */
 export function NodeCreateMenu({
     position,
@@ -259,6 +348,8 @@ export function NodeCreateMenu({
     onCreate,
     onUpload,
     onOpenAssetLibrary,
+    onOpenPoseLibrary,
+    onOpenDrawingBoard,
     onClose,
 }: {
     position: Position;
@@ -266,6 +357,8 @@ export function NodeCreateMenu({
     onCreate: (type: CanvasNodeType) => void;
     onUpload: () => void;
     onOpenAssetLibrary: () => void;
+    onOpenPoseLibrary?: () => void;
+    onOpenDrawingBoard?: () => void;
     onClose: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
@@ -326,11 +419,6 @@ export function NodeCreateMenu({
         };
     }, [onClose]);
 
-    const generateSpecs = [
-        ...CANVAS_GENERATE_SUBMENU_SPECS,
-        ...CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => GENERATE_NODE_TYPES.has(spec.type)),
-    ];
-    const toolSpecs = CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => !GENERATE_NODE_TYPES.has(spec.type));
     const placement = computeMenuPlacement(
         position,
         containerRef.current ? getCanvasLiveViewport(containerRef.current) : { x: 0, y: 0, k: 1 },
@@ -362,51 +450,13 @@ export function NodeCreateMenu({
                     <X className="size-3.5" />
                 </button>
             </div>
-            <div className="flex flex-col gap-0.5">
-                <MenuSectionLabel label="生成" color={theme.node.faint} />
-                {generateSpecs.map((spec) => (
-                    <ConnectionCreateOption
-                        key={spec.type}
-                        theme={theme}
-                        icon={renderCreateMenuIcon(spec.type)}
-                        title={spec.createMenu.title}
-                        description={compactHintFor(spec)}
-                        onClick={() => onCreate(spec.type)}
-                    />
-                ))}
-                {toolSpecs.length ? (
-                    <>
-                        <MenuDivider color={theme.node.stroke} />
-                        <MenuSectionLabel label="工具" color={theme.node.faint} />
-                        {toolSpecs.map((spec) => (
-                            <ConnectionCreateOption
-                                key={spec.type}
-                                theme={theme}
-                                icon={renderCreateMenuIcon(spec.type)}
-                                title={spec.createMenu.title}
-                                description={compactHintFor(spec)}
-                                onClick={() => onCreate(spec.type)}
-                            />
-                        ))}
-                    </>
-                ) : null}
-                <MenuDivider color={theme.node.stroke} />
-                <MenuSectionLabel label="资源" color={theme.node.faint} />
-                <ConnectionCreateOption
-                    theme={theme}
-                    icon={<Upload className="size-[14px]" strokeWidth={1.8} />}
-                    title="上传"
-                    description="图 / 视 / 音"
-                    onClick={onUpload}
-                />
-                <ConnectionCreateOption
-                    theme={theme}
-                    icon={<Images className="size-[14px]" strokeWidth={1.8} />}
-                    title="从素材库选择"
-                    description="已有素材"
-                    onClick={onOpenAssetLibrary}
-                />
-            </div>
+            <NodeCreateMenuList
+                onCreate={onCreate}
+                onUpload={onUpload}
+                onOpenAssetLibrary={onOpenAssetLibrary}
+                onOpenPoseLibrary={onOpenPoseLibrary}
+                onOpenDrawingBoard={onOpenDrawingBoard}
+            />
         </div>
     );
 }

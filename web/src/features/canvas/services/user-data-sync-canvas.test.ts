@@ -67,12 +67,28 @@ function createOps(
         listAssetsPage?: CanvasRemotePort["listAssetsPage"];
         getAssetsByIds?: CanvasRemotePort["getAssetsByIds"];
         getAssetsByResourceKeys?: CanvasRemotePort["getAssetsByResourceKeys"];
+        deleteAssets?: CanvasRemotePort["deleteAssets"];
     },
 ) {
     let list = [...projects];
     let assets = [...(options?.assets || [])];
+    const tombstones: Record<string, number> = {};
     const flushPersistence = vi.fn(async () => undefined);
     const assetFlushPersistence = vi.fn(async () => undefined);
+    const deleteAssetsRemote = options?.deleteAssets ?? vi.fn(async () => ({ ids: [] }));
+    const removeAssetsMock = vi.fn(async (ids: string[]) => {
+        const removed = new Set(ids);
+        assets = assets.filter((item) => !removed.has(item.id));
+        for (const id of removed) tombstones[id] = (tombstones[id] ?? 0) + 1;
+    });
+    const hydrateRemoteAssetsMock = vi.fn((items: Asset[], opts?: { refresh?: boolean }) => {
+        const current = new Map(assets.map((item) => [item.id, item]));
+        for (const item of items) {
+            if (opts?.refresh || !current.has(item.id)) current.set(item.id, item);
+            delete tombstones[item.id];
+        }
+        assets = [...current.values()];
+    });
     let assetSeq = 0;
     const assetPort = {
         getAssets: () => assets,
@@ -87,7 +103,11 @@ function createOps(
         updateAsset: (id: string, patch: Partial<Asset>) => {
             assets = assets.map((item) => (item.id === id ? ({ ...item, ...patch } as Asset) : item));
         },
-        readTombstones: async () => ({}),
+        removeAssets: removeAssetsMock,
+        hydrateRemoteAssets: hydrateRemoteAssetsMock,
+        adoptCanonicalAsset: vi.fn(),
+        getTombstones: () => ({ ...tombstones }),
+        readTombstones: async () => ({ ...tombstones }),
         flushPersistence: assetFlushPersistence,
     };
     const pendingCanvasMutations = options?.pendingCanvasMutations ?? new Map();
@@ -121,7 +141,7 @@ function createOps(
             upsertAsset: vi.fn(),
             getAssetsByIds: options?.getAssetsByIds ?? vi.fn(),
             ...(options?.getAssetsByResourceKeys ? { getAssetsByResourceKeys: options.getAssetsByResourceKeys } : {}),
-            deleteAssets: vi.fn(),
+            deleteAssets: deleteAssetsRemote,
             deleteCanvasProjects,
             changeCanvasEditLease: vi.fn(),
             ensureRemoteResourceReferences: vi.fn(),
@@ -164,6 +184,10 @@ function createOps(
         ops,
         getProjects: () => list,
         getAssets: () => assets,
+        getTombstones: () => ({ ...tombstones }),
+        deleteAssetsRemote,
+        removeAssetsMock,
+        hydrateRemoteAssetsMock,
         flushPersistence,
         assetFlushPersistence,
         pendingCanvasMutations,
@@ -838,5 +862,68 @@ describe("画布 GET 404 远删核实与恢复保护", () => {
         expect(failed.has("resource:never-found")).toBe(true);
         // fallbackQueries 最多 2 个查询词，每个最多 10 页护栏 => 最多 20 次请求而非无限死循环。
         expect(listAssetsPage.mock.calls.length).toBeLessThanOrEqual(20);
+    });
+
+    it("登录态删除素材先云端确认：远端拒删（如 asset_in_use）时不改本地也不写墓碑；确认成功后才落墓碑", async () => {
+        const assetItem = {
+            id: "ua-in-use",
+            kind: "image",
+            title: "引用中素材",
+            coverUrl: "",
+            tags: [],
+            category: "material",
+            status: "confirmed",
+            source: "Canvas",
+            createdAt: "2026-12-20T00:00:00Z",
+            updatedAt: "2026-12-20T00:00:00Z",
+            metadata: { resourceKey: "resource:r1" },
+            data: { dataUrl: "", storageKey: "resource:r1", width: 100, height: 100, bytes: 1, mimeType: "image/png" },
+        } as unknown as Asset;
+        const deleteAssets = vi
+            .fn()
+            .mockRejectedValueOnce(new Error("asset_in_use"))
+            .mockResolvedValueOnce({ ids: ["ua-in-use"] });
+        const { ops, getAssets, getTombstones, removeAssetsMock } = createOps([], {
+            assets: [assetItem],
+            deleteAssets,
+        });
+
+        await expect(ops.deleteAssetsWithRemoteSync(["ua-in-use"])).rejects.toThrow(/asset_in_use/);
+        expect(removeAssetsMock).not.toHaveBeenCalled();
+        expect(getAssets().map((item) => item.id)).toEqual(["ua-in-use"]);
+        expect(getTombstones()).toEqual({});
+
+        await ops.deleteAssetsWithRemoteSync(["ua-in-use"]);
+        expect(removeAssetsMock).toHaveBeenCalledWith(["ua-in-use"]);
+        expect(getAssets()).toEqual([]);
+        expect(getTombstones()["ua-in-use"]).toBeGreaterThan(0);
+    });
+
+    it("loadAssetsForUse 通过 hydrateRemoteAssets 合入云端存活素材并同步清除历史脏墓碑", async () => {
+        const remoteAsset = {
+            id: "ua-healed-1",
+            kind: "image",
+            title: "云端存活图片",
+            coverUrl: "",
+            tags: ["生成"],
+            category: "material",
+            status: "confirmed",
+            source: "Canvas",
+            createdAt: "2026-12-20T00:00:00Z",
+            updatedAt: "2026-12-20T00:00:00Z",
+            metadata: { resourceKey: "resource:r-healed" },
+            data: { dataUrl: "", storageKey: "resource:r-healed", width: 100, height: 100, bytes: 1, mimeType: "image/png" },
+        } as unknown as Asset;
+        const getAssetsByIds = vi.fn(async () => ({ assets: [remoteAsset] }));
+        const { ops, getAssets, getTombstones, removeAssetsMock, hydrateRemoteAssetsMock } = createOps([], { getAssetsByIds });
+
+        // 先模拟历史脏墓碑存在
+        await removeAssetsMock(["ua-healed-1"]);
+        expect(getTombstones()["ua-healed-1"]).toBeGreaterThan(0);
+
+        await ops.loadAssetsForUse(["ua-healed-1"]);
+        expect(hydrateRemoteAssetsMock).toHaveBeenCalledWith([expect.objectContaining({ id: "ua-healed-1" })], { refresh: undefined });
+        expect(getAssets().map((item) => item.id)).toEqual(["ua-healed-1"]);
+        expect(getTombstones()["ua-healed-1"]).toBeUndefined();
     });
 });

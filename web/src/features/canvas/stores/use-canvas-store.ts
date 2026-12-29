@@ -9,6 +9,7 @@ import { projectCanvasProjectForStorage } from "@/features/canvas/lib/canvas-age
 import { projectsForOrdinaryCanvasPersistence } from "@/features/canvas/lib/canvas-ordinary-generation-snapshot";
 import { rebaseCanvasProjects, type CanvasStorageDocument } from "@/features/canvas/lib/merge";
 import type { CanvasGenerationPersistenceAttempt, CanvasStatePort, CanvasStorageLockOptions } from "@/shared/types/state-ports";
+import { removeCanvasDrawings } from "@/features/canvas/lib/canvas-drawing-storage";
 import { deleteImagePreviews } from "@/shared/media/image-storage";
 import { createLocalCanvasDocumentStore, hasLocalCanvasDocumentLock } from "@/features/canvas/services/local-document-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -653,11 +654,18 @@ export const useCanvasStore = create<CanvasStore>()(
             deleteProjects: (ids) => {
                 cancelProjectSaves(ids);
                 clearHistoryCanvasDraft(ids);
+                const doomedProjects = get().projects.filter((project) => ids.includes(project.id));
                 void deleteImagePreviews(
-                    get()
-                        .projects.filter((project) => ids.includes(project.id))
-                        .flatMap((project) => project.nodes.map((node) => `canvas-node:${project.id}:${node.id}`)),
+                    doomedProjects.flatMap((project) => project.nodes.map((node) => `canvas-node:${project.id}:${node.id}`)),
                 );
+                for (const project of doomedProjects) {
+                    const drawingIds = project.nodes
+                        .map((node) => node.metadata?.drawingId?.trim())
+                        .filter((id): id is string => Boolean(id));
+                    if (drawingIds.length) {
+                        void removeCanvasDrawings(project.id, drawingIds);
+                    }
+                }
                 set((state) => {
                     const saveStatusById = { ...state.saveStatusById };
                     const saveDetailById = { ...state.saveDetailById };

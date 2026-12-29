@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { CanvasImageAnnotationMode } from "../../components/canvas-node-annotation-dialog";
+import type { CanvasVideoSegmentDialogMode } from "../../components/canvas-video-segment-dialog";
 
 /** 画布对话框域：节点编辑/预览/媒体版本对话框与音频裁剪状态。 */
 export function useCanvasDialogStore() {
@@ -10,6 +11,7 @@ export function useCanvasDialogStore() {
     const [openDirectorNodeId, setOpenDirectorNodeId] = useState<string | null>(null);
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
+    const [outpaintNodeId, setOutpaintNodeId] = useState<string | null>(null);
     const [audioTrimNodeId, setAudioTrimNodeId] = useState<string | null>(null);
     const [audioTrimStart, setAudioTrimStart] = useState(0);
     const [audioTrimEnd, setAudioTrimEnd] = useState(0);
@@ -28,7 +30,7 @@ export function useCanvasDialogStore() {
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
     const [mediaVersionNodeId, setMediaVersionNodeId] = useState<string | null>(null);
     const [videoFrameNodeId, setVideoFrameNodeId] = useState<string | null>(null);
-    const [videoSegmentNodeId, setVideoSegmentNodeId] = useState<string | null>(null);
+    const [videoSegmentDialog, setVideoSegmentDialog] = useState<{ nodeId: string; mode: CanvasVideoSegmentDialogMode } | null>(null);
     const [videoEnhanceNodeId, setVideoEnhanceNodeId] = useState<string | null>(null);
     const [videoDepthNodeId, setVideoDepthNodeId] = useState<string | null>(null);
 
@@ -47,6 +49,8 @@ export function useCanvasDialogStore() {
         setInfoNodeId,
         cropNodeId,
         setCropNodeId,
+        outpaintNodeId,
+        setOutpaintNodeId,
         audioTrimNodeId,
         setAudioTrimNodeId,
         audioTrimStart,
@@ -83,8 +87,8 @@ export function useCanvasDialogStore() {
         setMediaVersionNodeId,
         videoFrameNodeId,
         setVideoFrameNodeId,
-        videoSegmentNodeId,
-        setVideoSegmentNodeId,
+        videoSegmentDialog,
+        setVideoSegmentDialog,
         videoEnhanceNodeId,
         setVideoEnhanceNodeId,
         videoDepthNodeId,

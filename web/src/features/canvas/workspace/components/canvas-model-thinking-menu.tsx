@@ -44,13 +44,18 @@ export function CanvasModelThinkingMenu({
     disabled = false,
     onModelChange,
     onThinkingChange,
-    onMissingConfig,
 }: CanvasModelThinkingMenuProps) {
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const frontendModelsEnabled = useConfigStore((state) => state.publicSettings?.features?.frontendModelsEnabled === true);
+    const catalogStatus = useConfigStore((state) => state.catalogStatus);
+    const isPublicSettingsLoading = useConfigStore((state) => state.isPublicSettingsLoading);
+    const loadPublicSettings = useConfigStore((state) => state.loadPublicSettings);
     const pluginStatuses = usePluginStore((state) => state.runtimeStatuses);
     const [open, setOpen] = useState(false);
+
+    const effectiveCatalogStatus = isPublicSettingsLoading ? "loading" : catalogStatus;
+    const catalogPending = effectiveCatalogStatus === "loading" || effectiveCatalogStatus === "error";
 
     const options = useMemo<ModelOption[]>(() => {
         const channels = (config.publicChannels || [])
@@ -80,8 +85,10 @@ export function CanvasModelThinkingMenu({
         return options.find((item) => item.model === value && item.channelId === channelId)
             || options.find((item) => item.model === value);
     }, [channelId, options, value]);
-    const currentLabel = current?.label || value;
-    const currentIcon = current?.icon || modelIcon(config, value, channelId || current?.channelId);
+    // 仅展示当前目录中真实存在的模型，杜绝在无模型或模型下架时裸显失效标识。
+    const currentLabel = current?.label || "";
+    const triggerPlaceholder = !options.length && !catalogPending ? "暂无可用模型" : "选择模型";
+    const currentIcon = current ? (current.icon || modelIcon(config, current.model, channelId || current.channelId)) : "";
     const menuOpen = open && !disabled;
 
     const pickModel = (option: ModelOption) => {
@@ -99,10 +106,6 @@ export function CanvasModelThinkingMenu({
                     setOpen(false);
                     return;
                 }
-                if (next && !options.length && !(config.publicChannels || []).some((channel) => (channel.models || []).length)) {
-                    onMissingConfig?.();
-                    return;
-                }
                 setOpen(next);
             }}
             styles={{ container: { padding: 0, ...canvasGlassOverlayStyle(colorTheme), borderRadius: 18, overflow: "hidden" } }}
@@ -110,7 +113,7 @@ export function CanvasModelThinkingMenu({
                 <div className="w-[264px] max-w-[calc(100vw-28px)] text-sm" style={{ color: theme.node.text }}>
                     <div className="max-h-[230px] overflow-y-auto p-1.5 [scrollbar-gutter:auto]">
                         {options.length ? options.map((option) => {
-                            const active = option.model === value && (option.channelId === channelId || !channelId);
+                            const active = current?.key === option.key;
                             return (
                                 <button
                                     key={option.key}
@@ -128,7 +131,25 @@ export function CanvasModelThinkingMenu({
                                 </button>
                             );
                         }) : (
-                            <div className="px-2.5 py-5 text-center text-xs opacity-55">暂无可用文本模型</div>
+                            <div className="flex flex-col items-center justify-center gap-2 px-2.5 py-5 text-center text-xs opacity-65">
+                                <span>
+                                    {effectiveCatalogStatus === "loading"
+                                        ? "正在加载模型…"
+                                        : effectiveCatalogStatus === "error"
+                                          ? "模型列表加载失败，请重试"
+                                          : "暂无可用文本模型"}
+                                </span>
+                                {effectiveCatalogStatus === "error" ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => void loadPublicSettings()}
+                                        className="rounded-md border px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                                        style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                                    >
+                                        重新加载
+                                    </button>
+                                ) : null}
+                            </div>
                         )}
                     </div>
                     {thinkingOptions.length > 1 ? (
@@ -151,11 +172,13 @@ export function CanvasModelThinkingMenu({
                 disabled={disabled}
                 className={`!h-8 !min-w-0 !max-w-[168px] !justify-start !gap-1.5 !rounded-full !px-2.5 ${disabled ? "pointer-events-none opacity-50" : ""}`}
                 style={{ color: theme.node.text, background: theme.toolbar.glass }}
-                aria-label="选择模型"
+                aria-label={currentLabel ? `当前模型：${currentLabel}` : triggerPlaceholder}
                 aria-expanded={menuOpen}
             >
-                <ModelLogo icon={currentIcon} size={16} className="size-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-left">{currentLabel}</span>
+                {current ? <ModelLogo icon={currentIcon} size={16} className="size-4 shrink-0" /> : null}
+                <span className={`min-w-0 flex-1 truncate text-left ${!currentLabel ? "opacity-60" : ""}`}>
+                    {currentLabel || triggerPlaceholder}
+                </span>
                 <ChevronDown className="size-3.5 shrink-0 opacity-60" />
             </Button>
         </Popover>

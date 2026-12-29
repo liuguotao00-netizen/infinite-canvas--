@@ -91,7 +91,7 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
     const audioStem = useCanvasAudioStem(page, session);
     const mediaActions = useCanvasMediaActions(page, session);
     const video = useCanvasVideoActions(page, session, nodeTasks);
-    const imageEditActions = useCanvasImageEditActions(page, session);
+    const imageEditActions = useCanvasImageEditActions(page, session, { executeGeneration: nodeTasks.executeGeneration });
     const imageTextEdit = useCanvasImageTextEdit(page, session, nodeTasks);
     const imageLayerDecomposition = useCanvasImageLayerDecomposition(page, session);
     const imageRegionEdit = useCanvasImageRegionEdit(page, session, nodeTasks);
@@ -101,6 +101,7 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         getCanvasCenter: viewport.getCanvasCenter,
         createImageFileNode: imports.createImageFileNode,
         downloadNodeMedia: (node) => media.download(node, { projectTitle: page.currentProject?.title }),
+        loadAnnotationSourceImage: session.loadAnnotationSourceImage,
     });
     const videoMerge = useCanvasVideoMerge(page, {
         getCanvasCenter: viewport.getCanvasCenter,

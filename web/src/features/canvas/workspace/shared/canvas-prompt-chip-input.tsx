@@ -5,11 +5,13 @@ import { Image } from "antd";
 import { Wrench } from "lucide-react";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
+import { useKnowledgeStore } from "@/shared/stores/use-knowledge-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasAssistantReference } from "@/shared/types/canvas";
 import {
     findCanvasResourceAutoLinkMatch,
     formatReferenceMentionLabel,
+    matchActiveKnowledgeHash,
     matchActiveMention,
     matchActiveSkillSlash,
     parsePromptTokens,
@@ -41,10 +43,17 @@ import {
     syncReferenceChipPreview,
     textBeforeCaret,
 } from "./canvas-prompt-chip-parts";
+import {
+    KnowledgeHashMenu,
+    createKnowledgeChip,
+    removeActiveKnowledgeHash,
+    type KnowledgeHashCandidate,
+} from "./canvas-prompt-knowledge-parts";
 
 export type CanvasPromptChipInputActions = {
     insertReference: (reference: CanvasResourceReference) => void;
     insertSkill: (skillId: string) => void;
+    insertKnowledge: (sourceId: string) => void;
     focus: () => void;
 };
 
@@ -58,6 +67,8 @@ type CanvasPromptChipInputProps = {
     pendingReferences?: CanvasResourceReference[];
     /** 开启后在行首或空白后键入 `/` 或 `、` 弹出技能点名菜单。 */
     enableSkillSlash?: boolean;
+    /** 开启后在行首或空白后键入 `#` 弹出私有知识库点名菜单。 */
+    enableKnowledgeHash?: boolean;
     readOnly?: boolean;
     /** 默认 `true`（普通 Enter 提交）；设为 `false` 时普通 Enter 换行、`Mod+Enter` 触发 `onSubmit`。 */
     sendOnEnter?: boolean;
@@ -96,6 +107,7 @@ export function CanvasPromptChipInput({
     onPasteImage,
     pendingReferences,
     enableSkillSlash = false,
+    enableKnowledgeHash = false,
     readOnly,
     sendOnEnter = true,
     mentionMenuTitle,
@@ -115,6 +127,8 @@ export function CanvasPromptChipInput({
     const systemSkills = useAgentSkillStore((state) => state.systemSkills);
     const userSkills = useAgentSkillStore((state) => state.userSkills);
     const loadSkills = useAgentSkillStore((state) => state.loadSkills);
+    const userKnowledgeSources = useKnowledgeStore((state) => state.userSources);
+    const loadKnowledgeSources = useKnowledgeStore((state) => state.loadSources);
     const editorRef = useRef<HTMLDivElement>(null);
     const caretRangeRef = useRef<Range | null>(null);
     const skillIconRef = useRef<SVGSVGElement>(null);
@@ -130,6 +144,21 @@ export function CanvasPromptChipInput({
         [systemSkills, userSkills],
     );
     const skillById = useMemo(() => new Map(enabledSkills.map((skill) => [skill.id, skill])), [enabledSkills]);
+    const activeKnowledgeSources = useMemo<KnowledgeHashCandidate[]>(
+        () => userKnowledgeSources
+            .filter((source) => source.status !== "disabled")
+            .map((source) => ({
+                id: source.id,
+                name: source.name,
+                description: source.description,
+                entryCount: source.entryCount,
+            })),
+        [userKnowledgeSources],
+    );
+    const knowledgeById = useMemo(
+        () => new Map(userKnowledgeSources.map((source) => [source.id, source])),
+        [userKnowledgeSources],
+    );
 
     // 正文包含 @[skill:...] 或开启斜杠点名时按需静默预热技能目录，确保芯片即时渲染真实技能名而非「技能包」。
     const hasSkillToken = value.includes("@[skill:");
@@ -137,6 +166,13 @@ export function CanvasPromptChipInput({
         if ((!hasSkillToken && !enableSkillSlash) || systemSkills.length || userSkills.length) return;
         void loadSkills().catch(() => undefined);
     }, [enableSkillSlash, hasSkillToken, loadSkills, systemSkills.length, userSkills.length]);
+
+    // 正文包含 @[knowledge:...] 或开启 # 点名时按需静默预热私有知识库，确保气泡与输入态均渲染真实名称。
+    const hasKnowledgeToken = value.includes("@[knowledge:");
+    useEffect(() => {
+        if ((!hasKnowledgeToken && !enableKnowledgeHash) || userKnowledgeSources.length) return;
+        void loadKnowledgeSources().catch(() => undefined);
+    }, [enableKnowledgeHash, hasKnowledgeToken, loadKnowledgeSources, userKnowledgeSources.length]);
 
     useEffect(() => {
         const editor = editorRef.current;
@@ -166,6 +202,7 @@ export function CanvasPromptChipInput({
     const lastEmittedRef = useRef(value);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [skillSlash, setSkillSlash] = useState<MentionState | null>(null);
+    const [knowledgeHash, setKnowledgeHash] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
     const activeReferences = useMemo(() => references.filter((reference) => reference.active), [references]);
@@ -186,15 +223,33 @@ export function CanvasPromptChipInput({
             `${reference.label} ${reference.mentionToken || ""} ${reference.title} ${reference.kind} ${reference.text || ""}`.toLowerCase().includes(query),
         );
     }, [activeReferences, mention]);
+    const mentionSkills = useMemo(() => {
+        if (!mention || !enableSkillSlash) return [];
+        const query = mention.query.trim().toLowerCase();
+        if (!query) return enabledSkills;
+        return enabledSkills.filter((skill) =>
+            `${skill.name} ${skill.description || ""}`.toLowerCase().includes(query),
+        );
+    }, [enableSkillSlash, enabledSkills, mention]);
+    const mentionTotalCount = candidates.length + mentionSkills.length;
     const skillCandidates = useMemo(() => {
         if (!skillSlash) return [];
         const query = skillSlash.query.trim().toLowerCase();
         if (!query) return enabledSkills;
         return enabledSkills.filter((skill) => `${skill.name} ${skill.description || ""} ${skill.id}`.toLowerCase().includes(query));
     }, [enabledSkills, skillSlash]);
+    const knowledgeCandidates = useMemo(() => {
+        if (!knowledgeHash) return [];
+        const query = knowledgeHash.query.trim().toLowerCase();
+        if (!query) return activeKnowledgeSources;
+        return activeKnowledgeSources.filter((source) =>
+            `${source.name} ${source.description || ""}`.toLowerCase().includes(query),
+        );
+    }, [activeKnowledgeSources, knowledgeHash]);
 
     const chipRemoveRef = useRef<(chip: HTMLElement, reference: CanvasResourceReference) => void>(() => undefined);
     const skillChipRemoveRef = useRef<(chip: HTMLElement) => void>(() => undefined);
+    const knowledgeChipRemoveRef = useRef<(chip: HTMLElement) => void>(() => undefined);
     const chipOptions = useMemo(
         () => (removableChips && !readOnly ? { onRemove: (chip: HTMLElement, reference: CanvasResourceReference) => chipRemoveRef.current(chip, reference) } : undefined),
         [readOnly, removableChips],
@@ -216,6 +271,15 @@ export function CanvasPromptChipInput({
                 if (skill && labelEl && labelEl.textContent !== skill.name) {
                     labelEl.textContent = skill.name;
                     chip.title = skill.description ? `${skill.name} · ${skill.description}` : skill.name;
+                }
+            });
+            editor.querySelectorAll<HTMLElement>("[data-knowledge-mention-id]").forEach((chip) => {
+                const source = knowledgeById.get(chip.dataset.knowledgeMentionId || "");
+                const labelEl = chip.querySelector<HTMLElement>("[data-knowledge-chip-label='true']");
+                const expectedText = source ? `# ${source.name}` : "";
+                if (source && labelEl && labelEl.textContent !== expectedText) {
+                    labelEl.textContent = expectedText;
+                    chip.title = source.description ? `${source.name} · ${source.description}` : source.name;
                 }
             });
             return;
@@ -246,6 +310,20 @@ export function CanvasPromptChipInput({
                 }
                 return;
             }
+            if (token.type === "knowledge") {
+                const matched = knowledgeById.get(token.sourceId);
+                const chip = createKnowledgeChip(
+                    token.sourceId,
+                    matched?.name || "知识库",
+                    theme,
+                    {
+                        description: matched?.description,
+                        onRemove: removableChips && !readOnly ? (target) => knowledgeChipRemoveRef.current(target) : undefined,
+                    },
+                );
+                editor.append(chip);
+                return;
+            }
             const reference = referenceByKey.get(stripLeadingAt(token.label));
             if (reference) {
                 const chip = createReferenceChip(reference, theme, setImagePreview, chipOptions);
@@ -261,7 +339,7 @@ export function CanvasPromptChipInput({
             editor.append(sentinel);
         }
         lastEmittedRef.current = value;
-    }, [chipOptions, readOnly, referenceByKey, removableChips, skillById, theme, tokens, value]);
+    }, [chipOptions, knowledgeById, readOnly, referenceByKey, removableChips, skillById, theme, tokens, value]);
 
     useLayoutEffect(() => {
         const editor = editorRef.current;
@@ -298,6 +376,7 @@ export function CanvasPromptChipInput({
     const closeMention = () => {
         setMention(null);
         setSkillSlash(null);
+        setKnowledgeHash(null);
         setActiveIndex(0);
     };
 
@@ -311,8 +390,10 @@ export function CanvasPromptChipInput({
         if (range?.collapsed && editorRef.current?.contains(range.startContainer)) caretRangeRef.current = range.cloneRange();
         const before = textBeforeCaret();
         const active = matchActiveMention(before);
-        if (active && activeReferences.length) {
+        if (active && (activeReferences.length || enableSkillSlash)) {
+            if (enableSkillSlash && !enabledSkills.length) void loadSkills().catch(() => undefined);
             setSkillSlash(null);
+            setKnowledgeHash(null);
             setMention({ query: active.query, rect: getCaretRect() });
             setActiveIndex(0);
             return;
@@ -322,7 +403,19 @@ export function CanvasPromptChipInput({
             if (slash) {
                 if (!enabledSkills.length) void loadSkills().catch(() => undefined);
                 setMention(null);
+                setKnowledgeHash(null);
                 setSkillSlash({ query: slash.query, rect: getCaretRect() });
+                setActiveIndex(0);
+                return;
+            }
+        }
+        if (enableKnowledgeHash) {
+            const hash = matchActiveKnowledgeHash(before);
+            if (hash) {
+                if (!userKnowledgeSources.length) void loadKnowledgeSources().catch(() => undefined);
+                setMention(null);
+                setSkillSlash(null);
+                setKnowledgeHash({ query: hash.query, rect: getCaretRect() });
                 setActiveIndex(0);
                 return;
             }
@@ -339,7 +432,7 @@ export function CanvasPromptChipInput({
         syncMention();
     };
 
-    const insertSkill = (skillId: string, replaceSlash = false) => {
+    const insertSkill = (skillId: string, replaceMode: boolean | "slash" | "mention" = false) => {
         const editor = editorRef.current;
         if (!editor || readOnly || !skillIconRef.current) return;
         if (blurTimerRef.current !== null) {
@@ -356,7 +449,8 @@ export function CanvasPromptChipInput({
             selection.removeAllRanges();
             selection.addRange(caretRangeRef.current);
         }
-        if (replaceSlash) removeActiveSkillSlash(editor);
+        if (replaceMode === true || replaceMode === "slash") removeActiveSkillSlash(editor);
+        else if (replaceMode === "mention") removeActiveMention(editor);
         const beforeText = textBeforeCaret();
         const needLeadingSpace = beforeText.length > 0 && !/[\s\u00A0]$/.test(beforeText);
         const matched = skillById.get(skillId);
@@ -432,10 +526,58 @@ export function CanvasPromptChipInput({
         emitChange(serializePromptEditor(editor));
     };
 
+    const insertKnowledge = (sourceId: string, replaceHash = false) => {
+        const editor = editorRef.current;
+        if (!editor || readOnly) return;
+        if (blurTimerRef.current !== null) {
+            window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
+        const selection = window.getSelection();
+        if (
+            selection
+            && (!selection.rangeCount || !editor.contains(selection.getRangeAt(0).startContainer))
+            && caretRangeRef.current
+            && editor.contains(caretRangeRef.current.startContainer)
+        ) {
+            selection.removeAllRanges();
+            selection.addRange(caretRangeRef.current);
+        }
+        if (replaceHash) removeActiveKnowledgeHash(editor);
+        const beforeText = textBeforeCaret();
+        const needLeadingSpace = beforeText.length > 0 && !/[\s\u00A0]$/.test(beforeText);
+        const matched = knowledgeById.get(sourceId);
+        const chip = createKnowledgeChip(sourceId, matched?.name || "知识库", theme, {
+            description: matched?.description,
+            onRemove: removableChips && !readOnly ? (target) => knowledgeChipRemoveRef.current(target) : undefined,
+        });
+        const trailingSpace = document.createTextNode(" ");
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        if (range && editor.contains(range.startContainer)) {
+            range.insertNode(trailingSpace);
+            range.insertNode(chip);
+            if (needLeadingSpace) range.insertNode(document.createTextNode(" "));
+            range.setStartAfter(trailingSpace);
+            range.collapse(true);
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            caretRangeRef.current = range.cloneRange();
+        } else {
+            if (needLeadingSpace) editor.append(document.createTextNode(" "));
+            editor.append(chip, trailingSpace);
+            placeCaretAtEnd(editor);
+        }
+        cleanupStaleTrailingBreaks(editor);
+        closeMention();
+        emitChange(serializePromptEditor(editor));
+    };
+
     const insertReferenceRef = useRef(insertReference);
     insertReferenceRef.current = insertReference;
     const insertSkillRef = useRef(insertSkill);
     insertSkillRef.current = insertSkill;
+    const insertKnowledgeRef = useRef(insertKnowledge);
+    insertKnowledgeRef.current = insertKnowledge;
 
     useEffect(() => {
         if (!actionsRef) return;
@@ -453,6 +595,13 @@ export function CanvasPromptChipInput({
                     editor.focus({ preventScroll: true });
                 }
                 insertSkillRef.current(skillId, false);
+            },
+            insertKnowledge: (sourceId) => {
+                const editor = editorRef.current;
+                if (editor && document.activeElement !== editor) {
+                    editor.focus({ preventScroll: true });
+                }
+                insertKnowledgeRef.current(sourceId, false);
             },
             focus: () => {
                 editorRef.current?.focus({ preventScroll: true });
@@ -474,6 +623,11 @@ export function CanvasPromptChipInput({
     };
 
     skillChipRemoveRef.current = (chip) => {
+        removeReferenceChip(chip);
+        syncFromEditor();
+    };
+
+    knowledgeChipRemoveRef.current = (chip) => {
         removeReferenceChip(chip);
         syncFromEditor();
     };
@@ -564,6 +718,29 @@ export function CanvasPromptChipInput({
                     const imeComposing = composingRef.current || nativeEvent.isComposing || nativeEvent.keyCode === 229;
                     if (imeComposing) return;
 
+                    if (knowledgeHash && knowledgeCandidates.length) {
+                        if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            setActiveIndex((index) => (index + 1) % knowledgeCandidates.length);
+                            return;
+                        }
+                        if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            setActiveIndex((index) => (index - 1 + knowledgeCandidates.length) % knowledgeCandidates.length);
+                            return;
+                        }
+                        if (event.key === "Enter" || event.key === "Tab") {
+                            event.preventDefault();
+                            insertKnowledge(knowledgeCandidates[Math.min(activeIndex, knowledgeCandidates.length - 1)].id, true);
+                            return;
+                        }
+                        if (event.key === "Escape") {
+                            event.preventDefault();
+                            closeMention();
+                            return;
+                        }
+                    }
+
                     if (skillSlash && skillCandidates.length) {
                         if (event.key === "ArrowDown") {
                             event.preventDefault();
@@ -587,22 +764,28 @@ export function CanvasPromptChipInput({
                         }
                     }
 
-                    if (mention && candidates.length) {
+                    if (mention && mentionTotalCount > 0) {
                         if (event.key === "ArrowDown") {
                             event.preventDefault();
-                            setActiveIndex((index) => (index + 1) % candidates.length);
+                            setActiveIndex((index) => (index + 1) % mentionTotalCount);
                             return;
                         }
 
                         if (event.key === "ArrowUp") {
                             event.preventDefault();
-                            setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
+                            setActiveIndex((index) => (index - 1 + mentionTotalCount) % mentionTotalCount);
                             return;
                         }
 
                         if (event.key === "Enter") {
                             event.preventDefault();
-                            insertReference(candidates[Math.min(activeIndex, candidates.length - 1)]);
+                            const idx = Math.min(activeIndex, mentionTotalCount - 1);
+                            if (idx < candidates.length) {
+                                insertReference(candidates[idx]!);
+                            } else {
+                                const skill = mentionSkills[idx - candidates.length];
+                                if (skill) insertSkill(skill.id, "mention");
+                            }
                             return;
                         }
 
@@ -678,6 +861,16 @@ export function CanvasPromptChipInput({
                 }}
             />
 
+            {knowledgeHash && knowledgeCandidates.length ? (
+                <KnowledgeHashMenu
+                    rect={knowledgeHash.rect}
+                    sources={knowledgeCandidates}
+                    activeIndex={Math.min(activeIndex, knowledgeCandidates.length - 1)}
+                    theme={theme}
+                    onSelect={(source) => insertKnowledge(source.id, true)}
+                />
+            ) : null}
+
             {skillSlash && skillCandidates.length ? (
                 <SkillSlashMenu
                     rect={skillSlash.rect}
@@ -688,14 +881,17 @@ export function CanvasPromptChipInput({
                 />
             ) : null}
 
-            {mention && candidates.length ? (
+            {mention && mentionTotalCount > 0 ? (
                 <MentionMenu
                     rect={mention.rect}
                     references={candidates}
-                    activeIndex={Math.min(activeIndex, candidates.length - 1)}
+                    skills={mentionSkills}
+                    query={mention.query}
+                    activeIndex={Math.min(activeIndex, mentionTotalCount - 1)}
                     theme={theme}
                     title={mentionMenuTitle}
                     onSelect={insertReference}
+                    onSelectSkill={(skill) => insertSkill(skill.id, "mention")}
                 />
             ) : null}
 

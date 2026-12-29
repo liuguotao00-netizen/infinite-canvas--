@@ -175,6 +175,14 @@ export const CANVAS_SHORTCUTS: readonly CanvasShortcutItem[] = [
         keywords: ["copy"],
     },
     {
+        id: "duplicate-variant",
+        category: "editing",
+        title: "创建参数变体",
+        description: "复制选中节点及其上游连线与参数，快速做对照生成",
+        keys: [[CANVAS_MODIFIER_KEY, "D"]],
+        keywords: ["变体", "复制", "duplicate", "variant"],
+    },
+    {
         id: "paste",
         category: "editing",
         title: "粘贴节点或系统剪贴板",

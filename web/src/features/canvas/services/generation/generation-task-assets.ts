@@ -69,11 +69,17 @@ export function createGenerationTaskAssets(ports: ClientStatePorts, userDataSync
         const created = registered.created;
         let asset = store.getAssets().find((item) => item.id === registered.assetId);
         if (!asset) throw new Error("素材写入本地失败");
+        let updated = false;
         if (declaredCategory && asset.category !== declaredCategory) {
             store.updateAsset(asset.id, { category: declaredCategory });
             asset = store.getAssets().find((item) => item.id === asset?.id) || asset;
+            updated = true;
         }
         if (!userDataSync.hasRemoteUserDataSyncSession()) return { assetId: asset.id, created, syncPending: false };
+        // 素材已存在于云端基线且本次无新建/无分类修改时，直接返回，避免无意义空转全量同步流水线。
+        if (!created && !updated && userDataSync.localUnsyncedAssets([asset]).length === 0) {
+            return { assetId: asset.id, created, syncPending: false };
+        }
         try {
             await userDataSync.saveRemoteUserDataNow([]);
             throwIfAborted(options.signal);

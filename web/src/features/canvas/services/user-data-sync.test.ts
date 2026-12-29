@@ -283,9 +283,11 @@ describe("Outbox 快照、诊断上报打通与冲突安全逃生通道", () => 
         };
         const assetPort = {
             getAssets: () => [] as Asset[],
-            setAssets: vi.fn(),
             updateAssets: vi.fn(),
             applyRemoteRevisions: vi.fn(async () => undefined),
+            hydrateRemoteAssets: vi.fn(),
+            adoptCanonicalAsset: vi.fn(),
+            getTombstones: () => ({}),
             setAccountAssetsReady: vi.fn(),
             subscribe: () => () => undefined,
             flushPersistence: vi.fn(async () => undefined),

@@ -14,7 +14,7 @@ import { buildNodeGenerationContext, buildNodeGenerationInputs, type NodeGenerat
 import type { CanvasVideoFrameOption } from "../../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../../components/canvas-video-settings-popover";
 import type { CanvasDirectorPanorama } from "@/shared/types/canvas";
-import { getCanvasHiddenNodeIds, getHiddenNodeIdsByCollapsedGroups } from "../../utils/canvas-group";
+import { extractGroupFolderCoverNodes, getCanvasHiddenNodeIds, getHiddenNodeIdsByCollapsedGroups } from "../../utils/canvas-group";
 import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections } from "../../utils/canvas-connection-visibility";
 import { buildAllCanvasResourceReferences, buildNodeMentionReferences, canvasNodePrompt, getConnectedConfigResourceNodes, getContextResourceNodes, isCanvasReferenceNode } from "../../utils/canvas-resource-references";
@@ -44,6 +44,7 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "openDirectorNodeId"
     | "infoNodeId"
     | "cropNodeId"
+    | "outpaintNodeId"
     | "audioTrimNodeId"
     | "audioTrimStart"
     | "audioTrimEnd"
@@ -58,7 +59,7 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "previewNodeId"
     | "mediaVersionNodeId"
     | "videoFrameNodeId"
-    | "videoSegmentNodeId"
+    | "videoSegmentDialog"
     | "videoEnhanceNodeId"
     | "videoDepthNodeId"
     | "collapsingBatchIds"
@@ -88,6 +89,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         openDirectorNodeId,
         infoNodeId,
         cropNodeId,
+        outpaintNodeId,
         audioTrimNodeId,
         audioTrimStart,
         audioTrimEnd,
@@ -102,7 +104,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         previewNodeId,
         mediaVersionNodeId,
         videoFrameNodeId,
-        videoSegmentNodeId,
+        videoSegmentDialog,
         videoEnhanceNodeId,
         videoDepthNodeId,
         collapsingBatchIds,
@@ -163,6 +165,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const toolbarNode = toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null;
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
+    const outpaintNode = outpaintNodeId ? nodeById.get(outpaintNodeId) || null : null;
     const audioTrimNode = audioTrimNodeId ? nodeById.get(audioTrimNodeId) || null : null;
     const audioTrimTooShort = Math.round((audioTrimEnd - audioTrimStart) * 100) < 50;
 
@@ -180,7 +183,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const textEditorNode = textEditorNodeId ? nodeById.get(textEditorNodeId) || null : null;
     const openDirectorNode = openDirectorNodeId ? nodeById.get(openDirectorNodeId) || null : null;
     const videoFrameNode = videoFrameNodeId ? nodeById.get(videoFrameNodeId) || null : null;
-    const videoSegmentNode = videoSegmentNodeId ? nodeById.get(videoSegmentNodeId) || null : null;
+    const videoSegmentNode = videoSegmentDialog ? nodeById.get(videoSegmentDialog.nodeId) || null : null;
     const videoEnhanceNode = videoEnhanceNodeId ? nodeById.get(videoEnhanceNodeId) || null : null;
     const videoDepthNode = videoDepthNodeId ? nodeById.get(videoDepthNodeId) || null : null;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
@@ -199,6 +202,22 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
             if (groupId) map.set(groupId, (map.get(groupId) || 0) + 1);
         });
         return map;
+    }, [nodes]);
+    const groupCoverNodesById = useMemo(() => {
+        const grouped = new Map<string, CanvasNodeData[]>();
+        for (const node of nodes) {
+            if (node.type === CanvasNodeType.Group) continue;
+            const groupId = node.metadata?.groupId;
+            if (!groupId) continue;
+            const list = grouped.get(groupId);
+            if (list) list.push(node);
+            else grouped.set(groupId, [node]);
+        }
+        const covers = new Map<string, CanvasNodeData[]>();
+        for (const [groupId, children] of grouped) {
+            covers.set(groupId, extractGroupFolderCoverNodes(children));
+        }
+        return covers;
     }, [nodes]);
     const prevBatchMotionRef = useRef<Map<string, { x: number; y: number; index: number }>>(new Map());
     const batchMotionById = useMemo(() => {
@@ -405,6 +424,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         toolbarNode,
         infoNode,
         cropNode,
+        outpaintNode,
         audioTrimNode,
         audioTrimTooShort,
         splitNode,
@@ -428,6 +448,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         activeNodeId,
         batchChildCountById,
         groupChildCountById,
+        groupCoverNodesById,
         batchMotionById,
         relatedHighlight,
         visibleConnections,

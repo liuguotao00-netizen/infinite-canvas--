@@ -217,11 +217,11 @@ export const CANVAS_NODE_REGISTRY = {
         category: "media",
         metadata: { content: "", status: "idle" },
         capabilities: {
-            generationEntry: "none",
+            generationEntry: "primary-toolbar",
             aspectLock: false,
             uploadReplace: true,
             reversePrompt: false,
-            saveToAsset: "never",
+            saveToAsset: "when-has-source",
             preview: false,
             download: true,
         },

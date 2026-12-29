@@ -12,7 +12,7 @@ import type { CanvasConnectionApproach } from "@/features/canvas/lib/canvas-conn
 import { sortCanvasNodesByStackOrder, type CanvasNodeStackOrder } from "@/features/canvas/lib/canvas-node-stack-order";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import type { PanoramaFourViewItem } from "./canvas-panorama-viewer";
-import { CanvasNodeType, type CanvasConnection, type CanvasGroupAccentColor, type CanvasNodeData, type ConnectionHandle, type Position } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasGroupAccentColor, type CanvasGroupFolderStyle, type CanvasNodeData, type CanvasNodeMetadata, type ConnectionHandle, type Position } from "@/shared/types/canvas";
 
 const EMPTY_NODES: CanvasNodeData[] = [];
 const EMPTY_CONNECTIONS: CanvasConnection[] = [];
@@ -55,11 +55,13 @@ type CanvasWorldLayersProps = {
     readOnly?: boolean;
     batchChildCountById: Map<string, number>;
     groupChildCountById: Map<string, number>;
+    groupCoverNodesById?: Map<string, CanvasNodeData[]>;
     dropTargetGroupId: string | null;
     collapsingBatchIds: ReadonlySet<string>;
     openingBatchIds: ReadonlySet<string>;
     batchMotionById: Map<string, { x: number; y: number; index: number }>;
     showImageInfo: boolean;
+    connectedNodesByNodeId?: Map<string, CanvasNodeData[]>;
     mentionReferencesByNodeId: Map<string, CanvasResourceReference[]>;
     nodeDragging: boolean;
     renderPanel: (node: CanvasNodeData) => ReactNode;
@@ -73,9 +75,11 @@ type CanvasWorldLayersProps = {
     onConnectStart: (event: ReactPointerEvent, nodeId: string, handleType: "source" | "target") => void;
     onNodeResize: (nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => void;
     onNodeContentChange: (nodeId: string, content: string) => void;
+    onUpdateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onNodeTitleChange: (nodeId: string, title: string) => void;
     onToggleGroupCollapsed?: (groupId: string) => void;
     onChangeGroupAccentColor?: (groupId: string, color: CanvasGroupAccentColor) => void;
+    onChangeGroupFolderStyle?: (groupId: string, style: CanvasGroupFolderStyle) => void;
     onToggleBatch: (nodeId: string) => void;
     onSetBatchPrimary: (node: CanvasNodeData) => void;
     onRetryNode: (node: CanvasNodeData) => void;
@@ -129,11 +133,13 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
         readOnly = false,
         batchChildCountById,
         groupChildCountById,
+        groupCoverNodesById,
         dropTargetGroupId,
         collapsingBatchIds,
         openingBatchIds,
         batchMotionById,
         showImageInfo,
+        connectedNodesByNodeId,
         mentionReferencesByNodeId,
         nodeDragging,
     } = props;
@@ -158,9 +164,14 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
     const handleConnectStart = useCallback((event: ReactPointerEvent, nodeId: string, handleType: "source" | "target") => handlersRef.current.onConnectStart(event, nodeId, handleType), []);
     const handleNodeResize = useCallback((nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => handlersRef.current.onNodeResize(nodeId, width, height, position, loadedNode), []);
     const handleNodeContentChange = useCallback((nodeId: string, content: string) => handlersRef.current.onNodeContentChange(nodeId, content), []);
+    const handleUpdateNodeMetadata = useCallback(
+        (nodeId: string, patch: Partial<CanvasNodeMetadata>) => handlersRef.current.onUpdateNodeMetadata?.(nodeId, patch),
+        [],
+    );
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => handlersRef.current.onNodeTitleChange(nodeId, title), []);
     const handleToggleGroupCollapsed = useCallback((groupId: string) => handlersRef.current.onToggleGroupCollapsed?.(groupId), []);
     const handleChangeGroupAccentColor = useCallback((groupId: string, color: CanvasGroupAccentColor) => handlersRef.current.onChangeGroupAccentColor?.(groupId, color), []);
+    const handleChangeGroupFolderStyle = useCallback((groupId: string, style: CanvasGroupFolderStyle) => handlersRef.current.onChangeGroupFolderStyle?.(groupId, style), []);
     const handleToggleBatch = useCallback((nodeId: string) => handlersRef.current.onToggleBatch(nodeId), []);
     const handleSetBatchPrimary = useCallback((node: CanvasNodeData) => handlersRef.current.onSetBatchPrimary(node), []);
     const handleRetryNode = useCallback((node: CanvasNodeData) => handlersRef.current.onRetryNode(node), []);
@@ -386,6 +397,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         panelWidth={dialogNodeId === node.id ? props.panelWidth : undefined}
                         batchCount={batchChildCountById.get(node.id) || 0}
                         groupChildCount={groupChildCountById.get(node.id) || 0}
+                        groupCoverNodes={groupCoverNodesById?.get(node.id) ?? EMPTY_NODES}
                         isGroupDropTarget={dropTargetGroupId === node.id}
                         batchExpanded={Boolean(node.metadata?.imageBatchExpanded)}
                         batchClosing={Boolean(node.metadata?.batchRootId && collapsingBatchIds.has(node.metadata.batchRootId))}
@@ -393,6 +405,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         batchRecovering={collapsingBatchIds.has(node.id)}
                         batchMotion={batchMotionById.get(node.id)}
                         showImageInfo={showImageInfo}
+                        connectedNodes={connectedNodesByNodeId?.get(node.id) ?? EMPTY_NODES}
                         mentionReferences={mentionReferencesByNodeId.get(node.id) ?? EMPTY_MENTION_REFERENCES}
                         renderPanel={props.renderPanel}
                         renderNodeContent={props.renderNodeContent}
@@ -402,9 +415,11 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         onConnectStart={handleConnectStart}
                         onResize={handleNodeResize}
                         onContentChange={handleNodeContentChange}
+                        onUpdateNodeMetadata={props.onUpdateNodeMetadata ? handleUpdateNodeMetadata : undefined}
                         onTitleChange={handleNodeTitleChange}
                         onToggleGroupCollapsed={handleToggleGroupCollapsed}
                         onChangeGroupAccentColor={handleChangeGroupAccentColor}
+                        onChangeGroupFolderStyle={props.onChangeGroupFolderStyle ? handleChangeGroupFolderStyle : undefined}
                         onToggleBatch={handleToggleBatch}
                         onSetBatchPrimary={handleSetBatchPrimary}
                         onRetry={handleRetryNode}

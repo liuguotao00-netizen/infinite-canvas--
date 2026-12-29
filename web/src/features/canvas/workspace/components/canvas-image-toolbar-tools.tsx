@@ -1,16 +1,17 @@
 import type { ReactNode } from "react";
-import { Camera, FileText, Globe2, Grid2x2, Layers3, Maximize2, PenTool, RefreshCw, RotateCcw, RotateCw, Scan, Scissors, SlidersHorizontal, Smile, Sparkles, Sun, Upload, ZoomIn } from "lucide-react";
+import { Camera, Eraser, Expand, FileText, Globe2, Grid2x2, Layers3, Maximize2, PenTool, RefreshCw, RotateCcw, RotateCw, Scan, Scissors, SlidersHorizontal, Smile, Sparkles, SplitSquareHorizontal, Sun, Upload, ZoomIn } from "lucide-react";
 
 import { canRotateCanvasImage, currentImageRotation } from "@/features/canvas/lib/canvas-image-rotation";
 import type { CanvasNodeData } from "@/shared/types/canvas";
 
-export type ImageNodeActionToolId = "reversePrompt" | "replace" | "regionEdit" | "annotationEdit" | "textEdit" | "annotation" | "crop" | "split" | "layerDecomposition" | "upscale" | "angle" | "panorama" | "lighting" | "emotion" | "portraitTexture" | "view" | "rotateClockwise" | "rotateCounterclockwise" | "restoreImageOrientation";
+export type ImageNodeActionToolId = "reversePrompt" | "replace" | "regionEdit" | "annotationEdit" | "textEdit" | "annotation" | "sketchBoard" | "compareSource" | "crop" | "outpaint" | "split" | "removeBackground" | "layerDecomposition" | "upscale" | "angle" | "panorama" | "lighting" | "emotion" | "portraitTexture" | "view" | "rotateClockwise" | "rotateCounterclockwise" | "restoreImageOrientation";
 
 /** 收敛在「画面调整」二级菜单内的 AI 画面调整操作。 */
 export const IMAGE_ADJUST_SUBMENU_IDS = [
     "emotion",
     "portraitTexture",
     "lighting",
+    "removeBackground",
     "layerDecomposition",
 ] as const satisfies readonly ImageNodeActionToolId[];
 
@@ -25,8 +26,11 @@ export const IMAGE_TOOLS_SUBMENU_IDS = [
     "rotateCounterclockwise",
     "rotateClockwise",
     "crop",
+    "outpaint",
     "annotation",
+    "sketchBoard",
     "split",
+    "compareSource",
     "upscale",
     "view",
     "restoreImageOrientation",
@@ -47,7 +51,7 @@ export type ImageToolbarSubmenuTool = {
 const IMAGE_ADJUST_MENU_GROUPS: { label: string; toolIds: readonly ImageNodeActionToolId[] }[] = [
     { label: "人像", toolIds: ["emotion", "portraitTexture"] },
     { label: "光影", toolIds: ["lighting"] },
-    { label: "主体", toolIds: ["layerDecomposition"] },
+    { label: "主体", toolIds: ["removeBackground", "layerDecomposition"] },
 ];
 
 /** 「镜头」下拉内的分组与顺序。 */
@@ -57,10 +61,10 @@ const IMAGE_ANGLE_MENU_GROUPS: { label: string; toolIds: readonly ImageNodeActio
 
 /** 「工具」下拉内的分组与顺序（构图/方向/画质/拆分与标记）。 */
 const IMAGE_TOOLS_MENU_GROUPS: { label: string; toolIds: readonly ImageNodeActionToolId[] }[] = [
-    { label: "构图与尺寸", toolIds: ["crop"] },
+    { label: "构图与尺寸", toolIds: ["crop", "outpaint"] },
     { label: "方向校正", toolIds: ["rotateCounterclockwise", "rotateClockwise", "restoreImageOrientation"] },
     { label: "画质增强", toolIds: ["upscale"] },
-    { label: "拆分与标记", toolIds: ["annotation", "split", "view"] },
+    { label: "拆分与标记", toolIds: ["annotation", "sketchBoard", "split", "compareSource", "view"] },
 ];
 
 function groupSubmenuTools(
@@ -94,8 +98,12 @@ type ImageToolHandlers = {
     onTextEdit: (node: CanvasNodeData) => void;
     onAnnotation: (node: CanvasNodeData) => void;
     onAnnotationEdit: (node: CanvasNodeData) => void;
+    onSketchBoard?: (node: CanvasNodeData) => void;
+    onCompareSource?: (node: CanvasNodeData) => void;
+    onRemoveBackground?: (node: CanvasNodeData) => void;
     onLayerDecomposition: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
+    onOutpaint?: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
     onUpscale: (node: CanvasNodeData) => void;
     onAngle: (node: CanvasNodeData) => void;
@@ -162,6 +170,23 @@ const imageToolDefinitions: ImageToolDefinition[] = [
         run: (node, handlers) => handlers.onAnnotation(node),
     },
     {
+        id: "sketchBoard",
+        label: (node) => (node.metadata?.drawingId ? "编辑涂鸦" : "转入草图画板"),
+        title: (node) =>
+            node.metadata?.drawingId
+                ? "在 Excalidraw 涂鸦画板中无损续画并记录新版本"
+                : "将当前图片作为底图转入 Excalidraw 草图画板涂鸦（保留原图）",
+        icon: () => <PenTool className="size-4" />,
+        run: (node, handlers) => handlers.onSketchBoard?.(node),
+    },
+    {
+        id: "compareSource",
+        label: "对比原图",
+        title: "与最近的上游原图打开拉杆对比视图",
+        icon: () => <SplitSquareHorizontal className="size-4" />,
+        run: (node, handlers) => handlers.onCompareSource?.(node),
+    },
+    {
         id: "crop",
         label: "裁剪",
         title: "裁剪并生成新节点",
@@ -169,11 +194,25 @@ const imageToolDefinitions: ImageToolDefinition[] = [
         run: (node, handlers) => handlers.onCrop(node),
     },
     {
+        id: "outpaint",
+        label: "智能扩图",
+        title: "按目标画幅或四向留白无痕扩展画面",
+        icon: () => <Expand className="size-4" />,
+        run: (node, handlers) => handlers.onOutpaint?.(node),
+    },
+    {
         id: "split",
         label: "切图",
         title: "按行列切分图片",
         icon: () => <Grid2x2 className="size-4" />,
         run: (node, handlers) => handlers.onSplit(node),
+    },
+    {
+        id: "removeBackground",
+        label: "去背景",
+        title: "一键提取主体并输出透明背景 PNG",
+        icon: () => <Eraser className="size-4" />,
+        run: (node, handlers) => handlers.onRemoveBackground?.(node),
     },
     {
         id: "layerDecomposition",
@@ -258,6 +297,10 @@ export function buildImageToolbarTools(node: CanvasNodeData, handlers: ImageTool
     return imageToolDefinitions.filter((tool) => {
         if (tool.id === "rotateClockwise" || tool.id === "rotateCounterclockwise") return canRotateCanvasImage(node);
         if (tool.id === "restoreImageOrientation") return canRotateCanvasImage(node) && Boolean(currentImageRotation(node)?.quarterTurns);
+        if (tool.id === "sketchBoard") return Boolean(handlers.onSketchBoard);
+        if (tool.id === "compareSource") return Boolean(handlers.onCompareSource);
+        if (tool.id === "removeBackground") return Boolean(handlers.onRemoveBackground);
+        if (tool.id === "outpaint") return Boolean(handlers.onOutpaint);
         return true;
     }).map((tool) => ({
         id: tool.id,

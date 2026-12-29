@@ -19,6 +19,7 @@ export {
     type CanvasGenerationInputSnapshotEntry,
     type CanvasGenerationMode,
     type CanvasGroupAccentColor,
+    type CanvasGroupFolderStyle,
     type CanvasImageGenerationType,
     type CanvasImageLayerWorkflow,
     type CanvasLayerDecomposition,

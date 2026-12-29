@@ -5,8 +5,9 @@ import type { Asset, NewAsset } from "@/shared/types/asset";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { createCanvasMediaAssetService } from "./canvas-media-assets";
 
-function createPort(initialAssets: Asset[] = [], tombstones: Record<string, number> = {}) {
+function createPort(initialAssets: Asset[] = [], initialTombstones: Record<string, number> = {}) {
     let assets = [...initialAssets];
+    const tombstones = { ...initialTombstones };
     let seq = 0;
     const flushPersistence = async () => undefined;
     const port = {
@@ -17,10 +18,11 @@ function createPort(initialAssets: Asset[] = [], tombstones: Record<string, numb
             return id;
         },
         updateAsset: () => undefined,
-        readTombstones: async () => tombstones,
+        getTombstones: () => ({ ...tombstones }),
+        readTombstones: async () => ({ ...tombstones }),
         flushPersistence,
     };
-    return { port, getAssets: () => assets, flushPersistence };
+    return { port, getAssets: () => assets, tombstones, flushPersistence };
 }
 
 function asset(id: string, resourceKey: string, kind: "image" | "video" | "audio" = "image", metadata: Record<string, unknown> = {}): Asset {
@@ -298,6 +300,7 @@ test("墓碑缓存按账号 scope 隔离且不丢失", async () => {
             return id;
         },
         updateAsset: () => undefined,
+        getTombstones: (scope: string) => scopeTombstones[scope] || {},
         readTombstones: async (scope: string) => scopeTombstones[scope] || {},
         flushPersistence: async () => undefined,
     };
@@ -319,4 +322,19 @@ test("墓碑缓存按账号 scope 隔离且不丢失", async () => {
     const third = service.bindNodes({ canvasId: "c1", nodes: [node], source: "canvas-upload" });
     assert.equal(third.blocked.length, 1);
     assert.equal(scopeAssets.u1.length, 0);
+});
+
+test("单一真源实时生效：端口清除历史脏墓碑后，无需手动 refreshTombstones 即可立即登记与绑定", () => {
+    const alive = asset("ua-alive", "resource:r1");
+    const { port, tombstones } = createPort([alive], { "ua-alive": 193 });
+    const service = createCanvasMediaAssetService({ assets: port, scope: () => "u1" });
+    const node = makeNode("n-alive", CanvasNodeType.Image, { storageKey: "resource:r1", content: "/api/resources/r1/file", assetId: "ua-alive" });
+
+    assert.throws(() => service.registerAsset("c1", node, "canvas-generation"), /不会自动复活/);
+
+    // 模拟云端拉回存活素材并清除权威墓碑镜像，服务侧不持有过期影子缓存，立刻恢复放行。
+    delete tombstones["ua-alive"];
+    assert.deepEqual(service.registerAsset("c1", node, "canvas-generation"), { assetId: "ua-alive", created: false });
+    const bound = service.bindNodes({ canvasId: "c1", nodes: [node], source: "sync", allowRegister: false });
+    assert.equal(bound.blocked.length, 0);
 });

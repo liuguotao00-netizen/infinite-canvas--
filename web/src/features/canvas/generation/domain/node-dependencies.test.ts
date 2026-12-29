@@ -91,3 +91,65 @@ test("依赖上游集合覆盖统一节点引用契约的结构化绑定、图�
     expect(nodeDependencyUpstreamIds(nodes, [], "mentioned")).toEqual(["voice"]);
     expect(orderDependencyRecompute(nodes, [], new Set(["root", "src"]))).toEqual(["src", "root"]);
 });
+
+test("后端 effectiveinput.BuildNodeInputSnapshot 产出的快照与前端依赖分析零差异对齐", () => {
+    const prompt = "以图片1的薰衣草洗衣粉桶为唯一产品参考，生成 1:1 电商白底首图。";
+    const src = imageNode("image-src-1", {
+        status: "success",
+        storageKey: "resource:3b2fb239-ef4f-4de7-bb6e-ce9a55b2f686",
+        content: "/api/resources/3b2fb239-ef4f-4de7-bb6e-ce9a55b2f686/file",
+    });
+    const out = imageNode("image-out-1", {
+        status: "success",
+        storageKey: "resource:out-1",
+        content: "/api/resources/out-1/file",
+        size: "1024x1024",
+        quality: "auto",
+        count: 1,
+        model: "qwen-image-3.0",
+        channelId: "6a3865e3-cede-432c-9fb9-b0e39b8fe1f2",
+        prompt,
+        composerContent: prompt,
+        generationSpec: {
+            version: 1,
+            mode: "image",
+            prompt,
+            textInputMode: "append-sources",
+            options: { size: "1024x1024", quality: "auto", count: 1 },
+            referenceBindings: [
+                {
+                    id: "image-src-1",
+                    nodeId: "image-src-1",
+                    mediaType: "image",
+                    role: "reference",
+                    order: 0,
+                    resolution: "latest",
+                },
+            ],
+        },
+        // 与 Go 单测 TestBuildNodeInputSnapshotMatchesFrontendGolden 逐字节相同的产出
+        inputSnapshot: {
+            model: "qwen-image-3.0@6a3865e3-cede-432c-9fb9-b0e39b8fe1f2",
+            prompt,
+            entries: [
+                {
+                    role: "reference",
+                    order: 0,
+                    kind: "image",
+                    nodeId: "image-src-1",
+                    resourceId: "resource:3b2fb239-ef4f-4de7-bb6e-ce9a55b2f686",
+                    resolution: "latest",
+                },
+            ],
+            parameters: '["1024x1024","auto","",1,"","","","","","","","","","","","","","",{"count":1,"quality":"auto","size":"1024x1024"}]',
+            fingerprint:
+                '[[["reference",0,"image","resource:3b2fb239-ef4f-4de7-bb6e-ce9a55b2f686","latest",""]],"以图片1的薰衣草洗衣粉桶为唯一产品参考，生成 1:1 电商白底首图。","qwen-image-3.0@6a3865e3-cede-432c-9fb9-b0e39b8fe1f2","[\\"1024x1024\\",\\"auto\\",\\"\\",1,\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",\\"\\",{\\"count\\":1,\\"quality\\":\\"auto\\",\\"size\\":\\"1024x1024\\"}]"]',
+        },
+    });
+    const analysis = analyzeProjectDependencyImpact([src, out], [connection("image-src-1", "image-out-1")]);
+    expect(analysis.impacts.find((item) => item.nodeId === "image-out-1")).toMatchObject({
+        status: "current",
+        changes: [],
+    });
+    expect(analysis.changedNodeIds).toEqual([]);
+});

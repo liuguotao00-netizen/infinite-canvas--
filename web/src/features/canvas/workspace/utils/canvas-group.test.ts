@@ -4,8 +4,11 @@ import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasNodeData } from
 import {
     CANVAS_GROUP_ACCENT_ORDER,
     CANVAS_GROUP_ACCENT_STYLES,
+    CANVAS_GROUP_FOLDER_STYLE_ORDER,
     GROUP_COLLAPSED_HEIGHT,
     GROUP_PADDING,
+    changeGroupFolderStyleNodes,
+    extractGroupFolderCoverNodes,
     getCanvasHiddenNodeIds,
     getGroupChildCount,
     getHiddenNodeIdsByCollapsedGroups,
@@ -84,7 +87,7 @@ describe("canvas-group 折叠、7 色语义背板与随组平移", () => {
         expect(getGroupChildCount([g1, c1, c2, c3, other], "missing")).toBe(0);
     });
 
-    it("toggleGroupCollapsedNodes 折叠保存 expandedHeight 并设为 56，展开恢复高度且零破坏子节点", () => {
+    it("toggleGroupCollapsedNodes 默认折叠为 184 视觉文件夹并保存 expandedHeight，切至 compact 收起为 56，展开精准恢复高度", () => {
         const g1 = makeGroup("g1", 100, 100, 640, 420);
         const c1 = makeChild("c1", "g1", 130, 160, 200, 140);
         const c2 = makeChild("c2", "g1", 360, 220, 200, 160);
@@ -92,7 +95,7 @@ describe("canvas-group 折叠、7 色语义背板与随组平移", () => {
 
         const collapsed = toggleGroupCollapsedNodes(initial, "g1");
         const collapsedGroup = collapsed.find((n) => n.id === "g1")!;
-        expect(collapsedGroup.height).toBe(GROUP_COLLAPSED_HEIGHT);
+        expect(collapsedGroup.height).toBe(184);
         expect(GROUP_COLLAPSED_HEIGHT).toBe(56);
         expect(collapsedGroup.metadata?.collapsed).toBe(true);
         expect(collapsedGroup.metadata?.expandedHeight).toBe(420);
@@ -100,12 +103,42 @@ describe("canvas-group 折叠、7 色语义背板与随组平移", () => {
         expect(collapsed.find((n) => n.id === "c1")).toBe(c1);
         expect(collapsed.find((n) => n.id === "c2")).toBe(c2);
 
-        const expanded = toggleGroupCollapsedNodes(collapsed, "g1");
+        // 切换折叠态外观为 compact 时自动收起到 56px，切回 stacked 时恢复 184px
+        const compactCollapsed = changeGroupFolderStyleNodes(collapsed, "g1", "compact");
+        expect(compactCollapsed.find((n) => n.id === "g1")?.height).toBe(56);
+        const stackedCollapsed = changeGroupFolderStyleNodes(compactCollapsed, "g1", "stacked");
+        expect(stackedCollapsed.find((n) => n.id === "g1")?.height).toBe(184);
+        expect(CANVAS_GROUP_FOLDER_STYLE_ORDER).toHaveLength(6);
+
+        const expanded = toggleGroupCollapsedNodes(stackedCollapsed, "g1");
         const expandedGroup = expanded.find((n) => n.id === "g1")!;
         expect(expandedGroup.height).toBe(420);
         expect(expandedGroup.metadata?.collapsed).toBe(false);
         expect(expanded.find((n) => n.id === "c1")).toBe(c1);
         expect(expanded.find((n) => n.id === "c2")).toBe(c2);
+    });
+
+    it("extractGroupFolderCoverNodes 提取最多 4 张组内视觉媒体封面节点并跳过文本节点", () => {
+        const textNode: CanvasNodeData = {
+            id: "t1",
+            type: CanvasNodeType.Text,
+            title: "脚本文本",
+            position: { x: 0, y: 0 },
+            width: 200,
+            height: 120,
+            metadata: { content: "纯文本" },
+        };
+        const images = Array.from({ length: 5 }, (_, idx) => ({
+            id: `img-${idx}`,
+            type: CanvasNodeType.Image,
+            title: `图 ${idx}`,
+            position: { x: 0, y: 0 },
+            width: 200,
+            height: 200,
+            metadata: { content: `https://cdn.example/${idx}.png` },
+        }));
+        const covers = extractGroupFolderCoverNodes([textNode, ...images]);
+        expect(covers.map((item) => item.id)).toEqual(["img-0", "img-1", "img-2", "img-3"]);
     });
 
     it("toggleGroupCollapsedNodes 展开时若缺失 expandedHeight 则按子节点边界重算高度", () => {

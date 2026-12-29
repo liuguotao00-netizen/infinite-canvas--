@@ -2,16 +2,17 @@ import { useCallback, useEffect, useRef } from "react";
 import { nanoid } from "nanoid";
 
 import type { CanvasEditor } from "@/features/canvas/editor/canvas-editor";
+import { cloneCanvasDrawing, removeCanvasDrawings } from "@/features/canvas/lib/canvas-drawing-storage";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/features/canvas/lib/canvas-node-copy";
 import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
-import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasGroupFolderStyle, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import { CONFIG_REFERENCE_PATTERN } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { useCanvasUiStore } from "../../stores/use-canvas-ui-store";
 import { applyBatchPrimary, applyNodeConfigPatch, createCanvasNode } from "../../utils/canvas-node-helpers";
-import { GROUP_PADDING, getCanvasHiddenNodeIds, getNodeBounds, toggleGroupCollapsedNodes } from "../../utils/canvas-group";
+import { GROUP_PADDING, changeGroupFolderStyleNodes, getCanvasHiddenNodeIds, getNodeBounds, toggleGroupCollapsedNodes } from "../../utils/canvas-group";
 import { getContextResourceNodes, setNodeReferenceOrder } from "../../utils/canvas-resource-references";
 import { NODE_STATUS_SUCCESS } from "../canvas-page-shared";
 import type { CanvasPageState } from "./use-canvas-page-state";
@@ -50,7 +51,7 @@ type CanvasNodeActionsDeps = Pick<CanvasPageState,
     | "setAnnotationDialog"
     | "setMediaVersionNodeId"
     | "setVideoFrameNodeId"
-    | "setVideoSegmentNodeId"
+    | "setVideoSegmentDialog"
     | "setVideoEnhanceNodeId"
     | "setVideoDepthNodeId"
     | "setCollapsingBatchIds"
@@ -73,7 +74,7 @@ function nodePromptValue(node: CanvasNodeData): string {
 
 /** 节点增删改、复制/分组、批量展开及配置变更动作。 */
 export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: CanvasNodeActionExtras) {
-    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setAngleNodeId, setLightingNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setAnnotationDialog, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
+    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setAngleNodeId, setLightingNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setAnnotationDialog, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentDialog, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
     const { editor, cleanupCanvasFiles, getCanvasCenter } = extras;
     const batchAnimTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -135,7 +136,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         setAnnotationDialog?.((current) => (current && deletedIds.has(current.nodeId) ? null : current));
         clearIfDeleted(setMediaVersionNodeId);
         clearIfDeleted(setVideoFrameNodeId);
-        clearIfDeleted(setVideoSegmentNodeId);
+        setVideoSegmentDialog((current) => (current && deletedIds.has(current.nodeId) ? null : current));
         clearIfDeleted(setVideoEnhanceNodeId);
         clearIfDeleted(setVideoDepthNodeId);
         clearIfDeleted(setReferencePickerNodeId);
@@ -153,11 +154,23 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
                 return null;
             }
             const deletedIds = outcome.deletedNodeIds;
+            const remainingDrawingIds = new Set(
+                nodesRef.current
+                    .map((node) => node.metadata?.drawingId?.trim())
+                    .filter((id): id is string => Boolean(id)),
+            );
+            const orphanDrawingIds = before
+                .filter((node) => deletedIds.has(node.id))
+                .map((node) => node.metadata?.drawingId?.trim())
+                .filter((id): id is string => typeof id === "string" && id.length > 0 && !remainingDrawingIds.has(id));
+            if (orphanDrawingIds.length && projectId) {
+                void removeCanvasDrawings(projectId, orphanDrawingIds);
+            }
             clearDeletedUi(deletedIds);
             cleanupCanvasFiles({ nodes: nodesRef.current });
             return deletedIds;
         },
-        [cleanupCanvasFiles, clearDeletedUi, editor, message, nodesRef],
+        [cleanupCanvasFiles, clearDeletedUi, editor, message, nodesRef, projectId],
     );
 
     const deleteConnection = useCallback((connectionId: string) => {
@@ -232,14 +245,21 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         const position = { x: source.position.x + source.width + gap, y: source.position.y };
         const draft: CanvasNodeData = { ...source, id, position };
         const idMap = new Map([[source.id, id]]);
+        const isolatedMetadata = !isVariant && source.metadata
+            ? isolateCopiedNodeMetadata(source, idMap)
+            : undefined;
+        // 含本地矢量涂鸦标识的副本分配独立 drawingId 并克隆本地记录，避免两个节点共享同一涂鸦键。
+        if (isolatedMetadata?.drawingId) {
+            const sourceDrawingId = isolatedMetadata.drawingId;
+            const clonedDrawingId = nanoid();
+            isolatedMetadata.drawingId = clonedDrawingId;
+            isolatedMetadata.drawingRevision = 1;
+            void cloneCanvasDrawing(projectId, sourceDrawingId, clonedDrawingId).catch(() => undefined);
+        }
         const next: CanvasNodeData = {
             ...draft,
             title: isVariant ? `${source.title} · 变体` : nextCopiedNodeTitle(source.title, nodesRef.current.map((node) => node.title)),
-            metadata: isVariant
-                ? variantMetadata
-                : source.metadata
-                  ? isolateCopiedNodeMetadata(draft, idMap)
-                  : undefined,
+            metadata: isVariant ? variantMetadata : isolatedMetadata,
         };
 
         setNodes((prev) => {
@@ -269,7 +289,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
         setDialogNodeId(id);
-    }, []);
+    }, [projectId]);
 
     const createGroupFromSelection = useCallback((nodeIds?: string[]) => {
         const selectedIds = new Set(nodeIds || Array.from(selectedNodeIdsRef.current));
@@ -497,6 +517,14 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         });
     }, [nodesRef, setNodes]);
 
+    const changeGroupFolderStyle = useCallback((groupId: string, folderStyle: CanvasGroupFolderStyle) => {
+        const target = nodesRef.current.find((node) => node.id === groupId && node.type === CanvasNodeType.Group);
+        if (!target || target.metadata?.locked || target.metadata?.groupFolderStyle === folderStyle) return;
+        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+            setNodes((prev) => changeGroupFolderStyleNodes(prev, groupId, folderStyle));
+        });
+    }, [nodesRef, setNodes]);
+
     return {
         createNode,
         deleteNodes,
@@ -507,6 +535,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         createGroupFromSelection,
         toggleGroupCollapsed,
         changeGroupAccentColor,
+        changeGroupFolderStyle,
         toggleBatchExpanded,
         setBatchPrimary,
         handleNodeContentChange,

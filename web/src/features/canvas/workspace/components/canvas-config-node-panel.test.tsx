@@ -10,8 +10,9 @@ import { CanvasConfigNodePanel } from "./canvas-config-node-panel";
 let capturedModelPickerProps: Record<string, unknown> | null = null;
 
 vi.mock("@/shared/hooks/use-billing-quote", () => ({
-    useBillingQuote: () => ({ data: null, isFetching: false }),
-    billingQuoteLabel: () => "10",
+    useBillingQuote: () => ({ credits: 10, amountMicrocredits: 10_000_000, estimated: false, tone: "quote", loading: false, error: "" }),
+    billingQuoteLabel: () => "预计 10",
+    billingQuoteCompactAmount: () => "10",
 }));
 
 vi.mock("@/shared/components/workbench/model-picker", () => ({

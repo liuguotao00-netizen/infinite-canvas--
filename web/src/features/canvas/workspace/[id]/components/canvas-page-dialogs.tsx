@@ -14,6 +14,7 @@ import { CanvasVideoSegmentDialog } from "../../components/canvas-video-segment-
 import { CanvasVideoEnhanceDialog } from "../../components/canvas-video-enhance-dialog";
 import { CanvasVideoDepthDialog } from "../../components/canvas-video-depth-dialog";
 import { CanvasNodeCropDialog } from "../../components/canvas-node-crop-dialog";
+import { CanvasNodeOutpaintDialog } from "../../components/canvas-node-outpaint-dialog";
 import { CanvasNodeLayerDecompositionDialog } from "../../components/canvas-node-layer-decomposition-dialog";
 import { CanvasNodeRegionEditDialog } from "../../components/canvas-node-region-edit-dialog";
 import { CanvasNodeAnnotationDialog } from "../../components/canvas-node-annotation-dialog";
@@ -24,6 +25,8 @@ import { FullscreenPreview } from "../../components/canvas-fullscreen-preview";
 import { CanvasHistoryDrawer } from "../../components/canvas-history-drawer";
 import { CanvasNodeSearchModal } from "../../components/canvas-node-search-modal";
 import { CanvasImageCompareModal } from "../../components/canvas-image-compare-modal";
+import { CanvasPoseLibraryModal } from "../../components/canvas-pose-library-modal";
+import { CanvasDrawingEditorModal } from "../../components/canvas-drawing-editor-modal";
 import { CanvasCollageDialog } from "../../components/canvas-collage-dialog";
 import { CanvasVideoMergeDialog } from "../../components/canvas-video-merge-dialog";
 import { resolvePanoramaSourceNode } from "../../utils/canvas-panorama";
@@ -34,10 +37,11 @@ import type { CanvasPageModel } from "../canvas-page-model";
 /** CanvasPageDialogs：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
     const { state, renderData, nodeActions, nodeLayout, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, imageRegionEdit, imageAnnotation, extraTools, videoMerge } = view;
-    const { message, assetInsertPositionRef, openConfigDialog, effectiveConfig, currentProject, nodes, nodesRef, setNodes, setSelectedNodeIds, clearConfirmOpen, setClearConfirmOpen, assetPickerOpen, setAssetPickerOpen, assetPickerTab, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, trimmingAudio, audioStemNodeId, setSplitNodeId, setUpscaleNodeId, setPanoramaConfigNodeId, regionEditNodeId, annotationDialog, setAnnotationDialog, setPreviewNodeId, setMediaVersionNodeId, setTextEditorNodeId, setVideoFrameNodeId, setVideoSegmentNodeId, setVideoEnhanceNodeId, setVideoDepthNodeId } = state;
+    const { message, assetInsertPositionRef, openConfigDialog, effectiveConfig, currentProject, nodes, nodesRef, setNodes, setSelectedNodeIds, clearConfirmOpen, setClearConfirmOpen, assetPickerOpen, setAssetPickerOpen, assetPickerTab, setInfoNodeId, setCropNodeId, setOutpaintNodeId, setAudioTrimNodeId, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, trimmingAudio, audioStemNodeId, setSplitNodeId, setUpscaleNodeId, setPanoramaConfigNodeId, regionEditNodeId, annotationDialog, setAnnotationDialog, setPreviewNodeId, setMediaVersionNodeId, setTextEditorNodeId, setVideoFrameNodeId, videoSegmentDialog, setVideoSegmentDialog, setVideoEnhanceNodeId, setVideoDepthNodeId } = state;
     const { getBatchGroupNodes } = mediaActions;
     const { infoNode, audioTrimNode, audioTrimTooShort, previewNode, mediaVersionNode, textEditorNode } = renderData;
     const cropNode = useMediaDialogNode(renderData.cropNode, message, view.media);
+    const outpaintNode = useMediaDialogNode(renderData.outpaintNode, message, view.media);
     const splitNode = useMediaDialogNode(renderData.splitNode, message, view.media);
     const upscaleNode = useMediaDialogNode(renderData.upscaleNode, message, view.media);
     const panoramaConfigNode = useMediaDialogNode(renderData.panoramaConfigNode, message, view.media);
@@ -51,10 +55,10 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
     const regionEditNode = useCanvasNode(state.projectId, regionEditNodeId) ?? null;
     const annotationNode = useCanvasNode(state.projectId, annotationDialog?.nodeId ?? null) ?? null;
     const { clearCanvas, updateTextNode, updateTextNodeFormat } = nodeActions;
-    const { handleAssetInsert } = imports;
+    const { handleAssetInsert, handleBatchAssetInsert } = imports;
     const { extractAudio } = audioTrim;
     const { downloadNodeImage } = mediaActions;
-    const { cropImageNode, splitImageNode, upscaleImageNode, createPanoramaFromImageNode } = imageEdit;
+    const { cropImageNode, outpaintImageNode, splitImageNode, upscaleImageNode, createPanoramaFromImageNode } = imageEdit;
 
     return (
         <>
@@ -179,15 +183,27 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                     }}
                 />
             ) : null}
-            {videoSegmentNode ? (
+            {videoSegmentNode && videoSegmentDialog ? (
                 <CanvasVideoSegmentDialog
                     node={videoSegmentNode}
                     open
+                    mode={videoSegmentDialog.mode}
                     config={effectiveConfig}
-                    onClose={() => setVideoSegmentNodeId(null)}
+                    onClose={() => setVideoSegmentDialog(null)}
                     onConfirm={(request) => {
-                        setVideoSegmentNodeId(null);
+                        setVideoSegmentDialog(null);
                         void video.createSegment(videoSegmentNode.id, request);
+                    }}
+                    onConfirmAudio={(request) => {
+                        setVideoSegmentDialog(null);
+                        void extractAudio(
+                            videoSegmentNode,
+                            {
+                                start: request.startMs / 1000,
+                                end: request.endMs / 1000,
+                            },
+                            request.durationMs > 0 ? request.durationMs / 1000 : undefined,
+                        );
                     }}
                 />
             ) : null}
@@ -217,6 +233,18 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
             ) : null}
 
             {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => cropImageNode(cropNode!, crop)} /> : null}
+            {outpaintNode?.metadata?.content ? (
+                <CanvasNodeOutpaintDialog
+                    open
+                    imageUrl={outpaintNode.metadata.content}
+                    sourceWidth={outpaintNode.metadata.naturalWidth || outpaintNode.width}
+                    sourceHeight={outpaintNode.metadata.naturalHeight || outpaintNode.height}
+                    config={effectiveConfig}
+                    onClose={() => setOutpaintNodeId(null)}
+                    onMissingConfig={() => openConfigDialog(true)}
+                    onConfirm={(params) => void outpaintImageNode(outpaintNode, params)}
+                />
+            ) : null}
             <CanvasNodeLayerDecompositionDialog
                 open={Boolean(layerDecomposeNode)}
                 node={layerDecomposeNode}
@@ -374,10 +402,10 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
 
             <CanvasNodeSearchModal
                 open={extraTools.searchOpen}
+                projectId={state.projectId}
                 nodes={nodes}
                 onSelectNode={(nodeId) => {
                     nodeLayout.focusNode(nodeId);
-                    setSelectedNodeIds(new Set([nodeId]));
                 }}
                 onClose={() => extraTools.setSearchOpen(false)}
             />
@@ -386,6 +414,24 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                 open={extraTools.compareOpen}
                 items={extraTools.compareImageItems}
                 onClose={() => extraTools.setCompareOpen(false)}
+            />
+
+            <CanvasPoseLibraryModal
+                open={extraTools.poseLibraryOpen}
+                onClose={() => {
+                    assetInsertPositionRef.current = null;
+                    extraTools.setPoseLibraryOpen(false);
+                }}
+                onInsert={handleBatchAssetInsert}
+            />
+
+            <CanvasDrawingEditorModal
+                open={Boolean(extraTools.drawingModalState)}
+                projectId={state.projectId}
+                target={extraTools.drawingModalState}
+                onClose={extraTools.closeDrawingBoard}
+                onSave={extraTools.handleSaveDrawing}
+                onSavingChange={extraTools.setDrawingSaving}
             />
 
             <CanvasCollageDialog

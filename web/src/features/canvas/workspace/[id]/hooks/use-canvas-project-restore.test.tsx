@@ -7,6 +7,7 @@ import { isCanvasDraftProject, selectCanvasProject, useCanvasStore } from "@/fea
 import { useCanvasProjectRestore } from "./use-canvas-project-restore";
 
 const loadCanvasProjectForEditingMock = vi.hoisted(() => vi.fn());
+const ensureCanvasNodeAssetMock = vi.hoisted(() => vi.fn());
 const hasRemoteSessionMock = vi.hoisted(() => ({ value: false }));
 
 vi.mock("../use-canvas-sync-polling", () => ({
@@ -21,9 +22,12 @@ vi.mock("../canvas-page-shared", async (importOriginal) => ({
 vi.mock("@/shared/runtime-bridge", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/shared/runtime-bridge")>()),
     hasRemoteUserDataSyncSession: () => hasRemoteSessionMock.value,
+    ensureCanvasNodeAsset: (...args: unknown[]) => ensureCanvasNodeAssetMock(...args),
+    loadAssetsForUse: vi.fn(async () => undefined),
     loadCanvasProjectForEditing: (...args: unknown[]) => loadCanvasProjectForEditingMock(...args),
     subscribeRemoteUserDataReady: () => () => undefined,
     registerCanvasGenerationLiveProject: () => () => undefined,
+    createCanvasGenerationLiveProjectAdapter: () => ({}),
 }));
 
 vi.mock("@/shared/media/image-storage", async (importOriginal) => ({
@@ -168,6 +172,7 @@ test("切换到另一个账号时仍会重新恢复项目", async () => {
 afterEach(() => {
     hasRemoteSessionMock.value = false;
     loadCanvasProjectForEditingMock.mockReset();
+    ensureCanvasNodeAssetMock.mockReset();
     window.history.replaceState(null, "");
     useCanvasStore.setState({ projects: [], draftProjects: {}, localVersionById: {}, saveStatusById: {}, saveDetailById: {} });
 });
@@ -232,4 +237,56 @@ test("空白草稿态走默认本地 Agent 权限零 404 拉取，物化并落�
     expect(appQueryClient.getQueryDefaults(["canvas-permission", "u1", draftId, "conv-1"])?.staleTime).toBeUndefined();
 
     unmount();
+});
+
+test("画布恢复时已绑定权威 assetId 的生成成功节点不再重复补登记，未绑定节点仍正常补登记", async () => {
+    hasRemoteSessionMock.value = true;
+    ensureCanvasNodeAssetMock.mockResolvedValue({ assetId: "ua-new-1", created: true, syncPending: false });
+    const { page } = createPage();
+    const boundNode = {
+        id: "node-bound",
+        type: "image",
+        title: "电音赛博01",
+        position: { x: 0, y: 0 },
+        width: 300,
+        height: 300,
+        metadata: {
+            taskId: "task-1",
+            assetId: "ua-already-saved",
+            content: "/api/v1/resources/r1/file",
+            storageKey: "resource:r1",
+            status: "success",
+        },
+    };
+    const unboundNode = {
+        id: "node-unbound",
+        type: "image",
+        title: "待补登记节点",
+        position: { x: 400, y: 0 },
+        width: 300,
+        height: 300,
+        metadata: {
+            taskId: "task-2",
+            content: "/api/v1/resources/r2/file",
+            storageKey: "resource:r2",
+            status: "success",
+        },
+    };
+
+    renderHook(() =>
+        useCanvasProjectRestore({
+            ...page,
+            projectLoaded: true,
+            nodes: [boundNode, unboundNode] as unknown as RestoreDeps["nodes"],
+        }),
+    );
+
+    await waitFor(() => expect(ensureCanvasNodeAssetMock).toHaveBeenCalledTimes(1));
+    expect(ensureCanvasNodeAssetMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+            canvasId: "project-1",
+            taskId: "task-2",
+            node: expect.objectContaining({ id: "node-unbound" }),
+        }),
+    );
 });

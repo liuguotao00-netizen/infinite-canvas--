@@ -149,14 +149,23 @@ function makeDraftResult(id: string, taskId: string): GenerationResult {
 
 describe("ResultsPanel（视频工作台样片单轨术语与多分辨率生成成片）", () => {
     const previousConfig = useConfigStore.getState().config;
+    const previousPublicSettings = useConfigStore.getState().publicSettings;
+
+    const setCatalog = (finalResolutions: string[]) => {
+        const catalog = buildCatalog(finalResolutions);
+        useConfigStore.setState({
+            config: catalog,
+            publicSettings: { modelChannel: { channels: catalog.publicChannels } } as never,
+        });
+    };
 
     afterEach(() => {
         cleanup();
-        useConfigStore.setState({ config: previousConfig });
+        useConfigStore.setState({ config: previousConfig, publicSettings: previousPublicSettings });
     });
 
     test("即时结果卡与历史卡统一展示「样片」角标，彻底消除「草稿 / 生成正片」并支持多档成片分辨率选择", async () => {
-        useConfigStore.setState({ config: buildCatalog(["720p", "1080p", "4k"]) });
+        setCatalog(["720p", "1080p", "4k"]);
         const onRetryLog = vi.fn();
         const historyLog = makeDraftLog("log-history-1", "task-draft-history");
         const resultLog = makeDraftLog("log-result-1", "task-draft-result");
@@ -202,7 +211,7 @@ describe("ResultsPanel（视频工作台样片单轨术语与多分辨率生成�
     });
 
     test("单档分辨率直接呈现「生成 720P 成片」按钮并点击透传 720p", () => {
-        useConfigStore.setState({ config: buildCatalog(["720p"]) });
+        setCatalog(["720p"]);
         const onRetryLog = vi.fn();
         const historyLog = makeDraftLog("log-single", "task-single");
 
@@ -233,7 +242,7 @@ describe("ResultsPanel（视频工作台样片单轨术语与多分辨率生成�
     });
 
     test("网格默认渲染轻量缩略图零常驻视频解码器，点播切卡恒定 ≤ 1 个活跃播放态且删卡自动复位", () => {
-        useConfigStore.setState({ config: buildCatalog(["1080p"]) });
+        setCatalog(["1080p"]);
         const resultA = makeDraftResult("result-a", "task-a");
         const logB = makeDraftLog("log-b", "task-b");
         const logC = makeDraftLog("log-c", "task-c");

@@ -22,6 +22,7 @@ test("按节点类型：生成入口主条 vs ⋯", () => {
     expect(generationEntryOnPrimaryToolbar(node(CanvasNodeType.Config))).toBe(true);
     expect(generationEntryOnPrimaryToolbar(node(CanvasNodeType.Image, { content: "x" }))).toBe(false);
     expect(generationEntryInMoreMenu(node(CanvasNodeType.Video, { content: "v" }))).toBe(true);
+    expect(generationEntryOnPrimaryToolbar(node(CanvasNodeType.Audio, { content: "a" }))).toBe(true);
     expect(generationEntryInMoreMenu(node(CanvasNodeType.Audio, { content: "a" }))).toBe(false);
     expect(generationEntryInMoreMenu(node(CanvasNodeType.Director))).toBe(false);
     expect(generationEntryInMoreMenu(node(CanvasNodeType.Group))).toBe(false);
@@ -45,6 +46,6 @@ test("按节点类型：⋯ 素材与图片特有项", () => {
     expect(mediaUploadOnPrimaryToolbar(audio)).toBe(false);
     expect(mediaReplaceInMoreMenu(emptyAudio)).toBe(false);
     expect(mediaReplaceInMoreMenu(audio)).toBe(true);
-    expect(moreMenuSaveToAsset(audio)).toBe(false);
+    expect(moreMenuSaveToAsset(audio)).toBe(true);
     expect(moreMenuSaveToAsset(node(CanvasNodeType.Video, { content: "v.mp4" }))).toBe(true);
 });

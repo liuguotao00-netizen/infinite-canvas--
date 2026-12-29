@@ -9,8 +9,9 @@ import type { CanvasResourceReference } from "../utils/canvas-resource-reference
 import { CanvasNodePromptPanel } from "./canvas-node-prompt-panel";
 
 vi.mock("@/shared/hooks/use-billing-quote", () => ({
-    useBillingQuote: () => ({ data: null, isFetching: false }),
-    billingQuoteLabel: () => "10",
+    useBillingQuote: () => ({ credits: 10, amountMicrocredits: 10_000_000, estimated: false, tone: "quote", loading: false, error: "" }),
+    billingQuoteLabel: () => "预计 10",
+    billingQuoteCompactAmount: () => "10",
 }));
 
 vi.mock("@/shared/hooks/use-resource-access-url", () => ({
@@ -30,6 +31,7 @@ vi.mock("@/shared/components/workbench/model-picker", () => ({
 vi.mock("./canvas-video-settings-popover", () => ({
     CanvasVideoSettingsPopover: () => <div data-testid="mock-video-settings" />,
     FrameReferencePicker: ({ label }: { label: string }) => <div>{label}</div>,
+    FrameReferenceTile: ({ label }: { label: string }) => <div>{label}</div>,
 }));
 
 vi.mock("./canvas-prompt-library", () => ({
@@ -460,5 +462,82 @@ describe("CanvasNodePromptPanel 视频 @ 媒体引用拦截", () => {
         );
         const countInput = screen.getByLabelText("文本生成份数") as HTMLInputElement;
         expect(countInput.value).toBe("3");
+    });
+
+    test("视频首尾帧模式点击「互换首尾帧」原子交换 firstFrameNodeId 与 lastFrameNodeId", () => {
+        const previousConfig = useConfigStore.getState().config;
+        const previousPublicSettings = useConfigStore.getState().publicSettings;
+        const catalog: AiConfig = {
+            ...defaultConfig,
+            model: "vid-frames",
+            videoModel: "vid-frames",
+            videoChannelId: "ch-frames",
+            activeChannelId: "ch-frames",
+            publicChannels: [
+                {
+                    id: "ch-frames",
+                    name: "首尾帧视频渠道",
+                    models: ["vid-frames"],
+                    modelCosts: [
+                        {
+                            model: "vid-frames",
+                            capability: "video",
+                            capabilityConfig: {
+                                video: {
+                                    operations: ["image_to_video", "text_to_video"],
+                                    resolutions: ["720p"],
+                                    ratios: ["16:9"],
+                                    duration: { values: [5] },
+                                    input: { maxImages: 2 },
+                                    modeLimits: {
+                                        image_to_video: { maxImages: 2, inputRoles: ["first_frame", "last_frame"] },
+                                    },
+                                },
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
+        useConfigStore.setState({
+            config: catalog,
+            publicSettings: { modelChannel: { channels: catalog.publicChannels } } as never,
+        });
+        try {
+            const onConfigChange = vi.fn();
+            const videoNode = makeVideoNode({
+                model: "vid-frames",
+                channelId: "ch-frames",
+                videoReferenceMode: "frames",
+                firstFrameNodeId: IMAGE_1.id,
+                lastFrameNodeId: IMAGE_2.id,
+                prompt: "镜头缓慢推进",
+            });
+            render(
+                <CanvasNodePromptPanel
+                    node={videoNode}
+                    connectedNodes={[IMAGE_1, IMAGE_2]}
+                    videoFrameOptions={[
+                        { nodeId: IMAGE_1.id, label: "图 1", previewUrl: IMAGE_1.metadata?.content },
+                        { nodeId: IMAGE_2.id, label: "图 2", previewUrl: IMAGE_2.metadata?.content },
+                    ]}
+                    onPromptChange={vi.fn()}
+                    onConfigChange={onConfigChange}
+                    onGenerate={vi.fn()}
+                    onStop={vi.fn()}
+                />,
+            );
+
+            fireEvent.click(screen.getByRole("button", { name: "互换首尾帧" }));
+            expect(onConfigChange).toHaveBeenCalledWith(
+                videoNode.id,
+                expect.objectContaining({
+                    firstFrameNodeId: IMAGE_2.id,
+                    lastFrameNodeId: IMAGE_1.id,
+                }),
+            );
+        } finally {
+            useConfigStore.setState({ config: previousConfig, publicSettings: previousPublicSettings });
+        }
     });
 });

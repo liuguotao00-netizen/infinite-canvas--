@@ -18,7 +18,7 @@ import { CanvasZoomControls } from "./components/canvas-zoom-controls";
 import { CanvasMediaRuntimeProvider } from "./components/canvas-media-runtime";
 import { normalizeCanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
 import { useCanvasRenderWindow } from "./hooks/use-canvas-render-window";
-import { getCanvasHiddenNodeIds } from "./utils/canvas-group";
+import { extractGroupFolderCoverNodes, getCanvasHiddenNodeIds } from "./utils/canvas-group";
 import { isHiddenBatchConnectionEndpoint } from "./utils/canvas-node-helpers";
 import { createAudioPlaybackService } from "../media/application/audio-playback";
 import { createAudioWaveformService } from "../media/application/audio-waveform";
@@ -149,6 +149,32 @@ export default function SharedCanvasPage() {
         }
         return counts;
     }, [nodes]);
+    const groupCoverNodesById = useMemo(() => {
+        const grouped = new Map<string, CanvasNodeData[]>();
+        for (const node of nodes) {
+            if (node.type !== CanvasNodeType.Group && node.metadata?.groupId) {
+                const list = grouped.get(node.metadata.groupId);
+                if (list) list.push(node);
+                else grouped.set(node.metadata.groupId, [node]);
+            }
+        }
+        const covers = new Map<string, CanvasNodeData[]>();
+        for (const [groupId, children] of grouped) {
+            covers.set(groupId, extractGroupFolderCoverNodes(children));
+        }
+        return covers;
+    }, [nodes]);
+    const connectedNodesByNodeId = useMemo(() => {
+        const map = new Map<string, CanvasNodeData[]>();
+        for (const edge of connections) {
+            const source = nodeById.get(edge.fromNodeId);
+            if (!source) continue;
+            const list = map.get(edge.toNodeId);
+            if (list) list.push(source);
+            else map.set(edge.toNodeId, [source]);
+        }
+        return map;
+    }, [connections, nodeById]);
     const allDisplayNodes = useMemo(
         () => (hiddenRenderNodeIds.size ? nodes.filter((node) => !hiddenRenderNodeIds.has(node.id)) : nodes),
         [hiddenRenderNodeIds, nodes],
@@ -386,9 +412,11 @@ export default function SharedCanvasPage() {
                                             isConnectionTarget={false}
                                             isConnecting={false}
                                             groupChildCount={groupChildCountById.get(node.id) || 0}
+                                            groupCoverNodes={groupCoverNodesById.get(node.id) ?? EMPTY_NODES}
                                             showPanel={false}
                                             showImageInfo={Boolean(project.showImageInfo)}
                                             readOnly
+                                            connectedNodes={connectedNodesByNodeId.get(node.id) ?? EMPTY_NODES}
                                             onMouseDown={handleNodeMouseDown}
                                             onHoverStart={noop}
                                             onHoverEnd={noop}

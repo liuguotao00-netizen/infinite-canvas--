@@ -1,7 +1,7 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
 import type { CanvasNodeData, ContextMenuState, Position, SelectionBox } from "@/shared/types/canvas";
-import type { CanvasClipboard } from "../utils/canvas-clipboard";
+import { parseCanvasClipboardToken, type CanvasClipboard } from "../utils/canvas-clipboard";
 
 type UseCanvasShortcutsOptions = {
     selectedNodeIdsRef: MutableRefObject<Set<string>>;
@@ -18,7 +18,7 @@ type UseCanvasShortcutsOptions = {
     setInfoNodeId: Dispatch<SetStateAction<string | null>>;
     setCropNodeId: Dispatch<SetStateAction<string | null>>;
     copySelectedNodes: (event: ClipboardEvent) => void;
-    pasteCopiedNodes: (token?: string) => boolean;
+    pasteCopiedNodes: (token?: string, position?: Position) => boolean;
     pasteSystemClipboard: (data: DataTransfer) => Promise<void>;
     deleteNodes?: (ids: ReadonlySet<string>) => unknown;
     onEscapePriority?: () => boolean;
@@ -28,6 +28,25 @@ type UseCanvasShortcutsOptions = {
 
 function isClipboardEvent(event: KeyboardEvent | ClipboardEvent): event is ClipboardEvent {
     return event.type === "copy" || event.type === "paste" || (typeof ClipboardEvent !== "undefined" && event instanceof ClipboardEvent);
+}
+
+/**
+ * 检测当前是否存在阻断画布编辑快捷键的活跃全屏/模态弹窗（如 Antd Modal、搜索弹窗、拼图/草图/姿势库、3D 导演台）。
+ * 当弹窗打开但焦点回落至 document.body 时，除 Esc 外统一暂停画布快捷键，防止误删或误改底层节点。
+ */
+function hasBlockingCanvasModal(): boolean {
+    if (typeof document === "undefined") return false;
+    if (document.querySelector('iframe[title="3D导演台"]')) return true;
+    const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], .ant-modal-wrap');
+    for (const el of dialogs) {
+        if (el.classList.contains("ant-modal-wrap")) {
+            if (el.style.display === "none") continue;
+            if (el.querySelector(".ant-modal")) return true;
+            continue;
+        }
+        if (el.style.display !== "none") return true;
+    }
+    return false;
 }
 
 /** 画布键盘与剪贴板快捷键（复制/粘贴/撤销/重做/全选/删除/Esc）。 */
@@ -128,10 +147,17 @@ export function useCanvasShortcuts({
                     return;
                 }
                 event.preventDefault();
-                const token = data.getData("application/x-mfncanvas-nodes");
+                const token = parseCanvasClipboardToken(data);
                 if (token) {
                     // 不透明标记匹配当前复制包或同一账号持久复制包时走画布粘贴；系统内容已变化时 token 为空。
                     pasteCopiedNodes(token);
+                    return;
+                }
+                // 当系统剪贴板已有外部文件/图片或非空纯文本时，优先走系统粘贴，绝不被内存旧节点劫持。
+                const hasExternalFiles = data.files.length > 0 || Array.from(data.items || []).some((item) => item.kind === "file");
+                const hasExternalText = Boolean(data.getData("text/plain").trim());
+                if (hasExternalFiles || hasExternalText) {
+                    void pasteSystemClipboard(data);
                     return;
                 }
                 if (!pasteCopiedNodes()) void pasteSystemClipboard(data);
@@ -140,6 +166,9 @@ export function useCanvasShortcuts({
 
             const key = event.key.toLowerCase();
             const isModifierShortcut = event.metaKey || event.ctrlKey;
+
+            // 存在阻塞性模态弹窗时，仅允许 Esc 逐层关闭，暂停其余画布编辑/导航快捷键。
+            if (key !== "escape" && hasBlockingCanvasModal()) return;
 
             if (isModifierShortcut && !event.altKey && event.shiftKey && key === "f") {
                 event.preventDefault();
@@ -183,6 +212,14 @@ export function useCanvasShortcuts({
             if (isModifierShortcut && !event.altKey && key === "g") {
                 event.preventDefault();
                 editor.tools.run("createGroup");
+                return;
+            }
+
+            if (isModifierShortcut && !event.altKey && !event.shiftKey && key === "d") {
+                if (selectedNodeIdsRef.current.size === 1) {
+                    event.preventDefault();
+                    editor.tools.run("duplicateVariant");
+                }
                 return;
             }
 

@@ -9,7 +9,7 @@ import { ImagePromptSettings } from "@/features/workbench/components/image-promp
 import { WorkbenchPromptInput } from "@/features/workbench/components/workbench-prompt-input";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { CreditSymbol } from "@/shared/constant/credits";
-import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
+import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
 import { applyModelSelection, modelRequestOptions } from "@/shared/lib/model-selection";
 import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
@@ -65,15 +65,16 @@ export function WorkbenchPanel({
         imageCount: references.length,
     });
     const quoteLabel = billingQuoteLabel(billingQuote);
+    const compactQuoteNumber = billingQuoteCompactAmount(billingQuote);
     const generateLabel = pendingCount ? (
         `继续提交（${pendingCount} 生成中）`
-    ) : workflowModel ? (
+    ) : workflowModel || !compactQuoteNumber ? (
         "开始创作"
     ) : (
         <span className="inline-flex items-center gap-1">
             <span>开始创作</span>
             <CreditSymbol />
-            <span className="tabular-nums">{quoteLabel}</span>
+            <span className="tabular-nums">{compactQuoteNumber}</span>
         </span>
     );
 
@@ -143,6 +144,7 @@ export function WorkbenchPanel({
                 <button
                     type="button"
                     disabled={!canGenerate}
+                    title={!workflowModel && compactQuoteNumber ? quoteLabel : undefined}
                     onClick={onGenerate}
                     className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 !bg-zinc-950 px-4 text-sm font-medium !text-white transition-all hover:!bg-zinc-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 dark:!bg-white dark:!text-zinc-950 dark:hover:!bg-zinc-200"
                 >

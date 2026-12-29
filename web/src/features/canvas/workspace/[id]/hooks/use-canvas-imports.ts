@@ -239,6 +239,56 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
         [],
     );
 
+    const handleBatchAssetInsert = useCallback(
+        (payloads: InsertAssetPayload[]) => {
+            const mediaPayloads = payloads.filter((item) => item.kind !== "text");
+            if (!mediaPayloads.length) return;
+            const anchor = assetInsertPositionRef.current || getCanvasCenter();
+            assetInsertPositionRef.current = null;
+            const gap = 36;
+            const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(mediaPayloads.length))));
+
+            let workingNodes = [...nodesRef.current];
+            const insertedIds: string[] = [];
+
+            const collides = (x: number, y: number, width: number, height: number) =>
+                workingNodes.some(
+                    (node) =>
+                        node.position.x < x + width + gap
+                        && x < node.position.x + node.width + gap
+                        && node.position.y < y + height + gap
+                        && y < node.position.y + node.height + gap,
+                );
+
+            mediaPayloads.forEach((payload, index) => {
+                const col = index % cols;
+                const row = Math.floor(index / cols);
+                const probe = applyCanvasAssetPayload(workingNodes, payload, { center: anchor });
+                if (!probe) return;
+                const created = probe.nodes[probe.nodes.length - 1];
+                let x = anchor.x - created.width / 2 + col * (created.width + gap);
+                const y = anchor.y - created.height / 2 + row * (created.height + gap);
+                let guard = 0;
+                while (collides(x, y, created.width, created.height) && guard < 40) {
+                    x += created.width + gap;
+                    guard += 1;
+                }
+                const placed: CanvasNodeData = { ...created, position: { x, y } };
+                workingNodes = [...workingNodes, placed];
+                insertedIds.push(placed.id);
+            });
+
+            if (!insertedIds.length) return;
+            nodesRef.current = workingNodes;
+            setNodes(workingNodes);
+            setSelectedNodeIds(new Set(insertedIds));
+            setSelectedConnectionId(null);
+            if (insertedIds.length === 1) setDialogNodeId(insertedIds[0]);
+            message.success(`已插入 ${insertedIds.length} 张参考图到画布`);
+        },
+        [assetInsertPositionRef, getCanvasCenter, message, nodesRef, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
+    );
+
     const handleUploadRequest = useCallback((nodeId?: string, position?: Position) => {
         uploadTargetRef.current = { nodeId, position };
         if (imageInputRef.current) imageInputRef.current.multiple = !nodeId;
@@ -443,6 +493,7 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
         handleDrop,
         pasteAssistantImage,
         handleAssetInsert,
+        handleBatchAssetInsert,
     };
 }
 

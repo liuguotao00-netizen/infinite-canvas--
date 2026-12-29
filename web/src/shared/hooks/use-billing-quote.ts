@@ -9,6 +9,7 @@ import { ADMIN_CREDIT_SCALE } from "@/shared/constant/credits";
 import { type LogicalModelQuote } from "@/shared/api/logical-models";
 import { quoteModel } from "@/shared/api/logical-models";
 import { catalogModelCostFor, type AiConfig } from "@/shared/lib/model-config-pure";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { VideoDraftRequest } from "@/shared/types/model-contracts";
 
@@ -52,6 +53,16 @@ const emptyQuote: BillingQuoteState = { credits: null, amountMicrocredits: null,
 
 /** 0 是有效报价（免费档）；拿不到报价返回 undefined。 */
 
+
+/**
+ * 主按钮/底栏用的极简积分数字：
+ * 仅当存在有效正数报价时返回纯数字（绝不带「预估 / 预计 / 报价暂不可用」等文案噪音）；
+ * 免费（0）、未配置模型、关闭计费或报价加载/不可用时一律返回空串，由调用方直接隐藏徽标。
+ */
+export function billingQuoteCompactAmount(state: Pick<BillingQuoteState, "credits">): string {
+    if (state.credits === null || !Number.isFinite(state.credits) || state.credits <= 0) return "";
+    return state.credits.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+}
 
 export function billingQuoteLabel(state: Pick<BillingQuoteState, "credits" | "estimated" | "tone">) {
     if (state.credits !== null) {
@@ -151,7 +162,8 @@ function fromServer(quote: LogicalModelQuote, quantity: number): BillingQuoteSta
 /** 与后端 QuoteModelPrice 同源估价。系统图文固定价走本地价档；视频、逻辑模型和按用量走服务端。失败保持 null。 */
 export function useBillingQuote(input: UseBillingQuoteInput): BillingQuoteState {
     const token = useUserStore((state) => state.user?.id ?? "");
-    const config = useMemo(() => capabilityQuoteConfig(input), [input]);
+    const creditsEnabled = useConfigStore((state) => state.publicSettings?.features?.creditsEnabled !== false);
+    const config = useMemo(() => (creditsEnabled ? capabilityQuoteConfig(input) : undefined), [creditsEnabled, input]);
     const requirements = useMemo(() => (config && input.capability ? quoteRequirements(input, config) : undefined), [config, input]);
     const explicitDraftDefined = input.videoDraft !== undefined;
     const explicitDraftCreate = input.videoDraft?.create;
@@ -192,7 +204,7 @@ export function useBillingQuote(input: UseBillingQuoteInput): BillingQuoteState 
     const currentServer = serverState?.key === quoteRequestKey ? serverState.state : null;
 
     useEffect(() => {
-        if (!serverQuote || !token) {
+        if (!creditsEnabled || !serverQuote || !token) {
             setServerState(null);
             return;
         }
@@ -210,9 +222,9 @@ export function useBillingQuote(input: UseBillingQuoteInput): BillingQuoteState 
         return () => controller.abort();
         // quoteRequestKey 是规范化后的报价请求，避免对象引用变化重复报价。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [quantity, quoteRequestKey, token]);
+    }, [creditsEnabled, quantity, quoteRequestKey, token]);
 
-    if (!config || hasSettingIssues) return emptyQuote;
+    if (!creditsEnabled || !config || hasSettingIssues) return emptyQuote;
     if (serverQuote) {
         if (currentServer?.tone === "quote") return currentServer;
         if (localCredits !== null) return fromLocal(localCredits);

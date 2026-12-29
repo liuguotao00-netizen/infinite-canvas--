@@ -27,7 +27,7 @@ import {
 import { preserveVideoSettings } from "@/shared/lib/media-settings";
 import { boolConfig } from "@/shared/lib/seedance-video";
 import { CreditSymbol } from "@/shared/constant/credits";
-import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
+import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { applyModelSelection } from "@/shared/lib/model-selection";
 import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { planVideoInput, validateVideoInput } from "@/shared/lib/video-input-plan";
@@ -175,17 +175,18 @@ export function WorkbenchPanel({
         ...(plan.referenceVideoSeconds !== undefined ? { referenceVideoSeconds: plan.referenceVideoSeconds } : {}),
     });
     const quoteLabel = billingQuoteLabel(billingQuote);
+    const compactQuoteNumber = billingQuoteCompactAmount(billingQuote);
     const videoContract = videoProfileForOperation(videoCapability, quoteOperation) || videoCapability;
     const watermarkSupported = videoContract?.watermark?.supported === true;
     const generateSideLabel = pendingCount ? (
         `生成中（${pendingCount}）`
-    ) : workflowSelected ? (
+    ) : workflowSelected || !compactQuoteNumber ? (
         "开始生成"
     ) : (
         <span className="inline-flex items-center justify-center gap-1">
             <span>开始生成</span>
             <CreditSymbol />
-            <span className="tabular-nums">{quoteLabel}</span>
+            <span className="tabular-nums">{compactQuoteNumber}</span>
         </span>
     );
 
@@ -476,6 +477,7 @@ export function WorkbenchPanel({
                 <button
                     type="button"
                     disabled={!effectiveCanGenerate}
+                    title={!workflowSelected && compactQuoteNumber ? quoteLabel : undefined}
                     onClick={onGenerate}
                     className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-0 !bg-zinc-950 px-4 text-sm font-medium !text-white transition-all hover:!bg-zinc-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-40 dark:!bg-white dark:!text-zinc-950 dark:hover:!bg-zinc-200"
                 >

@@ -109,6 +109,21 @@ describe("CanvasNodeSearchModal", () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    test("点击搜索结果行可触发 onSelectNode 与 onClose", () => {
+        const onSelectNode = vi.fn();
+        const onClose = vi.fn();
+        render(
+            <CanvasNodeSearchModal open={true} nodes={sampleNodes} onSelectNode={onSelectNode} onClose={onClose} />,
+        );
+
+        const targetOption = screen.getByRole("option", { name: /追逐镜头/ });
+        fireEvent.mouseEnter(targetOption);
+        fireEvent.click(targetOption);
+
+        expect(onSelectNode).toHaveBeenCalledWith("node-video-1");
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     test("按下 Escape（含焦点不在弹窗内）关闭弹窗并阻断冒泡，且无硬编码黑色类名", () => {
         const onClose = vi.fn();
         const bubbleSpy = vi.fn();

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 
 import { generationFromConfig } from "@/shared/lib/asset-generation";
+import { catalogVideoCapability } from "@/shared/lib/catalog-capability";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { metadataFromConfig } from "../../../lib/generation-contract";
 import { createVideoProcessingService } from "../../../media/application/video-processing";
@@ -27,6 +28,7 @@ type VideoActionsDeps = Pick<CanvasPageState,
     | "setConnections"
     | "setSelectedNodeIds"
     | "setSelectedConnectionId"
+    | "setDialogNodeId"
     | "generationRuntime"
     | "projectId"
 >;
@@ -43,7 +45,7 @@ function isAbortError(error: unknown, signal: AbortSignal) {
 
 /** 视频截帧/参考片段/增强/深度的页面动作编排：应用服务负责规划与端口调用，这里只做会话状态与任务面板同步。 */
 export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSession, nodeTasks: NodeTasksPort) {
-    const { message, effectiveConfig, nodes, nodesRef, connectionsRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, generationRuntime, projectId } = page;
+    const { message, effectiveConfig, nodes, nodesRef, connectionsRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, generationRuntime, projectId } = page;
     const [task, setTask] = useState<CanvasVideoTask | null>(null);
     const controllerRef = useRef<AbortController | null>(null);
     const retryRef = useRef<(() => void) | null>(null);
@@ -303,6 +305,102 @@ export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSes
     const enhanceVideo = useCallback((nodeId: string, params: VideoEnhanceParams) => runProcessing(nodeId, { operation: "enhance", params }), [runProcessing]);
     const depthVideo = useCallback((nodeId: string, params: VideoDepthParams) => runProcessing(nodeId, { operation: "depth", params }), [runProcessing]);
 
+    /** 一键延长视频：自动提取源视频尾帧图片节点，在其右侧创建已绑定首帧的下游视频节点并展开输入栏。 */
+    const extendVideo = useCallback(async (sourceNodeId: string) => {
+        const source = nodesRef.current.find((node) => node.id === sourceNodeId);
+        if (!source) return message.error("找不到源视频节点");
+        if (source.metadata?.locked) return message.warning("节点已锁定，无法延长视频");
+        const targetModel = source.metadata?.model || effectiveConfig.videoModel || effectiveConfig.model;
+        const videoCapability = targetModel ? catalogVideoCapability(effectiveConfig, targetModel, effectiveConfig.videoChannelId) : undefined;
+        const supportsNativeExtend = Boolean(videoCapability?.operations?.includes("extend"));
+        if (supportsNativeExtend) {
+            const nextVideoId = nanoid();
+            const videoSize = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            const nextVideoNode: CanvasNodeData = {
+                id: nextVideoId,
+                type: CanvasNodeType.Video,
+                title: `${source.title || "视频"} · 延长`,
+                position: { x: source.position.x + source.width + 96, y: source.position.y },
+                width: source.width || videoSize.width,
+                height: source.height || videoSize.height,
+                metadata: {
+                    content: "",
+                    status: "idle",
+                    mode: "extend",
+                    prompt: source.metadata?.prompt || source.metadata?.composerContent || "",
+                    composerContent: source.metadata?.composerContent || source.metadata?.prompt || "",
+                    model: targetModel,
+                    vquality: source.metadata?.vquality || effectiveConfig.vquality,
+                    size: source.metadata?.size || effectiveConfig.videoSize,
+                    seconds: source.metadata?.seconds,
+                    manualTitle: true,
+                },
+            };
+            session.editor.appendDerived(source, [nextVideoNode]);
+            setSelectedNodeIds(new Set([nextVideoId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(nextVideoId);
+            message.success("已创建原生视频延长节点，请确认提示词后生成");
+            return;
+        }
+        const taskId = nanoid();
+        const started = startController(taskId, { kind: "frames", title: `${source.title || "视频"} · 延长`, sourceNodeId });
+        if (!started) return;
+        retryRef.current = () => void extendVideo(sourceNodeId);
+        try {
+            updateTask(taskId, { progress: 25, detail: "正在提取尾帧用于续写" });
+            const result = await session.videoFrames.captureFrame(source, "last", { signal: started.controller.signal });
+            if (started.lifetime !== lifetimeRef.current) return;
+            const lastFrameId = result.nodeIds[0];
+            if (!lastFrameId) throw new Error("未提取到可用尾帧");
+            const lastFrameNode = nodesRef.current.find((item) => item.id === lastFrameId);
+            const nextVideoId = nanoid();
+            const videoSize = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            const anchor = lastFrameNode ?? source;
+            const nextVideoNode: CanvasNodeData = {
+                id: nextVideoId,
+                type: CanvasNodeType.Video,
+                title: `${source.title || "视频"} · 续写`,
+                position: { x: anchor.position.x + anchor.width + 96, y: anchor.position.y },
+                width: source.width || videoSize.width,
+                height: source.height || videoSize.height,
+                metadata: {
+                    content: "",
+                    status: "idle",
+                    prompt: source.metadata?.prompt || source.metadata?.composerContent || "",
+                    composerContent: source.metadata?.composerContent || source.metadata?.prompt || "",
+                    model: source.metadata?.model || effectiveConfig.videoModel || effectiveConfig.model,
+                    vquality: source.metadata?.vquality || effectiveConfig.vquality,
+                    size: source.metadata?.size || effectiveConfig.videoSize,
+                    seconds: source.metadata?.seconds,
+                    firstFrameNodeId: lastFrameId,
+                    manualTitle: true,
+                },
+            };
+            if (lastFrameNode) {
+                session.editor.appendDerived(lastFrameNode, [nextVideoNode]);
+            } else {
+                setNodes((prev) => [...prev, nextVideoNode]);
+                setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: lastFrameId, toNodeId: nextVideoId }]);
+            }
+            setSelectedNodeIds(new Set([nextVideoId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(nextVideoId);
+            updateTask(taskId, { status: "succeeded", progress: 100, resultIds: [nextVideoId], detail: "已提取尾帧并创建续写视频节点" });
+        } catch (error) {
+            if (started.lifetime !== lifetimeRef.current) return;
+            if (isAbortError(error, started.controller.signal)) {
+                updateTask(taskId, { status: "cancelled", detail: "已取消延长视频" });
+                return;
+            }
+            const detail = errorDetail(error, "延长视频准备失败");
+            updateTask(taskId, { status: "failed", detail });
+            message.error(detail);
+        } finally {
+            finishController(started.controller);
+        }
+    }, [effectiveConfig.model, effectiveConfig.videoModel, effectiveConfig.videoSeconds, effectiveConfig.videoSize, effectiveConfig.vquality, finishController, message, nodesRef, session, setConnections, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds, startController, updateTask]);
+
     const downloadSubtitles = useCallback(async (node: CanvasNodeData) => {
         try {
             await session.media.downloadSubtitles(node);
@@ -341,6 +439,7 @@ export function useCanvasVideoActions(page: VideoActionsDeps, session: CanvasSes
         createSegment,
         enhanceVideo,
         depthVideo,
+        extendVideo,
         downloadSubtitles,
         cancelTask,
         retryTask,

@@ -92,8 +92,8 @@ export function createBlankWorkflow(config: AiConfig, mode: WorkflowMode = "sing
 
 function createWorkflowConfig(config: AiConfig): WorkflowGenerationConfig {
     return {
-        model: config.model || defaultConfig.model,
-        imageModel: config.imageModel || config.model || defaultConfig.imageModel,
+        model: config.model || "",
+        imageModel: config.imageModel || config.model || "",
         imageChannelId: config.imageChannelId || "",
         quality: config.quality || defaultConfig.quality,
         size: config.size || defaultConfig.size,
@@ -107,7 +107,7 @@ function createWorkflowConfig(config: AiConfig): WorkflowGenerationConfig {
 function createWorkflowSeriesConfig(config: AiConfig): WorkflowSeriesConfig {
     return {
         targetCount: "4",
-        promptModel: config.textModel || config.model || defaultConfig.textModel,
+        promptModel: config.textModel || config.model || "",
         promptChannelId: config.textChannelId || "",
         promptInstruction: "围绕同一主题拆分成封面图、核心信息图、场景图和总结图；每张图需要画面重点不同但视觉风格一致。",
         reviewRequired: true,

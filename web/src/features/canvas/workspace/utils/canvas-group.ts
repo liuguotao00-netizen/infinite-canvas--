@@ -1,12 +1,101 @@
 import { getCanvasHiddenNodeIds } from "@/features/canvas/lib/canvas-selection";
-import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasNodeData, type Position } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasGroupFolderStyle, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 
 export { getCanvasHiddenNodeIds };
 
 export const GROUP_PADDING = 24;
-/** 分组折叠态固定高度（紧凑标题栏 + 子节点数量徽章）。 */
+/** 分组紧凑折叠态高度（compact 皮肤）。 */
 export const GROUP_COLLAPSED_HEIGHT = 56;
+/** 分组视觉文件夹折叠态高度（glass / stacked / cinema / paper / midnight 皮肤）。 */
+const GROUP_FOLDER_COLLAPSED_HEIGHT = 184;
+/** 硬切默认折叠外观为磨砂视觉文件夹。 */
+const DEFAULT_GROUP_FOLDER_STYLE: CanvasGroupFolderStyle = "glass";
 const GROUP_DEFAULT_EXPANDED_HEIGHT = 480;
+
+export const CANVAS_GROUP_FOLDER_STYLE_ORDER: readonly CanvasGroupFolderStyle[] = [
+    "glass",
+    "stacked",
+    "cinema",
+    "paper",
+    "midnight",
+    "compact",
+];
+
+type CanvasGroupFolderStyleSpec = {
+    label: string;
+    description: string;
+    light: { surface: string; tabBg: string; border: string; mediaBg: string; text: string; muted: string };
+    dark: { surface: string; tabBg: string; border: string; mediaBg: string; text: string; muted: string };
+};
+
+/** 6 套分组折叠态视觉文件夹皮肤样式表（完整适配浅/深色画布主题）。 */
+export const CANVAS_GROUP_FOLDER_STYLES: Record<CanvasGroupFolderStyle, CanvasGroupFolderStyleSpec> = {
+    glass: {
+        label: "磨砂",
+        description: "半透明磨砂文件夹封面",
+        light: { surface: "rgba(255, 255, 255, 0.78)", tabBg: "rgba(255, 255, 255, 0.92)", border: "rgba(15, 23, 42, 0.12)", mediaBg: "rgba(15, 23, 42, 0.06)", text: "#18181b", muted: "#71717a" },
+        dark: { surface: "rgba(24, 24, 27, 0.78)", tabBg: "rgba(39, 39, 42, 0.92)", border: "rgba(255, 255, 255, 0.14)", mediaBg: "rgba(255, 255, 255, 0.06)", text: "#f4f4f5", muted: "#a1a1aa" },
+    },
+    stacked: {
+        label: "叠卡",
+        description: "层叠相片卡片封面",
+        light: { surface: "rgba(248, 250, 252, 0.92)", tabBg: "rgba(226, 232, 240, 0.9)", border: "rgba(15, 23, 42, 0.14)", mediaBg: "rgba(15, 23, 42, 0.05)", text: "#0f172a", muted: "#64748b" },
+        dark: { surface: "rgba(24, 26, 32, 0.92)", tabBg: "rgba(39, 43, 54, 0.9)", border: "rgba(255, 255, 255, 0.16)", mediaBg: "rgba(255, 255, 255, 0.05)", text: "#f8fafc", muted: "#94a3b8" },
+    },
+    cinema: {
+        label: "影院",
+        description: "胶片暗房宽幅封面",
+        light: { surface: "rgba(28, 28, 34, 0.92)", tabBg: "rgba(42, 42, 50, 0.95)", border: "rgba(255, 255, 255, 0.14)", mediaBg: "rgba(0, 0, 0, 0.45)", text: "#f4f4f5", muted: "#a1a1aa" },
+        dark: { surface: "rgba(12, 12, 16, 0.96)", tabBg: "rgba(26, 26, 32, 0.96)", border: "rgba(255, 255, 255, 0.14)", mediaBg: "rgba(0, 0, 0, 0.65)", text: "#fafafa", muted: "#a1a1aa" },
+    },
+    paper: {
+        label: "纸感",
+        description: "温润档案纸质感封面",
+        light: { surface: "#f6f2e8", tabBg: "#ebe4d4", border: "rgba(120, 99, 68, 0.22)", mediaBg: "rgba(120, 99, 68, 0.08)", text: "#2c241b", muted: "#786956" },
+        dark: { surface: "#26221c", tabBg: "#332d25", border: "rgba(214, 198, 170, 0.2)", mediaBg: "rgba(0, 0, 0, 0.28)", text: "#efe8da", muted: "#b5a892" },
+    },
+    midnight: {
+        label: "午夜",
+        description: "深蓝夜幕渐变封面",
+        light: { surface: "linear-gradient(145deg, #172554 0%, #0f172a 100%)", tabBg: "#1e3a8a", border: "rgba(147, 197, 253, 0.28)", mediaBg: "rgba(15, 23, 42, 0.55)", text: "#eff6ff", muted: "#93c5fd" },
+        dark: { surface: "linear-gradient(145deg, #172554 0%, #090d1a 100%)", tabBg: "#1e3a8a", border: "rgba(147, 197, 253, 0.26)", mediaBg: "rgba(15, 23, 42, 0.65)", text: "#eff6ff", muted: "#93c5fd" },
+    },
+    compact: {
+        label: "紧凑",
+        description: "56px 极简标题横条",
+        light: { surface: "transparent", tabBg: "transparent", border: "rgba(15, 23, 42, 0.12)", mediaBg: "transparent", text: "#18181b", muted: "#71717a" },
+        dark: { surface: "transparent", tabBg: "transparent", border: "rgba(255, 255, 255, 0.12)", mediaBg: "transparent", text: "#f4f4f5", muted: "#a1a1aa" },
+    },
+};
+
+/** 归一化分组折叠态外观（未设置默认硬切为 glass 视觉文件夹）。 */
+export function resolveGroupFolderStyle(style?: CanvasGroupFolderStyle): CanvasGroupFolderStyle {
+    return style && style in CANVAS_GROUP_FOLDER_STYLES ? style : DEFAULT_GROUP_FOLDER_STYLE;
+}
+
+/** 根据折叠外观返回对应的收起高度。 */
+function resolveGroupCollapsedHeight(style?: CanvasGroupFolderStyle): number {
+    return resolveGroupFolderStyle(style) === "compact" ? GROUP_COLLAPSED_HEIGHT : GROUP_FOLDER_COLLAPSED_HEIGHT;
+}
+
+/** 提取组内最多 4 个可视化媒体子节点（图/全景/视频），供折叠态视觉文件夹渲染封面拼贴。 */
+export function extractGroupFolderCoverNodes(children: readonly CanvasNodeData[], limit = 4): CanvasNodeData[] {
+    const covers: CanvasNodeData[] = [];
+    for (const node of children) {
+        if (covers.length >= limit) break;
+        if (
+            node.type !== CanvasNodeType.Image &&
+            node.type !== CanvasNodeType.Panorama &&
+            node.type !== CanvasNodeType.Video
+        ) {
+            continue;
+        }
+        if (node.metadata?.storageKey || node.metadata?.previewContent || node.metadata?.content) {
+            covers.push(node);
+        }
+    }
+    return covers;
+}
 
 type CanvasGroupAccentPalette = {
     bg: string;
@@ -227,17 +316,18 @@ export function toggleGroupCollapsedNodes(nodes: CanvasNodeData[], groupId: stri
     const target = nodes.find((node) => node.id === groupId && node.type === CanvasNodeType.Group);
     if (!target) return nodes;
     const collapsing = !target.metadata?.collapsed;
+    const collapsedHeight = resolveGroupCollapsedHeight(target.metadata?.groupFolderStyle);
     if (collapsing) {
-        const savedHeight = Number.isFinite(target.height) && target.height > GROUP_COLLAPSED_HEIGHT
+        const savedHeight = Number.isFinite(target.height) && target.height > collapsedHeight
             ? target.height
-            : target.metadata?.expandedHeight && target.metadata.expandedHeight > GROUP_COLLAPSED_HEIGHT
+            : target.metadata?.expandedHeight && target.metadata.expandedHeight > collapsedHeight
                 ? target.metadata.expandedHeight
                 : GROUP_DEFAULT_EXPANDED_HEIGHT;
         return nodes.map((node) => {
             if (node.id !== groupId) return node;
             return {
                 ...node,
-                height: GROUP_COLLAPSED_HEIGHT,
+                height: collapsedHeight,
                 metadata: {
                     ...node.metadata,
                     collapsed: true,
@@ -249,13 +339,13 @@ export function toggleGroupCollapsedNodes(nodes: CanvasNodeData[], groupId: stri
 
     const storedExpandedHeight = target.metadata?.expandedHeight;
     let restoredHeight: number;
-    if (typeof storedExpandedHeight === "number" && Number.isFinite(storedExpandedHeight) && storedExpandedHeight > GROUP_COLLAPSED_HEIGHT) {
+    if (typeof storedExpandedHeight === "number" && Number.isFinite(storedExpandedHeight) && storedExpandedHeight > collapsedHeight) {
         restoredHeight = storedExpandedHeight;
     } else {
         const children = nodes.filter((node) => node.type !== CanvasNodeType.Group && node.metadata?.groupId === groupId);
         if (children.length > 0) {
             const bounds = getNodeBounds(children);
-            restoredHeight = Math.max(GROUP_COLLAPSED_HEIGHT + GROUP_PADDING * 2, Math.ceil(bounds.bottom - target.position.y + GROUP_PADDING));
+            restoredHeight = Math.max(collapsedHeight + GROUP_PADDING * 2, Math.ceil(bounds.bottom - target.position.y + GROUP_PADDING));
         } else {
             restoredHeight = GROUP_DEFAULT_EXPANDED_HEIGHT;
         }
@@ -269,6 +359,28 @@ export function toggleGroupCollapsedNodes(nodes: CanvasNodeData[], groupId: stri
             metadata: {
                 ...node.metadata,
                 collapsed: false,
+            },
+        };
+    });
+}
+
+/** 切换分组折叠态视觉文件夹皮肤；若当前处于折叠态则同步调整收起高度（56 ↔ 184）。 */
+export function changeGroupFolderStyleNodes(
+    nodes: CanvasNodeData[],
+    groupId: string,
+    folderStyle: CanvasGroupFolderStyle,
+): CanvasNodeData[] {
+    const target = nodes.find((node) => node.id === groupId && node.type === CanvasNodeType.Group);
+    if (!target || target.metadata?.locked) return nodes;
+    const nextHeight = target.metadata?.collapsed ? resolveGroupCollapsedHeight(folderStyle) : target.height;
+    return nodes.map((node) => {
+        if (node.id !== groupId) return node;
+        return {
+            ...node,
+            height: nextHeight,
+            metadata: {
+                ...node.metadata,
+                groupFolderStyle: folderStyle,
             },
         };
     });

@@ -8,8 +8,9 @@ import { useConfigStore } from "@/shared/stores/use-config-store";
 import type { ReferenceImage } from "@/shared/types/image";
 
 vi.mock("@/shared/hooks/use-billing-quote", () => ({
-    useBillingQuote: () => ({ status: "idle" }),
-    billingQuoteLabel: () => "10",
+    useBillingQuote: () => ({ credits: 10, amountMicrocredits: 10_000_000, estimated: false, tone: "quote", loading: false, error: "" }),
+    billingQuoteLabel: () => "预计 10",
+    billingQuoteCompactAmount: () => "10",
 }));
 
 vi.mock("@/shared/components/workbench/model-picker", () => ({

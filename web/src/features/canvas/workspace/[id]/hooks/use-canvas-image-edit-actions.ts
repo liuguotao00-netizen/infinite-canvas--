@@ -15,6 +15,14 @@ import { createCanvasNode, imageMetadata } from "../../utils/canvas-node-helpers
 import type { PanoramaConfigConfirmPayload } from "../../components/canvas-panorama-config-modal";
 import { PANORAMA_IMAGE_SIZE } from "../../utils/canvas-panorama";
 import { canvasNodePrompt } from "../../utils/canvas-resource-references";
+import { defaultImageLayerBackgroundRemovalModel } from "../../../media/domain/image-layer-plan";
+import {
+    buildOutpaintPrompt,
+    buildRemoveBackgroundPrompt,
+    computeOutpaintLayout,
+} from "../../../media/domain/image-outpaint";
+import type { CanvasOutpaintConfirmPayload } from "../../components/canvas-node-outpaint-dialog";
+import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { fitNodeSize } from "../../utils/canvas-node-size";
 import type { CanvasSession } from "./use-canvas-editor";
 import { NODE_STATUS_SUCCESS } from "../canvas-page-shared";
@@ -34,15 +42,21 @@ type CanvasImageEditDeps = Pick<CanvasPageState,
     | "setToolbarNodeId"
     | "setDialogNodeId"
     | "setCropNodeId"
+    | "setOutpaintNodeId"
     | "setSplitNodeId"
     | "setUpscaleNodeId"
     | "connectionsRef"
     | "projectId"
 >;
 
-/** 图片裁剪/切分/放大与文本节点生图配置等编辑动作。 */
-export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, media, signal }: CanvasSession) {
-    const { message, effectiveConfig, nodesRef, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setToolbarNodeId, setDialogNodeId, setCropNodeId, setSplitNodeId, setUpscaleNodeId, connectionsRef, projectId } = page;
+type CanvasImageEditExtras = {
+    executeGeneration?: (nodeId: string, mode: "image" | "text" | "video" | "audio", prompt: string) => Promise<void> | void;
+};
+
+/** 图片裁剪/扩图/去背景/切分/放大与文本节点生图配置等编辑动作。 */
+export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, media, signal, renderOutpaintGuide }: CanvasSession, extras?: CanvasImageEditExtras) {
+    const { message, effectiveConfig, nodesRef, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setToolbarNodeId, setDialogNodeId, setCropNodeId, setOutpaintNodeId, setSplitNodeId, setUpscaleNodeId, connectionsRef, projectId } = page;
+    const executeGeneration = extras?.executeGeneration;
 
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
         const image = await media.crop(node, crop);
@@ -211,6 +225,46 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message],
     );
 
+    const generateAudioFromTextNode = useCallback(
+        (node: CanvasNodeData) => {
+            const prompt = canvasNodePrompt(node);
+            if (!prompt) {
+                message.warning("文本节点为空，无法转语音");
+                return;
+            }
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id);
+            if (!sourceNode) return;
+            const nodeSize = getNodeSpec(CanvasNodeType.Audio);
+            const audioNode = createCanvasNode(
+                CanvasNodeType.Audio,
+                {
+                    x: sourceNode.position.x + sourceNode.width + 96 + nodeSize.width / 2,
+                    y: sourceNode.position.y + sourceNode.height / 2,
+                },
+                {
+                    prompt,
+                    model: effectiveConfig.audioModel || effectiveConfig.model,
+                },
+            );
+            const connection = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: audioNode.id };
+            const nextNodes = nodesRef.current
+                .map((item) =>
+                    item.id === sourceNode.id
+                        ? { ...item, metadata: { ...item.metadata, content: prompt, richText: undefined, prompt, status: NODE_STATUS_SUCCESS } }
+                        : item,
+                )
+                .concat(audioNode);
+            const nextConnections = [...connectionsRef.current, connection];
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            commitProjectPatch({ nodes: nextNodes, connections: nextConnections });
+            setSelectedNodeIds(new Set([audioNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(audioNode.id);
+        },
+        [effectiveConfig.audioModel, effectiveConfig.model, message],
+    );
+
     const createPanoramaFromImageNode = useCallback(
         (node: CanvasNodeData, config?: PanoramaConfigConfirmPayload) => {
             const sourceNode = nodesRef.current.find((item) => item.id === node.id);
@@ -301,12 +355,156 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
         [splitImageNode],
     );
 
+    const removeImageBackground = useCallback(
+        (node: CanvasNodeData) => {
+            if (node.metadata?.locked) {
+                message.warning("节点已锁定，无法去背景");
+                return;
+            }
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id) ?? node;
+            const model = defaultImageLayerBackgroundRemovalModel(effectiveConfig) || effectiveConfig.imageModel || effectiveConfig.model;
+            if (!model) {
+                message.warning("当前暂无可用的去背景或图片编辑模型，请先配置模型");
+                return;
+            }
+            const prompt = buildRemoveBackgroundPrompt();
+            const childId = nanoid();
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title: `${sourceNode.title || "图片"} · 去背景`,
+                position: { x: sourceNode.position.x + sourceNode.width + 96, y: sourceNode.position.y },
+                width: sourceNode.width,
+                height: sourceNode.height,
+                metadata: {
+                    prompt,
+                    composerContent: prompt,
+                    model,
+                    size: sourceNode.metadata?.size || effectiveConfig.size,
+                    count: 1,
+                    manualTitle: true,
+                },
+            };
+            const connection = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: childId };
+            const nextNodes = [...nodesRef.current, child];
+            const nextConnections = [...connectionsRef.current, connection];
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            commitProjectPatch({ nodes: nextNodes, connections: nextConnections });
+            setHoveredNodeId(null);
+            setToolbarNodeId(null);
+            setSelectedNodeIds(new Set([childId]));
+            setSelectedConnectionId(null);
+            if (executeGeneration) {
+                void executeGeneration(childId, "image", prompt);
+            } else {
+                setDialogNodeId(childId);
+            }
+        },
+        [commitProjectPatch, connectionsRef, effectiveConfig, executeGeneration, message, nodesRef, setDialogNodeId, setHoveredNodeId, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId],
+    );
+
+    const outpaintImageNode = useCallback(
+        async (node: CanvasNodeData, params: CanvasOutpaintConfirmPayload) => {
+            if (node.metadata?.locked) {
+                message.warning("节点已锁定，无法进行智能扩图");
+                return;
+            }
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id) ?? node;
+            const model = params.model || effectiveConfig.imageModel || effectiveConfig.model;
+            if (!model) {
+                message.warning("当前暂无可用的图片生成模型，请先配置模型");
+                return;
+            }
+            const naturalWidth = sourceNode.metadata?.naturalWidth || sourceNode.width;
+            const naturalHeight = sourceNode.metadata?.naturalHeight || sourceNode.height;
+            const layout = computeOutpaintLayout(naturalWidth, naturalHeight, params);
+            if (!layout.hasExpansion) {
+                message.info("请至少选择一个扩展方向");
+                return;
+            }
+            const sourceResourceId = resourceIdFromStorageKey(sourceNode.metadata?.storageKey);
+            const sourceUrl =
+                sourceNode.metadata?.content?.trim() ||
+                (sourceResourceId ? resourceFileUrl(sourceResourceId, undefined, { proxy: true }) : "");
+            // 尝试经组合根注入的 L2 适配器离屏合成带透明留白的扩展底图；失败时优雅回退原图直连。
+            const guide = sourceUrl && renderOutpaintGuide
+                ? await renderOutpaintGuide(sourceUrl, naturalWidth, naturalHeight, params)
+                : null;
+            const prompt = buildOutpaintPrompt(params);
+            const fitted = fitNodeSize(layout.canvasWidth, layout.canvasHeight);
+            const outpaintStep = {
+                id: nanoid(),
+                kind: "composite" as const,
+                size: { width: layout.canvasWidth, height: layout.canvasHeight },
+                layers: [
+                    {
+                        source: {
+                            kind: "image" as const,
+                            ...(sourceResourceId ? { resourceId: sourceResourceId } : {}),
+                            width: naturalWidth,
+                            height: naturalHeight,
+                        },
+                        x: layout.offsetX,
+                        y: layout.offsetY,
+                    },
+                ],
+            };
+            const mediaRecipe = sourceNode.metadata?.mediaRecipe
+                ? appendMediaRecipeStep(sourceNode.metadata.mediaRecipe, outpaintStep)
+                : createDerivedMediaRecipe(
+                      { ...sourceNode, metadata: { ...sourceNode.metadata, naturalWidth, naturalHeight } },
+                      outpaintStep,
+                  );
+            const childId = nanoid();
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Image,
+                title: `${sourceNode.title || "图片"} · 扩图`,
+                position: { x: sourceNode.position.x + sourceNode.width + 96, y: sourceNode.position.y },
+                width: fitted.width,
+                height: fitted.height,
+                metadata: {
+                    prompt,
+                    composerContent: prompt,
+                    model,
+                    ...(params.channelId ? { channelId: params.channelId } : {}),
+                    size: layout.targetAspectRatio,
+                    count: 1,
+                    manualTitle: true,
+                    ...(guide?.url ? { previewContent: guide.url } : {}),
+                    ...(mediaRecipe ? { mediaRecipe } : {}),
+                },
+            };
+            const connection = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: childId };
+            const nextNodes = [...nodesRef.current, child];
+            const nextConnections = [...connectionsRef.current, connection];
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            commitProjectPatch({ nodes: nextNodes, connections: nextConnections });
+            setOutpaintNodeId(null);
+            setHoveredNodeId(null);
+            setToolbarNodeId(null);
+            setSelectedNodeIds(new Set([childId]));
+            setSelectedConnectionId(null);
+            if (executeGeneration) {
+                void executeGeneration(childId, "image", prompt);
+            } else {
+                setDialogNodeId(childId);
+            }
+        },
+        [commitProjectPatch, connectionsRef, effectiveConfig.imageModel, effectiveConfig.model, executeGeneration, message, nodesRef, renderOutpaintGuide, setDialogNodeId, setHoveredNodeId, setOutpaintNodeId, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId],
+    );
+
     return {
         cropImageNode,
+        outpaintImageNode,
+        removeImageBackground,
         splitImageNode,
         quickSplitImageNode,
         upscaleImageNode,
         generateImageFromTextNode,
+        generateAudioFromTextNode,
         createPanoramaFromImageNode,
         openPortraitTextureEditor,
     };

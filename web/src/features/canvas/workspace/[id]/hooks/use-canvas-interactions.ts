@@ -9,7 +9,7 @@ import { getCanvasLiveViewport } from "@/features/canvas/viewport/live";
 import { deleteCanvasProjectsWithRemoteSync, hasRemoteUserDataSyncSession, saveRemoteCanvasIfDirty } from "@/shared/runtime-bridge";
 import { CanvasNodeType, type CanvasAgentConfig, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import { createCanvasNode } from "../../utils/canvas-node-helpers";
-import { classifyClipboardUrl } from "../../utils/canvas-clipboard";
+import { classifyClipboardUrl, parseCanvasClipboardToken } from "../../utils/canvas-clipboard";
 import { readImageMeta } from "@/shared/lib/image-utils";
 import { useCanvasClipboard } from "../use-canvas-clipboard";
 import { useCanvasSelectionController } from "./use-canvas-selection-controller";
@@ -85,7 +85,7 @@ type CanvasNodeActions = ReturnType<typeof useCanvasNodeActions>;
 type CanvasImportActions = ReturnType<typeof useCanvasImports>;
 type CanvasInteractionsExtras = {
     viewport: Pick<CanvasViewportActions, "screenToCanvas" | "getCanvasCenter" | "zoomCanvasIn" | "zoomCanvasOut" | "zoomToActualSize" | "fitCanvasContent" | "fitCanvasSelection">;
-    nodeActions: Pick<CanvasNodeActions, "deleteNodes" | "deleteConnection" | "createGroupFromSelection" | "deselectCanvas">;
+    nodeActions: Pick<CanvasNodeActions, "deleteNodes" | "deleteConnection" | "createGroupFromSelection" | "deselectCanvas"> & Partial<Pick<CanvasNodeActions, "duplicateNode">>;
     editor: CanvasEditor;
     imports: Pick<CanvasImportActions, "createImageFileNode" | "createVideoFileNode">;
     extraTools?: Pick<CanvasExtraToolsModel, "setSearchOpen" | "toggleFocusMode" | "startBatchConnect" | "handleEscapePriority">;
@@ -99,7 +99,7 @@ type CanvasInteractionsExtras = {
 export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: CanvasInteractionsExtras) {
     const { message, navigate, historyPausedRef, containerRef, rafRef, nodeDraggingRef, alignmentContextRef, dragRef, cleanupAssetImages, createProject, renameProject, currentProject, isDraftProject, nodesRef, setNodes, setConnections, setChatSessions, setActiveChatId, setAgentConfig, setSelectedNodeIds, setAgentReferenceNodeClick, selectedConnectionId, setSelectedConnectionId, connectionStyle, setHoveredNodeId, setNodeStackOrder, setSelectionBox, setContextMenu, setNodeCreatePosition, setToolbarNodeId, nodeImageSettingsOpen, setDialogNodeId, setInfoNodeId, setCropNodeId, setTitleEditing, titleDraft, setTitleDraft, setIsNodeDragging, setDropTargetGroupId, cancelInteractionMode, referencePickerNodeId, resolvedAgentConfig, connectionsRef, selectedNodeIdsRef, viewportRef, selectionBoxRef, projectId, commitProjectPatch, agentPanel, setAgentPanel, setAssistantMounted, setShortcutsOpen } = page;
     const { screenToCanvas, getCanvasCenter, zoomCanvasIn, zoomCanvasOut, zoomToActualSize, fitCanvasContent, fitCanvasSelection } = extras.viewport;
-    const { deleteNodes, deleteConnection, createGroupFromSelection, deselectCanvas } = extras.nodeActions;
+    const { deleteNodes, deleteConnection, createGroupFromSelection, deselectCanvas, duplicateNode } = extras.nodeActions;
     const { editor, spatialIndexRef, nodeByIdRef, connectionSpatialIndexRef, visibleConnectionsByIdRef } = extras;
     const { createImageFileNode, createVideoFileNode } = extras.imports;
     const extraTools = extras.extraTools;
@@ -163,11 +163,22 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
                 toggleAgent: setAgentPanel && setAssistantMounted ? toggleAgentPanel : undefined,
                 saveCanvas: saveCanvasNow,
                 openShortcuts: setShortcutsOpen ? openShortcutsModal : undefined,
+                duplicateVariant: duplicateNode
+                    ? () => {
+                          const selected = selectedNodeIdsRef.current;
+                          if (selected.size !== 1) return;
+                          const nodeId = selected.values().next().value as string;
+                          const target = nodesRef.current.find((item) => item.id === nodeId);
+                          if (!target?.metadata || target.type === CanvasNodeType.Group || target.type === CanvasNodeType.Director) return;
+                          duplicateNode(nodeId, "variant");
+                      }
+                    : undefined,
             }),
-        [createGroupFromSelection, deleteConnection, editor, extraTools, fitCanvasContent, fitCanvasSelection, openShortcutsModal, saveCanvasNow, selectedConnectionId, setAgentPanel, setAssistantMounted, setShortcutsOpen, toggleAgentPanel, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
+        [createGroupFromSelection, deleteConnection, duplicateNode, editor, extraTools, fitCanvasContent, fitCanvasSelection, openShortcutsModal, saveCanvasNow, selectedConnectionId, setAgentPanel, setAssistantMounted, setShortcutsOpen, toggleAgentPanel, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
     );
 
     const { clipboardRef, copyNodesToClipboard, copySelectedNodes, pasteCopiedNodes } = useCanvasClipboard({
+        projectId,
         selectedNodeIdsRef,
         nodesRef,
         connectionsRef,
@@ -390,6 +401,59 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         else if (!files.length) message.warning("剪贴板中没有可粘贴的文本、图片或视频");
     }, [createImageFileNode, createTextNodeFromClipboard, createVideoFileNode, getCanvasCenter, message]);
 
+    /** 右键空白处「粘贴」统一入口：同时支持系统剪贴板图片/文本与画布内复制节点。 */
+    const pasteFromClipboardAt = useCallback(
+        async (worldPosition?: { x: number; y: number }) => {
+            const targetPosition = worldPosition || getCanvasCenter();
+            if (typeof navigator !== "undefined" && navigator.clipboard) {
+                try {
+                    if (typeof navigator.clipboard.read === "function") {
+                        const items = await navigator.clipboard.read();
+                        for (const item of items) {
+                            const imageType = item.types.find((type) => type.startsWith("image/"));
+                            if (imageType) {
+                                const blob = await item.getType(imageType);
+                                if (blob.size > 0) {
+                                    const file = new File([blob], "clipboard-image.png", { type: imageType });
+                                    await createImageFileNode(file, targetPosition, false, "已从剪切板添加图片");
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    // 浏览器未授予 clipboard.read 权限时降级读文本或画布内部剪贴板。
+                }
+                try {
+                    if (typeof navigator.clipboard.readText === "function") {
+                        const rawText = await navigator.clipboard.readText();
+                        const token = parseCanvasClipboardToken({ getData: (type) => (type === "text/plain" ? rawText : "") });
+                        if (token && pasteCopiedNodes(token, worldPosition)) return;
+                        if (rawText.trim()) {
+                            const node = {
+                                ...createCanvasNode(CanvasNodeType.Text, targetPosition, { content: rawText.trim(), status: NODE_STATUS_SUCCESS }),
+                                title: rawText.trim().slice(0, 32) || "剪切板文本",
+                            };
+                            setNodes((prev) => [...prev, node]);
+                            setSelectedNodeIds(new Set([node.id]));
+                            setSelectedConnectionId(null);
+                            setContextMenu(null);
+                            setDialogNodeId(node.id);
+                            message.success("已从剪切板添加文本");
+                            return;
+                        }
+                    }
+                } catch {
+                    // 读取系统文本被拒时回退到画布内存剪贴板。
+                }
+            }
+            if (!pasteCopiedNodes(undefined, worldPosition)) {
+                message.info("剪贴板暂无可粘贴的内容");
+            }
+        },
+        [createImageFileNode, getCanvasCenter, message, pasteCopiedNodes, setContextMenu, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
+    );
+
     useCanvasShortcuts({
         selectedNodeIdsRef,
         nodesRef,
@@ -511,6 +575,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         copyNodesToClipboard,
         copySelectedNodes,
         pasteCopiedNodes,
+        pasteFromClipboardAt,
         keepNodeToolbar,
         hideNodeToolbar,
         ...connection,

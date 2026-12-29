@@ -17,8 +17,9 @@ vi.mock("@/shared/stores/use-config-store", async () => {
 });
 
 vi.mock("@/shared/hooks/use-billing-quote", () => ({
-    useBillingQuote: () => ({ status: "ready", amountMicrocredits: 0 }),
-    billingQuoteLabel: () => "10",
+    useBillingQuote: () => ({ credits: 10, amountMicrocredits: 10_000_000, estimated: false, tone: "quote", loading: false, error: "" }),
+    billingQuoteLabel: () => "预计 10",
+    billingQuoteCompactAmount: () => "10",
 }));
 
 vi.mock("@/shared/components/workbench/model-picker", () => ({

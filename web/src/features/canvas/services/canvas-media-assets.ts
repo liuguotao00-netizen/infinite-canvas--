@@ -60,23 +60,19 @@ function withAssetId(node: CanvasNodeData, assetId: string | undefined): CanvasN
 
 /**
  * 唯一 CanvasMediaAssetService：
- * - 只依赖素材读写窄端口（内存索引 + 墓碑 + flush），不访问网络、不依赖同步层、不改画布 Store；
+ * - 只依赖素材读写窄端口（内存索引 + 唯一权威墓碑镜像 + flush），不访问网络、不依赖同步层、不改画布 Store；
  * - 由调用方把修正后的节点通过文档写入口发布；
  * - 返回修正节点、待核实 ID 与阻断原因；不假设素材/画布跨 Store 原子提交；
  * - 登记与批量绑定统一使用同一策略结论，临时预览不登记、墓碑不复活、跨账号墓碑按 scope 隔离。
  */
 export function createCanvasMediaAssetService(deps: { assets: CanvasMediaAssetPort; scope: () => string }) {
-    const cachedTombstonesByScope = new Map<string, Record<string, number>>();
-
     function tombstonesForCurrentScope() {
-        return cachedTombstonesByScope.get(deps.scope()) || {};
+        return deps.assets.getTombstones(deps.scope()) || {};
     }
 
     async function refreshTombstones() {
         const scope = deps.scope();
-        const tombstones = (await deps.assets.readTombstones(scope)) || {};
-        cachedTombstonesByScope.set(scope, tombstones);
-        return cachedTombstonesByScope.get(deps.scope()) || {};
+        return (await deps.assets.readTombstones(scope)) || {};
     }
 
     function flushPersistence() {

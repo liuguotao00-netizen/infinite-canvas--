@@ -4,7 +4,7 @@ import type { CanvasPageModel } from "../canvas-page-model";
 /** CanvasPageAssistant：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
     const { state, nodeLayout, imports, agent, interactions, extraTools } = view;
-    const { assetInsertPositionRef, nodes, chatSessions, activeChatId, initialAgentRequest, setInitialAgentRequest, selectedNodeIds, agentReferenceNodeClick, setAssetPickerOpen, setAssetPickerTab, agentPanel, setAgentPanel, assistantMounted, setAssistantMounted, resolvedAgentConfig, projectId, isDraftProject } = state;
+    const { assetInsertPositionRef, nodes, connections, chatSessions, activeChatId, initialAgentRequest, setInitialAgentRequest, selectedNodeIds, agentReferenceNodeClick, setAssetPickerOpen, setAssetPickerTab, agentPanel, setAgentPanel, assistantMounted, setAssistantMounted, resolvedAgentConfig, projectId, isDraftProject } = state;
     const { focusNode, focusNodes } = nodeLayout;
     const { handleUploadRequest, pasteAssistantImage } = imports;
     const { getCanvasAgentContext } = agent;
@@ -19,6 +19,7 @@ export function CanvasPageAssistant({ view }: { view: CanvasPageModel }) {
                     canvasId={projectId}
                     isDraftProject={isDraftProject}
                     nodes={nodes}
+                    connections={connections}
                     selectedNodeIds={selectedNodeIds}
                     referenceNodeClick={agentReferenceNodeClick}
                     sessions={chatSessions}

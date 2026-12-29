@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
-import { FileText, Image as ImageIcon, Music2, Settings2, Video as VideoIcon, X } from "lucide-react";
-import { Button } from "antd";
+import { useMemo, useState, type ReactNode } from "react";
+import { FileText, Image as ImageIcon, Music2, Video as VideoIcon, X } from "lucide-react";
 
 import { ContractVideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/shared/components/workbench/contract-video-settings-panel";
 import { ResourceImage } from "@/shared/components/media/resource-media";
@@ -9,8 +7,9 @@ import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
 import { catalogVideoCapability, videoSupportsFrameReferences } from "@/shared/lib/catalog-capability";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { type AiConfig } from "@/shared/lib/model-config-pure";
+import { configIncludesModelCapability, type AiConfig } from "@/shared/lib/model-config-pure";
 import type { CanvasNodeMetadata } from "@/shared/types/canvas";
+import { CanvasSettingsPopover, type CanvasSettingsPlacement } from "./canvas-settings-popover";
 
 export type CanvasVideoFrameOption = { nodeId: string; label: string; previewUrl?: string; storageKey?: string };
 export type CanvasVideoResourceOption = { nodeId: string; kind: "text" | "image" | "video" | "audio"; label: string; previewUrl?: string; storageKey?: string; text?: string };
@@ -28,71 +27,39 @@ type CanvasVideoSettingsPopoverProps = {
     onMetadataChange?: (patch: Partial<CanvasNodeMetadata>) => void;
     buttonClassName?: string;
     buttonIcon?: ReactNode;
-    placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
+    placement?: CanvasSettingsPlacement;
     visualOnly?: boolean;
 };
 
-export function CanvasVideoSettingsPopover({ config, operation, onConfigChange, frameOptions = [], resourceOptions = [], metadata, firstFrameNodeId, lastFrameNodeId, onFrameChange, onMetadataChange, buttonClassName, buttonIcon, placement = "topLeft", visualOnly = false }: CanvasVideoSettingsPopoverProps) {
+/** 画布视频生成设置弹层：复用统一锚定跟随 `CanvasSettingsPopover`。 */
+export function CanvasVideoSettingsPopover({ config, operation, onConfigChange, frameOptions = [], firstFrameNodeId, lastFrameNodeId, onFrameChange, buttonClassName, buttonIcon, placement = "topLeft", visualOnly = false }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const buttonRef = useRef<HTMLSpanElement>(null);
-    const panelRef = useRef<HTMLDivElement>(null);
-    const [open, setOpen] = useState(false);
-    const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
-    useEffect(() => {
-        if (!open) return;
-        const syncPosition = () => setButtonRect(buttonRef.current?.getBoundingClientRect() || null);
-        const closeOnOutsidePointer = (event: PointerEvent) => {
-            const target = event.target;
-            if (!(target instanceof Node)) return;
-            if (target instanceof Element && target.closest(".ant-select-dropdown")) return;
-            if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
-            setOpen(false);
-        };
-        syncPosition();
-        window.addEventListener("resize", syncPosition);
-        window.addEventListener("scroll", syncPosition, true);
-        window.addEventListener("pointerdown", closeOnOutsidePointer, true);
-        return () => {
-            window.removeEventListener("resize", syncPosition);
-            window.removeEventListener("scroll", syncPosition, true);
-            window.removeEventListener("pointerdown", closeOnOutsidePointer, true);
-        };
-    }, [open]);
-
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} operation={operation} onConfigChange={onConfigChange} frameOptions={frameOptions} resourceOptions={resourceOptions} metadata={metadata} firstFrameNodeId={firstFrameNodeId} lastFrameNodeId={lastFrameNodeId} onFrameChange={onFrameChange} onMetadataChange={onMetadataChange} visualOnly={visualOnly} /> : null;
-
-    return (
-        <>
-            <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-[30px] !max-w-[170px] !justify-start !rounded-full !bg-transparent !px-2.5 !text-xs hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]"} style={{ color: theme.node.muted }} icon={buttonIcon || <Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
-                    <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
-                        {visualOnly ? null : <> · {videoSecondsLabel(config.videoSeconds)}</>}
-                    </span>
-                </Button>
-            </span>
-            {panel}
-        </>
-    );
-}
-
-function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, operation, onConfigChange, frameOptions, resourceOptions, metadata, firstFrameNodeId, lastFrameNodeId, onFrameChange, onMetadataChange, visualOnly }: { buttonRect: DOMRect; panelRef: RefObject<HTMLDivElement | null>; placement: CanvasVideoSettingsPopoverProps["placement"]; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; config: AiConfig; operation?: string; onConfigChange: CanvasVideoSettingsPopoverProps["onConfigChange"]; frameOptions: CanvasVideoFrameOption[]; resourceOptions: CanvasVideoResourceOption[]; metadata?: CanvasNodeMetadata; firstFrameNodeId?: string; lastFrameNodeId?: string; onFrameChange?: CanvasVideoSettingsPopoverProps["onFrameChange"]; onMetadataChange?: CanvasVideoSettingsPopoverProps["onMetadataChange"]; visualOnly: boolean }) {
-    const width = 356;
-    const gap = 8;
-    const margin = 12;
-    const alignRight = placement?.endsWith("Right");
-    const alignCenter = placement === "top" || placement === "bottom";
-    const left = alignCenter ? buttonRect.left + buttonRect.width / 2 - width / 2 : alignRight ? buttonRect.right - width : buttonRect.left;
-    const topPlacement = placement?.startsWith("top");
-    const style = { position: "fixed", zIndex: 1200, width, left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)), ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }), background: theme.toolbar.glass, border: `1px solid ${theme.toolbar.glassBorder}`, borderRadius: 18, boxShadow: "0 18px 54px rgba(24, 24, 27, 0.16)", padding: 18, overflowY: "auto", color: theme.node.text } as const;
     const model = config.model || config.videoModel || "";
-    const frameReferencesEnabled = videoSupportsFrameReferences(catalogVideoCapability(config, model, config.videoChannelId));
+    const hasValidVideoModel = Boolean(model && configIncludesModelCapability(config, model, "video"));
+    const frameReferencesEnabled = hasValidVideoModel && videoSupportsFrameReferences(catalogVideoCapability(config, model, config.videoChannelId));
     const optionIds = useMemo(() => new Set(frameOptions.map((item) => item.nodeId)), [frameOptions]);
     const firstFrameValue = firstFrameNodeId && optionIds.has(firstFrameNodeId) ? firstFrameNodeId : "";
     const lastFrameValue = lastFrameNodeId && optionIds.has(lastFrameNodeId) ? lastFrameNodeId : "";
 
-    return createPortal(
-        <div ref={panelRef} className={`canvas-image-settings-popover ${CANVAS_GLASS_BACKDROP_CLASS}`} style={style} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+    if (!hasValidVideoModel) return null;
+
+    return (
+        <CanvasSettingsPopover
+            ariaLabel="视频生成设置"
+            summary={
+                <>
+                    {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)}
+                    {visualOnly ? null : <> · {videoSecondsLabel(config.videoSeconds)}</>}
+                </>
+            }
+            width={356}
+            placement={placement}
+            buttonClassName={
+                buttonClassName ||
+                "!h-[30px] !max-w-[170px] !justify-start !rounded-full !bg-transparent !px-2.5 !text-xs hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]"
+            }
+            buttonIcon={buttonIcon}
+        >
             <div className="space-y-4">
                 {!visualOnly && frameReferencesEnabled ? (
                     <CanvasSettingGroup title="首尾帧" color={theme.node.muted}>
@@ -104,8 +71,7 @@ function VideoSettingsPortal({ buttonRect, panelRef, placement, theme, config, o
                 ) : null}
                 <ContractVideoSettingsPanel config={config} operation={operation} modelName={visualOnly ? config.videoModel || config.model : config.model || config.videoModel} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} showTitle={false} className="space-y-4" visualOnly={visualOnly} />
             </div>
-        </div>,
-        document.body,
+        </CanvasSettingsPopover>
     );
 }
 

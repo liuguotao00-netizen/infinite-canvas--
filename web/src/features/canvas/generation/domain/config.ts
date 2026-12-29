@@ -29,7 +29,7 @@ function generationMetadata(node: CanvasNodeData, mode: CanvasGenerationMode) {
 /** 面板、报价、单图/批次提交和重试的共同解析入口。先选模并确定档位，再按有序输入匹配比例。 */
 export function buildGenerationConfig(global: AiConfig, node: CanvasNodeData | undefined, mode: CanvasGenerationMode, inputs: readonly CanvasNodeData[] = []): AiConfig {
     const meta: CanvasNodeMetadata = node ? generationMetadata(node, mode) : {};
-    const fallback = global[`${mode}Model`] || (mode === "audio" ? defaultConfig.audioModel : global.model || defaultConfig.model);
+    const fallback = global[`${mode}Model`] || (mode === "text" ? global.model : "");
     const preferred = mode === "text" && node ? resolveModelForCapability(global, meta.model, "text") : meta.model || fallback;
     const channel = meta.channelId || global[`${mode}ChannelId`] || (mode === "audio" ? global.activeChannelId : "");
     const routing = { ...global, model: preferred, [`${mode}ChannelId`]: channel, activeChannelId: channel };

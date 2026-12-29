@@ -37,6 +37,27 @@ test("Esc 被操作独占；失焦和卸载各清理一次，卸载后不响应"
     expect(cancel).toHaveBeenCalledTimes(3);
 });
 
+test("子元素失焦（如关闭搜索弹窗/浮层）不误杀进行中的 camera 镜头动画，窗口自身失焦仍会取消", () => {
+    const owner = new InteractionCoordinator();
+    const unbind = bindInteractions(owner);
+    const cancel = vi.fn();
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    try {
+        const lease = owner.begin("camera", null, { cancel })!;
+        input.dispatchEvent(new FocusEvent("blur"));
+        expect(lease.active()).toBe(true);
+        expect(cancel).not.toHaveBeenCalled();
+
+        window.dispatchEvent(new Event("blur"));
+        expect(lease.active()).toBe(false);
+        expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+        input.remove();
+        unbind();
+    }
+});
+
 test.each(["textarea", "dialog"]) ("%s 中只拦截组合滚轮", (type) => {
     const el = document.createElement(type);
     if (type === "dialog") el.setAttribute("role", type);

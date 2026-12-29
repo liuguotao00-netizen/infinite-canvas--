@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router";
 import { App } from "antd";
 import { AlertCircle, Download, Eye, Loader2, Play, RefreshCw, WandSparkles } from "lucide-react";
 
@@ -11,6 +10,7 @@ import {
     type CanvasMediaConversionOperation,
     type CanvasMediaConversionState,
     type CanvasNodeData,
+    type CanvasNodeMetadata,
 } from "@/shared/types/canvas";
 import {
     createDefaultMediaConversionState,
@@ -18,7 +18,6 @@ import {
     mediaConversionSourceFingerprint,
     transformMediaPixels,
 } from "../../media/domain/media-conversion";
-import { selectCanvasProject, useCanvasStore } from "../../stores/use-canvas-store";
 import type { NodeContentRendererProps } from "./canvas-node-types";
 
 const MAX_LOCAL_CONVERSION_DIMENSION = 1024;
@@ -31,10 +30,12 @@ async function runBrowserImageConversion(
     sourceUrl: string,
     operation: CanvasMediaConversionOperation,
     signal: AbortSignal,
+    options?: { edgeSensitivity?: number; maxDimension?: 1024 | 2048 },
 ): Promise<{ blob: Blob; width: number; height: number }> {
     const safeUrl = isLocalOrRelativeUrl(sourceUrl) ? sourceUrl : getProxyUrl(sourceUrl);
     const image = await loadCorsSafeImageElement(safeUrl, signal);
-    const scale = Math.min(1, MAX_LOCAL_CONVERSION_DIMENSION / Math.max(1, image.naturalWidth, image.naturalHeight));
+    const maxDim = options?.maxDimension === 2048 ? 2048 : MAX_LOCAL_CONVERSION_DIMENSION;
+    const scale = Math.min(1, maxDim / Math.max(1, image.naturalWidth, image.naturalHeight));
     const width = Math.max(1, Math.round(image.naturalWidth * scale));
     const height = Math.max(1, Math.round(image.naturalHeight * scale));
     const canvas = document.createElement("canvas");
@@ -44,7 +45,9 @@ async function runBrowserImageConversion(
     if (!ctx) throw new Error("当前浏览器不支持离屏画布图像预处理");
     ctx.drawImage(image, 0, 0, width, height);
     const input = ctx.getImageData(0, 0, width, height);
-    const output = transformMediaPixels(input.data, width, height, operation, signal);
+    const output = transformMediaPixels(input.data, width, height, operation, signal, {
+        edgeSensitivity: options?.edgeSensitivity,
+    });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(output), width, height), 0, 0);
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     canvas.width = 0;
@@ -56,22 +59,21 @@ async function runBrowserImageConversion(
 /**
  * 浏览器本地图像预处理节点（零外部模型服务依赖）：
  * - 读取上游图片，在浏览器本地运行灰度 / Canny 边缘 / 白底线稿 / Sobel 素描；
- * - 转换完成后写入节点自身 `content` 与 `storageKey`，下游图片/视频/导演台节点直接消费；
- * - 上游图片变化后自动识别指纹并标记 `stale`，提醒用户一键重算。
+ * - 所有写入统一走 `onUpdateNodeMetadata` 进入标准画布命令流与撤销栈；
+ * - 只读分享页或锁定节点禁止改写算法与重算，仅保留结果预览与下载。
  */
-export function MediaConversionNodeContent({ node, theme }: NodeContentRendererProps) {
-    const projectId = useParams<{ id: string }>().id ?? "";
+export function MediaConversionNodeContent({
+    node,
+    theme,
+    readOnly = false,
+    connectedNodes = [],
+    onUpdateNodeMetadata,
+}: NodeContentRendererProps) {
     const { message } = App.useApp();
 
-    const project = useCanvasStore((state) => (projectId ? selectCanvasProject(state, projectId) : null));
     const mediaInputs = useMemo<CanvasNodeData[]>(() => {
-        if (!project) return [];
-        const incomingIds = project.connections.filter((edge) => edge.toNodeId === node.id).map((edge) => edge.fromNodeId);
-        const byId = new Map(project.nodes.map((item) => [item.id, item]));
         const list: CanvasNodeData[] = [];
-        for (const sourceId of incomingIds) {
-            const candidate = byId.get(sourceId);
-            if (!candidate) continue;
+        for (const candidate of connectedNodes) {
             if (
                 candidate.type !== CanvasNodeType.Image &&
                 candidate.type !== CanvasNodeType.Panorama &&
@@ -84,7 +86,7 @@ export function MediaConversionNodeContent({ node, theme }: NodeContentRendererP
             }
         }
         return list;
-    }, [node.id, project]);
+    }, [connectedNodes]);
 
     const hasMultipleInputs = mediaInputs.length > 1;
     const sourceNode = mediaInputs.length === 1 ? mediaInputs[0]! : null;
@@ -98,6 +100,7 @@ export function MediaConversionNodeContent({ node, theme }: NodeContentRendererP
             (!currentFingerprint || state.sourceFingerprint !== currentFingerprint),
     );
     const effectiveStatus = isStale ? "stale" : state.status;
+    const editable = !readOnly && !node.metadata?.locked && Boolean(onUpdateNodeMetadata);
     const [showSource, setShowSource] = useState(false);
     const [running, setRunning] = useState(false);
     const [downloading, setDownloading] = useState(false);
@@ -116,41 +119,34 @@ export function MediaConversionNodeContent({ node, theme }: NodeContentRendererP
         : node.metadata?.content || "";
 
     const patchNodeMetadata = useCallback(
-        (patch: Record<string, unknown>, nextConversion?: Partial<CanvasMediaConversionState>) => {
-            if (!projectId) return;
-            const store = useCanvasStore.getState();
-            const project = selectCanvasProject(store, projectId);
-            if (!project) return;
-            const nextNodes = project.nodes.map((item) => {
-                if (item.id !== node.id) return item;
-                const currentConv = item.metadata?.mediaConversion ?? createDefaultMediaConversionState();
-                return {
-                    ...item,
-                    metadata: {
-                        ...item.metadata,
-                        ...patch,
-                        ...(nextConversion ? { mediaConversion: { ...currentConv, ...nextConversion } } : {}),
-                    },
-                };
+        (patch: Partial<CanvasNodeMetadata>, nextConversion?: Partial<CanvasMediaConversionState>) => {
+            if (!editable || !onUpdateNodeMetadata) return;
+            const currentConv = node.metadata?.mediaConversion ?? createDefaultMediaConversionState();
+            onUpdateNodeMetadata(node.id, {
+                ...patch,
+                ...(nextConversion ? { mediaConversion: { ...currentConv, ...nextConversion } } : {}),
             });
-            store.updateProject(projectId, { nodes: nextNodes });
         },
-        [node.id, projectId],
+        [editable, node.id, node.metadata?.mediaConversion, onUpdateNodeMetadata],
     );
 
     const handleOperationChange = (operation: CanvasMediaConversionOperation) => {
+        if (!editable) return;
         patchNodeMetadata({}, { operation, status: resultUrl ? "stale" : "idle", errorMessage: undefined });
     };
 
     const handleRunConversion = async () => {
-        if (hasMultipleInputs || !sourceUrl || !sourceNode || running) return;
+        if (!editable || hasMultipleInputs || !sourceUrl || !sourceNode || running) return;
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
         setRunning(true);
         patchNodeMetadata({}, { status: "processing", errorMessage: undefined });
         try {
-            const { blob, width, height } = await runBrowserImageConversion(sourceUrl, state.operation, controller.signal);
+            const { blob, width, height } = await runBrowserImageConversion(sourceUrl, state.operation, controller.signal, {
+                edgeSensitivity: state.edgeSensitivity,
+                maxDimension: state.maxDimension,
+            });
             const uploaded = await uploadImage(new File([blob], `${state.operation}-${node.id}.png`, { type: "image/png" }));
             patchNodeMetadata(
                 {
@@ -276,70 +272,109 @@ export function MediaConversionNodeContent({ node, theme }: NodeContentRendererP
                 ) : null}
             </div>
 
-            <div
-                className="shrink-0 space-y-2 border-t px-2.5 py-2"
-                data-canvas-no-zoom
-                style={{ borderColor: theme.node.stroke }}
-                onWheel={(event) => event.stopPropagation()}
-                onMouseDown={(event) => event.stopPropagation()}
-                onPointerDown={(event) => event.stopPropagation()}
-            >
-                <div className="grid grid-cols-4 gap-1">
-                    {MEDIA_CONVERSION_OPERATIONS.map((item) => {
-                        const selected = state.operation === item.id;
-                        return (
-                            <button
-                                key={item.id}
-                                type="button"
-                                title={item.description}
-                                aria-pressed={selected}
+            {editable ? (
+                <div
+                    className="shrink-0 space-y-2 border-t px-2.5 py-2"
+                    data-canvas-no-zoom
+                    style={{ borderColor: theme.node.stroke }}
+                    onWheel={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                >
+                    <div className="grid grid-cols-4 gap-1">
+                        {MEDIA_CONVERSION_OPERATIONS.map((item) => {
+                            const selected = state.operation === item.id;
+                            return (
+                                <button
+                                    key={item.id}
+                                    type="button"
+                                    title={item.description}
+                                    aria-pressed={selected}
+                                    disabled={running}
+                                    className="h-6 truncate rounded-md border px-1 text-[11px] transition-colors"
+                                    style={{
+                                        borderColor: selected ? theme.node.activeStroke : theme.node.stroke,
+                                        background: selected ? theme.toolbar.activeBg : "transparent",
+                                        color: selected ? theme.toolbar.activeText : theme.node.muted,
+                                    }}
+                                    onClick={() => handleOperationChange(item.id)}
+                                >
+                                    {item.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    {(state.operation === "edge-canny" || state.operation === "invert-edge") ? (
+                        <label className="flex items-center gap-2 text-[11px]" style={{ color: theme.node.muted }}>
+                            <span className="w-11 shrink-0">边缘细节</span>
+                            <input
+                                type="range"
+                                min={1}
+                                max={100}
                                 disabled={running}
-                                className="h-6 truncate rounded-md border px-1 text-[11px] transition-colors"
-                                style={{
-                                    borderColor: selected ? theme.node.activeStroke : theme.node.stroke,
-                                    background: selected ? theme.toolbar.activeBg : "transparent",
-                                    color: selected ? theme.toolbar.activeText : theme.node.muted,
-                                }}
-                                onClick={() => handleOperationChange(item.id)}
-                            >
-                                {item.label}
-                            </button>
-                        );
-                    })}
-                </div>
+                                value={state.edgeSensitivity ?? 50}
+                                className="h-1.5 min-w-0 flex-1 cursor-pointer accent-current"
+                                onChange={(event) =>
+                                    patchNodeMetadata({}, { edgeSensitivity: Number(event.target.value), status: resultUrl ? "stale" : "idle" })
+                                }
+                            />
+                            <span className="w-7 shrink-0 text-right tabular-nums">{state.edgeSensitivity ?? 50}</span>
+                        </label>
+                    ) : null}
 
-                {hasMultipleInputs ? (
-                    <div role="alert" className="truncate text-[11px] text-amber-500">
-                        预处理节点仅支持连接 1 张上游图片，请断开多余连线后再转换
-                    </div>
-                ) : state.errorMessage && effectiveStatus === "error" ? (
-                    <div className="truncate text-[11px] text-red-400" title={state.errorMessage}>
-                        {state.errorMessage}
-                    </div>
-                ) : null}
+                    {hasMultipleInputs ? (
+                        <div role="alert" className="truncate text-[11px] text-amber-500">
+                            预处理节点仅支持连接 1 张上游图片，请断开多余连线后再转换
+                        </div>
+                    ) : state.errorMessage && effectiveStatus === "error" ? (
+                        <div className="truncate text-[11px] text-red-400" title={state.errorMessage}>
+                            {state.errorMessage}
+                        </div>
+                    ) : null}
 
-                <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[10px] opacity-65" style={{ color: theme.node.muted }}>
-                        纯前端离线计算 · 可直接连下游控图
-                    </span>
-                    <button
-                        type="button"
-                        disabled={hasMultipleInputs || !sourceUrl || running}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-                        style={{ background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}
-                        onClick={() => void handleRunConversion()}
-                    >
-                        {running ? (
-                            <Loader2 className="size-3 animate-spin" />
-                        ) : resultUrl ? (
-                            <RefreshCw className="size-3" />
-                        ) : (
-                            <Play className="size-3" />
-                        )}
-                        <span>{resultUrl ? "重新处理" : "本地转换"}</span>
-                    </button>
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-1">
+                            {([1024, 2048] as const).map((dim) => {
+                                const selected = (state.maxDimension ?? 1024) === dim;
+                                return (
+                                    <button
+                                        key={dim}
+                                        type="button"
+                                        disabled={running}
+                                        aria-pressed={selected}
+                                        className="h-6 cursor-pointer rounded border px-1.5 text-[10px] tabular-nums transition-colors"
+                                        style={{
+                                            borderColor: selected ? theme.node.activeStroke : theme.node.stroke,
+                                            background: selected ? theme.toolbar.activeBg : "transparent",
+                                            color: selected ? theme.toolbar.activeText : theme.node.muted,
+                                        }}
+                                        onClick={() => patchNodeMetadata({}, { maxDimension: dim, status: resultUrl ? "stale" : "idle" })}
+                                    >
+                                        {dim === 1024 ? "1K" : "2K"}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <button
+                            type="button"
+                            disabled={hasMultipleInputs || !sourceUrl || running}
+                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                            style={{ background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}
+                            onClick={() => void handleRunConversion()}
+                        >
+                            {running ? (
+                                <Loader2 className="size-3 animate-spin" />
+                            ) : resultUrl ? (
+                                <RefreshCw className="size-3" />
+                            ) : (
+                                <Play className="size-3" />
+                            )}
+                            <span>{resultUrl ? "重新处理" : "本地转换"}</span>
+                        </button>
+                    </div>
                 </div>
-            </div>
+            ) : null}
         </div>
     );
 }

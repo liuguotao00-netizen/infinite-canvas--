@@ -2,6 +2,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { ModelQuoteRequest } from "@/shared/types/model-contracts";
 
@@ -17,7 +18,7 @@ vi.mock("@/shared/api/logical-models", async () => {
     };
 });
 
-import { useBillingQuote } from "./use-billing-quote";
+import { billingQuoteCompactAmount, useBillingQuote } from "./use-billing-quote";
 
 function makeDraftVideoConfig(videoMode: string): AiConfig {
     return {
@@ -182,5 +183,34 @@ describe("useBillingQuote 视频样片报价透传与去重", () => {
         const req = mocks.quoteModel.mock.calls[0]?.[0] as ModelQuoteRequest;
         expect(req.intent.videoDraft).toBeUndefined();
         expect(req.intent.options?.vquality).toBe("1080p");
+    });
+
+    test("billingQuoteCompactAmount 仅返回有效正数纯数字；关闭 creditsEnabled 时跳过报价请求", () => {
+        expect(billingQuoteCompactAmount({ credits: 12.5 })).toBe("12.5");
+        expect(billingQuoteCompactAmount({ credits: 0 })).toBe("");
+        expect(billingQuoteCompactAmount({ credits: null })).toBe("");
+
+        const prevPublic = useConfigStore.getState().publicSettings;
+        useConfigStore.setState({
+            publicSettings: {
+                ...(prevPublic || {}),
+                features: { creditsEnabled: false, frontendModelsEnabled: false },
+            } as never,
+        });
+        try {
+            const { result } = renderHook(() =>
+                useBillingQuote({
+                    config: makeDraftVideoConfig(""),
+                    capability: "video",
+                    model: "lm-seedance-25",
+                    channelId: "logical",
+                    videoSeconds: "5",
+                }),
+            );
+            expect(result.current.credits).toBeNull();
+            expect(mocks.quoteModel).not.toHaveBeenCalled();
+        } finally {
+            useConfigStore.setState({ publicSettings: prevPublic });
+        }
     });
 });

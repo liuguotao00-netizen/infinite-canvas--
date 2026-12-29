@@ -3,6 +3,7 @@ export function displayPromptSummary(value: string) {
     return (
         value
             .replace(/@\[skill:[^\]]+\]/gu, "技能包")
+            .replace(/@\[knowledge:[^\]]+\]/gu, "知识库")
             .replace(/@\[(?:node|asset|attachment|tool):[^\]]*\]/gu, " ")
             .replace(/\s+/gu, " ")
             .trim() || "新对话"

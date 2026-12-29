@@ -165,9 +165,11 @@ function createIdbHarness(input: {
     };
     const assetPort = {
         getAssets: () => [] as Asset[],
-        setAssets: vi.fn(),
         updateAssets: vi.fn(),
         applyRemoteRevisions: vi.fn(async () => undefined),
+        hydrateRemoteAssets: vi.fn(),
+        adoptCanonicalAsset: vi.fn(),
+        getTombstones: () => ({}),
         setAccountAssetsReady: vi.fn(),
         subscribe: () => () => undefined,
         flushPersistence: vi.fn(async () => undefined),

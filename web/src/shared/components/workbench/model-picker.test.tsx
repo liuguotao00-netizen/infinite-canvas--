@@ -328,4 +328,25 @@ describe("ModelPicker 纯受控行为与 modelQuoteRequest 计费参数对齐", 
             }),
         );
     });
+
+    test("无可用模型或传入目录外失效模型名时，不回显 gpt-image-2 等假模型名且点击展示轻量空态不误弹配置大窗", async () => {
+        const onMissingConfig = vi.fn();
+        const emptyConfig: AiConfig = { ...defaultConfig, publicChannels: [], models: [], imageModels: [] };
+        render(
+            <ModelPicker
+                config={emptyConfig}
+                value="gpt-image-2"
+                capability="image"
+                showSelectedPrice={false}
+                onMissingConfig={onMissingConfig}
+                onChange={vi.fn()}
+            />,
+        );
+
+        const trigger = screen.getByRole("button", { name: /暂无可用模型/ });
+        expect(trigger).not.toHaveTextContent("gpt-image-2");
+        fireEvent.click(trigger);
+        expect(onMissingConfig).not.toHaveBeenCalled();
+        expect(await screen.findAllByText("暂无可用模型")).toHaveLength(2);
+    });
 });

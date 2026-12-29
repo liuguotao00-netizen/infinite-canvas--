@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildCanvasConnectionPathD, type CanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
+import { CanvasAppearanceMenu } from "./canvas-appearance-menu";
 import { canvasConnectionDraftPath, canvasConnectionPath, ConnectionPath } from "./canvas-connections";
-import { CanvasZoomControls } from "./canvas-zoom-controls";
 
 function makeNode(id: string, x: number, y: number): CanvasNodeData {
     return {
@@ -146,49 +146,33 @@ describe("canvas-connections 三层渲染几何统一与端点重连手柄", () 
     });
 });
 
-describe("CanvasZoomControls 连线样式切换按钮", () => {
-    it("点击连线样式按钮按 bezier -> step -> straight -> bezier 循环切换并更新提示", () => {
-        const onChange = vi.fn();
-        const { container, rerender } = render(
-            <CanvasZoomControls
-                scale={1}
-                onScaleChange={vi.fn()}
+describe("CanvasAppearanceMenu 连线样式与隐藏连线收口", () => {
+    it("打开画布外观弹层可切换曲线/折线/直线连线样式并支持隐藏连线开关", () => {
+        const onStyleChange = vi.fn();
+        const onHideChange = vi.fn();
+        render(
+            <CanvasAppearanceMenu
+                backgroundMode="dots"
+                showImageInfo
+                onBackgroundModeChange={vi.fn()}
+                onShowImageInfoChange={vi.fn()}
                 connectionStyle="bezier"
-                onConnectionStyleChange={onChange}
+                onConnectionStyleChange={onStyleChange}
+                hideNodeConnections={false}
+                onHideNodeConnectionsChange={onHideChange}
             />,
         );
 
-        const button = container.querySelector<HTMLButtonElement>("[data-canvas-connection-style]");
-        expect(button).not.toBeNull();
-        expect(button?.dataset.canvasConnectionStyle).toBe("bezier");
-        expect(button?.getAttribute("aria-label")).toBe("连线样式：曲线（点击切换折线）");
-        fireEvent.click(button!);
-        expect(onChange).toHaveBeenLastCalledWith("step");
+        fireEvent.click(screen.getByRole("button", { name: "画布外观" }));
+        expect(screen.getByRole("dialog", { name: "画布外观" })).toBeTruthy();
 
-        rerender(
-            <CanvasZoomControls
-                scale={1}
-                onScaleChange={vi.fn()}
-                connectionStyle="step"
-                onConnectionStyleChange={onChange}
-            />,
-        );
-        expect(button?.dataset.canvasConnectionStyle).toBe("step");
-        expect(button?.getAttribute("aria-label")).toBe("连线样式：折线（点击切换直线）");
-        fireEvent.click(button!);
-        expect(onChange).toHaveBeenLastCalledWith("straight");
+        fireEvent.click(screen.getByText("折线"));
+        expect(onStyleChange).toHaveBeenLastCalledWith("step");
 
-        rerender(
-            <CanvasZoomControls
-                scale={1}
-                onScaleChange={vi.fn()}
-                connectionStyle="straight"
-                onConnectionStyleChange={onChange}
-            />,
-        );
-        expect(button?.dataset.canvasConnectionStyle).toBe("straight");
-        expect(button?.getAttribute("aria-label")).toBe("连线样式：直线（点击切换曲线）");
-        fireEvent.click(button!);
-        expect(onChange).toHaveBeenLastCalledWith("bezier");
+        fireEvent.click(screen.getByText("直线"));
+        expect(onStyleChange).toHaveBeenLastCalledWith("straight");
+
+        fireEvent.click(screen.getByRole("switch", { name: "隐藏连线" }));
+        expect(onHideChange).toHaveBeenLastCalledWith(true);
     });
 });

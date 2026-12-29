@@ -1,8 +1,9 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dropdown } from "antd";
-import { Eraser, Hand, MoreHorizontal, MousePointer2, Redo2, Settings2, Trash2, Undo2 } from "lucide-react";
+import { Eraser, Hand, MoreHorizontal, MousePointer2, Redo2, Search, Settings2, Trash2, Undo2 } from "lucide-react";
 
+import type { CanvasConnectionStyle } from "@/features/canvas/lib/canvas-connection-geometry";
 import { CANVAS_DOCK_BUTTON_CLASS, canvasDockActiveStyle, canvasDockSurface, CANVAS_FLOATING_DOCK_SHELL_CLASS, canvasThemes, type CanvasBackgroundMode, type CanvasTheme } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasAppearanceMenu } from "./canvas-appearance-menu";
@@ -11,7 +12,7 @@ import { resolveCanvasToolbarLevel } from "@/features/canvas/lib/canvas-overlay-
 
 const TIER1_HIDDEN = new Set(["clear"]);
 const TIER2_HIDDEN = new Set([...TIER1_HIDDEN]);
-const TOOLBAR_ITEM_ORDER = ["select", "pan", "undo", "redo", "delete", "appearance", "clear"];
+const TOOLBAR_ITEM_ORDER = ["select", "pan", "undo", "redo", "search", "delete", "appearance", "clear"];
 
 type ToolbarActionItem = {
     id: string;
@@ -31,6 +32,7 @@ export function CanvasToolbar({
     canRedo,
     onUndo,
     onRedo,
+    onOpenSearch,
     onDelete,
     onClear,
     onCanvasToolChange,
@@ -38,6 +40,10 @@ export function CanvasToolbar({
     showImageInfo,
     onBackgroundModeChange,
     onShowImageInfoChange,
+    hideNodeConnections = false,
+    onHideNodeConnectionsChange,
+    connectionStyle = "bezier",
+    onConnectionStyleChange,
     containerRef,
 }: {
     selectedCount: number;
@@ -46,6 +52,7 @@ export function CanvasToolbar({
     canRedo: boolean;
     onUndo: () => void;
     onRedo: () => void;
+    onOpenSearch?: () => void;
     onDelete: () => void;
     onClear: () => void;
     onCanvasToolChange: (tool: "select" | "pan") => void;
@@ -53,6 +60,10 @@ export function CanvasToolbar({
     showImageInfo: boolean;
     onBackgroundModeChange: (mode: CanvasBackgroundMode) => void;
     onShowImageInfoChange: (show: boolean) => void;
+    hideNodeConnections?: boolean;
+    onHideNodeConnectionsChange?: (hide: boolean) => void;
+    connectionStyle?: CanvasConnectionStyle;
+    onConnectionStyleChange?: (style: CanvasConnectionStyle) => void;
     containerRef?: RefObject<HTMLDivElement | null>;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
@@ -75,10 +86,11 @@ export function CanvasToolbar({
         pan: { id: "tool-pan", title: "移动", label: "移动", icon: <Hand className="size-4" />, active: canvasTool === "pan", onClick: () => onCanvasToolChange("pan") },
         undo: { id: "tool-undo", title: "撤销", label: "撤销", icon: <Undo2 className="size-4" />, disabled: !canUndo, onClick: onUndo },
         redo: { id: "tool-redo", title: "重做", label: "重做", icon: <Redo2 className="size-4" />, disabled: !canRedo, onClick: onRedo },
+        ...(onOpenSearch ? { search: { id: "tool-search", title: "搜索节点", label: "搜索节点", icon: <Search className="size-4" />, onClick: onOpenSearch } } : {}),
         ...(selectedCount ? { delete: { id: "tool-delete", title: "删除选中", label: "删除选中", icon: <Trash2 className="size-4" />, onClick: onDelete, danger: true } } : {}),
         appearance: { id: "tool-appearance", title: "画布外观", label: "画布外观", icon: <Settings2 className="size-4" />, onClick: () => undefined },
         clear: { id: "tool-clear", title: "清空画布", label: "清空画布", icon: <Eraser className="size-4" />, onClick: onClear, danger: true },
-    }), [canvasTool, canRedo, canUndo, onClear, onCanvasToolChange, onDelete, onRedo, onUndo, selectedCount]);
+    }), [canvasTool, canRedo, canUndo, onClear, onCanvasToolChange, onDelete, onOpenSearch, onRedo, onUndo, selectedCount]);
 
     const hiddenIds = layoutLevel >= 2 ? TIER2_HIDDEN : layoutLevel === 1 ? TIER1_HIDDEN : new Set<string>();
     const hiddenActionIds = TOOLBAR_ITEM_ORDER.filter((id) => hiddenIds.has(id) && actions[id]);
@@ -154,6 +166,12 @@ export function CanvasToolbar({
                 {divider("d1")}
                 {visible("undo") ? renderAction(actions.undo) : null}
                 {visible("redo") ? renderAction(actions.redo) : null}
+                {visible("search") ? (
+                    <>
+                        {divider("d-search")}
+                        {renderAction(actions.search)}
+                    </>
+                ) : null}
                 {visible("delete") ? (
                     <>
                         {divider("d2")}
@@ -164,7 +182,16 @@ export function CanvasToolbar({
                     <>
                         {divider("d3")}
                         <div data-toolbar-item="appearance">
-                            <CanvasAppearanceMenu backgroundMode={backgroundMode} showImageInfo={showImageInfo} onBackgroundModeChange={onBackgroundModeChange} onShowImageInfoChange={onShowImageInfoChange} />
+                            <CanvasAppearanceMenu
+                                backgroundMode={backgroundMode}
+                                showImageInfo={showImageInfo}
+                                onBackgroundModeChange={onBackgroundModeChange}
+                                onShowImageInfoChange={onShowImageInfoChange}
+                                hideNodeConnections={hideNodeConnections}
+                                onHideNodeConnectionsChange={onHideNodeConnectionsChange}
+                                connectionStyle={connectionStyle}
+                                onConnectionStyleChange={onConnectionStyleChange}
+                            />
                         </div>
                     </>
                 ) : null}
@@ -283,6 +310,7 @@ function toolLabel(id: string) {
     if (id === "tool-pan") return "移动";
     if (id === "tool-undo") return "撤销";
     if (id === "tool-redo") return "重做";
+    if (id === "tool-search") return "搜索节点";
     if (id === "tool-delete") return "删除选中";
     if (id === "tool-clear") return "清空画布";
     if (id === "tool-more") return "更多";

@@ -127,13 +127,19 @@ export function useCanvasAudioTrim(page: CanvasAudioTrimDeps, source: ReturnType
     }, [audioTrimEnd, audioTrimStart, message, nodeId, playback, playbackSource]);
 
     const extractingAudioRef = useRef(new Set<string>());
-    const extractAudio = useCallback(async (node: CanvasNodeData, trim?: AudioClip) => {
+    const extractAudio = useCallback(async (node: CanvasNodeData, trim?: AudioClip, overrideDurationSeconds?: number) => {
         if (extractingAudioRef.current.has(node.id)) return;
         extractingAudioRef.current.add(node.id);
         if (trim) setTrimmingAudio(true);
         const hideLoading = message.loading(trim ? "正在截取音频..." : "正在分离音频...", 0);
         try {
-            const file = await media.audio(node, trim, duration > 0 ? duration : undefined);
+            const effectiveDuration =
+                typeof overrideDurationSeconds === "number" && Number.isFinite(overrideDurationSeconds) && overrideDurationSeconds > 0
+                    ? overrideDurationSeconds
+                    : duration > 0
+                      ? duration
+                      : undefined;
+            const file = await media.audio(node, trim, effectiveDuration);
             if (signal.aborted) return;
             const audio = await uploadMediaFile(file, "audio");
             const size = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];

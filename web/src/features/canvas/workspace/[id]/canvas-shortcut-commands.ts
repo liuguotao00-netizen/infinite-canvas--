@@ -14,6 +14,7 @@ type ShortcutActions = {
     toggleAgent?: () => void;
     saveCanvas?: () => void;
     openShortcuts?: () => void;
+    duplicateVariant?: () => void;
 };
 
 /** 工作区快捷键命令：统一登记到命令注册表，由快捷键与菜单共用定义、快捷键与执行入口。 */
@@ -109,6 +110,15 @@ export function registerCanvasShortcutCommands(tools: CanvasToolRegistry, action
                       definition: { title: "打开快捷键中心", category: "view", shortcut: "?" },
                       presentation: { label: "快捷键中心", priority: 140 },
                       layout: { group: "view", order: 140 },
+                  }),
+              ]
+            : []),
+        ...(actions.duplicateVariant
+            ? [
+                  tools.register("duplicateVariant", () => run(actions.duplicateVariant!), {
+                      definition: { title: "创建参数变体", category: "edit", shortcut: "Mod+D" },
+                      presentation: { label: "创建参数变体", priority: 90 },
+                      layout: { group: "edit", order: 90 },
                   }),
               ]
             : []),

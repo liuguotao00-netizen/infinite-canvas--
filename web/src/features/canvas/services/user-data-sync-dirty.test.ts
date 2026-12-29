@@ -87,8 +87,10 @@ describe("user-data-sync saveRemoteCanvasIfDirty", () => {
         } as unknown as CanvasStatePort;
         const assetPort = {
             getAssets: () => [],
-            setAssets: vi.fn(),
             updateAssets: vi.fn(),
+            hydrateRemoteAssets: vi.fn(),
+            adoptCanonicalAsset: vi.fn(),
+            getTombstones: () => ({}),
             setAccountAssetsReady: vi.fn(),
             subscribe: () => () => undefined,
             flushPersistence: vi.fn(async () => undefined),
@@ -189,8 +191,10 @@ describe("user-data-sync saveRemoteCanvasIfDirty", () => {
         } as unknown as CanvasStatePort;
         const assetPort = {
             getAssets: () => [],
-            setAssets: vi.fn(),
             updateAssets: vi.fn(),
+            hydrateRemoteAssets: vi.fn(),
+            adoptCanonicalAsset: vi.fn(),
+            getTombstones: () => ({}),
             setAccountAssetsReady: vi.fn(),
             subscribe: (listener: () => void) => {
                 assetListeners.add(listener);

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
-import type { CanvasGroupAccentColor, CanvasNodeData, Position } from "@/shared/types/canvas";
+import type { CanvasGroupAccentColor, CanvasGroupFolderStyle, CanvasNodeData, CanvasNodeMetadata, Position } from "@/shared/types/canvas";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import type { PanoramaFourViewItem } from "./canvas-panorama-viewer";
 
@@ -26,12 +26,14 @@ export type CanvasNodeProps = {
     panelWidth?: number;
     showImageInfo: boolean;
     readOnly?: boolean;
+    connectedNodes?: CanvasNodeData[];
     mentionReferences?: CanvasResourceReference[];
     now?: number;
     renderPanel?: (node: CanvasNodeData) => ReactNode;
     renderNodeContent?: (node: CanvasNodeData) => ReactNode;
     batchCount?: number;
     groupChildCount?: number;
+    groupCoverNodes?: CanvasNodeData[];
     isGroupDropTarget?: boolean;
     batchExpanded?: boolean;
     batchClosing?: boolean;
@@ -44,9 +46,11 @@ export type CanvasNodeProps = {
     onConnectStart: (event: React.PointerEvent, nodeId: string, handleType: "source" | "target") => void;
     onResize: (nodeId: string, width: number, height: number, position?: Position, loadedNode?: CanvasNodeData) => void;
     onContentChange: (nodeId: string, content: string) => void;
+    onUpdateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onTitleChange: (nodeId: string, title: string) => void;
     onToggleGroupCollapsed?: (groupId: string) => void;
     onChangeGroupAccentColor?: (groupId: string, color: CanvasGroupAccentColor) => void;
+    onChangeGroupFolderStyle?: (groupId: string, style: CanvasGroupFolderStyle) => void;
     onToggleBatch?: (nodeId: string) => void;
     onSetBatchPrimary?: (node: CanvasNodeData) => void;
     onRetry?: (node: CanvasNodeData) => void;
@@ -70,6 +74,8 @@ export type NodeContentRendererProps = {
     onMediaPlayRequest?: (nodeId: string) => void;
     onMediaDeactivate?: (nodeId: string) => void;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    readOnly?: boolean;
+    connectedNodes?: CanvasNodeData[];
     isSelected: boolean;
     isEditingContent: boolean;
     textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -82,6 +88,7 @@ export type NodeContentRendererProps = {
     renderNodeContent?: (node: CanvasNodeData) => ReactNode;
     onResize: CanvasNodeProps["onResize"];
     onContentChange: (nodeId: string, content: string) => void;
+    onUpdateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
     onRetry?: (node: CanvasNodeData) => void;

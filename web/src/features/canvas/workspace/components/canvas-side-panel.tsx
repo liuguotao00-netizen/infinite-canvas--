@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { Input, Select } from "antd";
 
 import { ChevronRight, Search } from "lucide-react";
@@ -15,6 +15,7 @@ import { cn } from "@/shared/lib/utils";
 
 
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
+import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/shared/media/image-storage";
 
 
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -27,7 +28,7 @@ import type { InsertAssetPayload } from "@/features/assets";
 
 
 
-const PANEL_MOTION_SECONDS = 0.5;
+const PANEL_MOTION_SECONDS = 0.22;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
 const PANEL_MIN_WIDTH = 220;
 const PANEL_MAX_WIDTH = 480;
@@ -70,11 +71,18 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
     const [failed, setFailed] = useState(false);
     const Icon = getCanvasNodeIcon(node.type);
     const isImageLike = node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama;
+    // 优先使用已生成的本地轻量缩略图缓存（previewUrlFor / previewContent），避免大画布打开侧栏时批量拉取原图。
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
+    const previewKey = node.metadata?.storageKey?.trim() || node.metadata?.content?.trim() || "";
+    const localPreview = isImageLike
+        ? previewUrlFor(previewKey, node.metadata?.previewContent) || node.metadata?.previewContent || ""
+        : "";
     const fallbackMediaSource = isImageLike ? node.metadata?.content : undefined;
-    const mediaSource = useResourceAccessUrl(node.metadata?.storageKey, fallbackMediaSource, {
+    const remoteMediaSource = useResourceAccessUrl(node.metadata?.storageKey, fallbackMediaSource, {
         variant: "original",
-        enabled: isImageLike,
+        enabled: isImageLike && !localPreview,
     });
+    const mediaSource = localPreview || remoteMediaSource;
     useEffect(() => {
         setFailed(false);
     }, [mediaSource]);

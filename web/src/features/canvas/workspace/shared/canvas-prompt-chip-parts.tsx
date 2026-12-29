@@ -1,13 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent } from "react";
 import { createPortal } from "react-dom";
 
-import { FileText, Image as ImageIcon, Music2, Video, Wrench } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, Image as ImageIcon, Layers, Music2, Video, Wrench } from "lucide-react";
 import { canvasNodeChipTone, canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { resolveResourceDisplayUrl } from "@/shared/api/resource-access";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { formatReferenceMentionLabel, matchActiveMention, matchActiveSkillSlash } from "@/features/canvas/lib/canvas-prompt-tokens";
+import { formatReferenceMentionLabel } from "@/features/canvas/lib/canvas-prompt-tokens";
 import { hydrateCanvasVideoPreview, peekCanvasVideoPreview } from "@/features/canvas/services/canvas-video-preview";
 import { setCanvasAgentHoverHighlight } from "./canvas-agent-hover-highlight";
 import { type CanvasResourceReference } from "../utils/canvas-resource-references";
@@ -47,65 +47,274 @@ function readableMentionSummary(reference: CanvasResourceReference): string {
     return "文本节点";
 }
 
+type MentionSkillCandidate = {
+    id: string;
+    name: string;
+    description?: string;
+};
+
 /** 提示词芯片输入框的 DOM 序列化、提及菜单与参考资源预览辅助。 */
 export function MentionMenu({
     rect,
     references,
+    skills = [],
+    query = "",
     activeIndex,
     theme,
     title,
     onSelect,
+    onSelectSkill,
 }: {
     rect: DOMRect | null;
     references: CanvasResourceReference[];
+    skills?: readonly MentionSkillCandidate[];
+    query?: string;
     activeIndex: number;
     theme: CanvasThemeTokens;
     title?: string;
     onSelect: (reference: CanvasResourceReference) => void;
+    onSelectSkill?: (skill: MentionSkillCandidate) => void;
 }) {
     const selectedRef = useRef(false);
     const activeItemRef = useRef<HTMLButtonElement | null>(null);
     const isDark = theme.canvas.background === canvasThemes.dark.canvas.background;
     const colorTheme = isDark ? "dark" : "light";
+    const hasRefs = references.length > 0;
+    const hasSkills = skills.length > 0 && Boolean(onSelectSkill);
+    const isDrilldownRoot = !query.trim() && hasSkills;
+    const [drillLayer, setDrillLayer] = useState<"root" | "nodes" | "skills">("root");
+
+    useEffect(() => {
+        if (!isDrilldownRoot) setDrillLayer("root");
+    }, [isDrilldownRoot]);
 
     useEffect(() => {
         activeItemRef.current?.scrollIntoView?.({ block: "nearest" });
-    }, [activeIndex, references]);
+    }, [activeIndex, drillLayer, references, skills]);
 
     const selectReference = (reference: CanvasResourceReference) => {
         if (selectedRef.current) return;
         selectedRef.current = true;
         onSelect(reference);
     };
+    const selectSkill = (skill: MentionSkillCandidate) => {
+        if (selectedRef.current || !onSelectSkill) return;
+        selectedRef.current = true;
+        onSelectSkill(skill);
+    };
     const stopCanvasInteraction = (event: PointerEvent | MouseEvent) => {
         event.stopPropagation();
     };
-    const menuWidth = 304;
-    const maxListHeight = 228;
-    const headerHeight = title ? 26 : 0;
+
+    const borderColor = isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(24, 24, 27, 0.10)";
+    const activeBg = isDark ? "rgba(255, 255, 255, 0.095)" : "rgba(24, 24, 27, 0.075)";
+    const skillIconBg = isDark ? "rgba(255, 255, 255, 0.065)" : "rgba(24, 24, 27, 0.05)";
+    const surfaceBg = isDark ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.95)";
+    const footerBg = isDark ? "rgba(255, 255, 255, 0.025)" : "rgba(24, 24, 27, 0.025)";
+    const panelShadow = isDark
+        ? "0 24px 56px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.34)"
+        : "0 18px 46px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05)";
+
+    const renderReferenceRow = (reference: CanvasResourceReference, index: number) => {
+        const displayLabel = formatReferenceMentionLabel(reference.label, reference.mentionToken);
+        const tone = canvasNodeChipTone(reference.kind, colorTheme);
+        const active = index === activeIndex;
+        return (
+            <button
+                key={reference.id}
+                ref={active ? activeItemRef : undefined}
+                type="button"
+                className="flex h-9 w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-[9px] px-2 text-left transition-colors hover:bg-black/[0.055] dark:hover:bg-white/[0.065]"
+                style={{ background: active ? activeBg : undefined, color: theme.node.text }}
+                onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    selectReference(reference);
+                }}
+                onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    selectReference(reference);
+                }}
+            >
+                <ReferencePreview reference={reference} colorTheme={colorTheme} />
+                <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ color: tone.color }}>
+                    {displayLabel}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[11.5px]" style={{ color: theme.node.muted }}>
+                    {readableMentionSummary(reference)}
+                </span>
+            </button>
+        );
+    };
+
+    const renderSkillRow = (skill: MentionSkillCandidate, flatIndex: number) => {
+        const active = flatIndex === activeIndex;
+        return (
+            <button
+                key={`skill:${skill.id}`}
+                ref={active ? activeItemRef : undefined}
+                type="button"
+                className="flex h-9 w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-[9px] px-2 text-left transition-colors hover:bg-black/[0.055] dark:hover:bg-white/[0.065]"
+                style={{ background: active ? activeBg : undefined, color: theme.node.text }}
+                onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    selectSkill(skill);
+                }}
+                onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    selectSkill(skill);
+                }}
+            >
+                <span
+                    className="grid size-6 shrink-0 place-items-center rounded-[6px]"
+                    style={{ background: skillIconBg, color: theme.node.muted }}
+                >
+                    <Wrench className="size-3.5" strokeWidth={1.8} />
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ color: theme.node.text }}>
+                    {skill.name}
+                </span>
+                {skill.description ? (
+                    <span className="min-w-0 flex-1 truncate text-[11.5px]" style={{ color: theme.node.muted }}>
+                        {skill.description}
+                    </span>
+                ) : null}
+            </button>
+        );
+    };
+
+    // 统一按展开后高度计算上下方向，彻底避免底部输入时二级列表掉出屏幕底边
+    const menuWidth = 308;
+    const maxListHeight = 248;
+    const activeItemCount = isDrilldownRoot
+        ? drillLayer === "root"
+            ? (hasRefs ? 1 : 0) + (hasSkills ? 1 : 0)
+            : drillLayer === "nodes"
+              ? references.length
+              : skills.length
+        : references.length + (hasSkills ? skills.length : 0);
+    const headerHeight = (isDrilldownRoot && drillLayer !== "root") ? 34 : title ? 26 : 0;
     const footerHeight = 29;
-    const menuHeight = Math.min(maxListHeight, references.length * 38 + 12) + headerHeight + footerHeight;
+    const estimatedHeight = Math.min(maxListHeight, activeItemCount * 38 + 12) + headerHeight + footerHeight;
+    // 在根层也预留足够高度判断方向，确保点进第二层时始终稳稳向上展开
+    const placementCheckHeight = isDrilldownRoot && drillLayer === "root" ? Math.max(estimatedHeight, 260) : estimatedHeight;
     const gap = 6;
     const anchor = rect || { left: 16, top: 16, right: 16, bottom: 16, width: 0, height: 0 };
     const left = clamp(anchor.left, 8, window.innerWidth - menuWidth - 8);
-    const showAbove = anchor.bottom + gap + menuHeight > window.innerHeight && anchor.top - gap - menuHeight >= 8;
-    const top = clamp(showAbove ? anchor.top - gap - menuHeight : anchor.bottom + gap, 8, window.innerHeight - menuHeight - 8);
-    const borderColor = isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(24, 24, 27, 0.10)";
+    const showAbove = anchor.bottom + gap + placementCheckHeight > window.innerHeight && anchor.top - gap - estimatedHeight >= 8;
+    const top = clamp(showAbove ? anchor.top - gap - estimatedHeight : anchor.bottom + gap, 8, window.innerHeight - estimatedHeight - 8);
+
+    // 单浮层内分层钻取模式（第一层选分类 -> 同浮层进入第二层列表）
+    if (isDrilldownRoot) {
+        return createPortal(
+            <div
+                data-canvas-resource-mention-menu="true"
+                className={`fixed z-[1300] w-[308px] overflow-hidden rounded-[14px] border shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                style={{ left, top, background: surfaceBg, borderColor, color: theme.node.text, boxShadow: panelShadow }}
+                onPointerDown={stopCanvasInteraction}
+                onMouseDown={stopCanvasInteraction}
+                onClick={(event) => event.stopPropagation()}
+            >
+                {drillLayer !== "root" ? (
+                    <div
+                        className="flex h-[34px] items-center justify-between border-b px-2"
+                        style={{ borderColor }}
+                    >
+                        <button
+                            type="button"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 !text-[12.5px] font-medium transition-colors hover:bg-black/[0.055] dark:hover:bg-white/[0.065]"
+                            style={{ color: theme.node.text }}
+                            onPointerDown={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setDrillLayer("root");
+                            }}
+                        >
+                            <ChevronLeft className="size-3.5" style={{ color: theme.node.muted }} />
+                            <span className="text-[12.5px] font-medium">{drillLayer === "nodes" ? "画布节点" : "创作技能"}</span>
+                        </button>
+                        <span className="pr-1.5 text-[11px] tabular-nums" style={{ color: theme.node.faint }}>
+                            {drillLayer === "nodes" ? `${references.length} 项` : `${skills.length} 项`}
+                        </span>
+                    </div>
+                ) : null}
+
+                <div className="flex max-h-[248px] flex-col gap-0.5 overflow-y-auto p-1.5">
+                    {drillLayer === "root" ? (
+                        <>
+                            {hasRefs ? (
+                                <button
+                                    type="button"
+                                    className="flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2 text-left !text-[12.5px] font-medium transition-colors hover:bg-black/[0.055] dark:hover:bg-white/[0.065]"
+                                    style={{ color: theme.node.text }}
+                                    onPointerDown={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        setDrillLayer("nodes");
+                                    }}
+                                >
+                                    <span className="flex items-center gap-2">
+                                        <Layers className="size-3.5 shrink-0" strokeWidth={1.8} style={{ color: theme.node.muted }} />
+                                        <span className="text-[12.5px] font-medium leading-4">画布节点</span>
+                                    </span>
+                                    <span className="flex items-center gap-1 text-[11px] tabular-nums" style={{ color: theme.node.faint }}>
+                                        <span>{references.length}</span>
+                                        <ChevronRight className="size-3.5" />
+                                    </span>
+                                </button>
+                            ) : null}
+                            {hasSkills ? (
+                                <button
+                                    type="button"
+                                    className="flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2 text-left !text-[12.5px] font-medium transition-colors hover:bg-black/[0.055] dark:hover:bg-white/[0.065]"
+                                    style={{ color: theme.node.text }}
+                                    onPointerDown={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        setDrillLayer("skills");
+                                    }}
+                                >
+                                    <span className="flex items-center gap-2">
+                                        <Wrench className="size-3.5 shrink-0" strokeWidth={1.8} style={{ color: theme.node.muted }} />
+                                        <span className="text-[12.5px] font-medium leading-4">创作技能</span>
+                                    </span>
+                                    <span className="flex items-center gap-1 text-[11px] tabular-nums" style={{ color: theme.node.faint }}>
+                                        <span>{skills.length}</span>
+                                        <ChevronRight className="size-3.5" />
+                                    </span>
+                                </button>
+                            ) : null}
+                        </>
+                    ) : drillLayer === "nodes" ? (
+                        references.map((reference, index) => renderReferenceRow(reference, index))
+                    ) : (
+                        skills.map((skill, idx) => renderSkillRow(skill, references.length + idx))
+                    )}
+                </div>
+
+                <div
+                    className="flex items-center justify-between border-t px-2.5 py-1.5 text-[10.5px]"
+                    style={{ borderColor, background: footerBg, color: theme.node.faint }}
+                >
+                    <span>{drillLayer === "root" ? "选择分类或继续输入搜词" : "点击直接插入"}</span>
+                    <span>{drillLayer === "root" ? "Esc 关闭" : "↑↓ 选择 · ↵ 插入"}</span>
+                </div>
+            </div>,
+            document.body,
+        );
+    }
+
+    // 有搜索关键词或无技能时，直接展示紧凑单层/分层结果列表
+    const showSections = hasSkills;
 
     return createPortal(
         <div
             data-canvas-resource-mention-menu="true"
-            className={`fixed z-[1300] w-[304px] overflow-hidden rounded-[14px] border shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
-            style={{
-                left,
-                top,
-                background: isDark ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.95)",
-                borderColor,
-                color: theme.node.text,
-                boxShadow: isDark
-                    ? "0 24px 56px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.34)"
-                    : "0 18px 46px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05)",
-            }}
+            className={`fixed z-[1300] w-[308px] overflow-hidden rounded-[14px] border shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            style={{ left, top, background: surfaceBg, borderColor, color: theme.node.text, boxShadow: panelShadow }}
             onPointerDown={stopCanvasInteraction}
             onMouseDown={stopCanvasInteraction}
             onClick={(event) => {
@@ -117,56 +326,36 @@ export function MentionMenu({
                     {title}
                 </div>
             ) : null}
-            <div className="flex max-h-[228px] flex-col gap-0.5 overflow-y-auto p-1.5">
-                {references.map((reference, index) => {
-                    const displayLabel = formatReferenceMentionLabel(reference.label, reference.mentionToken);
-                    const tone = canvasNodeChipTone(reference.kind, colorTheme);
-                    const active = index === activeIndex;
-                    return (
-                        <button
-                            key={reference.id}
-                            ref={active ? activeItemRef : undefined}
-                            type="button"
-                            className="flex h-9 w-full min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-[9px] px-2 text-left transition-colors hover:bg-black/[0.055] dark:hover:bg-white/[0.065]"
-                            style={{
-                                background: active
-                                    ? isDark
-                                        ? "rgba(255, 255, 255, 0.095)"
-                                        : "rgba(24, 24, 27, 0.075)"
-                                    : undefined,
-                                color: theme.node.text,
-                            }}
-                            onPointerDown={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                selectReference(reference);
-                            }}
-                            onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                selectReference(reference);
-                            }}
-                        >
-                            <ReferencePreview reference={reference} colorTheme={colorTheme} />
-                            <span className="shrink-0 whitespace-nowrap text-xs font-semibold" style={{ color: tone.color }}>
-                                {displayLabel}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-[11.5px]" style={{ color: theme.node.muted }}>
-                                {readableMentionSummary(reference)}
-                            </span>
-                        </button>
-                    );
-                })}
+            <div className="flex max-h-[248px] flex-col gap-0.5 overflow-y-auto p-1.5">
+                {hasRefs ? (
+                    <>
+                        {showSections ? (
+                            <div className="px-2 pb-0.5 pt-1 text-[10.5px] font-medium leading-4" style={{ color: theme.node.faint }}>
+                                画布节点
+                            </div>
+                        ) : null}
+                        {references.map((reference, index) => renderReferenceRow(reference, index))}
+                    </>
+                ) : null}
+
+                {hasRefs && hasSkills ? (
+                    <div className="mx-1.5 my-1 h-px shrink-0" style={{ background: borderColor }} />
+                ) : null}
+
+                {hasSkills ? (
+                    <>
+                        <div className="px-2 pb-0.5 pt-1 text-[10.5px] font-medium leading-4" style={{ color: theme.node.faint }}>
+                            创作技能
+                        </div>
+                        {skills.map((skill, idx) => renderSkillRow(skill, references.length + idx))}
+                    </>
+                ) : null}
             </div>
             <div
                 className="flex items-center justify-between border-t px-2.5 py-1.5 text-[10.5px]"
-                style={{
-                    borderColor,
-                    background: isDark ? "rgba(255, 255, 255, 0.025)" : "rgba(24, 24, 27, 0.025)",
-                    color: theme.node.faint,
-                }}
+                style={{ borderColor, background: footerBg, color: theme.node.faint }}
             >
-                <span>引用画布节点</span>
+                <span>{hasSkills ? "引用画布节点 / 技能" : "引用画布节点"}</span>
                 <span>↑↓ 选择 · ↵ 插入</span>
             </div>
         </div>,
@@ -678,197 +867,20 @@ export function removeReferenceChip(chip: HTMLElement) {
     parent?.normalize();
 }
 
-export function referenceIdsFromEditor(editor: HTMLElement) {
-    return Array.from(new Set(Array.from(editor.querySelectorAll<HTMLElement>("[data-ref-node-id]")).map((chip) => chip.dataset.refNodeId).filter((id): id is string => Boolean(id))));
-}
-
-export function serializePromptEditor(editor: HTMLElement) {
-    return serializePromptNodes(editor.childNodes).replace(/\uFEFF/g, "");
-}
-
-export function isEmptyEditorPlaceholder(editor: HTMLElement) {
-    if (editor.childNodes.length !== 1) return false;
-    const child = editor.firstChild;
-    if (!(child instanceof HTMLElement)) return false;
-    if (child.tagName === "BR") return true;
-    return (child.tagName === "DIV" || child.tagName === "P")
-        && child.childNodes.length <= 1
-        && (!child.firstChild || child.firstChild instanceof HTMLBRElement);
-}
-
-export function serializePromptNodes(nodes: NodeListOf<ChildNode>, state = { text: "", emptyLine: true, pendingBr: false }, group = { hasContent: false, afterBlock: false }) {
-    // BR 延后到下一段行内内容再输出，块边界负责换行并丢弃行末占位 BR；末尾撑行哨兵 BR 始终忽略；
-    // 句中主动点名的 Skill 芯片精准序列化为 `@[skill:<id>]`，与正文保持唯一权威双向同步。
-    nodes.forEach((node) => {
-        const element = node instanceof HTMLElement ? node : null;
-        if (element?.dataset.trailingBr === "true") return;
-        const skillMentionId = element?.dataset.skillMentionId;
-        const text = node.nodeType === Node.TEXT_NODE
-            ? node.textContent || ""
-            : skillMentionId
-                ? `@[skill:${skillMentionId}]`
-                : element?.dataset.refLabel;
-        const block = element?.tagName === "DIV" || element?.tagName === "P";
-        const br = element?.tagName === "BR";
-        if (!text && !block && !br) {
-            if (element) serializePromptNodes(element.childNodes, state, group);
-            return;
-        }
-        if (block || group.afterBlock) {
-            if (group.hasContent && (state.emptyLine || !state.text.endsWith("\n"))) state.text += "\n";
-            state.pendingBr = false;
-            state.emptyLine = true;
-            group.afterBlock = false;
-        }
-        if (block) {
-            serializePromptNodes(element!.childNodes, state);
-            state.pendingBr = false;
-            group.afterBlock = true;
-        } else {
-            if (state.pendingBr) {
-                state.text += "\n";
-                state.emptyLine = true;
-            }
-            state.pendingBr = br;
-            if (text) {
-                state.text += text;
-                state.emptyLine = false;
-            }
-        }
-        group.hasContent = true;
-    });
-    return state.text;
-}
-
-/** 清理不再位于行尾的撑行哨兵 `<br data-trailing-br="true">`，保持 DOM 整洁。 */
-export function cleanupStaleTrailingBreaks(editor: HTMLElement) {
-    const sentinels = Array.from(editor.querySelectorAll<HTMLBRElement>("br[data-trailing-br='true']"));
-    for (const sentinel of sentinels) {
-        if (sentinel !== editor.lastChild) sentinel.remove();
-    }
-}
-
-/** 在当前光标处无损插入一个 `\n` 换行节点；若处于编辑器末尾，附带撑行哨兵 BR 确保新行可见且序列化零多余空行。 */
-export function insertPromptLineBreak(editor: HTMLElement) {
-    const selection = window.getSelection();
-    let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    if (!range || !editor.contains(range.startContainer)) {
-        placeCaretAtEnd(editor);
-        range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    }
-    if (!range) return;
-
-    range.deleteContents();
-    const newlineNode = document.createTextNode("\n");
-    range.insertNode(newlineNode);
-    range.setStartAfter(newlineNode);
-    range.collapse(true);
-
-    // 若换行节点后已无任何有效内容，补一颗 data-trailing-br="true" 撑开可视空行高度。
-    const hasFollowingContent = hasVisibleContentAfter(newlineNode, editor);
-    if (!hasFollowingContent) {
-        cleanupStaleTrailingBreaks(editor);
-        if (!(newlineNode.nextSibling instanceof HTMLBRElement && newlineNode.nextSibling.dataset.trailingBr === "true")) {
-            const sentinel = document.createElement("br");
-            sentinel.dataset.trailingBr = "true";
-            newlineNode.after(sentinel);
-        }
-    }
-
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-}
-
-function hasVisibleContentAfter(node: Node, boundary: HTMLElement): boolean {
-    let current: Node | null = node;
-    while (current && current !== boundary) {
-        let sibling = current.nextSibling;
-        while (sibling) {
-            if (sibling instanceof HTMLBRElement && sibling.dataset.trailingBr === "true") {
-                sibling = sibling.nextSibling;
-                continue;
-            }
-            if (sibling.nodeType === Node.TEXT_NODE) {
-                if ((sibling.textContent || "").replace(/\uFEFF/g, "").length > 0) return true;
-            } else {
-                return true;
-            }
-            sibling = sibling.nextSibling;
-        }
-        current = current.parentNode;
-    }
-    return false;
-}
-
-/** 从当前光标向前删除指定数量的可编辑字符（遇到原子芯片立即停止）。 */
-export function deleteCharsBeforeCaret(length: number, editor?: HTMLElement | null) {
-    if (length <= 0) return;
-    const selection = window.getSelection();
-    if (!selection?.rangeCount) return;
-    const range = selection.getRangeAt(0);
-    let remaining = length;
-    if (range.startContainer.nodeType === Node.TEXT_NODE) {
-        const textNode = range.startContainer as Text;
-        const cut = Math.min(range.startOffset, remaining);
-        if (cut > 0) {
-            range.setStart(textNode, range.startOffset - cut);
-            range.deleteContents();
-            remaining -= cut;
-        }
-    }
-
-    // 处理光标位于元素边界或目标文本跨越多个相邻文本节点的边缘情况（遇到原子芯片立即停止）。
-    let guard = 0;
-    while (remaining > 0 && guard++ < 32) {
-        const prevText = findPreviousEditableTextNode(range, editor || closestPromptEditor(range.startContainer));
-        if (!prevText) break;
-        const value = prevText.data;
-        const cut = Math.min(value.length, remaining);
-        prevText.deleteData(value.length - cut, cut);
-        remaining -= cut;
-        if (!prevText.data.length) prevText.remove();
-    }
-}
-
-export function removeActiveMention(editor?: HTMLElement | null) {
-    const active = matchActiveMention(textBeforeCaret());
-    if (!active) return;
-    deleteCharsBeforeCaret(active.tokenLength, editor);
-}
-
-export function removeActiveSkillSlash(editor?: HTMLElement | null) {
-    const active = matchActiveSkillSlash(textBeforeCaret());
-    if (!active) return;
-    deleteCharsBeforeCaret(active.tokenLength, editor);
-}
-
-function findPreviousEditableTextNode(range: Range, boundary: Element | null): Text | null {
-    const container = range.startContainer;
-    let current: Node | null =
-        container.nodeType === Node.TEXT_NODE
-            ? container.previousSibling
-            : container.childNodes[range.startOffset - 1] || null;
-
-    while (current) {
-        if (current instanceof HTMLElement && (current.dataset.refLabel || current.dataset.skillMentionId)) return null;
-        if (current.nodeType === Node.TEXT_NODE) {
-            const textNode = current as Text;
-            if (textNode.data.length > 0) return textNode;
-            current = current.previousSibling;
-            continue;
-        }
-        if (current instanceof HTMLElement && (current.tagName === "BR" || current.tagName === "DIV" || current.tagName === "P")) {
-            return null;
-        }
-        current = current.lastChild || current.previousSibling;
-    }
-    if (boundary && container !== boundary && container.parentNode && container.parentNode !== boundary) {
-        const parentRange = document.createRange();
-        parentRange.setStartBefore(container);
-        return findPreviousEditableTextNode(parentRange, boundary);
-    }
-    return null;
-}
+export {
+    cleanupStaleTrailingBreaks,
+    deleteCharsBeforeCaret,
+    getCaretRect,
+    insertPromptLineBreak,
+    isEmptyEditorPlaceholder,
+    placeCaretAtEnd,
+    referenceIdsFromEditor,
+    removeActiveMention,
+    removeActiveSkillSlash,
+    serializePromptEditor,
+    serializePromptNodes,
+    textBeforeCaret,
+} from "./canvas-prompt-chip-dom";
 
 export function deleteAdjacentChip(key: string) {
     const selection = window.getSelection();
@@ -909,79 +921,7 @@ function findReferenceSibling(node: Node, previous: boolean, includeSelf = false
     while (current && current.nodeType === Node.TEXT_NODE && !(current.textContent || "").trim()) {
         current = previous ? current.previousSibling : current.nextSibling;
     }
-    return current instanceof HTMLElement && (current.dataset.refLabel || current.dataset.skillMentionId) ? current : null;
-}
-
-/**
- * 提取光标之前的可编辑文本用于 `@` 提及判定：
- * 原子芯片（`[data-ref-label]` / `[data-skill-id]`）按词边界空格处理，不展开芯片内部 `@区域1` 文字，
- * 避免光标紧贴芯片后方时误触发菜单，并允许在芯片后直接键入 `@` 触发新提及。
- */
-export function textBeforeCaret() {
-    const selection = window.getSelection();
-    if (!selection?.rangeCount) return "";
-    const range = selection.getRangeAt(0).cloneRange();
-    const editor = closestPromptEditor(range.startContainer);
-    if (!editor) return "";
-    range.setStart(editor, 0);
-    return extractEditableMentionText(range.cloneContents().childNodes).replace(/\uFEFF/g, "");
-}
-
-function extractEditableMentionText(nodes: NodeListOf<ChildNode>): string {
-    let result = "";
-    nodes.forEach((node) => {
-        if (node.nodeType === Node.TEXT_NODE) {
-            result += node.textContent || "";
-            return;
-        }
-        if (!(node instanceof HTMLElement)) return;
-        if (node.dataset.trailingBr === "true") return;
-        if (node.dataset.refLabel || node.dataset.skillMentionId) {
-            result += " ";
-            return;
-        }
-        if (node.tagName === "BR") {
-            result += "\n";
-            return;
-        }
-        if (node.tagName === "DIV" || node.tagName === "P") {
-            if (result && !result.endsWith("\n")) result += "\n";
-            result += extractEditableMentionText(node.childNodes);
-            return;
-        }
-        result += extractEditableMentionText(node.childNodes);
-    });
-    return result;
-}
-
-export function getCaretRect(): DOMRect | null {
-    const selection = window.getSelection();
-    if (!selection?.rangeCount) return null;
-    const range = selection.getRangeAt(0).cloneRange();
-    range.collapse(true);
-    const rect = typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect() : null;
-    if (rect && (rect.width || rect.height || rect.left || rect.top)) return rect;
-    const editor = closestPromptEditor(range.startContainer);
-    return editor?.getBoundingClientRect() || null;
-}
-
-function closestPromptEditor(node: Node) {
-    const element = node instanceof Element ? node : node.parentElement;
-    return element?.closest("[contenteditable='true']") || null;
-}
-
-export function placeCaretAtEnd(element: HTMLElement) {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    range.collapse(false);
-    // 若末尾为撑行哨兵 BR，将光标落在 BR 之前确保新输入位于新行内。
-    if (element.lastChild instanceof HTMLBRElement && element.lastChild.dataset.trailingBr === "true") {
-        range.setStartBefore(element.lastChild);
-        range.collapse(true);
-    }
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
+    return current instanceof HTMLElement && (current.dataset.refLabel || current.dataset.skillMentionId || current.dataset.knowledgeMentionId) ? current : null;
 }
 
 function clamp(value: number, min: number, max: number) {

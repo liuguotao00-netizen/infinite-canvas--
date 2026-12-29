@@ -260,7 +260,12 @@ export function useCanvasUiStore(options?: UseCanvasUiStoreOptions) {
     const [miniMapOpen, setMiniMapOpen] = useState(true);
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
     const [nodeStackOrder, setNodeStackOrder] = useState<CanvasNodeStackOrder>([]);
-    const [agentReferenceNodeClick, setAgentReferenceNodeClick] = useState<{ nodeId: string | null; version: number }>({ nodeId: null, version: 0 });
+    const [agentReferenceNodeClick, setAgentReferenceNodeClick] = useState<{
+        nodeId: string | null;
+        nodeIds?: string[];
+        insertDirectly?: boolean;
+        version: number;
+    }>({ nodeId: null, version: 0 });
     const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [hideNodeConnections, setHideNodeConnections] = useState(readCanvasHideNodeConnections);

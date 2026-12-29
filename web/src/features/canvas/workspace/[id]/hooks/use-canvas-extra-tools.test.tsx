@@ -213,4 +213,53 @@ describe("useCanvasExtraTools Escape 优先级与 compareOpen 僵尸防护", () 
         expect(handled).toBe(true);
         expect(result.current.collageOpen).toBe(false);
     });
+
+    test("openCompareForPair 在单选状态下打开双图对比且关闭时自动清空 compareOverrideItems", () => {
+        const noop = vi.fn();
+        const before = imageNode("img-before");
+        const after = imageNode("img-after");
+        const nodes = [before, after];
+        const selected = new Set(["img-after"]);
+
+        const { result } = renderHook(() => {
+            const ui = useCanvasUiStore();
+            return useCanvasExtraTools(
+                {
+                    message: { warning: noop, success: noop, error: noop, loading: () => noop } as never,
+                    projectId: "p1",
+                    effectiveConfig: {} as never,
+                    nodes,
+                    nodesRef: { current: nodes },
+                    connectionsRef: { current: [] },
+                    selectedNodeIds: selected,
+                    selectedNodeIdsRef: { current: selected },
+                    setConnections: noop,
+                    setSelectedNodeIds: noop,
+                    setSelectedConnectionId: noop,
+                    commitProjectPatch: noop,
+                    batchConnectActive: ui.batchConnectActive,
+                    setBatchConnectActive: ui.setBatchConnectActive,
+                    interactionMode: ui.interactionMode,
+                    cancelInteractionMode: ui.cancelInteractionMode,
+                },
+                {
+                    getCanvasCenter: () => ({ x: 0, y: 0 }),
+                    createImageFileNode: vi.fn(),
+                },
+            );
+        });
+
+        expect(result.current.compareImageItems).toHaveLength(1);
+        act(() => {
+            result.current.openCompareForPair(before, after);
+        });
+        expect(result.current.compareOpen).toBe(true);
+        expect(result.current.compareImageItems.map((item) => item.id)).toEqual(["img-before", "img-after"]);
+
+        act(() => {
+            result.current.setCompareOpen(false);
+        });
+        expect(result.current.compareOpen).toBe(false);
+        expect(result.current.compareImageItems.map((item) => item.id)).toEqual(["img-after"]);
+    });
 });

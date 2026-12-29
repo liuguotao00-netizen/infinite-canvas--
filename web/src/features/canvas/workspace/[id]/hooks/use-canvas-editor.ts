@@ -9,6 +9,7 @@ import { createBrowserAudioWaveformPort } from "../../../media/adapters/waveform
 import { browserAudioStemRuntimePorts } from "../../../media/adapters/audio-stem";
 import { captureAndUploadVideoFrames, mergeCanvasVideoBlobs, submitVideoProcessingGeneration, trimAndUploadVideoSegment } from "../../../media/adapters/video";
 import { detectCanvasImageText, submitCanvasImageTextEditTask } from "../../../media/adapters/image-text-edit";
+import { renderAndUploadOutpaintGuide } from "../../../media/adapters/image-outpaint";
 import {
     inspectCanvasImageLayerSource,
     materializeCanvasImageLayerLocal,
@@ -73,6 +74,7 @@ export type CanvasSession = {
     materializeImageLayerOutputs: typeof materializeCanvasImageLayerOutputs;
     materializeImageLayerLocal: typeof materializeCanvasImageLayerLocal;
     regionEditRenderers: typeof REGION_EDIT_RENDERERS;
+    renderOutpaintGuide: typeof renderAndUploadOutpaintGuide;
     collageRenderers: typeof COLLAGE_RENDERERS;
     mergeVideosToMp4: typeof mergeCanvasVideoBlobs;
     loadAnnotationSourceImage: typeof loadCanvasAnnotationSourceImage;
@@ -212,6 +214,7 @@ export function useCanvasEditor(page: CanvasPageState) {
             materializeImageLayerOutputs: materializeCanvasImageLayerOutputs,
             materializeImageLayerLocal: materializeCanvasImageLayerLocal,
             regionEditRenderers: REGION_EDIT_RENDERERS,
+            renderOutpaintGuide: renderAndUploadOutpaintGuide,
             collageRenderers: COLLAGE_RENDERERS,
             mergeVideosToMp4: mergeCanvasVideoBlobs,
             loadAnnotationSourceImage: loadCanvasAnnotationSourceImage,

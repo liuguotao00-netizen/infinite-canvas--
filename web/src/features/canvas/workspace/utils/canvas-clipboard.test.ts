@@ -1,13 +1,22 @@
 import { expect, test } from "vitest";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
-import { buildCanvasClipboard, buildPastedCanvasNodes, CANVAS_CLIPBOARD_MAX_ITEMS, canvasClipboardSelectionSize, classifyClipboardUrl } from "./canvas-clipboard";
+import {
+    buildCanvasClipboard,
+    buildPastedCanvasNodes,
+    CANVAS_CLIPBOARD_MAX_ITEMS,
+    CANVAS_CLIPBOARD_TYPE,
+    canvasClipboardSelectionSize,
+    classifyClipboardUrl,
+    formatCanvasClipboardMarker,
+    parseCanvasClipboardToken,
+} from "./canvas-clipboard";
 import { isCanvasClipboardRecordExpired } from "../../services/canvas-clipboard-store";
 
 function image(id: string, metadata: CanvasNodeData["metadata"] = {}): CanvasNodeData {
     return { id, type: CanvasNodeType.Image, title: id, position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { content: `https://cdn.example/${id}.png`, storageKey: `resource:${id}`, status: "success", taskId: "task-old", ...metadata } };
 }
 
-test("复制剥离任务/版本/临时媒体并保留分组子节点闭包；超500条提前拒绝", () => {
+test("复制保留持久化媒体并剥离任务/版本/分组闭包外节点；超500条提前拒绝", () => {
     const group: CanvasNodeData = { id: "g", type: CanvasNodeType.Group, title: "组", position: { x: 0, y: 0 }, width: 200, height: 200, metadata: {} };
     const child = image("c1", { groupId: "g", mediaVersions: [{ id: "v1", number: 1, createdAt: "2026-01-01T00:00:00Z", source: "upload", media: {} }] });
     const outside = image("o1");
@@ -17,7 +26,9 @@ test("复制剥离任务/版本/临时媒体并保留分组子节点闭包；超
     expect(clipboard?.nodes.map((node) => node.id)).toEqual(["g", "c1"]);
     expect(clipboard?.nodes[1].metadata?.taskId).toBeUndefined();
     expect(clipboard?.nodes[1].metadata?.mediaVersions).toBeUndefined();
-    expect(clipboard?.nodes[1].metadata?.content).toBeUndefined();
+    expect(clipboard?.nodes[1].metadata?.content).toBe("https://cdn.example/c1.png");
+    expect(clipboard?.nodes[1].metadata?.storageKey).toBe("resource:c1");
+    expect(clipboard?.nodes[1].metadata?.status).toBe("success");
     expect(clipboard?.connections).toHaveLength(1);
 
     const many = Array.from({ length: CANVAS_CLIPBOARD_MAX_ITEMS + 1 }, (_, index) => image(`n${index}`));
@@ -48,9 +59,52 @@ test("粘贴重映射闭包内引用（含后向引用），剥离选区外绑�
     expect(result.unresolvedReferences.some((item) => item.includes("尾帧引用"))).toBe(true);
     expect(result.unresolvedReferences.some((item) => item.includes("@[node:external]"))).toBe(true);
     expect(result.unresolvedReferences.some((item) => item.includes("生成引用绑定"))).toBe(true);
-    // 连续粘贴两次生成两组互不串联的新对象。
-    const second = buildPastedCanvasNodes(clipboard, { x: 500, y: 500 });
+    // 连续粘贴两次生成两组互不串联的新对象，且保留媒体结果与正确的 copiedFromNodeId。
+    expect(pastedSource.metadata?.content).toBe("https://cdn.example/source.png");
+    expect(pastedSource.metadata?.storageKey).toBe("resource:source");
+    expect(pastedSource.metadata?.copiedFromNodeId).toBe("source");
+    const second = buildPastedCanvasNodes(clipboard, { x: 500, y: 500 }, { nodes: [source, consumer, ...result.pastedNodes] });
     expect(second.pastedNodes[0].id).not.toBe(pastedConsumer.id);
+    expect(result.pastedNodes[1].title).toBe("source_copy1");
+    expect(second.pastedNodes[1].title).toBe("source_copy2");
+});
+
+test("同画布粘贴保留未复制上游参考节点的引用与入边，跨画布仍剥离悬空绑定", () => {
+    const upstream = image("ref-1");
+    const target = image("gen-1", {
+        firstFrameNodeId: "ref-1",
+        composerContent: "参考 @[node:ref-1] 生成海报",
+        generationSpec: {
+            version: 1,
+            prompt: "参考 @[node:ref-1] 生成海报",
+            referenceBindings: [{ id: "b1", nodeId: "ref-1", mediaType: "image", role: "reference", order: 0, resolution: "latest" }],
+        },
+    });
+    const connections: CanvasConnection[] = [{ id: "edge-1", fromNodeId: "ref-1", toNodeId: "gen-1" }];
+    const clipboard = buildCanvasClipboard([upstream, target], connections, new Set(["gen-1"]), "tok-same")!;
+
+    // 同画布粘贴：ref-1 仍在目标画布上，应保留引用并补挂入边
+    const sameCanvas = buildPastedCanvasNodes(clipboard, { x: 400, y: 400 }, { nodes: [upstream, target], connections });
+    expect(sameCanvas.unresolvedReferences).toEqual([]);
+    const pasted = sameCanvas.pastedNodes[0]!;
+    expect(pasted.metadata?.content).toBe("https://cdn.example/gen-1.png");
+    expect(pasted.metadata?.firstFrameNodeId).toBe("ref-1");
+    expect(pasted.metadata?.composerContent).toBe("参考 @[node:ref-1] 生成海报");
+    expect(sameCanvas.nextConnections).toHaveLength(1);
+    expect(sameCanvas.nextConnections[0]).toMatchObject({ fromNodeId: "ref-1", toNodeId: pasted.id });
+
+    // 跨画布粘贴：目标画布不含 ref-1，悬空引用必须剥离
+    const otherCanvas = buildPastedCanvasNodes(clipboard, { x: 400, y: 400 }, { nodes: [], connections: [] });
+    expect(otherCanvas.pastedNodes[0]?.metadata?.firstFrameNodeId).toBeUndefined();
+    expect(otherCanvas.nextConnections).toHaveLength(0);
+    expect(otherCanvas.unresolvedReferences.length).toBeGreaterThan(0);
+});
+
+test("parseCanvasClipboardToken 识别自定义 MIME 与纯文本标记，忽略普通外部文本", () => {
+    const fakeData = (map: Record<string, string>) => ({ getData: (type: string) => map[type] || "" });
+    expect(parseCanvasClipboardToken(fakeData({ [CANVAS_CLIPBOARD_TYPE]: "tok-a" }))).toBe("tok-a");
+    expect(parseCanvasClipboardToken(fakeData({ "text/plain": formatCanvasClipboardMarker("tok-b") }))).toBe("tok-b");
+    expect(parseCanvasClipboardToken(fakeData({ "text/plain": "普通文字" }))).toBeNull();
 });
 
 test("复制包版本/过期判定：旧版本、过期与缺失一律拒绝恢复", () => {
@@ -84,12 +138,14 @@ test("区域标注节点经剪贴板复制与跨画布粘贴后彻底清除 mask
     expect(clipboard!.nodes[0]?.metadata?.references).toBeUndefined();
     expect(clipboard!.nodes[0]?.metadata?.generationType).toBeUndefined();
 
-    // 即使直接构造未经 buildCanvasClipboard 清洗的旧剪贴板载荷，粘贴出口也必须兜底清除 mask/references/edit
+    // 即使直接构造未经 buildCanvasClipboard 清洗的旧剪贴板载荷，粘贴出口也必须兜底清除 mask/references/edit，但保留成品图
     const pasted = buildPastedCanvasNodes(
         { token: "legacy", nodes: [regionEditNode], connections: [] },
         { x: 300, y: 300 },
     );
     const meta = pasted.pastedNodes[0]?.metadata;
+    expect(meta?.content).toBe("https://cdn.example/region-1.png");
+    expect(meta?.storageKey).toBe("resource:region-1");
     expect(meta?.mask).toBeUndefined();
     expect(meta?.references).toBeUndefined();
     expect(meta?.generationType).toBeUndefined();

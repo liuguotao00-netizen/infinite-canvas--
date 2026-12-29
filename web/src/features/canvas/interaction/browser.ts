@@ -31,7 +31,9 @@ export function bindInteractions(interaction: InteractionCoordinator) {
             event.stopImmediatePropagation();
         }
     }, options);
-    for (const event of ["offline", "blur", "pagehide"]) window.addEventListener(event, cancel, options);
+    for (const event of ["offline", "pagehide"]) window.addEventListener(event, cancel, options);
+    // blur 在 DOM 规范中不冒泡但会走捕获阶段；改为非捕获监听，仅响应窗口自身失焦，避免弹窗/输入框关闭卸载时误杀刚启动的镜头飞镜动画。
+    window.addEventListener("blur", cancel, { signal: listeners.signal });
     document.addEventListener("visibilitychange", () => { if (document.hidden) cancel(); }, options);
     return () => { listeners.abort(); cancel(); };
 }

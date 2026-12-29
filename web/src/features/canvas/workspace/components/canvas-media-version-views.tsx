@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Image } from "antd";
-import { ArrowLeftRight, Check, Copy, History, ImageOff, Maximize2, Video } from "lucide-react";
+import { Check, Copy, History, ImageOff, Maximize2, Video } from "lucide-react";
 
+import { ImageSplitCompareStage } from "@/shared/components/media/image-split-compare-stage";
 import { ResourceVideo } from "@/shared/components/media/resource-media";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { formatBytes } from "@/shared/lib/image-utils";
@@ -33,7 +34,14 @@ export function VersionStage({
             style={{ background: "transparent" }}
         >
             {comparing && current ? (
-                <CompareStage node={node} version={version} current={current} />
+                <ImageSplitCompareStage
+                    resetKey={`${node.id}:${version.id}:${current.id}`}
+                    before={<StageMedia node={node} version={version} />}
+                    after={<StageMedia node={node} version={current} />}
+                    beforeLabel={<span className="font-mono">V{version.number}</span>}
+                    afterLabel={<span className="font-mono">V{current.number} 当前</span>}
+                    className="rounded-xl"
+                />
             ) : (
                 <StageMedia
                     node={node}
@@ -112,55 +120,6 @@ function StageMedia({ node, version, onPreview }: { node: CanvasNodeData; versio
                     </button>
                 ) : null}
             </div>
-        </div>
-    );
-}
-
-function CompareStage({ node, version, current }: { node: CanvasNodeData; version: CanvasMediaVersion; current: CanvasMediaVersion }) {
-    const [split, setSplit] = useState(50);
-    const host = useRef<HTMLDivElement>(null);
-    const move = (event: PointerEvent<HTMLDivElement>) => {
-        const rect = host.current?.getBoundingClientRect();
-        if (rect?.width) setSplit(Math.min(100, Math.max(0, ((event.clientX - rect.left) / rect.width) * 100)));
-    };
-    return (
-        <div
-            ref={host}
-            className="relative size-full cursor-ew-resize touch-none select-none overflow-hidden rounded-xl"
-            style={{ boxShadow: "var(--a-art-shadow)" }}
-            onPointerDown={(event) => {
-                if (event.button !== 0) return;
-                event.currentTarget.setPointerCapture(event.pointerId);
-                move(event);
-            }}
-            onPointerMove={(event) => {
-                if (event.currentTarget.hasPointerCapture(event.pointerId)) move(event);
-            }}
-        >
-            <StageMedia node={node} version={current} />
-            <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}>
-                <StageMedia node={node} version={version} />
-            </div>
-            <div
-                role="slider"
-                tabIndex={0}
-                aria-label="图片对比分隔线"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(split)}
-                className="absolute inset-y-0 z-[1] w-px -translate-x-1/2 bg-white/90"
-                style={{ left: `${split}%`, boxShadow: "0 0 10px rgba(0,0,0,.45)" }}
-            >
-                <span className="absolute left-1/2 top-1/2 grid size-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-black shadow-md">
-                    <ArrowLeftRight className="size-3.5" strokeWidth={2} />
-                </span>
-            </div>
-            <span className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-black/55 px-2 py-0.5 font-mono text-[11px] text-white backdrop-blur-sm">
-                V{version.number}
-            </span>
-            <span className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-black/55 px-2 py-0.5 font-mono text-[11px] text-white backdrop-blur-sm">
-                V{current.number} 当前
-            </span>
         </div>
     );
 }

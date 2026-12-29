@@ -133,6 +133,22 @@ function fixture(options: {
     let index = 0;
     let assetSeq = 0;
     const bindCalls: Array<{ canvasId: string; source: string; allowRegister?: boolean }> = [];
+    const adoptCanonicalAssetMock = vi.fn((oldId: string, canonical: Asset) => {
+        const next: Asset[] = [];
+        let replaced = false;
+        for (const item of state.assets) {
+            if (item.id === oldId || item.id === canonical.id) {
+                if (!replaced) {
+                    next.push(canonical);
+                    replaced = true;
+                }
+                continue;
+            }
+            next.push(item);
+        }
+        if (!replaced) next.unshift(canonical);
+        state.assets = next;
+    });
     const assetPort = {
         getAssets: () => state.assets,
         updateAssets: (updater: (assets: Asset[]) => Asset[]) => {
@@ -146,6 +162,15 @@ function fixture(options: {
         updateAsset: (id: string, patch: Partial<Asset>) => {
             state.assets = state.assets.map((item) => (item.id === id ? ({ ...item, ...patch } as Asset) : item));
         },
+        hydrateRemoteAssets: (items: Asset[], opts?: { refresh?: boolean }) => {
+            const map = new Map(state.assets.map((item) => [item.id, item]));
+            for (const item of items) {
+                if (opts?.refresh || !map.has(item.id)) map.set(item.id, item);
+            }
+            state.assets = [...map.values()];
+        },
+        adoptCanonicalAsset: adoptCanonicalAssetMock,
+        getTombstones: () => ({}),
         readTombstones: async () => ({}),
         flushPersistence: options.assetFlush ?? (async () => undefined),
     };
@@ -250,6 +275,7 @@ function fixture(options: {
         bindCalls,
         loadAssetsCalls,
         resourceKeyCalls,
+        adoptCanonicalAssetMock,
         recoveryRecords: (id = "c") => {
             const raw = storage.items.get(`mfncanvas:canvas-unverified-recovery:${id}`);
             return raw ? (JSON.parse(raw) as Array<{ project: CanvasProject; reason?: string }>) : [];
@@ -757,7 +783,7 @@ test("服务端按资源身份幂等返回已有素材时，本地改用规范�
         metadata: { content: "/api/resources/r9/file", storageKey: localKey, assetId: "tab2-asset", status: "success" as const },
     } as CanvasProject["nodes"][number];
     const p1: CanvasProject = { ...base, title: "A", nodes: [node] };
-    const { state, drain, acknowledgedAssets } = fixture({ projects: [p1], ack: new Map([["c", base]]), assets: [localAsset] });
+    const { state, drain, acknowledgedAssets, adoptCanonicalAssetMock } = fixture({ projects: [p1], ack: new Map([["c", base]]), assets: [localAsset] });
     io.upsert.mockResolvedValueOnce({ asset: { id: "server-asset" } });
     io.byIds.mockResolvedValueOnce({ assets: [asset("server-asset", localKey)] });
     let sentAssetId = "";
@@ -769,6 +795,7 @@ test("服务端按资源身份幂等返回已有素材时，本地改用规范�
     });
     await drain();
     expect(io.byIds).toHaveBeenCalledWith(["server-asset"]);
+    expect(adoptCanonicalAssetMock).toHaveBeenCalledWith("tab2-asset", expect.objectContaining({ id: "server-asset" }));
     expect(state.assets.map((item) => item.id)).toEqual(["server-asset"]);
     expect(state.projects[0]?.nodes[0]?.metadata?.assetId).toBe("server-asset");
     expect(sentAssetId).toBe("server-asset");

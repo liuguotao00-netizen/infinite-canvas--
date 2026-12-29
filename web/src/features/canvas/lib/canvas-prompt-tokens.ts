@@ -1,7 +1,8 @@
 type PromptToken =
     | { type: "text"; value: string }
     | { type: "reference"; label: string }
-    | { type: "skill"; skillId: string; raw: string };
+    | { type: "skill"; skillId: string; raw: string }
+    | { type: "knowledge"; sourceId: string; raw: string };
 
 type PromptMentionReference = {
     id: string;
@@ -19,11 +20,17 @@ export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 /** 句中点名技能的协议令牌（与后端 prompting.ExtractPromptSkillMentions 严格同源）。 */
 const SKILL_MENTION_PATTERN = /@\[skill:([^\]\s]{1,80})\]/gu;
 
+/** 句中点名知识库的协议令牌（与技能点名同构，序列化为 `@[knowledge:<sourceId>]`）。 */
+const KNOWLEDGE_MENTION_PATTERN = /@\[knowledge:([^\]\s]{1,80})\]/gu;
+
 /** 触发 `@` 候选菜单的正则：允许行首、空白、中英文标点或汉字后紧跟 `@`，避免误触邮箱地址（如 `a@b`）。 */
 const ACTIVE_MENTION_PATTERN = /(^|[\s，。！？、；：（）()[\]【】\u4e00-\u9fa5])@([^\s@]*)$/;
 
 /** 触发 `/` 或 `、` 技能点名菜单的正则：仅行首或空白后紧跟 `/` 或 `、` 触发，避免 URL 与路径误触。 */
 const ACTIVE_SKILL_SLASH_PATTERN = /(?:^|\s)[/、]([^\s/、]*)$/;
+
+/** 触发 `#` 知识库点名菜单的正则：仅行首或空白后紧跟 `#` 触发，避免色值与锚点 URL 误触。 */
+const ACTIVE_KNOWLEDGE_HASH_PATTERN = /(?:^|\s)#([^\s#]*)$/;
 
 /** 匹配光标前正在输入的 `@` 提及令牌，作为画布所有提示词输入框的唯一触发规则。 */
 export function matchActiveMention(text: string): { query: string; tokenLength: number } | null {
@@ -39,6 +46,34 @@ export function matchActiveSkillSlash(text: string): { query: string; tokenLengt
     if (!match) return null;
     const query = match[1] || "";
     return { query, tokenLength: query.length + 1 };
+}
+
+/** 匹配光标前正在输入的 `#` 知识库点名令牌。 */
+export function matchActiveKnowledgeHash(text: string): { query: string; tokenLength: number } | null {
+    const match = ACTIVE_KNOWLEDGE_HASH_PATTERN.exec(text);
+    if (!match) return null;
+    const query = match[1] || "";
+    return { query, tokenLength: query.length + 1 };
+}
+
+/** 格式化知识库点名协议令牌（`@[knowledge:<sourceId>]`）。 */
+export function formatKnowledgeMentionToken(sourceId: string): string {
+    const id = sourceId.trim();
+    return id ? `@[knowledge:${id}]` : "";
+}
+
+/** 按出现顺序去重提取提示词正文中主动点名的知识库 ID（`@[knowledge:<sourceId>]`）。 */
+export function extractPromptKnowledgeMentions(text: string): string[] {
+    if (!text || !text.includes("@[knowledge:")) return [];
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const match of text.matchAll(KNOWLEDGE_MENTION_PATTERN)) {
+        const id = (match[1] || "").trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+    }
+    return ids;
 }
 
 /** 按出现顺序去重提取提示词正文中主动点名的技能 ID（`@[skill:<id>]`）。 */
@@ -127,9 +162,13 @@ export function parsePromptTokens(value: string, labels: string[]): PromptToken[
     if (!value) return [];
     const normalizedLabels = Array.from(new Set(labels.map(stripLeadingAt).filter(Boolean))).sort((left, right) => right.length - left.length);
     const hasSkillToken = value.includes("@[skill:");
-    if (!normalizedLabels.length && !hasSkillToken) return [{ type: "text", value }];
+    const hasKnowledgeToken = value.includes("@[knowledge:");
+    if (!normalizedLabels.length && !hasSkillToken && !hasKnowledgeToken) return [{ type: "text", value }];
     // 以数字结尾的标签追加负向前瞻 `(?!\d)`，避免 `@区域10` 在仅有 `区域1` 时被错误截断。
-    const parts: string[] = ["(@\\[skill:([^\\]\\s]{1,80})\\])"];
+    const parts: string[] = [
+        "(@\\[skill:([^\\]\\s]{1,80})\\])",
+        "(@\\[knowledge:([^\\]\\s]{1,80})\\])",
+    ];
     if (normalizedLabels.length) {
         const branchPattern = normalizedLabels
             .map((label) => (/\d$/.test(label) ? `${escapeRegExp(label)}(?!\\d)` : escapeRegExp(label)))
@@ -151,6 +190,12 @@ export function parsePromptTokens(value: string, labels: string[]): PromptToken[
             tokens.push({
                 type: "skill",
                 skillId: match[2],
+                raw: match[0],
+            });
+        } else if (match[4]) {
+            tokens.push({
+                type: "knowledge",
+                sourceId: match[4],
                 raw: match[0],
             });
         } else {

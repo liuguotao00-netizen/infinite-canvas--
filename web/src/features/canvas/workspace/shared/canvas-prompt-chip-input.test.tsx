@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type MutableRefObject } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -20,8 +20,9 @@ vi.mock("@/features/canvas/services/canvas-video-preview", () => ({
 }));
 
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
-import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
+import { CanvasPromptChipInput, type CanvasPromptChipInputActions } from "./canvas-prompt-chip-input";
 import { useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
+import { useKnowledgeStore } from "@/shared/stores/use-knowledge-store";
 import { dismissReferenceChipHoverPreview } from "../primitives/canvas-mention-hover-preview";
 import { placeCaretAtEnd, serializePromptEditor } from "./canvas-prompt-chip-parts";
 
@@ -88,6 +89,8 @@ function ControlledChipInput({
     initialValue = "",
     references,
     enableSkillSlash,
+    enableKnowledgeHash,
+    actionsRef,
     onSubmit,
     onReferenceIdsChange,
     sendOnEnter,
@@ -98,6 +101,8 @@ function ControlledChipInput({
     initialValue?: string;
     references: CanvasResourceReference[];
     enableSkillSlash?: boolean;
+    enableKnowledgeHash?: boolean;
+    actionsRef?: MutableRefObject<CanvasPromptChipInputActions | null>;
     onSubmit?: (value?: string, referenceIds?: string[]) => void;
     onReferenceIdsChange?: (nodeIds: string[]) => void;
     sendOnEnter?: boolean;
@@ -112,6 +117,8 @@ function ControlledChipInput({
                 value={value}
                 references={references}
                 enableSkillSlash={enableSkillSlash}
+                enableKnowledgeHash={enableKnowledgeHash}
+                actionsRef={actionsRef}
                 onChange={setValue}
                 onSubmit={onSubmit}
                 onReferenceIdsChange={onReferenceIdsChange}
@@ -677,5 +684,112 @@ describe("CanvasPromptChipInput", () => {
         fireEvent.keyDown(textbox, { key: "Enter" });
         expect(textbox.querySelector('[data-skill-mention-id="skill-storyboard"]')?.textContent).toContain("分镜设计大师");
         expect(screen.getByTestId("serialized-value").textContent).toBe("请用 @[skill:skill-storyboard] ");
+    });
+
+    test("正文内 @[knowledge:id] 渲染为 # 名称 芯片，未知源 ID 兜底显示 # 知识库且零裸 ID 泄露", () => {
+        useKnowledgeStore.setState({
+            userSources: [
+                {
+                    id: "kb-vi",
+                    scope: "user",
+                    name: "声学品牌 VI 手册",
+                    description: "字体与留白规范",
+                    domain: "品牌设计",
+                    sourceType: "manual",
+                    status: "active",
+                    duplicateCount: 0,
+                    entryCount: 3,
+                    createdAt: "",
+                    updatedAt: "",
+                },
+            ],
+            loadSources: vi.fn().mockResolvedValue(undefined),
+        });
+
+        render(
+            <CanvasPromptChipInput
+                value="按 @[knowledge:kb-vi] 与 @[knowledge:deleted-kb-999] @图片1 生成主图"
+                references={[IMAGE_REF]}
+                onChange={() => undefined}
+                readOnly
+                ariaLabel="知识库只读气泡"
+            />,
+        );
+
+        const textbox = screen.getByRole("textbox", { name: "知识库只读气泡" });
+        expect(textbox.querySelector('[data-knowledge-mention-id="kb-vi"]')?.textContent).toBe("# 声学品牌 VI 手册");
+        expect(textbox.querySelector('[data-knowledge-mention-id="deleted-kb-999"]')?.textContent).toBe("# 知识库");
+        expect(textbox.textContent).not.toContain("@[knowledge:");
+        expect(textbox.textContent).not.toContain("deleted-kb-999");
+        expect(serializePromptEditor(textbox)).toBe("按 @[knowledge:kb-vi] 与 @[knowledge:deleted-kb-999] @图片1 生成主图");
+    });
+
+    test("开启 enableKnowledgeHash 后键入 # 弹出知识库点名菜单并支持键盘选择与命令式 insertKnowledge", async () => {
+        useKnowledgeStore.setState({
+            userSources: [
+                {
+                    id: "kb-vi",
+                    scope: "user",
+                    name: "声学品牌 VI 手册",
+                    description: "品牌规范",
+                    domain: "品牌设计",
+                    sourceType: "manual",
+                    status: "active",
+                    duplicateCount: 0,
+                    entryCount: 3,
+                    createdAt: "",
+                    updatedAt: "",
+                },
+                {
+                    id: "kb-sku",
+                    scope: "user",
+                    name: "声学耳机 SKU 参数表",
+                    description: "商品事实",
+                    domain: "商品事实",
+                    sourceType: "manual",
+                    status: "active",
+                    duplicateCount: 0,
+                    entryCount: 5,
+                    createdAt: "",
+                    updatedAt: "",
+                },
+            ],
+            loadSources: vi.fn().mockResolvedValue(undefined),
+        });
+
+        let capturedActions: CanvasPromptChipInputActions | null = null;
+        function Wrapper() {
+            const ref = useRef<CanvasPromptChipInputActions | null>(null);
+            capturedActions = ref.current;
+            return (
+                <ControlledChipInput
+                    references={[IMAGE_REF]}
+                    enableKnowledgeHash
+                    actionsRef={ref}
+                    ariaLabel="知识库点名输入框"
+                />
+            );
+        }
+
+        const { rerender } = render(<Wrapper />);
+        const textbox = screen.getByRole("textbox", { name: "知识库点名输入框" });
+
+        // 1. 键入 #声学 弹出 2 项，ArrowDown + Enter 选中第二项
+        setEditorPlainTextWithCaretAtEnd(textbox, "#声学");
+        await waitFor(() => {
+            expect(document.querySelector('[data-canvas-knowledge-hash-menu="true"]')).toBeTruthy();
+        });
+        fireEvent.keyDown(textbox, { key: "ArrowDown" });
+        fireEvent.keyDown(textbox, { key: "Enter" });
+        expect(textbox.querySelector('[data-knowledge-mention-id="kb-sku"]')?.textContent).toContain("# 声学耳机 SKU 参数表");
+        expect(screen.getByTestId("serialized-value").textContent).toBe("@[knowledge:kb-sku] ");
+        expect(document.querySelector('[data-canvas-knowledge-hash-menu="true"]')).toBeNull();
+
+        // 2. 命令式调用 insertKnowledge 插入另一份知识库
+        rerender(<Wrapper />);
+        act(() => {
+            capturedActions?.insertKnowledge("kb-vi");
+        });
+        expect(screen.getByTestId("serialized-value").textContent).toContain("@[knowledge:kb-vi]");
     });
 });

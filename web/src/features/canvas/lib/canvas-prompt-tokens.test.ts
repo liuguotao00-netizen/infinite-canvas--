@@ -3,10 +3,13 @@ import { test } from "vitest";
 
 import {
     autoMentionCanvasResourceReferences,
+    extractPromptKnowledgeMentions,
     extractReferencedMediaNodeIds,
     extractSkillMentionIds,
     findCanvasResourceAutoLinkMatch,
+    formatKnowledgeMentionToken,
     formatReferenceMentionLabel,
+    matchActiveKnowledgeHash,
     matchActiveMention,
     matchActiveSkillSlash,
     normalizeNodeIdMentions,
@@ -156,5 +159,31 @@ test("extractSkillMentionIds 与 parsePromptTokens 精准提取并混排技能�
         { type: "text", value: " " },
         { type: "reference", label: "@图片1" },
         { type: "text", value: " 生成" },
+    ]);
+});
+
+test("matchActiveKnowledgeHash 仅在行首或空白后的 # 触发，避免 URL 锚点与连写字符误触", () => {
+    assert.deepEqual(matchActiveKnowledgeHash("#"), { query: "", tokenLength: 1 });
+    assert.deepEqual(matchActiveKnowledgeHash("#品牌"), { query: "品牌", tokenLength: 3 });
+    assert.deepEqual(matchActiveKnowledgeHash("按 #声学"), { query: "声学", tokenLength: 3 });
+    assert.deepEqual(matchActiveKnowledgeHash("第一行\n#SKU"), { query: "SKU", tokenLength: 4 });
+    assert.equal(matchActiveKnowledgeHash("https://example.com/page#section"), null);
+    assert.equal(matchActiveKnowledgeHash("color#fff"), null);
+});
+
+test("formatKnowledgeMentionToken、extractPromptKnowledgeMentions 与 parsePromptTokens 同构解析知识库点名", () => {
+    assert.equal(formatKnowledgeMentionToken("kb-vi"), "@[knowledge:kb-vi]");
+    assert.equal(formatKnowledgeMentionToken("  kb-sku  "), "@[knowledge:kb-sku]");
+    assert.equal(formatKnowledgeMentionToken("   "), "");
+
+    const prompt = "按 @[knowledge:kb-vi] 和 @[skill:s-1] 参考 @图片1 再看 @[knowledge:kb-sku] 重复 @[knowledge:kb-vi]";
+    assert.deepEqual(extractPromptKnowledgeMentions(prompt), ["kb-vi", "kb-sku"]);
+    assert.deepEqual(parsePromptTokens("@[knowledge:kb-vi] @[skill:s-1] @图片1 主图", ["图片1"]), [
+        { type: "knowledge", sourceId: "kb-vi", raw: "@[knowledge:kb-vi]" },
+        { type: "text", value: " " },
+        { type: "skill", skillId: "s-1", raw: "@[skill:s-1]" },
+        { type: "text", value: " " },
+        { type: "reference", label: "@图片1" },
+        { type: "text", value: " 主图" },
     ]);
 });

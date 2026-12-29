@@ -6,7 +6,7 @@ import { GenerationFailureDetailModal, ReferenceThumbnailOverlay } from "@/featu
 import { formatDuration } from "@/shared/lib/image-utils";
 import { formatVideoResolutionLabel, videoDraftCapabilityFor } from "@/shared/lib/catalog-capability";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
-import { useConfigStore } from "@/shared/stores/use-config-store";
+import { useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { cn } from "@/shared/lib/utils";
 import type { GeneratedVideo, GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/video-workbench-types";
 import { isClientVideoTaskId, videoLogIdentityKeys, videoResultIdentityKeys } from "@/features/workbench/services/generation-history/video-history";
@@ -190,7 +190,7 @@ export function ResultsPanel({
 }) {
     const [selecting, setSelecting] = useState(false);
     const [activeVideoKey, setActiveVideoKey] = useState<string | null>(null);
-    const catalog = useConfigStore((state) => state.config);
+    const catalog = useEffectiveConfig();
 
     const visibleResults = results.filter((result) => result.status !== "failed" || pendingCount > 0);
     const liveResultKeys = new Set(visibleResults.flatMap(videoResultIdentityKeys));

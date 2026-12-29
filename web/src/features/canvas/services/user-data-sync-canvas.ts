@@ -213,27 +213,13 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
             await ports.asset.removeAssets(assetIds);
             return;
         }
-        const previous = new Map(ports.asset.getAssets().map((asset) => [asset.id, asset]));
-        // 本地先持久化移除（写 tombstone），远端失败则回滚内存并保留可重试错误。
-        await ports.asset.removeAssets(assetIds);
-        try {
-            await remote.deleteAssets(assetIds, options);
-        } catch (error) {
-            for (const id of assetIds) acknowledgedAssets.delete(id);
-            ports.asset.updateAssets((assets) => {
-                const current = new Map(assets.map((asset) => [asset.id, asset]));
-                for (const id of assetIds) {
-                    const asset = previous.get(id);
-                    if (asset && !current.has(id)) current.set(id, asset);
-                }
-                return [...current.values()];
-            });
-            // 远端拒绝（如 asset_in_use）时恢复本地持久化记录，避免内存恢复但刷新后丢失。
-            await ports.asset.flushPersistence().catch(() => undefined);
-            throw error;
-        }
+        const epoch = deps.getSessionEpoch();
+        // 登录态先经云端确认（含 asset_in_use 引用校验，云端不存在的 ID 后端幂等返回 200），
+        // 确认成功后再落本地移除与显式删除墓碑，根除远端拒删时残留脏墓碑的问题。
+        await remote.deleteAssets(assetIds, options);
+        if (epoch !== deps.getSessionEpoch()) throw new Error("账号已切换，请刷新原账号素材库确认删除结果");
         for (const id of assetIds) acknowledgedAssets.delete(id);
-        await mediaAssets.refreshTombstones().catch(() => undefined);
+        await ports.asset.removeAssets(assetIds);
     }
 
     async function deleteAssetWithRemoteSync(id: string, options?: { purge?: boolean }) {
@@ -241,18 +227,20 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
     }
 
     function rememberAssetsForUse(items: Asset[]) {
-        if (!items.length) return;
-        ports.asset.updateAssets((assets) => {
-            const current = new Map(assets.map((asset) => [asset.id, asset]));
-            let changed = false;
-            for (const asset of items) {
-                if (!asset?.id || current.has(asset.id)) continue;
-                current.set(asset.id, asset);
-                if (!acknowledgedAssets.has(asset.id)) acknowledgedAssets.set(asset.id, asset);
-                changed = true;
+        const valid = items.filter((asset): asset is Asset => Boolean(asset?.id));
+        if (!valid.length) return;
+        const existingIds = new Set(ports.asset.getAssets().map((asset) => asset.id));
+        const tombstones = ports.asset.getTombstones(getActiveUserScope());
+        const toHydrate: Asset[] = [];
+        for (const asset of valid) {
+            if (!acknowledgedAssets.has(asset.id)) acknowledgedAssets.set(asset.id, asset);
+            if (!existingIds.has(asset.id) || Boolean(tombstones[asset.id])) {
+                toHydrate.push(asset);
             }
-            return changed ? [...current.values()] : assets;
-        });
+        }
+        if (toHydrate.length) {
+            ports.asset.hydrateRemoteAssets(toHydrate);
+        }
     }
 
     function localUnsyncedAssets(assets: Asset[]) {
@@ -283,14 +271,8 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
             }
         }
         if (parsed.length) {
-            ports.asset.updateAssets((assets) => {
-                const current = new Map(assets.map((asset) => [asset.id, asset]));
-                for (const asset of parsed) {
-                    if (options.refresh || !current.has(asset.id)) current.set(asset.id, asset);
-                    acknowledgedAssets.set(asset.id, asset);
-                }
-                return [...current.values()];
-            });
+            for (const asset of parsed) acknowledgedAssets.set(asset.id, asset);
+            ports.asset.hydrateRemoteAssets(parsed, { refresh: options.refresh });
         }
         const available = new Set(ports.asset.getAssets().map((asset) => asset.id));
         if (requestedIds.some((id) => !available.has(id))) throw new Error("部分素材不存在或无权访问，请重新选择素材");
@@ -342,18 +324,10 @@ export function createUserDataSyncCanvasOps(deps: UserDataSyncCanvasDeps) {
         const mergeMatchedAssets = (matched: Asset[]) => {
             if (!matched.length) return;
             loadedAny = true;
-            ports.asset.updateAssets((assets) => {
-                const current = new Map(assets.map((asset) => [asset.id, asset]));
-                let changed = false;
-                for (const asset of matched) {
-                    if (!current.has(asset.id)) {
-                        current.set(asset.id, asset);
-                        changed = true;
-                    }
-                    if (!acknowledgedAssets.has(asset.id)) acknowledgedAssets.set(asset.id, asset);
-                }
-                return changed ? [...current.values()] : assets;
-            });
+            for (const asset of matched) {
+                if (!acknowledgedAssets.has(asset.id)) acknowledgedAssets.set(asset.id, asset);
+            }
+            ports.asset.hydrateRemoteAssets(matched);
             for (const asset of matched) {
                 const matchedKey = canvasAssetPrimaryResourceKey(asset);
                 if (matchedKey) known.add(matchedKey);

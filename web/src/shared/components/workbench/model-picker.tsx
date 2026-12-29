@@ -68,7 +68,6 @@ export function ModelPicker({
     className,
     fullWidth = false,
     placeholder = "选择模型",
-    onMissingConfig,
     showSelectedPrice = true,
     requirements,
     videoDraftMode = false,
@@ -179,11 +178,13 @@ export function ModelPicker({
         );
     }, [allOptions, channelId, resolvedCurrent]);
 
-    const current = resolvedCurrent;
+    const current = currentOption ? resolvedCurrent : "";
+    const hasAvailableModels = allOptions.length > 0;
     const draftCapable = Boolean(
         capability === "video" && current && videoSupportsDraftFinalize(catalogVideoCapability(config, current, channelId || currentOption?.channelId)),
     );
-    const currentDisplayLabel = currentOption ? pickerOptionDisplayName(config, currentOption) : current;
+    const currentDisplayLabel = currentOption ? pickerOptionDisplayName(config, currentOption) : "";
+    const triggerPlaceholder = !hasAvailableModels && !catalogPending ? "暂无可用模型" : placeholder;
     const currentRouteSuffix =
         !frontendModelsEnabled && currentOption?.channelLabel && currentOption.channelLabel !== currentDisplayLabel
             ? currentOption.channelLabel
@@ -219,25 +220,17 @@ export function ModelPicker({
     }, [capability, channelId, config, creditsEnabled, current, requirements, showSelectedPrice]);
 
     const quoteRequestKey = JSON.stringify(quoteRequest || null);
-    const currentTiers = useMemo(
-        () => (current ? (catalogPriceTiersForModel(config, current, channelId || currentOption?.channelId) as ModelPriceTier[]) : []),
-        [channelId, config, current, currentOption?.channelId],
-    );
     const selectedPriceLabel = routeQuote
         ? `${(routeQuote.amountMicrocredits / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 6 })} 积分`
         : currentOption?.priceSummary || "";
-    const tokenRuleTitle = currentTiers
-        .flatMap((tier) => (tier.tokenPriceRules || []).map((rule) => tokenPriceRuleDescription(rule)))
-        .filter(Boolean)
-        .join("；");
-    const selectedPriceTitle = [
-        currentDisplayLabel || placeholder,
-        currentRouteSuffix,
-        routeQuote ? modelQuoteDescription(routeQuote) : selectedPriceLabel,
-        tokenRuleTitle,
-    ]
-        .filter(Boolean)
-        .join(" · ");
+    const selectedPriceTitle = currentDisplayLabel
+        ? [
+              currentDisplayLabel,
+              showSelectedPrice ? (routeQuote ? modelQuoteDescription(routeQuote) : selectedPriceLabel) : "",
+          ]
+              .filter(Boolean)
+              .join(" · ")
+        : triggerPlaceholder;
 
     const catalogMessage =
         effectiveCatalogStatus === "loading"
@@ -375,10 +368,6 @@ export function ModelPicker({
     };
 
     const handleOpenChange = (nextOpen: boolean) => {
-        if (nextOpen && !allOptions.length && !catalogPending && !(config.publicChannels || []).some((channel) => (channel.models || []).length)) {
-            onMissingConfig?.();
-            return;
-        }
         if (nextOpen) {
             window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
             setSearchText("");
@@ -622,14 +611,16 @@ export function ModelPicker({
     return (
         <Popover
             open={open}
-            onOpenChange={handleOpenChange}
+            onOpenChange={(nextOpen) => {
+                if (!nextOpen) handleOpenChange(false);
+            }}
             trigger="click"
             placement="bottomLeft"
             arrow={false}
             destroyOnHidden
             content={open ? popoverContent : null}
             styles={{ container: { padding: 0 } }}
-            zIndex={1200}
+            zIndex={1400}
         >
             <button
                 ref={triggerRef}
@@ -637,7 +628,7 @@ export function ModelPicker({
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 className={cn(
-                    "inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border px-3 text-sm font-normal transition-colors",
+                    "inline-flex w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 text-sm font-normal transition-colors",
                     canvasPill
                         ? "!h-[30px] !border-0 !bg-transparent !px-2.5 !text-xs !font-medium !shadow-none hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]"
                         : "h-8 border-input bg-transparent shadow-none hover:bg-muted/40",
@@ -648,11 +639,17 @@ export function ModelPicker({
                 onKeyDown={handleTriggerKeyDown}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    handleOpenChange(!open);
+                }}
                 title={selectedPriceTitle}
             >
-                <ModelLogo icon={currentOption?.icon || modelIcon(config, current, channelId || currentOption?.channelId)} size={16} className="size-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-left">
-                    {currentDisplayLabel || placeholder}
+                {currentOption ? (
+                    <ModelLogo icon={currentOption.icon || modelIcon(config, current, channelId || currentOption.channelId)} size={16} className="size-4 shrink-0" />
+                ) : null}
+                <span className={cn("min-w-0 flex-1 truncate text-left", !currentDisplayLabel && "opacity-60")}>
+                    {currentDisplayLabel || triggerPlaceholder}
                     {currentRouteSuffix ? <span className="ml-1 text-xs opacity-60">· {currentRouteSuffix}</span> : null}
                 </span>
                 {showSelectedPrice && selectedPriceLabel ? (

@@ -30,6 +30,10 @@ export type CanvasColorGrade = {
     contrast: number;
     saturate: number;
     hueRotate: number;
+    /** 暖调/胶片复古度（0–100%），缺省按 0 处理。 */
+    sepia?: number;
+    /** 当前命中的影视风格预设 ID（仅用于 UI 高亮回显）。 */
+    presetId?: string;
 };
 
 /** 浏览器本地图像预处理算法枚举。 */
@@ -40,6 +44,10 @@ type CanvasMediaConversionStatus = "idle" | "processing" | "completed" | "stale"
 export type CanvasMediaConversionState = {
     operation: CanvasMediaConversionOperation;
     status: CanvasMediaConversionStatus;
+    /** Canny / 白底线稿边缘灵敏度（1–100，默认 50；越大提取越细密）。 */
+    edgeSensitivity?: number;
+    /** 本地离线处理最大边长（1024 或 2048，默认 1024）。 */
+    maxDimension?: 1024 | 2048;
     sourceNodeId?: string;
     sourceFingerprint?: string;
     resultWidth?: number;
@@ -92,6 +100,9 @@ export type CanvasImageGenerationType = "generation" | "edit";
 
 /** 分组节点 7 色语义背板配色枚举。 */
 export type CanvasGroupAccentColor = "blue" | "green" | "violet" | "amber" | "rose" | "teal" | "slate";
+
+/** 分组折叠态视觉文件夹皮肤（默认硬切为 glass 视觉文件夹，compact 为 56px 紧凑条）。 */
+export type CanvasGroupFolderStyle = "glass" | "stacked" | "cinema" | "paper" | "midnight" | "compact";
 
 export type CameraControlOptions = {
     enabled: boolean;
@@ -232,6 +243,8 @@ export type CanvasNodeMetadata = {
     collapsed?: boolean;
     /** 分组节点 7 色语义背板配色。 */
     accentColor?: CanvasGroupAccentColor;
+    /** 分组折叠态视觉文件夹外观皮肤。 */
+    groupFolderStyle?: CanvasGroupFolderStyle;
     /** 分组节点折叠前保存的展开高度，展开时优先恢复。 */
     expandedHeight?: number;
     composerContent?: string;
@@ -374,6 +387,12 @@ export type CanvasNodeMetadata = {
     currentMediaCandidateIndex?: number;
     copiedFromNodeId?: string;
     generationResultPlacement?: "replace-node" | "new-version";
+    /** Excalidraw 涂鸦草图本地矢量场景标识（关联 scoped-idb-store，支持二次无损续画）。 */
+    drawingId?: string;
+    /** Excalidraw 涂鸦草图云端矢量场景存储键（server_s3 resource:<id>，支持跨设备/清缓存无损恢复）。 */
+    drawingStorageKey?: string;
+    drawingRevision?: number;
+    drawingShapeCount?: number;
 };
 
 export type CanvasDirectorPanorama = {

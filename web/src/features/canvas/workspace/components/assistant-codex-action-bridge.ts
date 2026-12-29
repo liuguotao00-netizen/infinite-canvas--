@@ -179,6 +179,19 @@ export async function executeCodexPlatformAction(
                         : approvalState === "superseded_by_node"
                             ? "superseded_by_node" as const
                             : "approval_deferred" as const;
+            const receiptUserTaskId = extractReceiptString(card.attempt.receipt, "userTaskId");
+            if (deferredCode === "superseded_by_node" && !receiptUserTaskId) {
+                return {
+                    ok: false,
+                    code: "needs_review",
+                    pending: true,
+                    pendingCode: "needs_review",
+                    retryable: false,
+                    requiredAction: "review",
+                    approvalId: card.approval.approvalId,
+                    message: "原审批已被同节点手动任务替换但缺少关联任务编号，请核对画布与任务状态",
+                };
+            }
             return {
                 ok: false,
                 code: deferredCode,
@@ -186,6 +199,8 @@ export async function executeCodexPlatformAction(
                 deferredCode,
                 retryable: false,
                 requiredAction: deferredCode === "approval_deferred" || deferredCode === "superseded_by_node" ? "resend" : "review",
+                approvalId: card.approval.approvalId,
+                ...(receiptUserTaskId ? { userTaskId: receiptUserTaskId } : {}),
                 message: "审批已关闭，本次操作未执行；可按原调用标识查询回执，不构成新的付费授权",
             };
         }
@@ -247,4 +262,15 @@ export async function readCodexCanvasVideo(
     });
     if ((useUserStore.getState().user?.id ?? "") !== token) throw new Error("登录状态已变化，请重新发起视频分析");
     return video;
+}
+
+function extractReceiptString(receipt: string | undefined, key: string): string {
+    if (!receipt || !receipt.trim()) return "";
+    try {
+        const parsed = JSON.parse(receipt) as Record<string, unknown>;
+        const value = parsed?.[key];
+        return typeof value === "string" ? value.trim() : "";
+    } catch {
+        return "";
+    }
 }

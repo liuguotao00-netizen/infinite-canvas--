@@ -164,6 +164,7 @@ function makeStageView(batchConnectActive: boolean) {
             deselectCanvas,
             toggleGroupCollapsed: noop,
             changeGroupAccentColor: noop,
+            changeGroupFolderStyle: noop,
             toggleBatchExpanded: noop,
             setBatchPrimary: noop,
             handleNodeContentChange: noop,

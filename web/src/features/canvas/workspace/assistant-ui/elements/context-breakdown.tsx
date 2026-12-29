@@ -66,26 +66,42 @@ export function ContextBreakdown({
 
       {hasTokens && hasLimit ? (
         <div className="bg-foreground/[0.06] inset-ring-border flex h-2 w-full overflow-hidden rounded-full inset-ring forced-colors:border">
-          {visibleSegments.map((segment, index) => {
-            const width = share(segment.tokens);
-            if (announced(width) === 0) return null;
-            return (
-              <span
-                key={`${segment.label}-${index}`}
-                role="meter"
-                aria-label={`${segment.label}占输入预算比例`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={announced(width)}
-                aria-valuetext={`${fmt(segment.tokens)} / ${fmt(limit)}`}
-                className={cn(
-                  "h-full transition-[width] duration-500 ease-out forced-color-adjust-none motion-reduce:transition-none",
-                  segment.tint,
-                )}
-                style={{ width: `${width}%` }}
-              />
-            );
-          })}
+          {visibleSegments.length > 0 ? (
+            visibleSegments.map((segment, index) => {
+              const width = share(segment.tokens);
+              if (announced(width) === 0) return null;
+              return (
+                <span
+                  key={`${segment.label}-${index}`}
+                  role="meter"
+                  aria-label={`${segment.label}占输入预算比例`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={announced(width)}
+                  aria-valuetext={`${fmt(segment.tokens)} / ${fmt(limit)}`}
+                  className={cn(
+                    "h-full transition-[width] duration-500 ease-out forced-color-adjust-none motion-reduce:transition-none",
+                    segment.tint,
+                  )}
+                  style={{ width: `${width}%` }}
+                />
+              );
+            })
+          ) : used > 0 && announced(share(used)) > 0 ? (
+            <span
+              role="meter"
+              aria-label="总上下文占输入预算比例"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={announced(share(used))}
+              aria-valuetext={`${fmt(used)} / ${fmt(limit)}`}
+              className={cn(
+                "h-full transition-[width] duration-500 ease-out forced-color-adjust-none motion-reduce:transition-none",
+                pressure > 0.85 ? "bg-amber-500/75" : "bg-foreground/35",
+              )}
+              style={{ width: `${share(used)}%` }}
+            />
+          ) : null}
         </div>
       ) : null}
 

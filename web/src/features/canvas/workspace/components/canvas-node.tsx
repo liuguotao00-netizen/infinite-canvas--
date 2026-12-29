@@ -16,8 +16,16 @@ import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
 
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 
-import { CanvasNodeType, type CanvasGroupAccentColor } from "@/shared/types/canvas";
-import { CANVAS_GROUP_ACCENT_ORDER, CANVAS_GROUP_ACCENT_STYLES, resolveCanvasGroupAccentPalette } from "../utils/canvas-group";
+import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasGroupFolderStyle } from "@/shared/types/canvas";
+import {
+    CANVAS_GROUP_ACCENT_ORDER,
+    CANVAS_GROUP_ACCENT_STYLES,
+    CANVAS_GROUP_FOLDER_STYLE_ORDER,
+    CANVAS_GROUP_FOLDER_STYLES,
+    resolveCanvasGroupAccentPalette,
+    resolveGroupFolderStyle,
+} from "../utils/canvas-group";
+import { CanvasGroupFolderPreview } from "./canvas-group-folder-preview";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
@@ -65,12 +73,14 @@ export const CanvasNode = React.memo(function CanvasNode({
     panelWidth,
     showImageInfo,
     readOnly = false,
+    connectedNodes,
     mentionReferences = EMPTY_MENTION_REFERENCES,
     now,
     renderPanel,
     renderNodeContent,
     batchCount = 0,
     groupChildCount = 0,
+    groupCoverNodes,
     isGroupDropTarget = false,
     batchExpanded = false,
     batchClosing = false,
@@ -83,9 +93,11 @@ export const CanvasNode = React.memo(function CanvasNode({
     onConnectStart,
     onResize,
     onContentChange,
+    onUpdateNodeMetadata,
     onTitleChange,
     onToggleGroupCollapsed,
     onChangeGroupAccentColor,
+    onChangeGroupFolderStyle,
     onToggleBatch,
     onSetBatchPrimary,
     onRetry,
@@ -108,6 +120,9 @@ export const CanvasNode = React.memo(function CanvasNode({
     const isGroupCollapsed = isGroup && Boolean(data.metadata?.collapsed);
     const groupAccentColor = isGroup ? data.metadata?.accentColor : undefined;
     const groupAccentPalette = isGroup ? resolveCanvasGroupAccentPalette(groupAccentColor, colorTheme) : null;
+    const groupFolderStyle = isGroup ? resolveGroupFolderStyle(data.metadata?.groupFolderStyle) : "glass";
+    const isGroupVisualFolder = isGroupCollapsed && groupFolderStyle !== "compact";
+    const groupFolderPalette = isGroupVisualFolder ? CANVAS_GROUP_FOLDER_STYLES[groupFolderStyle][colorTheme] : null;
     // 正在激活播放的视频节点强制保持 full LOD，避免微远视口降级中断播放。
     const effectiveRenderLOD: CanvasNodeRenderLOD =
         data.metadata?.fileUpload || renderLOD === "full" || hovered || isEditingContent || isEditingTitle || mediaActive
@@ -326,6 +341,10 @@ export const CanvasNode = React.memo(function CanvasNode({
         if (readOnly || data.metadata?.locked) return;
         onChangeGroupAccentColor?.(data.id, color);
     }, [data.id, data.metadata?.locked, onChangeGroupAccentColor, readOnly]);
+    const handleChangeGroupFolderStyle = useCallback((style: CanvasGroupFolderStyle) => {
+        if (readOnly || data.metadata?.locked) return;
+        onChangeGroupFolderStyle?.(data.id, style);
+    }, [data.id, data.metadata?.locked, onChangeGroupFolderStyle, readOnly]);
     const handleSetBatchPrimary = useCallback(() => onSetBatchPrimary?.(data), [data, onSetBatchPrimary]);
     const handleOpenMediaVersions = useCallback(() => onOpenMediaVersions?.(data), [data, onOpenMediaVersions]);
     const handleOpenTextEditorClick = useCallback((event: React.MouseEvent) => {
@@ -456,10 +475,15 @@ export const CanvasNode = React.memo(function CanvasNode({
                 data-state={dataState}
                 data-group-collapsed={isGroup ? (isGroupCollapsed ? "true" : "false") : undefined}
                 data-group-accent={groupAccentColor}
+                data-group-folder-style={isGroup ? groupFolderStyle : undefined}
                 data-connection-tilt={connectionTilt ? "true" : undefined}
                 className={`node-frame canvas-node-shell relative h-full w-full overflow-visible ${isGroup ? "rounded-xl" : "rounded-2xl"}`}
                 style={{
-                    background: isGroup ? (groupAccentPalette?.bg ?? theme.node.panel) : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
+                    background: isGroup
+                        ? (groupFolderPalette?.surface ?? groupAccentPalette?.bg ?? theme.node.panel)
+                        : hasImageContent || hasVideoContent
+                          ? "transparent"
+                          : theme.node.fill,
                     boxShadow: highlightShadow,
                 }}
                 onPointerDown={handlePointerDown}
@@ -479,24 +503,37 @@ export const CanvasNode = React.memo(function CanvasNode({
                     }
                 >
                     {isGroup ? (
-                        <GroupHeaderBar
-                            title={data.title || "组"}
-                            childCount={groupChildCount}
-                            collapsed={isGroupCollapsed}
-                            accentColor={groupAccentColor}
-                            palette={groupAccentPalette}
-                            theme={theme}
-                            readOnly={readOnly || Boolean(data.metadata?.locked)}
-                            editing={isEditingTitle}
-                            draft={titleDraft}
-                            titleInputRef={titleInputRef}
-                            onDraftChange={setTitleDraft}
-                            onEditTitle={handleEditTitle}
-                            onCommitTitle={finishTitleEditing}
-                            onCancelTitle={handleCancelTitle}
-                            onToggleCollapsed={handleToggleGroupCollapsed}
-                            onChangeAccentColor={handleChangeGroupAccentColor}
-                        />
+                        <div className="flex h-full w-full flex-col">
+                            <GroupHeaderBar
+                                title={data.title || "组"}
+                                childCount={groupChildCount}
+                                collapsed={isGroupCollapsed}
+                                visualFolder={isGroupVisualFolder}
+                                folderStyle={groupFolderStyle}
+                                accentColor={groupAccentColor}
+                                palette={groupAccentPalette}
+                                folderPalette={groupFolderPalette}
+                                theme={theme}
+                                readOnly={readOnly || Boolean(data.metadata?.locked)}
+                                editing={isEditingTitle}
+                                draft={titleDraft}
+                                titleInputRef={titleInputRef}
+                                onDraftChange={setTitleDraft}
+                                onEditTitle={handleEditTitle}
+                                onCommitTitle={finishTitleEditing}
+                                onCancelTitle={handleCancelTitle}
+                                onToggleCollapsed={handleToggleGroupCollapsed}
+                                onChangeAccentColor={handleChangeGroupAccentColor}
+                                onChangeFolderStyle={onChangeGroupFolderStyle ? handleChangeGroupFolderStyle : undefined}
+                            />
+                            {isGroupVisualFolder ? (
+                                <CanvasGroupFolderPreview
+                                    style={groupFolderStyle}
+                                    coverNodes={groupCoverNodes ?? []}
+                                    childCount={groupChildCount}
+                                />
+                            ) : null}
+                        </div>
                     ) : (
                         <NodeContent
                             node={data}
@@ -507,6 +544,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onMediaPlayRequest={onMediaPlayRequest}
                             onMediaDeactivate={onMediaDeactivate}
                             theme={theme}
+                            readOnly={readOnly}
+                            connectedNodes={connectedNodes}
                             isSelected={isSelected}
                             now={now}
                             isEditingContent={isEditingContent}
@@ -520,6 +559,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                             mentionReferences={mentionReferences}
                             onResize={onResize}
                             onContentChange={onContentChange}
+                            onUpdateNodeMetadata={onUpdateNodeMetadata}
                             onStopEditing={handleStopEditing}
                             onRetry={onRetry}
                             onUpload={onUpload}
@@ -613,12 +653,14 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         (previous.panelWidth === next.panelWidth || (!previous.showPanel && !next.showPanel)) &&
         previous.showImageInfo === next.showImageInfo &&
         previous.readOnly === next.readOnly &&
+        previous.connectedNodes === next.connectedNodes &&
         previous.mentionReferences === next.mentionReferences &&
         previous.now === next.now &&
         (previous.renderPanel === next.renderPanel || (!previous.showPanel && !next.showPanel)) &&
         (previous.renderNodeContent === next.renderNodeContent || !canvasNodeUsesCustomContent(next.data.type)) &&
         previous.batchCount === next.batchCount &&
         previous.groupChildCount === next.groupChildCount &&
+        previous.groupCoverNodes === next.groupCoverNodes &&
         previous.isGroupDropTarget === next.isGroupDropTarget &&
         previous.batchExpanded === next.batchExpanded &&
         previous.batchClosing === next.batchClosing &&
@@ -633,9 +675,11 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.onConnectStart === next.onConnectStart &&
         previous.onResize === next.onResize &&
         previous.onContentChange === next.onContentChange &&
+        previous.onUpdateNodeMetadata === next.onUpdateNodeMetadata &&
         previous.onTitleChange === next.onTitleChange &&
         previous.onToggleGroupCollapsed === next.onToggleGroupCollapsed &&
         previous.onChangeGroupAccentColor === next.onChangeGroupAccentColor &&
+        previous.onChangeGroupFolderStyle === next.onChangeGroupFolderStyle &&
         previous.onToggleBatch === next.onToggleBatch &&
         previous.onSetBatchPrimary === next.onSetBatchPrimary &&
         previous.onRetry === next.onRetry &&
@@ -655,8 +699,11 @@ function GroupHeaderBar({
     title,
     childCount,
     collapsed,
+    visualFolder,
+    folderStyle,
     accentColor,
     palette,
+    folderPalette,
     theme,
     readOnly,
     editing,
@@ -668,12 +715,16 @@ function GroupHeaderBar({
     onCancelTitle,
     onToggleCollapsed,
     onChangeAccentColor,
+    onChangeFolderStyle,
 }: {
     title: string;
     childCount: number;
     collapsed: boolean;
+    visualFolder: boolean;
+    folderStyle: CanvasGroupFolderStyle;
     accentColor?: CanvasGroupAccentColor;
     palette: ReturnType<typeof resolveCanvasGroupAccentPalette>;
+    folderPalette: (typeof CANVAS_GROUP_FOLDER_STYLES)[CanvasGroupFolderStyle]["light"] | null;
     theme: CanvasTheme;
     readOnly: boolean;
     editing: boolean;
@@ -685,6 +736,7 @@ function GroupHeaderBar({
     onCancelTitle: () => void;
     onToggleCollapsed: () => void;
     onChangeAccentColor: (color: CanvasGroupAccentColor) => void;
+    onChangeFolderStyle?: (style: CanvasGroupFolderStyle) => void;
 }) {
     const [paletteOpen, setPaletteOpen] = useState(false);
     const popoverRef = useRef<HTMLDivElement>(null);
@@ -711,11 +763,11 @@ function GroupHeaderBar({
     return (
         <div
             data-group-header
-            className={`flex w-full items-center justify-between gap-2 px-3 ${collapsed ? "h-full" : "self-start border-b py-2"}`}
+            className={`flex w-full shrink-0 items-center justify-between gap-2 px-3 ${collapsed && !visualFolder ? "h-full" : "self-start border-b py-2"}`}
             style={{
-                background: palette?.headerBg ?? "transparent",
-                borderColor: palette?.border ?? theme.node.stroke,
-                color: palette?.title ?? theme.node.text,
+                background: folderPalette?.tabBg ?? palette?.headerBg ?? "transparent",
+                borderColor: folderPalette?.border ?? palette?.border ?? theme.node.stroke,
+                color: folderPalette?.text ?? palette?.title ?? theme.node.text,
             }}
         >
             <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -830,40 +882,78 @@ function GroupHeaderBar({
                         <div
                             data-canvas-no-drag
                             data-group-accent-popover
-                            role="listbox"
-                            aria-label="分组语义色盘"
-                            className="absolute right-0 top-full z-[90] mt-1.5 flex items-center gap-1.5 rounded-xl border p-2 shadow-lg backdrop-blur-xl"
-                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}
+                            role="dialog"
+                            aria-label="分组外观与语义色盘"
+                            className="absolute right-0 top-full z-[90] mt-1.5 w-52 space-y-2.5 rounded-xl border p-2.5 shadow-lg backdrop-blur-xl"
+                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                             onMouseDown={stopEventPropagation}
                             onPointerDown={stopEventPropagation}
                         >
-                            {CANVAS_GROUP_ACCENT_ORDER.map((color) => {
-                                const info = CANVAS_GROUP_ACCENT_STYLES[color];
-                                const active = accentColor === color;
-                                return (
-                                    <button
-                                        key={color}
-                                        type="button"
-                                        role="option"
-                                        aria-selected={active}
-                                        aria-label={info.label}
-                                        title={info.label}
-                                        data-group-accent-option={color}
-                                        className="relative flex size-6 items-center justify-center rounded-full border transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-                                        style={{
-                                            background: info.dot,
-                                            borderColor: active ? theme.node.text : "rgba(255,255,255,0.4)",
-                                        }}
-                                        onClick={(event) => {
-                                            event.stopPropagation();
-                                            onChangeAccentColor(color);
-                                            setPaletteOpen(false);
-                                        }}
-                                    >
-                                        {active ? <Check className="size-3.5 text-white stroke-[2.5]" /> : null}
-                                    </button>
-                                );
-                            })}
+                            <div>
+                                <div className="mb-1.5 text-[11px] font-medium opacity-60">分组配色</div>
+                                <div role="listbox" aria-label="分组语义色盘" className="flex items-center gap-1.5">
+                                    {CANVAS_GROUP_ACCENT_ORDER.map((color) => {
+                                        const info = CANVAS_GROUP_ACCENT_STYLES[color];
+                                        const active = accentColor === color;
+                                        return (
+                                            <button
+                                                key={color}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={active}
+                                                aria-label={info.label}
+                                                title={info.label}
+                                                data-group-accent-option={color}
+                                                className="relative flex size-6 items-center justify-center rounded-full border transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                                                style={{
+                                                    background: info.dot,
+                                                    borderColor: active ? theme.node.text : "rgba(255,255,255,0.4)",
+                                                }}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onChangeAccentColor(color);
+                                                    setPaletteOpen(false);
+                                                }}
+                                            >
+                                                {active ? <Check className="size-3.5 text-white stroke-[2.5]" /> : null}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                            {onChangeFolderStyle ? (
+                                <div className="border-t pt-2" style={{ borderColor: theme.toolbar.border }}>
+                                    <div className="mb-1.5 text-[11px] font-medium opacity-60">折叠外观</div>
+                                    <div className="grid grid-cols-3 gap-1">
+                                        {CANVAS_GROUP_FOLDER_STYLE_ORDER.map((styleId) => {
+                                            const info = CANVAS_GROUP_FOLDER_STYLES[styleId];
+                                            const active = folderStyle === styleId;
+                                            return (
+                                                <button
+                                                    key={styleId}
+                                                    type="button"
+                                                    aria-pressed={active}
+                                                    data-group-folder-style-option={styleId}
+                                                    title={info.description}
+                                                    className="h-6 cursor-pointer rounded-md border px-1.5 text-[11px] font-medium transition-colors"
+                                                    style={{
+                                                        borderColor: active ? theme.node.activeStroke : theme.toolbar.border,
+                                                        background: active ? theme.toolbar.activeBg : "transparent",
+                                                        color: active ? theme.toolbar.activeText : theme.node.text,
+                                                    }}
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        onChangeFolderStyle(styleId);
+                                                        setPaletteOpen(false);
+                                                    }}
+                                                >
+                                                    {info.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            ) : null}
                         </div>
                     ) : null}
                 </div>

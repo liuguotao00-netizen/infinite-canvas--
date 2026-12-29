@@ -547,29 +547,7 @@ export function createUserDataSyncPipeline(deps: UserDataSyncPipelineDeps) {
         const failedAssetIds = new Set<string>();
         const failedMediaKeys = new Set<string>();
         const adoptCanonicalAsset = (oldId: string, canonical: Asset) => {
-            ports.asset.updateAssets((assets) => {
-                const next: Asset[] = [];
-                let replaced = false;
-                for (const item of assets) {
-                    if (item.id === oldId) {
-                        if (!replaced) {
-                            next.push(canonical);
-                            replaced = true;
-                        }
-                        continue;
-                    }
-                    if (item.id === canonical.id) {
-                        if (!replaced) {
-                            next.push(canonical);
-                            replaced = true;
-                        }
-                        continue;
-                    }
-                    next.push(item);
-                }
-                if (!replaced) next.unshift(canonical);
-                return next;
-            });
+            ports.asset.adoptCanonicalAsset(oldId, canonical);
             ports.canvas.updateProjects((projects) =>
                 projects.map((project) => {
                     let changed = false;

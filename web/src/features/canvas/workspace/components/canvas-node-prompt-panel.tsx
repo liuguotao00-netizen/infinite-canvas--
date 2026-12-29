@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, Plus, Square, X } from "lucide-react";
-import { Button, InputNumber, Modal, Segmented, Tooltip } from "antd";
+import { ArrowLeftRight, ArrowUp, Clapperboard, LoaderCircle, Maximize2, Plus, Square, X } from "lucide-react";
+import { Button, InputNumber, Modal, Popover, Segmented, Tooltip } from "antd";
 
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import {
@@ -15,7 +15,7 @@ import { canvasGlassFrostedSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } 
 import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { CreditSymbol } from "@/shared/constant/credits";
-import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
+import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { buildGenerationConfig, defaultMode } from "../../generation/domain/config";
 import { effectiveInputCandidateFromNode, resolveGenerationInputs, type EffectiveInputCandidate } from "../../generation/domain/effective-inputs";
@@ -32,6 +32,7 @@ import { coalesceCanvasImageConfigChange } from "../image-config-change";
 import type { CanvasGenerationMode as CanvasNodeGenerationMode } from "@/shared/types/canvas";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPortraitTexturePopover } from "./canvas-portrait-texture-popover";
+import { hasCameraMoveInPrompt, toggleCameraMoveInPrompt, VIDEO_CAMERA_MOVE_PRESETS } from "../../media/domain/video-camera-moves";
 import { CanvasCameraControl } from "./canvas-camera-control";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
@@ -258,6 +259,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
         videoGenerateAudio: mode === "video" ? config.videoGenerateAudio : undefined,
     });
     const quoteLabel = billingQuoteLabel(billingQuote);
+    const compactQuoteNumber = billingQuoteCompactAmount(billingQuote);
     const imageRequirements = useMemo(
         () => ({ capability: "image", imageSize: config.size, options: modelRequestOptions(config, "image") }) satisfies ModelRequirements,
         [config],
@@ -389,7 +391,6 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
     const settingsPillClass = "!h-8 !max-w-[172px] !shrink-0 !justify-start !rounded-full !bg-transparent !px-2.5 !text-[12.5px] hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]";
     const modelPickerPillClass = "!h-8 !max-w-[188px] !min-w-0 !shrink-0 !text-[12.5px]";
     const frameValue = (id?: string) => (id && videoFrameOptions.some((item) => item.nodeId === id) ? id : "");
-    const compactQuoteNumber = quoteLabel.replace(/^预估\s*/, "");
 
     if (showCompactDraftFinalCard) {
         return (
@@ -495,7 +496,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                             getPopupContainer={modalPopupContainer}
                         />
                     ) : null}
-                    {!showStop ? (
+                    {!showStop && compactQuoteNumber ? (
                         <span
                             className="inline-flex items-center gap-1 text-[12.5px] font-medium tabular-nums"
                             style={{ color: theme.node.muted }}
@@ -514,7 +515,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                             color: theme.node.panel,
                         }}
                         disabled={(isStopping && !stopFailed) || (!canStop && (generating || !canSubmit))}
-                        title={videoMentionIssue || videoLimitIssue || (canStop ? "停止" : `${quoteLabel} · 点击生成`)}
+                        title={videoMentionIssue || videoLimitIssue || (canStop ? "停止" : compactQuoteNumber ? `${quoteLabel} · 点击生成` : "点击生成")}
                         onClick={canStop ? () => onStop(node.id) : () => submit(inExpandedModal)}
                         aria-label={canStop ? stopFailed ? "重试停止" : "停止" : isStopping ? "停止中" : "生成"}
                     >
@@ -542,8 +543,29 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
             {/* 顶部左上角向左微斜探头参考卡片轨道：置于毛玻璃面板同级外层并预留顶部缓冲，彻底杜绝裁切 */}
             <div className="absolute left-4 top-2 z-20 flex items-end gap-2">
                 {showVideoFrameTiles ? (
-                    <div className="flex items-end gap-2">
+                    <div className="flex items-end gap-1.5">
                         <FrameReferenceTile label="首帧" value={frameValue(node.metadata?.firstFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ first: value || "" })} />
+                        <Tooltip title="互换首尾帧">
+                            <button
+                                type="button"
+                                aria-label="互换首尾帧"
+                                disabled={generating || (!frameValue(node.metadata?.firstFrameNodeId) && !frameValue(node.metadata?.lastFrameNodeId))}
+                                className="mb-2.5 grid size-6 shrink-0 cursor-pointer place-items-center rounded-full border transition-all duration-150 hover:scale-105 disabled:cursor-not-allowed disabled:opacity-40"
+                                style={{
+                                    borderColor: theme.toolbar.border,
+                                    color: theme.node.muted,
+                                    background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
+                                }}
+                                onClick={() =>
+                                    setFrameNode({
+                                        first: frameValue(node.metadata?.lastFrameNodeId),
+                                        last: frameValue(node.metadata?.firstFrameNodeId),
+                                    })
+                                }
+                            >
+                                <ArrowLeftRight className="size-3" />
+                            </button>
+                        </Tooltip>
                         <FrameReferenceTile label="尾帧" value={frameValue(node.metadata?.lastFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ last: value || "" })} />
                         <button
                             type="button"
@@ -595,6 +617,63 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
             }}
         >
             <div className="absolute right-3 top-3 z-10 flex items-center gap-0.5">
+                {mode === "video" ? (
+                    <Popover
+                        trigger="click"
+                        placement="topRight"
+                        arrow={false}
+                        destroyOnHidden
+                        styles={{ container: { padding: 0, background: "transparent", boxShadow: "none" } }}
+                        content={
+                            <div
+                                className="w-[228px] rounded-xl border p-2 shadow-xl"
+                                data-canvas-no-zoom
+                                style={{
+                                    background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.96)" : "rgba(255, 255, 255, 0.98)",
+                                    borderColor: theme.toolbar.border,
+                                    color: theme.node.text,
+                                }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                            >
+                                <div className="mb-1.5 px-1 text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                                    运镜快捷词片
+                                </div>
+                                <div className="grid grid-cols-2 gap-1">
+                                    {VIDEO_CAMERA_MOVE_PRESETS.map((preset) => {
+                                        const active = hasCameraMoveInPrompt(prompt, preset.snippet);
+                                        return (
+                                            <button
+                                                key={preset.id}
+                                                type="button"
+                                                aria-pressed={active}
+                                                className="h-7 cursor-pointer truncate rounded-lg border px-2 text-left text-[11px] transition-colors"
+                                                style={{
+                                                    borderColor: active ? theme.node.activeStroke : theme.node.stroke,
+                                                    background: active ? theme.toolbar.activeBg : "transparent",
+                                                    color: active ? theme.toolbar.activeText : theme.node.text,
+                                                }}
+                                                onClick={() => updatePrompt(toggleCameraMoveInPrompt(prompt, preset.snippet))}
+                                            >
+                                                {preset.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        }
+                    >
+                        <Tooltip title="运镜词片">
+                            <Button
+                                type="text"
+                                className={panelIconButtonClass}
+                                style={{ color: theme.node.muted }}
+                                icon={<Clapperboard className="size-3.5" />}
+                                aria-label="运镜词片"
+                            />
+                        </Tooltip>
+                    </Popover>
+                ) : null}
                 {showCameraControl ? (
                     <CanvasCameraControl
                         iconOnly

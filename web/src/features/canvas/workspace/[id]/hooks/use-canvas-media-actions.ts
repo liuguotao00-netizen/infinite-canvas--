@@ -4,7 +4,6 @@ import { nodeMediaTools } from "../../../editor/media-tools";
 import { canvasMediaBaseName } from "../../../media/domain/media";
 import { nanoid } from "nanoid";
 
-import { defaultConfig } from "@/shared/lib/model-config-pure";
 import { retryCanvasAssetSyncAfterRateLimit } from "@/features/canvas";
 import { resolveImageUrl, uploadImage, uploadRemoteImageToServer } from "@/shared/media/image-storage";
 import { resolveMediaUrl, uploadRemoteMediaToServer } from "@/shared/media/file-storage";
@@ -222,7 +221,7 @@ export function useCanvasMediaActions(page: CanvasMediaActionsDeps, { editor, me
                     { x: textNode.position.x + textNode.width + gap + configSpec.width / 2, y: centerY },
                     {
                         generationMode: "text",
-                        model: effectiveConfig.textModel || effectiveConfig.model || defaultConfig.textModel,
+                        model: effectiveConfig.textModel || "",
                         count: 1,
                         composerContent: `参考图片：@[node:${node.id}]\n任务说明：@[node:${textNode.id}]`,
                     },

@@ -11,7 +11,7 @@ import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-s
 import { buildGenerationConfig } from "../../generation/domain/config";
 import { coalesceCanvasImageConfigChange } from "../image-config-change";
 import { CreditSymbol } from "@/shared/constant/credits";
-import { billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
+import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
@@ -74,6 +74,7 @@ export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning,
         videoGenerateAudio: mode === "video" ? config.videoGenerateAudio : undefined,
     });
     const quoteLabel = billingQuoteLabel(billingQuote);
+    const compactQuoteNumber = billingQuoteCompactAmount(billingQuote);
     const handleImageConfigChange = useMemo(() => coalesceCanvasImageConfigChange((patch) => onConfigChange(node.id, patch)), [node.id, onConfigChange]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
@@ -133,11 +134,11 @@ export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning,
                 </div>
             </div>
 
-            <div className="mb-2 flex flex-wrap gap-1.5">
-                <InputChip label="提示词" value={`${inputSummary.textCount} 个`} style={chipStyle} />
-                <InputChip label="参考图" value={`${inputSummary.imageCount} 张`} style={chipStyle} />
-                <InputChip label="参考视频" value={`${inputSummary.videoCount} 个`} style={chipStyle} />
-                <InputChip label="参考音频" value={`${inputSummary.audioCount} 个`} style={chipStyle} />
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                {inputSummary.textCount > 0 ? <InputChip label="提示词" value={`${inputSummary.textCount} 个`} style={chipStyle} /> : null}
+                {inputSummary.imageCount > 0 ? <InputChip label="参考图" value={`${inputSummary.imageCount} 张`} style={chipStyle} /> : null}
+                {inputSummary.videoCount > 0 ? <InputChip label="参考视频" value={`${inputSummary.videoCount} 个`} style={chipStyle} /> : null}
+                {inputSummary.audioCount > 0 ? <InputChip label="参考音频" value={`${inputSummary.audioCount} 个`} style={chipStyle} /> : null}
                 <button type="button" className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px]" style={chipStyle} onMouseDown={(event) => event.stopPropagation()} onClick={onComposerToggle}>
                     <Settings2 className="size-3.5" />
                     组装提示词
@@ -185,15 +186,19 @@ export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning,
                 type="primary"
                 className="mt-auto !h-9 !w-full !cursor-pointer !rounded-lg"
                 disabled={effectiveRunning || !canGenerate}
+                title={workflowModel ? "工作流生成" : compactQuoteNumber ? quoteLabel : undefined}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => onGenerate(node.id)}
             >
                 <span className="inline-flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1">
-                        {workflowModel ? "工作流" : <><CreditSymbol />{quoteLabel}</>}
-                    </span>
                     {effectiveRunning ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
                     <span>开始生成</span>
+                    {!workflowModel && compactQuoteNumber ? (
+                        <span className="inline-flex items-center gap-0.5 tabular-nums opacity-90">
+                            <CreditSymbol />
+                            <span>{compactQuoteNumber}</span>
+                        </span>
+                    ) : null}
                 </span>
             </Button>
         </div>

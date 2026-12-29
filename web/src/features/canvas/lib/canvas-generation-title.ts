@@ -5,6 +5,7 @@ const TITLE_MAX_LENGTH = 32;
 export function buildGenerationNodeTitle(prompt: string, fallback: string) {
     const summary = prompt
         .replace(/@\[skill:[^\]]+\]/gu, "技能包")
+        .replace(/@\[knowledge:[^\]]+\]/gu, "知识库")
         .replace(/@\[(?:node|asset|attachment):[^\]]*\]/gu, " ")
         .replace(/\s+/gu, " ")
         .trim();

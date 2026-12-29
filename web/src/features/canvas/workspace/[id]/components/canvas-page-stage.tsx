@@ -46,9 +46,9 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
     }, [registerPendingConnectionMenuLeaveHandler, view.editor.interaction]);
     const { handleStopNode, executeGeneration, upgradeVideoDraftInPlace, executeRetry } = tasks;
     const { undoCanvas, redoCanvas } = history;
-    const { hiddenGroupChildIds, hiddenRenderNodeIds, visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview, spatialIndex, nodeById, activeNodeId, batchChildCountById, groupChildCountById, batchMotionById, relatedHighlight, visibleConnections, configInputsById, mentionReferencesByNodeId, mediaReferencePanel, connectedNodesByNodeId, referenceConnectedNodeIds, videoFrameOptionsByNodeId, videoResourceOptionsByNodeId } = renderData;
-    const { toggleSidePanelTab } = viewportDomain;
-    const { createNode, deleteNodes, deselectCanvas, toggleGroupCollapsed, changeGroupAccentColor, toggleBatchExpanded, setBatchPrimary, handleNodeContentChange, handleNodeTitleChange, handleNodePromptChange, handleConfigNodeChange, openTextEditor } = nodeActions;
+    const { hiddenGroupChildIds, hiddenRenderNodeIds, visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview, spatialIndex, nodeById, activeNodeId, batchChildCountById, groupChildCountById, groupCoverNodesById, batchMotionById, relatedHighlight, visibleConnections, configInputsById, mentionReferencesByNodeId, mediaReferencePanel, connectedNodesByNodeId, referenceConnectedNodeIds, videoFrameOptionsByNodeId, videoResourceOptionsByNodeId } = renderData;
+    const { toggleSidePanelTab, getCanvasCenter } = viewportDomain;
+    const { createNode, deleteNodes, deselectCanvas, toggleGroupCollapsed, changeGroupAccentColor, changeGroupFolderStyle, toggleBatchExpanded, setBatchPrimary, handleNodeContentChange, handleNodeTitleChange, handleNodePromptChange, handleConfigNodeChange, openTextEditor } = nodeActions;
     const { handleNodeResize, focusNode } = nodeLayout;
     const { disconnectNodeReference, moveNodeReference, replaceNodeReferenceWithNode, replaceNodeReferenceWithFile, startNodeReferenceSelection, selectNodeReference } = directorReference;
     const { handleUploadRequest, handleDrop, handleAssetInsert } = imports;
@@ -394,7 +394,25 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
             />
             {!extraTools.focusMode ? (
                 <>
-                    <CanvasFloatingNav activeTab={sidePanelTab} panelOpen={sidePanel.open} onSelectTab={toggleSidePanelTab} />
+                    <CanvasFloatingNav
+                        activeTab={sidePanelTab}
+                        panelOpen={sidePanel.open}
+                        onSelectTab={toggleSidePanelTab}
+                        onCreateNode={(type) => createNode(type, getCanvasCenter())}
+                        onUpload={() => handleUploadRequest(undefined, getCanvasCenter())}
+                        onOpenAssetLibrary={() => {
+                            assetInsertPositionRef.current = getCanvasCenter();
+                            setAssetPickerTab("library");
+                            setAssetPickerOpen(true);
+                        }}
+                        onOpenPoseLibrary={() => {
+                            assetInsertPositionRef.current = getCanvasCenter();
+                            extraTools.setPoseLibraryOpen(true);
+                        }}
+                        onOpenDrawingBoard={() => {
+                            extraTools.openNewDrawingBoard(getCanvasCenter());
+                        }}
+                    />
 
                     <CanvasSidePanel
                         nodes={nodes}
@@ -497,11 +515,13 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     selectionBoxActive={Boolean(selectionBox)}
                     batchChildCountById={batchChildCountById}
                     groupChildCountById={groupChildCountById}
+                    groupCoverNodesById={groupCoverNodesById}
                     dropTargetGroupId={dropTargetGroupId}
                     collapsingBatchIds={collapsingBatchIds}
                     openingBatchIds={openingBatchIds}
                     batchMotionById={batchMotionById}
                     showImageInfo={showImageInfo}
+                    connectedNodesByNodeId={connectedNodesByNodeId}
                     mentionReferencesByNodeId={mentionReferencesByNodeId}
                     nodeDragging={isNodeDragging}
                     renderPanel={renderPanel}
@@ -515,9 +535,11 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     onConnectStart={handleConnectStart}
                     onNodeResize={handleNodeResize}
                     onNodeContentChange={handleNodeContentChange}
+                    onUpdateNodeMetadata={handleConfigNodeChange}
                     onNodeTitleChange={handleNodeTitleChange}
                     onToggleGroupCollapsed={toggleGroupCollapsed}
                     onChangeGroupAccentColor={changeGroupAccentColor}
+                    onChangeGroupFolderStyle={changeGroupFolderStyle}
                     onToggleBatch={toggleBatchExpanded}
                     onSetBatchPrimary={setBatchPrimary}
                     onRetryNode={handleRetryNode}
@@ -563,6 +585,16 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                         setNodeCreatePosition(null);
                         setAssetPickerTab("library");
                         setAssetPickerOpen(true);
+                    }}
+                    onOpenPoseLibrary={() => {
+                        assetInsertPositionRef.current = nodeCreatePosition;
+                        setNodeCreatePosition(null);
+                        extraTools.setPoseLibraryOpen(true);
+                    }}
+                    onOpenDrawingBoard={() => {
+                        const targetPosition = nodeCreatePosition;
+                        setNodeCreatePosition(null);
+                        extraTools.openNewDrawingBoard(targetPosition);
                     }}
                     onClose={() => setNodeCreatePosition(null)}
                 />

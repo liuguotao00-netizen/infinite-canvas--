@@ -40,7 +40,7 @@ test("isolateCopiedNodeMetadata strips versions and task fields", () => {
     assert.equal(metadata.content, "https://cdn.example/a.png");
 });
 
-test("prepareCanvasNodeForClipboard clears generated media result for media nodes", () => {
+test("prepareCanvasNodeForClipboard preserves persisted media result while stripping task, batch and transient blob", () => {
     const node: CanvasNodeData = {
         id: "img-1",
         type: CanvasNodeType.Image,
@@ -51,21 +51,35 @@ test("prepareCanvasNodeForClipboard clears generated media result for media node
         metadata: {
             status: "success",
             prompt: "保留提示词",
-            content: "https://cdn.example/a.png",
+            content: "/api/resources/img-1/file",
             storageKey: "resource:img-1",
+            naturalWidth: 1024,
+            naturalHeight: 1024,
             generationEffectKeys: ["task-1:img-1"],
             batchRootId: "batch-1",
         },
     };
     const copied = prepareCanvasNodeForClipboard(node);
-    assert.equal(copied.metadata?.status, "idle");
+    assert.equal(copied.metadata?.status, "success");
     assert.equal(copied.metadata?.prompt, "保留提示词");
-    assert.equal(copied.metadata?.content, undefined);
-    assert.equal(copied.metadata?.storageKey, undefined);
+    assert.equal(copied.metadata?.content, "/api/resources/img-1/file");
+    assert.equal(copied.metadata?.storageKey, "resource:img-1");
+    assert.equal(copied.metadata?.naturalWidth, 1024);
     assert.equal(copied.metadata?.generationEffectKeys, undefined);
+    assert.equal(copied.metadata?.batchRootId, undefined);
     assert.equal(copied.metadata?.copiedFromNodeId, "img-1");
     // 原节点不被修改
-    assert.equal(node.metadata?.content, "https://cdn.example/a.png");
+    assert.equal(node.metadata?.content, "/api/resources/img-1/file");
+
+    // 仅有未落库的瞬态 blob: URL（无 storageKey）时清空防跨会话裂图
+    const transientBlob: CanvasNodeData = {
+        ...node,
+        id: "img-blob",
+        metadata: { status: "success", content: "blob:http://localhost/temp-1" },
+    };
+    const copiedBlob = prepareCanvasNodeForClipboard(transientBlob);
+    assert.equal(copiedBlob.metadata?.content, undefined);
+    assert.equal(copiedBlob.metadata?.status, "idle");
 });
 
 test("isolateCopiedNodeMetadata 与 prepareCanvasNodeForClipboard 彻底清除全部 videoDraft* 字段", () => {
@@ -101,7 +115,7 @@ test("isolateCopiedNodeMetadata 与 prepareCanvasNodeForClipboard 彻底清除�
     }
 });
 
-test("clearMediaResult 为 true 时同步删除 mask、references 与悬空 generationType=edit，保留原媒体复制则原样保留", () => {
+test("clearMediaResult 为 true 时清空媒体与蒙版；剪贴板复制保留成品图但剥离 mask、references 与悬空 generationType=edit", () => {
     const regionEditNode: CanvasNodeData = {
         id: "img-edit-1",
         type: CanvasNodeType.Image,
@@ -126,17 +140,23 @@ test("clearMediaResult 为 true 时同步删除 mask、references 与悬空 gene
     assert.equal(duplicatedWithMedia.generationType, "edit");
 
     const cleared = isolateCopiedNodeMetadata(regionEditNode, new Map([["img-edit-1", "img-edit-3"]]), { clearMediaResult: true });
-    const clipboard = prepareCanvasNodeForClipboard(regionEditNode);
-    for (const meta of [cleared, clipboard.metadata!]) {
-        assert.equal(meta.content, undefined);
-        assert.equal(meta.storageKey, undefined);
-        assert.equal(meta.mask, undefined);
-        assert.equal(meta.references, undefined);
-        assert.equal(meta.generationType, undefined);
-        assert.equal(meta.prompt, "把帽子改成红色");
-    }
+    assert.equal(cleared.content, undefined);
+    assert.equal(cleared.storageKey, undefined);
+    assert.equal(cleared.mask, undefined);
+    assert.equal(cleared.references, undefined);
+    assert.equal(cleared.generationType, undefined);
+    assert.equal(cleared.prompt, "把帽子改成红色");
 
-    // 非 edit 的普通 generationType 仍正常保留
+    // 剪贴板复制保留成品图，但剥离区域编辑蒙版与悬空 edit 状态
+    const clipboard = prepareCanvasNodeForClipboard(regionEditNode);
+    assert.equal(clipboard.metadata?.content, "https://cdn.example/edited.png");
+    assert.equal(clipboard.metadata?.storageKey, "resource:edited-1");
+    assert.equal(clipboard.metadata?.mask, undefined);
+    assert.equal(clipboard.metadata?.references, undefined);
+    assert.equal(clipboard.metadata?.generationType, undefined);
+    assert.equal(clipboard.metadata?.prompt, "把帽子改成红色");
+
+    // 非 edit 的普通 generationType 与持久化全景图内容均保留
     const genNode: CanvasNodeData = {
         ...regionEditNode,
         type: CanvasNodeType.Panorama,
@@ -146,8 +166,8 @@ test("clearMediaResult 为 true 时同步删除 mask、references 与悬空 gene
         },
     };
     const copiedPanorama = prepareCanvasNodeForClipboard(genNode);
-    assert.equal(copiedPanorama.metadata?.content, undefined);
-    assert.equal(copiedPanorama.metadata?.storageKey, undefined);
+    assert.equal(copiedPanorama.metadata?.content, "https://cdn.example/edited.png");
+    assert.equal(copiedPanorama.metadata?.storageKey, "resource:edited-1");
     assert.equal(copiedPanorama.metadata?.mask, undefined);
     assert.equal(copiedPanorama.metadata?.references, undefined);
     assert.equal(copiedPanorama.metadata?.generationType, "generation");

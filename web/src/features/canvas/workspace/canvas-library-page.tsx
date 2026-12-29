@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { App, Button, Input, Select } from "antd";
-import { Download, FileUp, Plus } from "lucide-react";
+import { Download, FileUp, Plus, Trash2 } from "lucide-react";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { useUserStore } from "@/shared/stores/use-user-store";
@@ -30,6 +30,7 @@ export default function CanvasPage() {
     const createProject = useCanvasStore((state) => state.createProject);
     const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
+    const setSelectedIds = useCanvasUiStore((state) => state.setSelectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
     const [keyword, setKeyword] = useState("");
     const [debouncedKeyword, setDebouncedKeyword] = useState("");
@@ -153,27 +154,18 @@ export default function CanvasPage() {
         }
     };
 
+    const visibleProjectIds = useMemo(() => projects.map((project) => project.id), [projects]);
+    const allVisibleSelected = visibleProjectIds.length > 0 && visibleProjectIds.every((id) => selectedIds.includes(id));
+
     return (
         <main className="hover-scrollbar h-full overflow-auto bg-background text-zinc-950 dark:text-zinc-100">
             <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-5">
                 <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
                     <h1 className="text-xl font-semibold">没烦恼创作</h1>
                     <div className="flex items-center gap-2">
-                        {selectedIds.length ? (
-                            <>
-                                <Button disabled={!hydrated || exportingSelected} loading={exportingSelected} icon={<Download className="size-4" />} onClick={() => void exportSelected()}>
-                                    导出选中
-                                </Button>
-                                <Button disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>
-                                    删除选中
-                                </Button>
-                            </>
-                        ) : null}
-                        {projects.length ? (
-                            <Button disabled={!hydrated} onClick={() => setDeleteIds(projects.map((project) => project.id))}>
-                                删除已加载（{projects.length}）
-                            </Button>
-                        ) : null}
+                        <Button type="primary" disabled={!hydrated} icon={<Plus className="size-4" />} onClick={createAndEnter}>
+                            新建画布
+                        </Button>
                         <Button disabled={!hydrated || importing} loading={importing} icon={<FileUp className="size-4" />} onClick={() => inputRef.current?.click()}>
                             {importing ? "正在导入..." : "导入画布"}
                         </Button>
@@ -196,11 +188,48 @@ export default function CanvasPage() {
                     </div>
                 ) : null}
 
+                {selectedIds.length ? (
+                    <section
+                        aria-label="已选画布批量操作"
+                        className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50/90 px-3.5 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/70"
+                    >
+                        <strong className="font-medium text-zinc-900 dark:text-zinc-100">已选 {selectedIds.length} 个画布</strong>
+                        {!allVisibleSelected && visibleProjectIds.length > 0 ? (
+                            <Button size="small" type="text" onClick={() => setSelectedIds(visibleProjectIds)}>
+                                全选当前列表
+                            </Button>
+                        ) : null}
+                        <Button size="small" type="text" onClick={() => setSelectedIds([])}>
+                            取消选择
+                        </Button>
+                        <div className="ml-auto flex items-center gap-2">
+                            <Button
+                                size="small"
+                                disabled={!hydrated || exportingSelected}
+                                loading={exportingSelected}
+                                icon={<Download className="size-3.5" />}
+                                onClick={() => void exportSelected()}
+                            >
+                                导出
+                            </Button>
+                            <Button
+                                size="small"
+                                danger
+                                disabled={!hydrated}
+                                icon={<Trash2 className="size-3.5" />}
+                                onClick={() => setDeleteIds(selectedIds)}
+                            >
+                                删除
+                            </Button>
+                        </div>
+                    </section>
+                ) : null}
+
                 {pendingDeleteEntries.length ? (
                     <section role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                         <span>
-                            待同步删除 {pendingDeleteEntries.length} 个画布
-                            {pendingDeleteEntries[0]?.error ? `（最近错误：${pendingDeleteEntries[0].error}）` : ""}
+                            有 {pendingDeleteEntries.length} 个画布尚未完成云端删除
+                            {pendingDeleteEntries[0]?.error ? `（${pendingDeleteEntries[0].error}）` : ""}
                         </span>
                         <Button size="small" onClick={() => void retryPendingCanvasDeletes().catch(() => undefined)}>
                             重试删除
