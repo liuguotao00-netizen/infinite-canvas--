@@ -53,12 +53,34 @@ export function serializeAssetStorageDocument(document: AssetStorageDocument) {
     return JSON.stringify(document);
 }
 
-export function rebaseAssetSnapshot(input: { document: AssetStorageDocument; baseAssets: Asset[]; localAssets: Asset[]; baseRevision: number }) {
+type RebaseAssetSnapshotInput = {
+    document: AssetStorageDocument;
+    baseAssets: Asset[];
+    localAssets: Asset[];
+    baseRevision: number;
+    /** 仅显式用户删除操作传入：写入删除墓碑并移出本地数组（即便该 ID 未曾缓存在本地也落墓碑）。 */
+    deletedIds?: ReadonlySet<string>;
+    /** 缓存淘汰 / 规范 ID 换绑传入：仅在未与其他标签页新修改冲突时移出本地数组，绝不写墓碑。 */
+    evictedIds?: ReadonlySet<string>;
+    /** 云端权威确认存活的素材 ID：显式清除本地残留/历史误写墓碑并放行写入。 */
+    clearTombstoneIds?: ReadonlySet<string>;
+};
+
+/**
+ * 基于显式操作语义合并本地素材快照与最新持久化文档：
+ * - 只有 `deletedIds` 允许写入 `tombstones.assets`（彻底废除“旧数组有、新数组没有即判删除”的反模式）；
+ * - `evictedIds`（云端已同步缓存淘汰、临时 ID 换绑规范 ID）只清理未冲突的本地副本，绝不写墓碑；
+ * - `clearTombstoneIds`（云端确认存活）无条件清除历史误写墓碑并允许写回存活素材。
+ */
+export function rebaseAssetSnapshot(input: RebaseAssetSnapshotInput) {
     const nextRevision = input.document.storageRevision + 1;
     const tombstones = { assets: { ...input.document.tombstones.assets } };
     const baseById = new Map(input.baseAssets.map((asset) => [asset.id, asset]));
     const localById = new Map(input.localAssets.map((asset) => [asset.id, asset]));
     const durableById = new Map(input.document.state.assets.map((asset) => [asset.id, asset]));
+    const deletedIds = input.deletedIds ?? new Set<string>();
+    const evictedIds = input.evictedIds ?? new Set<string>();
+    const clearTombstoneIds = input.clearTombstoneIds ?? new Set<string>();
     const assets = [...input.document.state.assets];
     const positions = new Map(assets.map((asset, index) => [asset.id, index]));
 
@@ -79,22 +101,58 @@ export function rebaseAssetSnapshot(input: { document: AssetStorageDocument; bas
         }
     };
 
-    for (const id of new Set([...baseById.keys(), ...localById.keys()])) {
+    const allIds = new Set<string>([
+        ...baseById.keys(),
+        ...localById.keys(),
+        ...deletedIds,
+        ...evictedIds,
+        ...clearTombstoneIds,
+    ]);
+
+    for (const id of allIds) {
         const base = baseById.get(id);
         const local = localById.get(id);
         const durable = durableById.get(id);
-        if (base && !local) {
+
+        // 1) 显式用户删除：全函数唯一允许写入删除墓碑的分支（即使该 ID 未缓存在本地也准确记墓碑）。
+        if (deletedIds.has(id)) {
             remove(id);
             tombstones.assets[id] = nextRevision;
             continue;
         }
-        if (!local || (base && deepEqual(base, local))) continue;
+
+        // 2) 云端权威确认存活：优先清除可能被旧版误写或已过期的本地墓碑。
+        const clearedByCloud = clearTombstoneIds.has(id);
+        if (clearedByCloud) {
+            delete tombstones.assets[id];
+        }
+
+        // 3) 本地已移出（缓存淘汰、规范 ID 换绑或非删除过滤）：仅当另一标签页未对该条目做新修改时移出，绝不写墓碑。
+        if (!local) {
+            if (evictedIds.has(id) || base) {
+                if (durable && (!base || deepEqual(durable, base))) {
+                    remove(id);
+                }
+            }
+            continue;
+        }
+
+        // 4) 本地存在且无字段变化（但若是云端权威回填且持久化缺失，仍需写入最新缓存）。
+        if (base && deepEqual(base, local)) {
+            if (clearedByCloud && !durable) {
+                set(local);
+            }
+            continue;
+        }
+
+        // 5) 持久化尚无该条目：若非云端权威放行，则尊重其他标签页新写入的显式删除墓碑。
         if (!durable) {
-            if (base || (tombstones.assets[id] ?? 0) > input.baseRevision) continue;
+            if (!clearedByCloud && (base || (tombstones.assets[id] ?? 0) > input.baseRevision)) continue;
             delete tombstones.assets[id];
             set(local);
             continue;
         }
+
         delete tombstones.assets[id];
         set(mergeEntity(base, local, durable));
     }

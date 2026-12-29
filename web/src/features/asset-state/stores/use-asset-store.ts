@@ -42,13 +42,30 @@ type AssetStore = {
 const ASSET_STORE_KEY = "mfncanvas:asset_store";
 
 type PersistedAssetState = Pick<AssetStore, "assets">;
-type ObservedAssetPersist = { assets: Asset[]; revision: number };
-type QueuedAssetPersist = { name: string; scope: string; baseAssets: Asset[]; baseRevision: number; assets: Asset[]; token: number };
+type ObservedAssetPersist = { assets: Asset[]; revision: number; tombstones: Record<string, number> };
+type AssetPersistIntent = {
+    deletedIds?: Iterable<string>;
+    evictedIds?: Iterable<string>;
+    clearTombstoneIds?: Iterable<string>;
+};
+type QueuedAssetPersist = {
+    name: string;
+    scope: string;
+    baseAssets: Asset[];
+    baseRevision: number;
+    assets: Asset[];
+    deletedIds: Set<string>;
+    evictedIds: Set<string>;
+    clearTombstoneIds: Set<string>;
+    token: number;
+};
 
 
 let suppressAssetStorePersistence = 0;
+let activeAssetPersistIntent: AssetPersistIntent | null = null;
 const assetMemoryStates = new Map<string, PersistedAssetState>();
 const observedAssetPersists = new Map<string, ObservedAssetPersist>();
+const inFlightAssetPersists = new Map<string, QueuedAssetPersist>();
 const queuedAssetPersists = new Map<string, QueuedAssetPersist>();
 const assetPersistTokens = new Map<string, number>();
 const assetOperations = new Set<Promise<unknown>>();
@@ -57,7 +74,68 @@ const generationAssetDefaults = new Map<string, Map<string, Asset>>();
 let cleanupImagesTimer: number | null = null;
 
 function recordAssetStorageDocument(scope: string, document: AssetStorageDocument) {
-    observedAssetPersists.set(scope, { assets: document.state.assets, revision: document.storageRevision });
+    observedAssetPersists.set(scope, {
+        assets: document.state.assets,
+        revision: document.storageRevision,
+        tombstones: { ...document.tombstones.assets },
+    });
+}
+
+function mergePersistIntent(
+    target: { deletedIds: Set<string>; evictedIds: Set<string>; clearTombstoneIds: Set<string> },
+    intent?: AssetPersistIntent | null,
+) {
+    if (!intent) return;
+    if (intent.deletedIds) {
+        for (const rawId of intent.deletedIds) {
+            const id = rawId.trim();
+            if (!id) continue;
+            target.deletedIds.add(id);
+            target.evictedIds.delete(id);
+            target.clearTombstoneIds.delete(id);
+        }
+    }
+    if (intent.evictedIds) {
+        for (const rawId of intent.evictedIds) {
+            const id = rawId.trim();
+            if (!id || target.deletedIds.has(id)) continue;
+            target.evictedIds.add(id);
+        }
+    }
+    if (intent.clearTombstoneIds) {
+        for (const rawId of intent.clearTombstoneIds) {
+            const id = rawId.trim();
+            if (!id) continue;
+            target.clearTombstoneIds.add(id);
+            target.deletedIds.delete(id);
+            target.evictedIds.delete(id);
+        }
+    }
+}
+
+/** 同步读取当前 scope 的唯一权威墓碑镜像（按 observed → inFlight → queued 因果叠加，零异步窗口抖动）。 */
+function getObservedAssetTombstones(scope: string): Record<string, number> {
+    const observed = observedAssetPersists.get(scope);
+    const result: Record<string, number> = { ...(observed?.tombstones ?? {}) };
+    const applyPending = (entry: QueuedAssetPersist | undefined, revision: number) => {
+        if (!entry) return;
+        for (const id of entry.clearTombstoneIds) delete result[id];
+        for (const id of entry.deletedIds) result[id] = revision;
+    };
+    const baseRev = observed?.revision ?? 0;
+    applyPending(inFlightAssetPersists.get(scope), baseRev + 1);
+    applyPending(queuedAssetPersists.get(scope), baseRev + 2);
+    return result;
+}
+
+function withAssetPersistIntent<T>(intent: AssetPersistIntent, operation: () => T): T {
+    const previous = activeAssetPersistIntent;
+    activeAssetPersistIntent = intent;
+    try {
+        return operation();
+    } finally {
+        activeAssetPersistIntent = previous;
+    }
 }
 
 function withAssetStorePersistenceSuppressed<T>(operation: () => T) {
@@ -75,16 +153,55 @@ async function commitPendingAssetStorePersistenceLocked(scope: string) {
     while (true) {
         const queued = queuedAssetPersists.get(scope);
         if (!queued) return committed;
-        const recovery = parseAssetStorageDocumentRecovering(await storage.getItem(queued.name), queued.baseAssets);
-        const rebased = rebaseAssetSnapshot({ document: recovery.document, baseAssets: queued.baseAssets, localAssets: queued.assets, baseRevision: queued.baseRevision });
-        await storage.setItem(queued.name, serializeAssetStorageDocument(rebased));
+        // 原子接管当前待落盘批次：异步 I/O 期间到达的新写入会独立建立新批次，不污染本次显式意图。
+        queuedAssetPersists.delete(scope);
+        inFlightAssetPersists.set(scope, queued);
+        let rebased: AssetStorageDocument;
+        try {
+            const recovery = parseAssetStorageDocumentRecovering(await storage.getItem(queued.name), queued.baseAssets);
+            rebased = rebaseAssetSnapshot({
+                document: recovery.document,
+                baseAssets: queued.baseAssets,
+                localAssets: queued.assets,
+                baseRevision: queued.baseRevision,
+                deletedIds: queued.deletedIds,
+                evictedIds: queued.evictedIds,
+                clearTombstoneIds: queued.clearTombstoneIds,
+            });
+            await storage.setItem(queued.name, serializeAssetStorageDocument(rebased));
+        } catch (error) {
+            inFlightAssetPersists.delete(scope);
+            // 落盘失败（如 quota exceeded）时按先后顺序还原合并意图，确保 retryPersistence 零丢失。
+            const newer = queuedAssetPersists.get(scope);
+            if (newer) {
+                const restored = {
+                    deletedIds: new Set(queued.deletedIds),
+                    evictedIds: new Set(queued.evictedIds),
+                    clearTombstoneIds: new Set(queued.clearTombstoneIds),
+                };
+                mergePersistIntent(restored, {
+                    deletedIds: newer.deletedIds,
+                    evictedIds: newer.evictedIds,
+                    clearTombstoneIds: newer.clearTombstoneIds,
+                });
+                queuedAssetPersists.set(scope, {
+                    ...newer,
+                    baseAssets: queued.baseAssets,
+                    baseRevision: queued.baseRevision,
+                    deletedIds: restored.deletedIds,
+                    evictedIds: restored.evictedIds,
+                    clearTombstoneIds: restored.clearTombstoneIds,
+                });
+            } else {
+                queuedAssetPersists.set(scope, queued);
+            }
+            throw error;
+        }
         committed = rebased;
         recordAssetStorageDocument(scope, rebased);
+        inFlightAssetPersists.delete(scope);
         const latest = queuedAssetPersists.get(scope);
-        if (!latest || latest.token === queued.token) {
-            if (latest?.token === queued.token) queuedAssetPersists.delete(scope);
-            return committed;
-        }
+        if (!latest) return committed;
         latest.baseAssets = queued.assets;
         latest.baseRevision = rebased.storageRevision;
     }
@@ -144,14 +261,28 @@ function persistAssetState(name: string, value: StorageValue<AssetStore>) {
     assetMemoryStates.set(scope, { assets: nextAssets });
     const token = (assetPersistTokens.get(scope) ?? 0) + 1;
     assetPersistTokens.set(scope, token);
-    queuedAssetPersists.set(scope, { name, scope, baseAssets: queued?.baseAssets ?? baseAssets, baseRevision: queued?.baseRevision ?? observed?.revision ?? 0, assets: nextAssets, token });
+    const nextEntry: QueuedAssetPersist = {
+        name,
+        scope,
+        baseAssets: queued?.baseAssets ?? baseAssets,
+        baseRevision: queued?.baseRevision ?? observed?.revision ?? 0,
+        assets: nextAssets,
+        deletedIds: queued ? new Set(queued.deletedIds) : new Set<string>(),
+        evictedIds: queued ? new Set(queued.evictedIds) : new Set<string>(),
+        clearTombstoneIds: queued ? new Set(queued.clearTombstoneIds) : new Set<string>(),
+        token,
+    };
+    mergePersistIntent(nextEntry, activeAssetPersistIntent);
+    queuedAssetPersists.set(scope, nextEntry);
     setPersistenceState({ persistenceStatus: "saving", persistenceError: "" });
     const operation = writeQueuedAssetPersist(scope);
     // flushAssetStorePersistence 等待原始 Promise 感知失败；zustand persist 侧吞掉拒绝并只暴露错误状态。
     trackAssetOperation(operation);
     return operation.then(
         () => {
-            if (queuedAssetPersists.get(scope)?.token === token) setPersistenceState({ persistenceStatus: "idle", persistenceError: "" });
+            if (assetPersistTokens.get(scope) === token && !queuedAssetPersists.has(scope)) {
+                setPersistenceState({ persistenceStatus: "idle", persistenceError: "" });
+            }
             return nextAssets;
         },
         (error) => {
@@ -185,7 +316,7 @@ const assetStorage: PersistStorage<AssetStore> = {
         const value = await scopedIndexedDbStorage(scope).getItem(name);
         if (!value) {
             assetMemoryStates.set(scope, { assets: [] });
-            observedAssetPersists.set(scope, { assets: [], revision: 0 });
+            observedAssetPersists.set(scope, { assets: [], revision: 0, tombstones: {} });
             return null;
         }
         let recovery: ReturnType<typeof parseAssetStorageDocumentRecovering>;
@@ -196,7 +327,7 @@ const assetStorage: PersistStorage<AssetStore> = {
             console.warn("素材本地文档无法解析，已保留恢复备份", { scope, error });
             if (typeof value === "string" && value) await quarantineCorruptAssetDocument(name, value, error);
             assetMemoryStates.set(scope, { assets: [] });
-            observedAssetPersists.set(scope, { assets: [], revision: 0 });
+            observedAssetPersists.set(scope, { assets: [], revision: 0, tombstones: {} });
             return null;
         }
         if (recovery.invalid.length) {
@@ -247,28 +378,87 @@ async function normalizePersistedAsset(asset: Asset): Promise<Asset> {
     };
 }
 
+/**
+ * 应用云端素材版本确认：
+ * - 将云端已有最新版本的本地副本作为缓存淘汰（`evictedIds`）移出，绝不写删除墓碑；
+ * - 同时以云端存活集合（`clearTombstoneIds`）显式洗净历史误写的脏墓碑，实现零清缓存自愈。
+ */
 async function applyRemoteAssetRevisions(revisions: Array<{ id: string; updatedAt: string }>) {
-    try {
-        const remoteUpdatedAt = new Map(
-            (revisions || [])
-                .filter((item) => item?.id)
-                .map((item) => [item.id, item.updatedAt || ""]),
-        );
-        const next: Asset[] = [];
-        for (const localAsset of useAssetStore.getState().assets) {
-            const remoteAt = remoteUpdatedAt.get(localAsset.id);
-            if (remoteAt === undefined) {
-                next.push(localAsset);
-                continue;
-            }
-            const localAt = Date.parse(localAsset.updatedAt || "");
-            const remoteAtMs = Date.parse(remoteAt);
-            if (!Number.isFinite(remoteAtMs) || (Number.isFinite(localAt) && localAt > remoteAtMs)) next.push(localAsset);
+    const scope = getActiveUserScope();
+    const remoteUpdatedAt = new Map(
+        (revisions || [])
+            .filter((item) => item?.id)
+            .map((item) => [item.id, item.updatedAt || ""]),
+    );
+    const currentAssets = useAssetStore.getState().assets;
+    const next: Asset[] = [];
+    const evictedIds = new Set<string>();
+    for (const localAsset of currentAssets) {
+        const remoteAt = remoteUpdatedAt.get(localAsset.id);
+        if (remoteAt === undefined) {
+            next.push(localAsset);
+            continue;
         }
-        useAssetStore.setState({ assets: next, accountAssetsReady: true });
-        await flushAssetStorePersistence();
-    } finally {
+        const localAt = Date.parse(localAsset.updatedAt || "");
+        const remoteAtMs = Date.parse(remoteAt);
+        if (!Number.isFinite(remoteAtMs) || (Number.isFinite(localAt) && localAt > remoteAtMs)) {
+            next.push(localAsset);
+        } else {
+            evictedIds.add(localAsset.id);
+        }
     }
+    const cloudAliveIds = new Set(remoteUpdatedAt.keys());
+    const observed = observedAssetPersists.get(scope);
+    const needsTombstoneHealing =
+        cloudAliveIds.size > 0 && (!observed || Object.keys(observed.tombstones).some((id) => cloudAliveIds.has(id)));
+    if (evictedIds.size > 0 || needsTombstoneHealing) {
+        withAssetPersistIntent({ evictedIds, clearTombstoneIds: cloudAliveIds }, () => {
+            useAssetStore.setState({ assets: next, accountAssetsReady: true });
+        });
+        await flushAssetStorePersistence();
+        return;
+    }
+    withAssetStorePersistenceSuppressed(() => {
+        useAssetStore.setState({ accountAssetsReady: true });
+    });
+}
+
+/** 合入云端确认存活的素材并显式清除历史误写墓碑。 */
+function hydrateRemoteAssetsIntoStore(items: Asset[], options: { refresh?: boolean } = {}) {
+    const parsed = items.filter((item): item is Asset => Boolean(item?.id)).map((item) => parseAssetRecord(item));
+    if (!parsed.length) return;
+    const clearTombstoneIds = new Set(parsed.map((item) => item.id));
+    const currentAssets = useAssetStore.getState().assets;
+    const current = new Map(currentAssets.map((asset) => [asset.id, asset]));
+    for (const asset of parsed) {
+        if (options.refresh || !current.has(asset.id)) current.set(asset.id, asset);
+    }
+    withAssetPersistIntent({ clearTombstoneIds }, () => {
+        useAssetStore.setState({ assets: [...current.values()] });
+    });
+}
+
+/** 将本地临时素材 ID 替换为云端幂等规范素材：旧 ID 走非删除淘汰，绝不写墓碑。 */
+function adoptCanonicalAssetInStore(oldId: string, canonical: Asset) {
+    const normalizedOldId = oldId.trim();
+    const parsedCanonical = parseAssetRecord(canonical);
+    const next: Asset[] = [];
+    let replaced = false;
+    for (const item of useAssetStore.getState().assets) {
+        if (item.id === normalizedOldId || item.id === parsedCanonical.id) {
+            if (!replaced) {
+                next.push(parsedCanonical);
+                replaced = true;
+            }
+            continue;
+        }
+        next.push(item);
+    }
+    if (!replaced) next.unshift(parsedCanonical);
+    const evictedIds = normalizedOldId && normalizedOldId !== parsedCanonical.id ? [normalizedOldId] : [];
+    withAssetPersistIntent({ evictedIds, clearTombstoneIds: [parsedCanonical.id] }, () => {
+        useAssetStore.setState({ assets: next });
+    });
 }
 
 export const useAssetStore = create<AssetStore>()(
@@ -279,6 +469,11 @@ export const useAssetStore = create<AssetStore>()(
             persistenceStatus: "idle",
             persistenceError: "",
             retryPersistence: async () => {
+                // 先等上一轮已失败的残余队列任务全部 settle 并把未提交意图收拢回 queuedAssetPersists，
+                // 避免用户点击“重试”时被旧批次残留的 rejected Promise 误判为本次重试失败。
+                while (assetOperations.size) {
+                    await Promise.allSettled([...assetOperations]);
+                }
                 await flushAssetStorePersistence().then(
                     () => setPersistenceState({ persistenceStatus: "idle", persistenceError: "" }),
                     (error) => {
@@ -356,6 +551,7 @@ export const useAssetStore = create<AssetStore>()(
                                 const nextDocument: AssetStorageDocument = { ...durable, state: { assets }, storageRevision: durable.storageRevision + 1 };
                                 await scopedIndexedDbStorage(scope).setItem(ASSET_STORE_KEY, serializeAssetStorageDocument(nextDocument));
                                 persistedDocument = nextDocument;
+                                assetMemoryStates.set(scope, { assets });
                                 recordAssetStorageDocument(scope, nextDocument);
                             },
                         });
@@ -372,8 +568,12 @@ export const useAssetStore = create<AssetStore>()(
                 })),
             removeAsset: async (id) => get().removeAssets([id]),
             removeAssets: async (ids) => {
-                const removedIds = new Set(ids);
-                set((state) => ({ assets: state.assets.filter((asset) => !removedIds.has(asset.id)) }));
+                const removedIds = new Set(ids.map((id) => id.trim()).filter(Boolean));
+                if (!removedIds.size) return;
+                // 全仓唯一显式写删除墓碑入口：即便目标 ID 当时未缓存在本地数组，也必须落墓碑防复活。
+                withAssetPersistIntent({ deletedIds: removedIds }, () => {
+                    set((state) => ({ assets: state.assets.filter((asset) => !removedIds.has(asset.id)) }));
+                });
                 await flushAssetStorePersistence();
             },
             stopAccountAssetSync: () => {
@@ -454,7 +654,6 @@ export const useAssetStore = create<AssetStore>()(
 
 export const assetStatePort: AssetStatePort = {
     getAssets: () => useAssetStore.getState().assets,
-    setAssets: (assets) => useAssetStore.setState({ assets }),
     updateAssets: (updater) => {
         const current = useAssetStore.getState().assets;
         const next = updater(current);
@@ -465,15 +664,19 @@ export const assetStatePort: AssetStatePort = {
     updateAsset: (id, patch) => useAssetStore.getState().updateAsset(id, patch),
     removeAssets: (ids) => useAssetStore.getState().removeAssets(ids),
     applyRemoteRevisions: (revisions) => applyRemoteAssetRevisions(revisions),
+    hydrateRemoteAssets: (items, options) => hydrateRemoteAssetsIntoStore(items, options),
+    adoptCanonicalAsset: (oldId, canonical) => adoptCanonicalAssetInStore(oldId, canonical),
     setAccountAssetsReady: (ready) => useAssetStore.setState({ accountAssetsReady: ready }),
     subscribe: (listener) =>
         useAssetStore.subscribe((state, previous) => {
             if (state.assets !== previous.assets) listener(state.assets);
         }),
+    getTombstones: (scope) => getObservedAssetTombstones(scope),
     readTombstones: async (scope) => {
         await flushAssetStorePersistence();
         const document = parseAssetStorageDocumentRecovering(await scopedIndexedDbStorage(scope).getItem(ASSET_STORE_KEY)).document;
-        return document.tombstones.assets;
+        recordAssetStorageDocument(scope, document);
+        return { ...document.tombstones.assets };
     },
     flushPersistence: () => flushAssetStorePersistence(),
 };

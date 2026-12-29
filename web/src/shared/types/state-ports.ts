@@ -55,15 +55,20 @@ export type CanvasStatePort = {
 
 export type AssetStatePort = {
     getAssets(): Asset[];
-    setAssets(assets: Asset[]): void;
     updateAssets(updater: (assets: Asset[]) => Asset[]): void;
     addAsset(asset: NewAsset): string;
     addGenerationAsset(effectKey: string, asset: NewAsset, signal?: AbortSignal): Promise<string>;
     updateAsset(id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>): void;
     removeAssets(ids: string[]): Promise<void>;
     applyRemoteRevisions(revisions: Array<{ id: string; updatedAt: string }>): Promise<void>;
+    /** 合入云端确认存活的素材记录，并在落盘时显式清除这些 ID 的历史误写墓碑。 */
+    hydrateRemoteAssets(items: Asset[], options?: { refresh?: boolean }): void;
+    /** 将本地临时素材 ID 替换为云端幂等规范素材（仅移出旧缓存条目，绝不写入删除墓碑）。 */
+    adoptCanonicalAsset(oldId: string, canonical: Asset): void;
     setAccountAssetsReady(ready: boolean): void;
     subscribe(listener: (assets: Asset[]) => void): () => void;
+    /** 同步读取指定 scope 的唯一权威素材墓碑镜像（随 rehydrate 与每次落盘原子刷新）。 */
+    getTombstones(scope: string): Record<string, number>;
     readTombstones(scope: string): Promise<Record<string, number>>;
     /** 等待素材本地持久化确认（素材、画布与 journal 分别确认，不假设跨 Store 原子提交）。 */
     flushPersistence(): Promise<void>;
@@ -72,7 +77,7 @@ export type AssetStatePort = {
 /** 画布媒体绑定服务依赖的素材读写窄端口（不暴露网络、同步或 Store 细节）。 */
 export type CanvasMediaAssetPort = Pick<
     AssetStatePort,
-    "getAssets" | "addAsset" | "updateAsset" | "readTombstones" | "flushPersistence"
+    "getAssets" | "addAsset" | "updateAsset" | "getTombstones" | "readTombstones" | "flushPersistence"
 >;
 
 export type PluginStatePort = {
