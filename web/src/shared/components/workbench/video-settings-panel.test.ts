@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { videoResolutionLabel } from "./video-settings-panel";
+import { videoResolutionLabel } from "./contract-video-settings-panel";
 
 test("videoResolutionLabel 不重复添加 p 后缀", () => {
     assert.equal(videoResolutionLabel("720p"), "720p");

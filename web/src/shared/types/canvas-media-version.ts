@@ -43,6 +43,7 @@ export type CanvasMediaVersionGeneration = {
     mode?: string;
     negativePrompt?: string;
     references?: string[];
+    mask?: string;
     /** 唯一任务/结果 ID：轮询、恢复与素材归属都只读此字段。 */
     taskId?: string;
     generationSpec?: { prompt?: string } & Record<string, unknown>;

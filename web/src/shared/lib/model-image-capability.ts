@@ -21,7 +21,7 @@ function normalizeImageSizeSetting(profile: CatalogImageProfile, value?: string)
 
 
 
-/** 影策 normalizeImageValue：有 parameters 走参数合同，否则走 size/quality/resolution 合同。 */
+/** normalizeImageValue：有 parameters 走参数合同，否则走 size/quality/resolution 合同。 */
 export function normalizeImageValue(
     profile: CatalogImageProfile,
     value: {

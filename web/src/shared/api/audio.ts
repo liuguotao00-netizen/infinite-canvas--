@@ -133,7 +133,7 @@ function taskMediaPayload(item: { url?: string; dataUrl?: string; storageKey?: s
     return { url: item.url, dataUrl: item.dataUrl, storageKey: item.storageKey };
 }
 
-/** 与影策 canvasAudioTaskInput 一致的提示词整理（豆包参考音频 / 参考图片）。 */
+/** 提示词整理（豆包参考音频 / 参考图片）。 */
 function canvasAudioSubmitPrompt(config: AiConfig, prompt: string, imageCount: number, audioCount: number) {
     if ((config.audioMode || "tts") === "tts") return prompt;
     const model = (config.model || config.audioModel).trim();

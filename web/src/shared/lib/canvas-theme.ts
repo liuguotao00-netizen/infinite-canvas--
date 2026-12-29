@@ -113,7 +113,7 @@ export function canvasDockSurface(colorTheme: CanvasColorTheme) {
 }
 
 /** 菜单 / 弹层内联样式（需配合 CANVAS_GLASS_BACKDROP_CLASS） */
-export function canvasGlassChrome(colorTheme: CanvasColorTheme) {
+function canvasGlassChrome(colorTheme: CanvasColorTheme) {
     const theme = canvasThemes[colorTheme];
     return {
         background: theme.toolbar.glass,
@@ -156,4 +156,105 @@ export function canvasGlassFrostedSurface(colorTheme: CanvasColorTheme) {
         color: theme.node.text,
         "--canvas-tool-hover": theme.toolbar.itemHover,
     };
+}
+
+type CanvasNodeChipTone = {
+    color: string;
+    background: string;
+    borderColor: string;
+    hoverBackground: string;
+    hoverBorderColor: string;
+};
+
+const NODE_CHIP_TONES: Record<"image" | "video" | "audio" | "text" | "other", Record<CanvasColorTheme, CanvasNodeChipTone>> = {
+    image: {
+        light: {
+            color: "#1d4ed8",
+            background: "rgba(37, 99, 235, 0.09)",
+            borderColor: "rgba(37, 99, 235, 0.24)",
+            hoverBackground: "rgba(37, 99, 235, 0.15)",
+            hoverBorderColor: "rgba(37, 99, 235, 0.44)",
+        },
+        dark: {
+            color: "#93c5fd",
+            background: "rgba(96, 165, 250, 0.14)",
+            borderColor: "rgba(96, 165, 250, 0.28)",
+            hoverBackground: "rgba(96, 165, 250, 0.22)",
+            hoverBorderColor: "rgba(96, 165, 250, 0.48)",
+        },
+    },
+    video: {
+        light: {
+            color: "#6d28d9",
+            background: "rgba(124, 58, 237, 0.09)",
+            borderColor: "rgba(124, 58, 237, 0.24)",
+            hoverBackground: "rgba(124, 58, 237, 0.15)",
+            hoverBorderColor: "rgba(124, 58, 237, 0.44)",
+        },
+        dark: {
+            color: "#c4b5fd",
+            background: "rgba(167, 139, 250, 0.15)",
+            borderColor: "rgba(167, 139, 250, 0.3)",
+            hoverBackground: "rgba(167, 139, 250, 0.23)",
+            hoverBorderColor: "rgba(167, 139, 250, 0.5)",
+        },
+    },
+    audio: {
+        light: {
+            color: "#b45309",
+            background: "rgba(217, 119, 6, 0.09)",
+            borderColor: "rgba(217, 119, 6, 0.26)",
+            hoverBackground: "rgba(217, 119, 6, 0.16)",
+            hoverBorderColor: "rgba(217, 119, 6, 0.46)",
+        },
+        dark: {
+            color: "#fcd34d",
+            background: "rgba(251, 191, 36, 0.14)",
+            borderColor: "rgba(251, 191, 36, 0.28)",
+            hoverBackground: "rgba(251, 191, 36, 0.22)",
+            hoverBorderColor: "rgba(251, 191, 36, 0.48)",
+        },
+    },
+    text: {
+        light: {
+            color: "#0f766e",
+            background: "rgba(13, 148, 136, 0.09)",
+            borderColor: "rgba(13, 148, 136, 0.24)",
+            hoverBackground: "rgba(13, 148, 136, 0.15)",
+            hoverBorderColor: "rgba(13, 148, 136, 0.44)",
+        },
+        dark: {
+            color: "#5eead4",
+            background: "rgba(45, 212, 191, 0.13)",
+            borderColor: "rgba(45, 212, 191, 0.28)",
+            hoverBackground: "rgba(45, 212, 191, 0.21)",
+            hoverBorderColor: "rgba(45, 212, 191, 0.48)",
+        },
+    },
+    other: {
+        light: {
+            color: "#475569",
+            background: "rgba(100, 116, 139, 0.09)",
+            borderColor: "rgba(100, 116, 139, 0.24)",
+            hoverBackground: "rgba(100, 116, 139, 0.16)",
+            hoverBorderColor: "rgba(100, 116, 139, 0.42)",
+        },
+        dark: {
+            color: "#cbd5e1",
+            background: "rgba(148, 163, 184, 0.14)",
+            borderColor: "rgba(148, 163, 184, 0.28)",
+            hoverBackground: "rgba(148, 163, 184, 0.22)",
+            hoverBorderColor: "rgba(148, 163, 184, 0.46)",
+        },
+    },
+};
+
+/** 节点芯片语义色表（单源维护，供输入框/气泡 @ 引用芯片与对话定位芯片统一使用）。 */
+export function canvasNodeChipTone(kind: string | undefined, colorTheme: CanvasColorTheme): CanvasNodeChipTone {
+    const normalized = (kind || "").toLowerCase();
+    if (normalized === "image" || normalized === "panorama") return NODE_CHIP_TONES.image[colorTheme];
+    if (normalized === "video") return NODE_CHIP_TONES.video[colorTheme];
+    if (normalized === "audio") return NODE_CHIP_TONES.audio[colorTheme];
+    if (normalized === "text") return NODE_CHIP_TONES.text[colorTheme];
+    return NODE_CHIP_TONES.other[colorTheme];
 }

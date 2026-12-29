@@ -62,7 +62,7 @@ type VideoInputSummary = {
     characterCount?: number;
 };
 
-/** 按 operation 收紧 ratios / maxImages（影策 videoProfileForOperation）。 */
+/** 按 operation 收紧 ratios / maxImages。 */
 export function videoProfileForOperation(video: CatalogVideoCapability | null | undefined, operation?: string): CatalogVideoCapability | null {
     if (!video) return null;
     const op = String(operation || video.defaultOperation || "").trim();
@@ -99,7 +99,7 @@ export function resolveVideoCapabilityRatio(video: CatalogVideoCapability | null
     return "";
 }
 
-/** 影策 inferVideoOperation：按参考输入推断合同 operation。 */
+/** inferVideoOperation：按参考输入推断合同 operation。 */
 function inferVideoOperation(input: VideoInputSummary) {
     const visualInputCount = Number(input.imageCount || 0) + Number(input.characterCount || 0);
     if (Number(input.videoCount || 0) > 0 || Number(input.referenceImageCount || 0) > 0 || visualInputCount > 2) return "reference_to_video";
@@ -204,10 +204,59 @@ export function videoInputRoleDisplayLabel(role: string) {
     return VIDEO_INPUT_ROLE_LABELS[role] || role;
 }
 
+type VideoDraftCapability = {
+    supported: boolean;
+    previewResolution: string;
+    finalResolutions: string[];
+    referenceOnly: boolean;
+};
+
+/** 判定视频模型是否声明样片预览与升成片能力（允许 referenceOnly 仅参考生样片模型）。 */
 export function videoSupportsDraftFinalize(video: CatalogVideoCapability | null | undefined) {
     const draft = video?.draft;
-    if (!draft || draft.referenceOnly) return false;
-    return Boolean(draft.resolution || draft.finalResolutions?.length);
+    return Boolean(draft && (draft.resolution || draft.finalResolutions?.length));
+}
+
+/** 读取视频样片可升级的成片分辨率列表（去空、去重、保序）。 */
+export function videoDraftFinalResolutions(video: CatalogVideoCapability | null | undefined): string[] {
+    const raw = video?.draft?.finalResolutions;
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of raw) {
+        const value = String(item || "").trim();
+        if (!value || seen.has(value)) continue;
+        seen.add(value);
+        result.push(value);
+    }
+    return result;
+}
+
+/** 判定视频模型样片模式是否支持仅凭参考素材（可省略提示词）生成样片。 */
+export function videoDraftSupportsReferenceOnly(video: CatalogVideoCapability | null | undefined): boolean {
+    return videoSupportsDraftFinalize(video) && video?.draft?.referenceOnly === true;
+}
+
+/** 按配置与模型单一权威入口读取视频样片完整能力快照。 */
+export function videoDraftCapabilityFor(config: AiConfig, model: string, channelId?: string): VideoDraftCapability {
+    const video = catalogVideoCapability(config, model, channelId);
+    if (!videoSupportsDraftFinalize(video)) {
+        return { supported: false, previewResolution: "", finalResolutions: [], referenceOnly: false };
+    }
+    return {
+        supported: true,
+        previewResolution: String(video?.draft?.resolution || "").trim(),
+        finalResolutions: videoDraftFinalResolutions(video),
+        referenceOnly: videoDraftSupportsReferenceOnly(video),
+    };
+}
+
+/** 规范化视频分辨率展示标签（如 480p -> 480P、720p -> 720P、1080p -> 1080P、4k -> 4K）。 */
+export function formatVideoResolutionLabel(resolution: string): string {
+    const trimmed = String(resolution || "").trim();
+    if (!trimmed) return "";
+    if (/^\d+(?:p|k)$/i.test(trimmed)) return trimmed.toUpperCase();
+    return trimmed;
 }
 
 export function catalogPriceTiersForModel(config: AiConfig, modelKey: string, channelId?: string): PublicCatalogPriceTier[] {
@@ -220,7 +269,7 @@ function normalizeCatalogResolution(value: string) {
     return text.endsWith("p") ? text.slice(0, -1) : text;
 }
 
-/** 与影策 matchSKUSelector 对齐：档位非空非 * 条件必须被请求提供且相等；缺键 = 不匹配（fail-closed）。 */
+/** 与matchSKUSelector： 对齐：档位非空非 * 条件必须被请求提供且相等；缺键 = 不匹配（fail-closed）。 */
 export function catalogHasPricedSelector(tiers: PublicCatalogPriceTier[], selector: Record<string, string | number | undefined>) {
     if (!tiers.length) return false;
     return tiers.some((tier) => {

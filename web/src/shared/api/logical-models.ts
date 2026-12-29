@@ -1,4 +1,4 @@
-import type { OptionConstraint, ModelRequestIntent, LogicalModelQuote, ModelQuoteRequest } from "@/shared/types/model-contracts";
+import type { OptionConstraint, ModelRequestIntent, LogicalModelQuote, ModelQuoteRequest, VideoDraftCapability } from "@/shared/types/model-contracts";
 export type { OptionConstraint, ModelRequestIntent, LogicalModelQuote } from "@/shared/types/model-contracts";
 
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/shared/api/client";
@@ -84,6 +84,8 @@ export type PublicLogicalModel = {
     thinkingLevels?: string[];
     thinkingDefault?: string;
     supportsThinking?: boolean;
+    /** 视频逻辑模型当前可用供应线路聚合后的样片预览/成片能力。 */
+    videoDraft?: VideoDraftCapability;
 };
 
 type AdminLogicalRoute = {

@@ -18,6 +18,8 @@ export type VideoResponse = {
     id: string;
     providerRequestId?: string;
     draft?: boolean;
+    prompt?: string;
+    inputJson?: string;
     sourceId?: string;
     channelId?: string;
     userChannelId?: string;
@@ -51,6 +53,10 @@ type VideoTaskCreateOptions = {
     sourceId?: string;
     nodeId?: string;
     draftTaskId?: string;
+    /** 样片升成片时显式指定的目标分辨率；未传时回落模型声明的首个成片分辨率。 */
+    finalizeResolution?: string;
+    /** 创建样片且仅凭参考素材省略用户提示词时置 true，透传后端清空占位提示词。 */
+    videoDraftReferenceOnly?: boolean;
     videoEditOperation?: string;
     providerOptions?: Record<string, Record<string, unknown>>;
 };
@@ -108,7 +114,8 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const draft = draftSupported && !createOptions.draftTaskId && config.videoMode === "draft";
     if (config.videoMode === "draft" && !draft) config = { ...config, videoMode: "" };
     const draftResolution = videoCapability?.draft?.resolution || "";
-    const finalizeResolution = videoCapability?.draft?.finalResolutions?.[0] || normalizeVideoResolution(config.vquality);
+    const requestedFinalizeResolution = normalizeVideoResolution(createOptions.finalizeResolution || "");
+    const finalizeResolution = requestedFinalizeResolution || videoCapability?.draft?.finalResolutions?.[0] || normalizeVideoResolution(config.vquality);
     const startedAt = Date.now();
     let requestBody: unknown;
     try {
@@ -137,6 +144,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
             draftTaskId: createOptions.draftTaskId,
             draftResolution,
             finalizeResolution,
+            videoDraftReferenceOnly: draft && createOptions.videoDraftReferenceOnly === true,
             taskMetadata: {
                 ...(createOptions.videoEditOperation ? { videoEditOperation: createOptions.videoEditOperation } : {}),
                 ...(createOptions.providerOptions && Object.keys(createOptions.providerOptions).length ? { providerOptions: createOptions.providerOptions } : {}),
@@ -273,6 +281,55 @@ function withStoredVideo(task: VideoResponse, media: { url: string; storageKey: 
     };
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+}
+
+function parseTaskInputRecord(task: GenerationTask): Record<string, unknown> | null {
+    const rawTask = task as unknown as Record<string, unknown>;
+    const directInput = asRecord(rawTask.input);
+    if (directInput) return directInput;
+    if (typeof task.inputJson === "string" && task.inputJson.trim()) {
+        try {
+            return asRecord(JSON.parse(task.inputJson));
+        } catch {
+            return null;
+        }
+    }
+    return null;
+}
+
+/**
+ * 从统一任务响应解析样片身份（true=样片创建任务，false=升成片或明确非样片任务，undefined=服务端摘要未含输入元数据）。
+ * 仅在服务端明确给出输入/元数据证据时下结论，避免摘要缺省字段在刷新同步时误覆写本地已确认的 draft 身份。
+ */
+function resolveGenerationTaskDraft(task: GenerationTask): boolean | undefined {
+    const rawTask = task as unknown as Record<string, unknown>;
+    const input = parseTaskInputRecord(task);
+    const inputMetadata = asRecord(input?.metadata);
+    const topMetadata = asRecord(rawTask.metadata);
+    const metadata = inputMetadata || topMetadata;
+    const config = asRecord(input?.config);
+
+    if (typeof rawTask.draft === "boolean") return rawTask.draft;
+    if (typeof rawTask.videoDraft === "boolean") return rawTask.videoDraft;
+
+    const sourceDraftId =
+        (typeof metadata?.videoDraftSourceTaskId === "string" && metadata.videoDraftSourceTaskId.trim()) ||
+        (typeof metadata?.videoDraftProviderTaskId === "string" && metadata.videoDraftProviderTaskId.trim()) ||
+        "";
+    if (sourceDraftId) return false;
+
+    if (metadata?.videoDraft === true) return true;
+    if (metadata?.videoDraft === false) return false;
+
+    if (config?.videoMode === "draft") return true;
+
+    if (input || metadata) return false;
+    return undefined;
+}
+
 function videoFromGenerationTask(task: GenerationTask): VideoResponse {
     const media = mediaFromGenerationTask(task, "video");
     const outputs = task.outputs?.length
@@ -282,9 +339,21 @@ function videoFromGenerationTask(task: GenerationTask): VideoResponse {
               mediaType: "video" as const,
               providerArtifactRef: item.storageKey,
           }));
+    const resolvedDraft = resolveGenerationTaskDraft(task);
+    const rawTask = task as unknown as Record<string, unknown>;
+    const rawInput = asRecord(rawTask.input);
+    const inputJson =
+        typeof task.inputJson === "string" && task.inputJson.trim()
+            ? task.inputJson
+            : rawInput
+              ? JSON.stringify(rawInput)
+              : undefined;
     return {
         id: task.id,
         providerRequestId: task.providerRequestId,
+        ...(resolvedDraft !== undefined ? { draft: resolvedDraft } : {}),
+        ...(task.prompt ? { prompt: task.prompt } : {}),
+        ...(inputJson ? { inputJson } : {}),
         sourceId: task.sourceId,
         status: task.status,
         url: media.urls[0] || "",

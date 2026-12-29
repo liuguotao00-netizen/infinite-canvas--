@@ -121,7 +121,7 @@ export function getActiveUserScope() {
     return activeUserScope;
 }
 
-/** 次级 IDB 记录键：`<scope>:<bareKey>`（对齐影策 drawing/media 前缀写法）。 */
+/** 次级 IDB 记录键：`<scope>:<bareKey>`。 */
 export function scopedIdbKey(bareKey: string, scope = getActiveUserScope()) {
     return `${scope}:${bareKey}`;
 }

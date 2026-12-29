@@ -72,7 +72,7 @@ vi.mock("@/shared/media/media-store", async () => {
 });
 
 import { ApiError } from "@/shared/api/client";
-import { uploadMediaFile } from "./file-storage";
+import { cleanupUnusedMedia, probeUploadMediaMeta, uploadMediaFile } from "./file-storage";
 import { autoSyncToCloud, autoSyncToCloudResult, STORAGE_SYNC_FAILED_EVENT, uploadImage } from "./image-storage";
 
 function stubMediaMetadataProbe() {
@@ -182,5 +182,95 @@ describe("autoSyncToCloudResult 与 uploadMediaFile / uploadImage 错误透传�
         } finally {
             window.removeEventListener(STORAGE_SYNC_FAILED_EVENT, onFailed);
         }
+    });
+
+    test("probeUploadMediaMeta 视频探测在成功与超时场景下均执行 pause + removeAttribute('src') + load 硬释放", async () => {
+        createElementSpy.mockRestore();
+        const originalCreateElement = document.createElement.bind(document);
+        const createdVideos: HTMLVideoElement[] = [];
+        let mode: "loaded" | "hang" = "loaded";
+        createElementSpy = vi.spyOn(document, "createElement").mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+            const element = originalCreateElement(tagName, options);
+            if (tagName.toLowerCase() === "video") {
+                const video = element as HTMLVideoElement;
+                createdVideos.push(video);
+                Object.defineProperty(video, "videoWidth", { configurable: true, value: 1920 });
+                Object.defineProperty(video, "videoHeight", { configurable: true, value: 1080 });
+                Object.defineProperty(video, "duration", { configurable: true, value: 6.4 });
+                Object.defineProperty(video, "pause", { configurable: true, value: vi.fn() });
+                Object.defineProperty(video, "load", { configurable: true, value: vi.fn() });
+                vi.spyOn(video, "removeAttribute");
+                Object.defineProperty(video, "src", {
+                    configurable: true,
+                    set() {
+                        if (mode === "loaded") {
+                            queueMicrotask(() => {
+                                video.onloadedmetadata?.(new Event("loadedmetadata") as never);
+                            });
+                        }
+                    },
+                });
+            }
+            return element;
+        }) as typeof document.createElement);
+
+        const videoBlob = new File([new Uint8Array([0, 0, 0, 24])], "demo.mp4", { type: "video/mp4" });
+        const loadedMeta = await probeUploadMediaMeta(videoBlob, "blob:loaded");
+        expect(loadedMeta).toEqual({ width: 1920, height: 1080, durationMs: 6400 });
+        const firstVideo = createdVideos[0]!;
+        expect(firstVideo.pause).toHaveBeenCalled();
+        expect(firstVideo.removeAttribute).toHaveBeenCalledWith("src");
+        expect(firstVideo.load).toHaveBeenCalled();
+
+        // 超时场景：不永久悬挂，15s 后兜底返回并完整硬释放解码器
+        vi.useFakeTimers();
+        try {
+            mode = "hang";
+            const pending = probeUploadMediaMeta(videoBlob, "blob:hang");
+            vi.advanceTimersByTime(15_000);
+            const timeoutMeta = await pending;
+            expect(timeoutMeta).toEqual({ width: 1920, height: 1080, durationMs: 6400 });
+            const hangVideo = createdVideos[1]!;
+            expect(hangVideo.pause).toHaveBeenCalled();
+            expect(hangVideo.removeAttribute).toHaveBeenCalledWith("src");
+            expect(hangVideo.load).toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    test("cleanupUnusedMedia 对称收集裸字符串存储键（标准前缀与当前作用域扩展前缀），不误删已引用媒体", async () => {
+        mocks.mediaStore.set("video:user:user-1:bare-video", new Blob(["v"]));
+        mocks.mediaStore.set("audio:user:user-1:bare-audio", new Blob(["a"]));
+        mocks.mediaStore.set("file:user:user-1:bare-file", new Blob(["f"]));
+        mocks.mediaStore.set("image:user:user-1:bare-image", new Blob(["i"]));
+        mocks.mediaStore.set("asset-video:user:user-1:bare-scoped", new Blob(["av"]));
+        mocks.mediaStore.set("video:user:user-1:obj-used", new Blob(["o"]));
+        mocks.mediaStore.set("video:user:user-1:orphan-stale", new Blob(["stale"]));
+        mocks.mediaStore.set("video:user:user-2:other-scope", new Blob(["other"]));
+
+        await cleanupUnusedMedia({
+            rawKeys: [
+                "video:user:user-1:bare-video",
+                "audio:user:user-1:bare-audio",
+                "file:user:user-1:bare-file",
+                "image:user:user-1:bare-image",
+                "asset-video:user:user-1:bare-scoped",
+                "https://cdn.example/video:user:user-1:orphan-stale",
+                "描述文案: video:user:user-1:orphan-stale",
+            ],
+            nested: {
+                node: { storageKey: "video:user:user-1:obj-used" },
+            },
+        });
+
+        expect(mocks.mediaStore.has("video:user:user-1:bare-video")).toBe(true);
+        expect(mocks.mediaStore.has("audio:user:user-1:bare-audio")).toBe(true);
+        expect(mocks.mediaStore.has("file:user:user-1:bare-file")).toBe(true);
+        expect(mocks.mediaStore.has("image:user:user-1:bare-image")).toBe(true);
+        expect(mocks.mediaStore.has("asset-video:user:user-1:bare-scoped")).toBe(true);
+        expect(mocks.mediaStore.has("video:user:user-1:obj-used")).toBe(true);
+        expect(mocks.mediaStore.has("video:user:user-2:other-scope")).toBe(true);
+        expect(mocks.mediaStore.has("video:user:user-1:orphan-stale")).toBe(false);
     });
 });

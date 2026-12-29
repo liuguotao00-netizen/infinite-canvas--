@@ -8,7 +8,7 @@ import { createImageThumbnail } from "@/shared/lib/image-thumbnail";
 import { detectedImageMime, imageExtension, imageMime, readImageMeta } from "@/shared/lib/image-utils";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
 import { clearPublicStorageConfigCache, fetchPublicStorageConfig, type PublicStorageConfig } from "@/shared/api/storage-config";
-import { requestResponse } from "@/shared/api/client";
+import { createAbortError, requestBlob, requestResponse } from "@/shared/api/client";
 import { uploadBlobViaServer } from "@/shared/media/chunk-upload";
 import { resourceIdFromStorageKey } from "@/shared/api/resources";
 import { blobToDataUrl, collectImageStorageKeys, getProxyUrl, isComfyImageSource, isLocalImageSource } from "@/shared/media/image-storage-utils";
@@ -325,7 +325,7 @@ export async function uploadImage(input: string | Blob, options: UploadImageOpti
     } else {
         blob = url;
     }
-    // 预先分配本地键，作云端幂等键（对齐影策）。
+    // 预先分配本地键，作云端幂等键。
     const storageKey = `image:${getActiveUserScope()}:${nanoid()}`;
     let remoteUploadError = "";
     let remoteUploadStatus: number | undefined;
@@ -367,6 +367,59 @@ export async function readRemoteImageFile(source: string | Response, basename: s
     const type = imageMime(reportedMime) || imageMime(blob.type) || detectedImageMime(new Uint8Array(await blob.arrayBuffer()));
     const ext = imageExtension(type, true);
     return new File([blob], ext ? basename + "." + ext : basename, { type: type || blob.type });
+}
+
+function decodeImageFromUrl(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
+    return new Promise<HTMLImageElement>((resolve, reject) => {
+        if (signal.aborted) {
+            reject(createAbortError());
+            return;
+        }
+        const img = new Image();
+        const cleanup = () => {
+            img.onload = null;
+            img.onerror = null;
+            signal.removeEventListener("abort", onAbort);
+        };
+        const onAbort = () => {
+            cleanup();
+            img.src = "";
+            reject(createAbortError());
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        img.onload = () => {
+            cleanup();
+            resolve(img);
+        };
+        img.onerror = () => {
+            cleanup();
+            reject(new Error("图片加载失败（可能不支持跨域读取或资源不可用）"));
+        };
+        img.src = url;
+    });
+}
+
+/**
+ * 为 WebGL 纹理等需要跨域可读像素的场景拉取并解码为 HTMLImageElement：
+ * - 经共享 HTTP 客户端 `requestBlob` 发起请求，同源自动携带 HttpOnly Cookie 并支持 401 刷新与 AbortSignal；
+ * - 解码完成后立即释放临时 ObjectURL，杜绝内存泄漏。
+ */
+export async function loadCorsSafeImageElement(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
+    if (url.startsWith("data:") || url.startsWith("blob:")) {
+        return decodeImageFromUrl(url, signal);
+    }
+    const blob = await requestBlob(url, {
+        credentials: url.startsWith("/") ? "include" : "omit",
+        mode: "cors",
+        signal,
+    });
+    if (signal.aborted) throw createAbortError();
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+        return await decodeImageFromUrl(objectUrl, signal);
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+    }
 }
 
 export async function downloadGeneratedImage(url: string, basename: string, mimeType?: string, options?: { jpeg?: boolean }) {

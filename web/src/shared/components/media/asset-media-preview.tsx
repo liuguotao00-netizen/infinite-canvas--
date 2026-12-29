@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
-import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { CachedResourceImage } from "@/shared/components/media/cached-resource-image";
+import { ResourceVideoThumbnail } from "@/shared/components/media/resource-media";
 import { resourceIdFromUrl, resourceStorageKey } from "@/shared/api/resources";
 import type { Asset } from "@/shared/types/asset";
 
@@ -17,38 +17,56 @@ type AssetMediaPreviewProps = {
     onError?: () => void;
 };
 
-/** 素材库封面/预览（对齐影策 AssetMediaPreview）。 */
+/** 素材库封面/预览：有封面视频直出静态封面零解码开销，无封面视频截首帧转静图并硬释放解码器。 */
 export function AssetMediaPreview({ asset, alt, className = "", fallback = null, loadingFallback = fallback, onLoad, onError }: AssetMediaPreviewProps) {
-    const videoSrc = useResourceAccessUrl(asset?.kind === "video" ? asset.data.storageKey : undefined, asset?.kind === "video" ? asset.data.url || "" : "", { variant: "playback" });
-    const rawCoverUrl = asset?.kind === "video" ? asset.coverUrl || "" : "";
-    const coverResourceId = rawCoverUrl ? resourceIdFromUrl(rawCoverUrl) : "";
-    const resolvedCoverUrl = useResourceAccessUrl(coverResourceId ? resourceStorageKey(coverResourceId) : undefined, rawCoverUrl);
+    const [failedCoverUrl, setFailedCoverUrl] = useState("");
     if (!asset) return fallback;
 
-    if (asset.kind === "video" && (asset.data.url || asset.data.storageKey)) {
-        const poster = asset.coverUrl && asset.coverUrl !== asset.data.url ? resolvedCoverUrl : undefined;
-        return (
-            <video
-                src={videoSrc}
-                poster={poster}
-                aria-label={alt}
-                muted
-                playsInline
-                preload="metadata"
-                className={className}
-                onLoadedMetadata={(event) => {
-                    const video = event.currentTarget;
-                    if (poster) onLoad?.();
-                    else if (video.currentTime === 0 && video.duration > 0) video.currentTime = Math.min(0.001, video.duration);
-                }}
-                onLoadedData={onLoad}
-                onError={onError}
-            />
-        );
+    const rawCoverUrl = asset.coverUrl || "";
+    const coverResourceId = rawCoverUrl ? resourceIdFromUrl(rawCoverUrl) : "";
+    const coverStorageKey = coverResourceId ? resourceStorageKey(coverResourceId) : undefined;
+
+    if (asset.kind === "video") {
+        const hasDistinctCover = Boolean(rawCoverUrl && rawCoverUrl !== asset.data.url && failedCoverUrl !== rawCoverUrl);
+        const hasVideoSource = Boolean(asset.data.url || asset.data.storageKey);
+        if (hasDistinctCover) {
+            return (
+                <CachedResourceImage
+                    storageKey={coverStorageKey}
+                    src={rawCoverUrl}
+                    alt={alt}
+                    eager
+                    loading="lazy"
+                    decoding="async"
+                    className={className}
+                    fallback={fallback}
+                    loadingFallback={loadingFallback}
+                    onLoad={onLoad}
+                    onError={() => {
+                        if (hasVideoSource) setFailedCoverUrl(rawCoverUrl);
+                        else onError?.();
+                    }}
+                />
+            );
+        }
+        if (hasVideoSource) {
+            return (
+                <ResourceVideoThumbnail
+                    storageKey={asset.data.storageKey}
+                    src={asset.data.url || ""}
+                    variant="playback"
+                    alt={alt}
+                    className={className}
+                    onLoad={onLoad}
+                    onError={onError}
+                />
+            );
+        }
+        return fallback;
     }
 
-    const storageKey = asset.kind === "image" ? asset.data.storageKey : undefined;
-    const imageUrl = asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
+    const storageKey = coverStorageKey || (asset.kind === "image" ? asset.data.storageKey : undefined);
+    const imageUrl = rawCoverUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
     if (!imageUrl && !storageKey) return fallback;
     return (
         <CachedResourceImage

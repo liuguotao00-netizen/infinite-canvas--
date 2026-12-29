@@ -553,3 +553,104 @@ test("禁止 app/ 深层穿透 feature 内部私有文件，允许 index/pages/b
     assert.ok(keys.has("app-feature-boundary|app/bad.tsx|@/features/canvas/workspace/private-panel:deep"));
     assert.ok(![...keys].some((k) => k.startsWith("app-feature-boundary|app/ok.tsx|")));
 });
+
+test("全仓唯一媒体入口守卫：禁止业务 JSX 写原生 <video>/<audio> 或手写解码器释放，放行权威组件与离屏工具", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "shared/lib/media-decoder.ts": "export function releaseMediaElementDecoder(_media: unknown) {}\n",
+        "shared/components/media/resource-media.tsx": [
+            'import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";',
+            "export function ResourceVideo() { releaseMediaElementDecoder(null); return <video />; }",
+            "export function ResourceAudio() { return <audio />; }",
+        ].join("\n"),
+        "features/canvas/lib/offscreen-capture.ts": [
+            'import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";',
+            "export function capture() { releaseMediaElementDecoder(null); }",
+        ].join("\n"),
+        "features/canvas/workspace/bad-video.tsx": [
+            'import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";',
+            "export function BadVideo() { releaseMediaElementDecoder(null); return <video src='x' />; }",
+        ].join("\n"),
+        "features/canvas/workspace/bad-audio.tsx": "export function BadAudio() { return <audio src='a' />; }\n",
+        "features/canvas/workspace/bad-wrapper.ts": "export const x = releaseVideoElementDecoder;\n",
+        "app/entry.tsx": [
+            'import { ResourceVideo, ResourceAudio } from "@/shared/components/media/resource-media";',
+            'import { capture } from "@/features/canvas/lib/offscreen-capture";',
+            "export default function Entry() { capture(); return [ResourceVideo, ResourceAudio]; }",
+        ].join("\n"),
+    });
+    const result = analyzeProject({ srcRoot });
+    const keys = keysOf(result);
+    assert.ok(keys.has("no-raw-media-element|features/canvas/workspace/bad-video.tsx|video"));
+    assert.ok(keys.has("no-ui-manual-media-decoder-release|features/canvas/workspace/bad-video.tsx|releaseMediaElementDecoder"));
+    assert.ok(keys.has("no-raw-media-element|features/canvas/workspace/bad-audio.tsx|audio"));
+    assert.ok(keys.has("no-ui-manual-media-decoder-release|features/canvas/workspace/bad-wrapper.ts|releaseVideoElementDecoder"));
+    assert.ok(![...keys].some((k) => k.includes("shared/components/media/resource-media.tsx")));
+    assert.ok(![...keys].some((k) => k.includes("features/canvas/lib/offscreen-capture.ts")));
+});
+
+test("Agent 四层整目录门禁：core/skills 纯 TS、primitives 零业务服务与 Store、shared 禁反导 agent/components、agent 禁反导 components", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "shared/stores/use-theme-store.ts": "export const useThemeStore = () => ({});\n",
+        "features/canvas/services/api/agent-run.ts": "export const run = () => null;\n",
+        "features/canvas/workspace/primitives/ok-primitive.ts": "export const ok = 1;\n",
+        "features/canvas/workspace/primitives/bad-store.ts": 'import { useThemeStore } from "@/shared/stores/use-theme-store";\nexport const x = useThemeStore;\n',
+        "features/canvas/workspace/primitives/bad-service.ts": 'import { run } from "@/features/canvas/services/api/agent-run";\nexport const x = run;\n',
+        "features/canvas/workspace/primitives/bad-shared.ts": 'import { Chip } from "../shared/chip";\nexport const x = Chip;\n',
+        "features/canvas/workspace/shared/chip.tsx": "export const Chip = () => null;\n",
+        "features/canvas/workspace/shared/bad-agent.ts": 'import { runCore } from "../agent/core/ctrl";\nexport const x = runCore;\n',
+        "features/canvas/workspace/shared/bad-component.ts": 'import { Panel } from "../components/panel";\nexport const x = Panel;\n',
+        "features/canvas/workspace/components/panel.tsx": "export const Panel = () => null;\n",
+        "features/canvas/workspace/agent/hooks/use-x.ts": "export const useX = () => null;\n",
+        "features/canvas/workspace/agent/ui/view.tsx": 'import { Panel } from "../../components/panel";\nexport const View = () => Panel();\n',
+        "features/canvas/workspace/agent/core/ctrl.ts": "export const runCore = () => 1;\n",
+        "features/canvas/workspace/agent/core/bad-react.ts": 'import { useState } from "react";\nexport const x = useState;\n',
+        "features/canvas/workspace/agent/core/bad-hooks.ts": 'import { useX } from "../hooks/use-x";\nexport const x = useX;\n',
+        "features/canvas/workspace/agent/core/bad-ui.ts": 'import { View } from "../ui/view";\nexport const x = View;\n',
+        "features/canvas/workspace/agent/core/bad-primitives.ts": 'import { ok } from "../../primitives/ok-primitive";\nexport const x = ok;\n',
+        "features/canvas/workspace/agent/core/bad-shared.ts": 'import { Chip } from "../../shared/chip";\nexport const x = Chip;\n',
+        "features/canvas/workspace/agent/core/bad-tsx.tsx": "export const Bad = () => null;\n",
+        "features/canvas/workspace/agent/skills/bad-skill.ts": 'import type { ReactNode } from "react";\nexport type X = ReactNode;\n',
+    });
+    const result = analyzeProject({ srcRoot });
+    const l2Violations = result.violations.filter((v) => v.kind === "canvas-agent-l2-pure").map((v) => v.rel).sort();
+    assert.deepEqual(l2Violations, [
+        "features/canvas/workspace/agent/core/bad-hooks.ts",
+        "features/canvas/workspace/agent/core/bad-primitives.ts",
+        "features/canvas/workspace/agent/core/bad-react.ts",
+        "features/canvas/workspace/agent/core/bad-shared.ts",
+        "features/canvas/workspace/agent/core/bad-tsx.tsx",
+        "features/canvas/workspace/agent/core/bad-ui.ts",
+        "features/canvas/workspace/agent/skills/bad-skill.ts",
+    ]);
+    const primViolations = result.violations.filter((v) => v.kind === "canvas-primitives-boundary").map((v) => v.rel).sort();
+    assert.deepEqual(primViolations, [
+        "features/canvas/workspace/primitives/bad-service.ts",
+        "features/canvas/workspace/primitives/bad-shared.ts",
+        "features/canvas/workspace/primitives/bad-store.ts",
+    ]);
+    const sharedViolations = result.violations.filter((v) => v.kind === "canvas-shared-boundary").map((v) => v.rel).sort();
+    assert.deepEqual(sharedViolations, [
+        "features/canvas/workspace/shared/bad-agent.ts",
+        "features/canvas/workspace/shared/bad-component.ts",
+    ]);
+    const reverseViolations = result.violations.filter((v) => v.kind === "canvas-agent-reverse-import").map((v) => v.rel).sort();
+    assert.deepEqual(reverseViolations, [
+        "features/canvas/workspace/agent/ui/view.tsx",
+    ]);
+});
+
+test("web/scripts/**/*.mjs 自身纳入单文件 1200 行阈值自检", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "lib/ok.ts": "export default 1;\n",
+    });
+    const projectRoot = path.dirname(srcRoot);
+    const scriptsDir = path.join(projectRoot, "scripts");
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    const bigScript = [...Array.from({ length: 1205 }, (_, i) => `// line ${i}`), "export const x = 1;"].join("\n");
+    fs.writeFileSync(path.join(scriptsDir, "too-big.mjs"), bigScript);
+    fs.writeFileSync(path.join(scriptsDir, "too-big.test.mjs"), bigScript);
+
+    const result = analyzeProject({ srcRoot });
+    assert.ok(result.errors.some((err) => err.includes("scripts/too-big.mjs") && err.includes("超过阈值")));
+    assert.ok(!result.errors.some((err) => err.includes("scripts/too-big.test.mjs")));
+});

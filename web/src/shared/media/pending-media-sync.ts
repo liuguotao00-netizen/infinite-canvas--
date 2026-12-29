@@ -2,7 +2,7 @@ import PQueue from "p-queue";
 import { currentAccountId } from "@/shared/auth/session-snapshot";
 
 /**
- * 本机暂存媒体重传（对齐影策 user-data-sync-media）：
+ * 本机暂存媒体重传：
  * 用本地 storageKey 作 X-Idempotency-Key，成功后返回 resource: 引用。
  */
 import { getActiveUserScope, isScopedIdbKey } from "@/shared/lib/user-scope";
@@ -84,7 +84,7 @@ function rewriteStorageKeys(value: unknown, replacements: Map<string, { storageK
     const record = value as Record<string, unknown>;
     const next: Record<string, unknown> = { ...record };
     if (typeof record.storageKey === "string" && replacements.has(record.storageKey)) {
-        // 对齐影策 applyResourceReference：storageKey 升为 resource: 后，展示字段一律改写为 file URL。
+        //  applyResourceReference：storageKey 升为 resource: 后，展示字段一律改写为 file URL。
         const remote = replacements.get(record.storageKey)!;
         const resourceId = resourceIdFromStorageKey(remote.storageKey);
         const url = resourceId ? resourceFileUrl(resourceId) : remote.url;
@@ -93,7 +93,7 @@ function rewriteStorageKeys(value: unknown, replacements: Map<string, { storageK
             if (typeof record[field] === "string") next[field] = url;
         }
     } else if (typeof record.storageKey === "string") {
-        // 已是 resource: 但 cover/dataUrl 仍是空或 blob: 时，按影策补齐展示 URL。
+        // 已是 resource: 但 cover/dataUrl 仍是空或 blob: 时，补齐展示 URL。
         const resourceId = resourceIdFromStorageKey(record.storageKey);
         if (resourceId) {
             const url = resourceFileUrl(resourceId);

@@ -4,8 +4,57 @@ import { ImageSettingsTheme } from "@/shared/components/workbench/image-settings
 import { MediaSettingsNotice } from "@/shared/components/workbench/media-settings-notice";
 import { catalogCapabilityConfigForModel, catalogHasPricedSelector, catalogPriceTiersForModel, resolveVideoOperation, videoDurationOptions, videoProfileForOperation } from "@/shared/lib/catalog-capability";
 import { type CanvasTheme } from "@/shared/lib/canvas-theme";
-import { catalogModelProtocol, type AiConfig } from "@/shared/lib/model-config-pure";
 import { preserveVideoSettings } from "@/shared/lib/media-settings";
+import { catalogModelProtocol, type AiConfig } from "@/shared/lib/model-config-pure";
+import { normalizeSeedanceRatio, seedancePixelLabel, seedanceRatioOptions } from "@/shared/lib/seedance-video";
+import { fpsBandForFps, parseExplicitFps, resolveFpsBand } from "@/shared/lib/video-fps";
+import { normalizeVideoResolutionValue } from "@/shared/lib/video-settings-pure";
+
+export const videoResolutionOptions = [
+    { value: "480p", label: "480p" },
+    { value: "720p", label: "720p" },
+    { value: "1080p", label: "1080p" },
+    { value: "2k", label: "2K" },
+    { value: "4k", label: "4K" },
+];
+
+const sizeOptions = [
+    { value: "1280x720", label: "横屏", width: 1280, height: 720 },
+    { value: "720x1280", label: "竖屏", width: 720, height: 1280 },
+    { value: "1024x1024", label: "方形", width: 1024, height: 1024 },
+    { value: "1792x1024", label: "宽屏", width: 1792, height: 1024 },
+    { value: "1024x1792", label: "长图", width: 1024, height: 1792 },
+    { value: "auto", label: "auto", width: 0, height: 0 },
+];
+
+export function videoResolutionLabel(value: string) {
+    const resolution = normalizeVideoResolutionValue(value);
+    if (!resolution) return "";
+    return /(k|p)$/i.test(resolution) ? resolution : `${resolution}p`;
+}
+
+export function videoSizeLabel(value: string) {
+    const ratio = normalizeSeedanceRatio(value);
+    if (value === "adaptive" || value === "auto") return "自适应";
+    if (ratio === value) return seedanceRatioOptions.find((item) => item.value === ratio)?.label || ratio;
+    const presetRatio = seedanceRatioOptions.find((item) =>
+        item.value !== "adaptive" && videoResolutionOptions.some((resolution) => seedancePixelLabel(resolution.value, item.value) === value),
+    );
+    if (presetRatio) return presetRatio.label;
+    const size = normalizeVideoSizeValue(value);
+    return sizeOptions.find((item) => item.value === size)?.label || size;
+}
+
+export function videoSecondsLabel(value: string) {
+    if (String(value).trim() === "-1") return "智能";
+    return `${value || "6"}s`;
+}
+
+function normalizeVideoSizeValue(value: string) {
+    if (value === "auto") return "auto";
+    if (/^\d+x\d+$/.test(value || "")) return value;
+    return ["9:16", "2:3", "3:4"].includes(value) ? "720x1280" : "1280x720";
+}
 
 type VideoSettingKey = "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "fpsBand";
 
@@ -26,6 +75,7 @@ function OptionPill({ selected, theme, onClick, children, disabled }: { selected
         <button
             type="button"
             disabled={disabled}
+            aria-pressed={selected}
             onClick={onClick}
             className="rounded-xl px-3 py-2 text-sm transition"
             style={{
@@ -41,7 +91,7 @@ function OptionPill({ selected, theme, onClick, children, disabled }: { selected
 }
 
 export function ContractVideoSettingsPanel({ config, operation: operationProp, modelName, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", hideNegativePrompt = false, visualOnly = false }: Props) {
-    const model = modelName || config.videoModel || config.model;
+    const model = modelName || config.videoModel || config.model || "";
     const raw = catalogCapabilityConfigForModel(config, model, config.videoChannelId)?.video;
     const operation = operationProp || resolveVideoOperation({ imageCount: 0, videoCount: 0, audioCount: 0 }, config.videoMode);
     const contract = raw ? videoProfileForOperation(raw, operation) || raw : null;
@@ -68,13 +118,14 @@ export function ContractVideoSettingsPanel({ config, operation: operationProp, m
     const watermarkSupported = contract.watermark?.supported === true;
     const processing = contract.processing;
     const fpsOptions = processing?.fpsPolicy === "user_select" ? processing.fpsOptions || [] : [];
+    const selectedFps = parseExplicitFps(config.fpsBand);
     const baseSelector = {
         operation,
         vquality: preserved.vquality,
         size: preserved.size,
         videoSeconds: preserved.videoSeconds,
         videoGenerateAudio: config.videoGenerateAudio,
-        fpsBand: config.fpsBand,
+        fpsBand: resolveFpsBand(config.fpsBand),
     };
     const priced = (override: Record<string, string | number | undefined>) => !tiers.length || catalogHasPricedSelector(tiers, { ...baseSelector, ...override });
 
@@ -160,9 +211,13 @@ export function ContractVideoSettingsPanel({ config, operation: operationProp, m
                         <div className="grid grid-cols-4 gap-2.5">
                             {fpsOptions.map((value) => {
                                 const text = String(value);
-                                const band = value <= 30 ? "le30" : value <= 60 ? "le60" : "le120";
+                                const band = fpsBandForFps(value);
+                                const isSelected =
+                                    selectedFps !== undefined
+                                        ? selectedFps === value
+                                        : Boolean(config.fpsBand === band && fpsOptions.filter((item) => fpsBandForFps(item) === band).length === 1);
                                 return (
-                                    <OptionPill key={text} selected={config.fpsBand === band} theme={theme} disabled={!priced({ fpsBand: band })} onClick={() => onConfigChange("fpsBand", band)}>
+                                    <OptionPill key={text} selected={isSelected} theme={theme} disabled={!priced({ fpsBand: band })} onClick={() => onConfigChange("fpsBand", text)}>
                                         {text}fps
                                     </OptionPill>
                                 );

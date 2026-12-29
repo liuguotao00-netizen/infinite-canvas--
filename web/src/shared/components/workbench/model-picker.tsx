@@ -637,19 +637,21 @@ export function ModelPicker({
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 className={cn(
-                    "canvas-composer-model-picker inline-flex w-fit max-w-full items-center gap-2 rounded-full border px-3 text-sm font-normal transition-colors",
-                    canvasPill ? "!h-10 !border-0 !shadow-none" : "h-8 border-input bg-transparent shadow-none hover:bg-muted/40",
-                    fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
+                    "inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border px-3 text-sm font-normal transition-colors",
+                    canvasPill
+                        ? "!h-[30px] !border-0 !bg-transparent !px-2.5 !text-xs !font-medium !shadow-none hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]"
+                        : "h-8 border-input bg-transparent shadow-none hover:bg-muted/40",
+                    fullWidth ? "w-full min-w-0 justify-start" : "min-w-[8rem] justify-start",
                     className,
                 )}
-                style={canvasPill ? { background: canvasTheme.toolbar.glass, color: canvasTheme.node.text } : undefined}
+                style={canvasPill ? { color: canvasTheme.node.text } : undefined}
                 onKeyDown={handleTriggerKeyDown}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
                 title={selectedPriceTitle}
             >
                 <ModelLogo icon={currentOption?.icon || modelIcon(config, current, channelId || currentOption?.channelId)} size={16} className="size-4 shrink-0" />
-                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">
+                <span className="min-w-0 flex-1 truncate text-left">
                     {currentDisplayLabel || placeholder}
                     {currentRouteSuffix ? <span className="ml-1 text-xs opacity-60">· {currentRouteSuffix}</span> : null}
                 </span>

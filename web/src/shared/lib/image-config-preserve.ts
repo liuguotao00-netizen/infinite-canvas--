@@ -38,7 +38,7 @@ function applyImageSettingsToAiConfig(config: AiConfig, value: ImageSettings, tr
 
 const imageHostKeys = new Set(["size", "imageResolution", "quality", "count", "transparentBackground"]);
 
-/** 硬切：按渠道模型能力合同归一化图片相关 AiConfig 字段（影策 preserve + 目录合同）。 */
+/** 硬切：按渠道模型能力合同归一化图片相关 AiConfig 字段。 */
 export function withPreservedImageConfig(config: AiConfig): AiConfig {
     const model = config.imageModel || config.model;
     const profile = mergedImageCapabilityConfig(config, model);

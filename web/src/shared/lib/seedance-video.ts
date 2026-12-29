@@ -1,9 +1,3 @@
-const seedanceResolutionOptions = [
-    { value: "480p", label: "480p" },
-    { value: "720p", label: "720p" },
-    { value: "1080p", label: "1080p" },
-] as const;
-
 export const seedanceRatioOptions = [
     { value: "16:9", label: "横屏" },
     { value: "9:16", label: "竖屏" },
@@ -57,30 +51,18 @@ const seedancePixels = {
     },
 } as const;
 
-function isSeedanceVideoModel(model: string) {
-    const value = model.toLowerCase();
-    return value.includes("seedance") || value.includes("doubao-seedance") || value.includes("sd2");
+type SeedancePixelResolution = keyof typeof seedancePixels;
+
+function canonicalSeedancePixelResolution(value: string): SeedancePixelResolution | "" {
+    const normalized = String(value || "").trim().toLowerCase();
+    if (!normalized || normalized === "auto") return "";
+    if (normalized in seedancePixels) return normalized as SeedancePixelResolution;
+    if (/^\d+$/.test(normalized)) {
+        const withP = `${normalized}p`;
+        if (withP in seedancePixels) return withP as SeedancePixelResolution;
+    }
+    return "";
 }
-
-function isSeedanceFastOrMiniModel(model: string) {
-    const value = model.toLowerCase();
-    return isSeedanceVideoModel(value) && (value.includes("fast") || value.includes("mini"));
-}
-
-function normalizeSeedanceResolution(value: string, model = "") {
-    const normalized = normalizeResolutionToken(value);
-    if (isSeedanceFastOrMiniModel(model) && normalized === "1080p") return "720p";
-    return seedanceResolutionOptions.some((item) => item.value === normalized) ? normalized : "720p";
-}
-
-function normalizeResolutionToken(value: string) {
-    if (value === "low") return "480p";
-    if (value === "auto" || value === "high" || value === "medium") return "720p";
-    const resolution = String(value || "").replace(/p$/i, "") || "720";
-    return `${resolution}p`;
-}
-
-
 
 export function normalizeSeedanceRatio(value: string) {
     if (!value || value === "auto" || value === "adaptive") return "adaptive";
@@ -103,10 +85,10 @@ export function normalizeSeedanceRatio(value: string) {
 }
 
 export function seedancePixelLabel(resolution: string, ratio: string) {
-    const resolutionKey = resolution.trim().toLowerCase();
-    const normalizedResolution = (resolutionKey in seedancePixels ? resolutionKey : normalizeSeedanceResolution(resolution)) as keyof typeof seedancePixels;
-    const normalizedRatio = normalizeSeedanceRatio(ratio) as keyof (typeof seedancePixels)[typeof normalizedResolution] | "adaptive";
+    const normalizedRatio = normalizeSeedanceRatio(ratio) as keyof (typeof seedancePixels)["720p"] | "adaptive";
     if (normalizedRatio === "adaptive") return "自动匹配";
+    const normalizedResolution = canonicalSeedancePixelResolution(resolution);
+    if (!normalizedResolution) return "";
     return seedancePixels[normalizedResolution][normalizedRatio] || "";
 }
 

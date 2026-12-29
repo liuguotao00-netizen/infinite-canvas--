@@ -1,10 +1,10 @@
-import { catalogPriceTiersForModel } from "@/shared/lib/catalog-capability";
+import { catalogPriceTiersForModel, videoDraftCapabilityFor } from "@/shared/lib/catalog-capability";
 import { imagePriceSelector, normalizeImagePriceSelector } from "@/shared/lib/image-pricing";
 import { mediaSettingIssues, resolvedMediaConfig } from "@/shared/lib/media-settings";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
 import { modelRequestOptions, resolveVideoOperation, type ModelRequirements } from "@/shared/lib/model-selection";
-import type { LogicalModelQuote, ModelQuoteRequest, ModelRequestIntent } from "@/shared/types/model-contracts";
-import type { PublicCatalogPriceTier } from "@/shared/types/model-contracts";
+import { resolveFpsAndBand } from "@/shared/lib/video-fps";
+import type { LogicalModelQuote, ModelQuoteRequest, ModelRequestIntent, PublicCatalogPriceTier, VideoDraftRequest } from "@/shared/types/model-contracts";
 import { catalogModelCostFor, type AiConfig, type ModelCapability } from "@/shared/lib/model-config-pure";
 
 export type ModelPriceTier = PublicCatalogPriceTier;
@@ -143,7 +143,13 @@ function referenceVideoQuoteBreakdown(reference: LogicalModelQuote["referenceVid
 /**
  * 系统渠道图文 fixed_request 在本地按价档展示，不打服务端报价；视频 / Token / image_usage / per_second 才需要服务端。
  */
-export function modelQuoteRequest(config: AiConfig, value: string, capability?: ModelCapability, requirements?: ModelRequirements): ModelQuoteRequest | undefined {
+export function modelQuoteRequest(
+    config: AiConfig,
+    value: string,
+    capability?: ModelCapability,
+    requirements?: ModelRequirements,
+    videoDraft?: VideoDraftRequest,
+): ModelQuoteRequest | undefined {
     if (!capability || !value) return undefined;
     const channelId =
         capability === "video"
@@ -155,7 +161,7 @@ export function modelQuoteRequest(config: AiConfig, value: string, capability?: 
                 : config.textChannelId || config.activeChannelId;
     const cost = catalogModelCostFor(config, value, channelId);
     if (cost?.logicalModelId) {
-        return systemModelQuoteRequest(config, value, capability, requirements);
+        return systemModelQuoteRequest(config, value, capability, requirements, videoDraft);
     }
     if (
         cost &&
@@ -170,40 +176,74 @@ export function modelQuoteRequest(config: AiConfig, value: string, capability?: 
     ) {
         return undefined;
     }
-    return systemModelQuoteRequest(config, value, capability, requirements);
+    return systemModelQuoteRequest(config, value, capability, requirements, videoDraft);
 }
 
-function systemModelQuoteRequest(config: AiConfig, value: string, capability?: ModelCapability, requirements?: ModelRequirements): ModelQuoteRequest | undefined {
+function resolveEffectiveVideoDraft(
+    config: AiConfig,
+    model: string,
+    channelId: string | undefined,
+    capability: ModelCapability,
+    explicit?: VideoDraftRequest,
+): VideoDraftRequest | undefined {
+    if (capability !== "video") return undefined;
+    if (explicit !== undefined) {
+        const taskId = explicit.taskId?.trim();
+        if (taskId) return { taskId };
+        if (explicit.create === true) return { create: true };
+        return undefined;
+    }
+    return config.videoMode === "draft" && videoDraftCapabilityFor(config, model, channelId).supported ? { create: true } : undefined;
+}
+
+function hasBlockingMediaSettingIssues(
+    config: AiConfig,
+    capability: ModelCapability,
+    value: string,
+    channelId: string | undefined,
+    videoDraft: VideoDraftRequest | undefined,
+) {
+    const issues = mediaSettingIssues(config, capability, value);
+    if (!issues.length) return false;
+    if (capability === "video" && videoDraft?.create === true && videoDraftCapabilityFor(config, value, channelId).supported) {
+        return issues.some((item) => item.field !== "vquality");
+    }
+    return true;
+}
+
+function systemModelQuoteRequest(
+    config: AiConfig,
+    value: string,
+    capability?: ModelCapability,
+    requirements?: ModelRequirements,
+    videoDraft?: VideoDraftRequest,
+): ModelQuoteRequest | undefined {
     if (!capability || !value) return undefined;
-    config = requestPricingConfig(config, value, capability, requirements);
-    if (mediaSettingIssues(config, capability, value).length) return undefined;
     const channelId = capability === "video" ? config.videoChannelId : capability === "image" ? config.imageChannelId : capability === "audio" ? config.audioChannelId || config.activeChannelId : config.textChannelId || config.activeChannelId;
+    const effectiveVideoDraft = resolveEffectiveVideoDraft(config, value, channelId, capability, videoDraft);
+    config = requestPricingConfig(config, value, capability, requirements);
+    if (hasBlockingMediaSettingIssues(config, capability, value, channelId, effectiveVideoDraft)) return undefined;
     const cost = catalogModelCostFor(config, value, channelId);
     if (!cost) return undefined;
     const input = requirements?.input;
     const baseOptions = modelRequestOptions(config, capability);
     const billingExtraOptions = quoteBillingExtraOptions(cost, config, capability, requirements);
-    const intentOptions = {
+    const intentOptions: Record<string, unknown> = {
         ...baseOptions,
         ...billingExtraOptions,
         ...(capability === "image" ? { count: 1 } : {}),
     };
-    if (cost.logicalModelId) {
-        const intent: ModelRequestIntent = {
-            capability,
-            operation: capability === "image" ? imagePriceOperation(requirements) : capability === "video" && input ? resolveVideoOperation(input, requirements?.videoOperation) : requirements?.videoOperation,
-            inputs: {
-                image: (input?.imageCount || 0) + (input?.characterCount || 0),
-                video: input?.videoCount || 0,
-                audio: input?.audioCount || 0,
-            },
-            options: intentOptions,
-        };
-        const durations = referenceVideoQuoteDurations(input);
-        if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
-        return { logicalModelId: cost.logicalModelId, intent };
+    if (capability === "video") {
+        const fpsFields = resolveFpsAndBand(requirements?.options?.fps ?? intentOptions.fpsBand);
+        if (fpsFields.fps !== undefined) intentOptions.fps = fpsFields.fps;
+        if (fpsFields.fpsBand) intentOptions.fpsBand = fpsFields.fpsBand;
+        else delete intentOptions.fpsBand;
+        if (effectiveVideoDraft?.create === true) {
+            const draftCap = videoDraftCapabilityFor(config, value, channelId);
+            if (draftCap.previewResolution) intentOptions.vquality = draftCap.previewResolution;
+            else delete intentOptions.vquality;
+        }
     }
-    if (!channelId) return undefined;
     const intent: ModelRequestIntent = {
         capability,
         operation: capability === "image" ? imagePriceOperation(requirements) : capability === "video" && input ? resolveVideoOperation(input, requirements?.videoOperation) : requirements?.videoOperation,
@@ -213,9 +253,14 @@ function systemModelQuoteRequest(config: AiConfig, value: string, capability?: M
             audio: input?.audioCount || 0,
         },
         options: intentOptions,
+        ...(effectiveVideoDraft ? { videoDraft: effectiveVideoDraft } : {}),
     };
     const durations = referenceVideoQuoteDurations(input);
     if (capability === "video" && durations) intent.referenceVideoDurationsMs = durations;
+    if (cost.logicalModelId) {
+        return { logicalModelId: cost.logicalModelId, intent };
+    }
+    if (!channelId) return undefined;
     return { channelId, modelKey: value, intent };
 }
 
@@ -271,16 +316,23 @@ function priceSelectorForRequest(capability: ModelCapability | undefined, config
         const input = requirements?.input;
         if (input) {
             const imageCount = (input.imageCount || 0) + (input.characterCount || 0);
-            requested.operation = input.videoCount > 0 ? "video_to_video" : imageCount > 0 ? "image_to_video" : resolveVideoOperation(input, requirements?.videoOperation);
+            requested.operation = resolveVideoOperation(input, requirements?.videoOperation);
             if (imageCount > 0) requested.imageCount = String(imageCount);
         } else if (requirements?.videoOperation) requested.operation = requirements.videoOperation;
         const options = modelRequestOptions(config, "video");
-        const resolution = String(options.vquality ?? "").trim().toLowerCase();
+        const draftCapability = videoDraftCapabilityFor(config, config.model || config.videoModel, config.videoChannelId);
+        const effectiveVQuality =
+            config.videoMode === "draft" && draftCapability.supported
+                ? draftCapability.previewResolution
+                : String(options.vquality ?? "");
+        const resolution = String(effectiveVQuality ?? "").trim().toLowerCase();
         if (resolution && resolution !== "auto" && resolution !== "any") requested.vquality = resolution;
         const seconds = Math.max(0, Math.floor(Number(options.videoSeconds) || 0));
         if (seconds > 0) requested.videoSeconds = String(seconds);
         if (options.videoGenerateAudio === true || options.videoGenerateAudio === "true") requested.videoGenerateAudio = "true";
         if (options.videoGenerateAudio === false || options.videoGenerateAudio === "false") requested.videoGenerateAudio = "false";
+        const fpsBand = resolveFpsAndBand(requirements?.options?.fps ?? options.fpsBand).fpsBand;
+        if (fpsBand) requested.fpsBand = fpsBand;
     }
     if (capability === "image") {
         requested.operation = imagePriceOperation(requirements);
@@ -304,6 +356,6 @@ function priceSelectorForTier(tier: ModelPriceTier, declaredParameters = false) 
 function selectorValueMatches(key: string, want: string | undefined, need: string) {
     if (want === undefined || want === "") return false;
     if ((key === "quality" || key === "resolution" || key === "imageResolution") && want.toLowerCase() === "1.5k" && (need === "2k" || need === "1k")) return true;
-    if (key === "vquality") return want.replace(/p$/i, "") === need.replace(/p$/i, "");
+    if (key === "vquality") return want.trim().toLowerCase().replace(/p$/i, "") === need.trim().toLowerCase().replace(/p$/i, "");
     return want === need;
 }

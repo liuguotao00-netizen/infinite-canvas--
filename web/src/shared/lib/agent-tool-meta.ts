@@ -3,7 +3,7 @@
  * 供管理端工具配置页（features/admin）与画布工具展示（features/canvas）共同复用。
  */
 
-type CanvasAgentToolCategory = "read" | "write" | "media" | "vision" | "control";
+type CanvasAgentToolCategory = "read" | "prepare" | "write" | "media" | "vision" | "control";
 
 type CanvasAgentToolPresentation = {
     category: CanvasAgentToolCategory;
@@ -27,7 +27,8 @@ const LABELS: Record<string, { title: string; running: string; category: CanvasA
     list_models: { title: "模型目录", running: "正在查询可用模型", category: "read", description: "查询当前可用的图片、视频或音频模型。" },
     preflight_media: { title: "媒体预检", running: "正在预检媒体参数", category: "read", description: "生成前检查媒体模型与参数是否合法。" },
     get_generation_task: { title: "任务状态", running: "正在读取任务状态", category: "read", description: "读取指定媒体节点的生成任务状态与回执。" },
-    read_skill_file: { title: "读取 Skill", running: "正在读取 Skill 文件", category: "read", description: "读取当前已启用创作技能中的附属文件。" },
+    skill_search: { title: "检索技能", running: "正在检索可用技能", category: "read", description: "按关键词在当前可用技能库中检索适用技能与附属文件索引。" },
+    read_skill_file: { title: "读取技能文档", running: "正在读取技能文档", category: "read", description: "按需读取可用技能的 SKILL.md 主手册或附属参考文件。" },
     set_agent_state: { title: "保存进度", running: "正在保存创作进度", category: "control", description: "保存当前创作阶段与确认进度。" },
     create_primary_script_node: { title: "主剧本节点", running: "正在创建主剧本节点", category: "write", description: "创建主剧本或总制作稿文本节点。" },
     create_text_node: { title: "文本节点", running: "正在创建文本节点", category: "write", description: "创建剧本、镜头或说明文本节点。" },
@@ -43,8 +44,13 @@ const LABELS: Record<string, { title: string; running: string; category: CanvasA
     edit_image: { title: "编辑图片", running: "正在创建图片编辑节点", category: "media", description: "基于图片节点创建编辑任务。" },
     generate_video: { title: "生成视频", running: "正在创建视频节点", category: "media", description: "创建视频节点并按设置生成视频。" },
     generate_audio: { title: "生成音频", running: "正在创建音频节点", category: "media", description: "创建音频节点并按设置生成音频。" },
+    generate_media_batch: { title: "批量媒体生成", running: "正在准备批量媒体生成", category: "media", description: "为多个占位节点发起并发批量图片、视频或音频生成。" },
+    media_batch_control: { title: "批量任务控制", running: "正在控制批量媒体任务", category: "control", description: "查看、继续、重试或取消未提交的批量媒体生成任务。" },
     get_media_task_status: { title: "媒体任务", running: "正在读取媒体任务", category: "read", description: "读取媒体节点的真实生成状态。" },
     analyze_video: { title: "视频分析", running: "正在分析视频画面", category: "vision", description: "按问题分析视频节点的画面内容。" },
+    canvas_inspect_image: { title: "查看画布图片", running: "正在读取画布图片画面", category: "prepare", description: "读取画布上真实图片节点画面并附送给当前视觉模型查看。" },
+    image_text_detect: { title: "准备图内文字识别", running: "正在准备图片文字识别", category: "prepare", description: "校验图片节点并准备图内文字识别的结构化输入契约。" },
+    image_annotation_render: { title: "渲染图片标注覆层", running: "正在生成标注参考图", category: "prepare", description: "按归一化坐标在服务端生成高对比度图片标注覆层。" },
     memory_update: { title: "更新记忆", running: "正在更新长期记忆", category: "control", description: "更新长期记忆或提交记忆修改确认。" },
     memory_search: { title: "检索记忆", running: "正在检索长期记忆", category: "read", description: "按关键词检索长期记忆和历史摘要。" },
     agent_profile_read: { title: "读取长期偏好", running: "正在读取长期偏好", category: "read", description: "读取当前有效的长期偏好。" },

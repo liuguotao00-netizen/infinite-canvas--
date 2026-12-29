@@ -1,5 +1,6 @@
 import type {
     CanvasAgentErrorClass,
+    CanvasAgentMediaBatchProgress,
     CanvasAgentProtocolIssue,
     CanvasAgentProtocolIssueCode,
     CanvasAgentRequiredAction,
@@ -33,7 +34,7 @@ export type PendingAgentAsset = {
 export type CanvasPendingAgentRequest = {
     prompt: string;
     assets: PendingAgentAsset[];
-    skills: CanvasAgentSkillSelection[];
+    pinnedSkillIds: string[];
 };
 
 export type CanvasAssistantImage = {
@@ -42,12 +43,6 @@ export type CanvasAssistantImage = {
     storageKey?: string;
     prompt: string;
     source?: "asset" | "library";
-};
-
-export type CanvasAgentSkillSelection = {
-    id: string;
-    name: string;
-    source: "system" | "user";
 };
 
 export type CanvasAgentPhase =
@@ -127,12 +122,11 @@ type CanvasAgentRetryReference = {
 };
 
 export type CanvasAgentRetryContext = {
-    /** 展示用 Skill 前缀剥离后的原提交文本。 */
+    /** 原提交文本（仅含用户主动输入的文字及句中主动点名的 @[skill:id]）。 */
     prompt: string;
     references: CanvasAgentRetryReference[];
     selectedNodeIds: string[];
-    skills: CanvasAgentSkillSelection[];
-    skillsSelected: boolean;
+    pinnedSkillIds: string[];
     textModel: string;
     textChannelId: string;
     textThinkingLevel?: string;
@@ -160,9 +154,17 @@ export type CanvasAssistantMessage = {
     id: string;
     role: "user" | "assistant";
     text: string;
+    /** 仅持久化已提交的权威正文（与临时流式缓冲物理隔离，刷新恢复零双拼）。 */
+    committedText?: string;
+    /** 按服务端 messageId 幂等归约的已提交正文段列表。 */
+    committedSegments?: Array<{ id: string; text: string }>;
+    /** 当前消息关联的批量媒体生成实时进度快照。 */
+    mediaBatch?: CanvasAgentMediaBatchProgress;
     /** 仅成功助手终态可携带；展示文本就是下一条普通用户消息。 */
     suggestions?: string[];
     status?: CanvasAssistantMessageStatus;
+    /** 失败态显式持久化错误文案，防止落盘投影收敛 text 为 committedText 后刷新空白。 */
+    error?: string;
     activity?: string;
     /** 与连续游标一并保存，刷新后 message_end 不重复追加已经消费的增量。 */
     streamProgress?: Record<string, { text?: boolean; reasoning?: boolean }>;
@@ -174,8 +176,6 @@ export type CanvasAssistantMessage = {
     waitingCall?: CanvasAgentWaitingCall;
     references?: CanvasAssistantReference[];
     images?: CanvasAssistantImage[];
-    skills?: CanvasAgentSkillSelection[];
-    skillsSelected?: boolean;
     toolEvents?: CanvasAgentToolEvent[];
     memoryUpdates?: CanvasAgentMemoryUpdate[];
     protocolIssues?: CanvasAgentProtocolIssue[];
@@ -249,15 +249,17 @@ export type CanvasAgentToolEvent = {
     undoStatus?: "applied" | "undone";
 };
 
-/** 审批/表单等待独立状态，不写入工具终态卡。 */
+/** 审批/表单/媒体等待独立状态，不写入工具终态卡。 */
 export type CanvasAgentWaitingCall = {
     waitingCallId: string;
     runtime: string;
-    kind?: "approval" | "form" | string;
+    kind?: "approval" | "form" | "media" | "media_batch" | string;
     callId: string;
     tool?: string;
     formId: string;
     formVersion: number;
+    taskId?: string;
+    batchId?: string;
     status: CanvasAgentWaitingCallStatus;
 };
 
@@ -265,7 +267,8 @@ type CanvasAssistantSessionBase = {
     id: string;
     title: string;
     messages: CanvasAssistantMessage[];
-    activeSkills?: CanvasAgentSkillSelection[];
+    /** 当前会话固定的技能 ID 列表（仅作用于会话维度，不拼接进消息正文）。 */
+    pinnedSkillIds?: string[];
     createdAt: string;
     updatedAt: string;
 };
@@ -273,8 +276,8 @@ type CanvasAssistantSessionBase = {
 /** API 模式会话：服务端 Run + 事件流为权威，前端仅保存 UI 投影与恢复游标。 */
 export type ApiCanvasAssistantSession = CanvasAssistantSessionBase & {
     provider: "api";
-    /** 硬切后的 API 会话 UI schema；旧浏览器会话不兼容并直接丢弃。 */
-    uiSchema: 2;
+    /** 硬切后的 API 会话 UI schema v3（committedSegments + mediaBatch）；旧浏览器会话不兼容并直接丢弃。 */
+    uiSchema: 3;
     runId?: string;
     lastEventSeq?: number;
     thinkingLevel?: string;

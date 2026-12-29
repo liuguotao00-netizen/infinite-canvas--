@@ -1,4 +1,4 @@
-import { catalogVideoCapability, resolveVideoOperation, videoProfileForOperation, videoSecondsAllowed } from "@/shared/lib/catalog-capability";
+import { catalogVideoCapability, resolveVideoOperation, videoDraftSupportsReferenceOnly, videoProfileForOperation, videoSecondsAllowed, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
 import { imageParameterRequest, parseImageParameters } from "@/shared/lib/image-parameters";
 import { catalogImageProfile } from "@/shared/lib/model-image-capability";
 import { groupModelsByDisplayName } from "@/shared/lib/model-image-selection";
@@ -248,7 +248,11 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
     if (capability === "video") {
         const video = catalogVideoCapability(next, model, channelId || config.videoChannelId);
         const operations = (video?.operations || []).map((item) => String(item || "").trim()).filter(Boolean);
-        if (config.videoMode && config.videoMode !== "draft" && operations.length > 0 && !operations.includes(config.videoMode)) {
+        if (config.videoMode === "draft") {
+            if (!videoSupportsDraftFinalize(video)) {
+                patch.videoMode = "";
+            }
+        } else if (config.videoMode && operations.length > 0 && !operations.includes(config.videoMode)) {
             patch.videoMode = "";
         }
     }
@@ -259,6 +263,20 @@ export function canvasModelSelectionPatch(config: AiConfig, model: string, chann
     const patch = applyModelSelection(config, model, channelId, capability);
     const imageParameters =
         typeof patch.imageParameters === "string" ? patch.imageParameters : patch.imageParameters ? JSON.stringify(patch.imageParameters) : undefined;
+    const videoDraftCleanup =
+        capability === "video"
+            ? (() => {
+                  const nextConfig: AiConfig = { ...config, videoModel: model, videoChannelId: channelId || config.videoChannelId, model };
+                  const video = catalogVideoCapability(nextConfig, model, channelId || config.videoChannelId);
+                  if (!videoSupportsDraftFinalize(video)) {
+                      return { videoDraft: false, videoDraftReferenceOnly: undefined };
+                  }
+                  if (!videoDraftSupportsReferenceOnly(video)) {
+                      return { videoDraftReferenceOnly: undefined };
+                  }
+                  return {};
+              })()
+            : {};
     return {
         size: patch.size,
         quality: patch.quality,
@@ -269,7 +287,8 @@ export function canvasModelSelectionPatch(config: AiConfig, model: string, chann
         vquality: patch.vquality,
         generateAudio: patch.videoGenerateAudio,
         watermark: patch.videoWatermark,
-        mode: patch.videoMode,
+        ...("videoMode" in patch ? { mode: patch.videoMode } : {}),
+        ...videoDraftCleanup,
     };
 }
 

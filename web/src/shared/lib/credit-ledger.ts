@@ -1,4 +1,4 @@
-/** 钱包账本展示（逻辑对齐影策，产品文案统一为「算力」） */
+/** 钱包账本展示（产品文案统一为「算力」） */
 
 const CREDIT_SCALE = 1_000_000;
 
@@ -28,7 +28,7 @@ export const walletHistoryTypeOptions = [
 /** 用户账单列表状态标签（ledger 摘要用语） */
 
 
-/** 管理端计费订单表格状态（影策 billingStatusLabels） */
+/** 管理端计费订单表格状态 */
 export const adminBillingStatusLabels: Record<string, string> = {
     uncertain: "待核对",
     running: "运行中",
@@ -71,7 +71,7 @@ export type BillingLogProjection = {
     note?: string;
 };
 
-/** 影策 workspace-wallet-history-row */
+/** workspace-wallet-history-row： */
 export function billingLogPresentation(entry: BillingLogProjection): { title: string; summary: string; detail: string } {
     if (entry.type !== "billing") {
         return { title: "", summary: "", detail: "" };

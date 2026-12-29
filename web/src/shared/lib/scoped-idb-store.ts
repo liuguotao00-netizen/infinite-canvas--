@@ -16,7 +16,7 @@ type KeyValueStoreLike = {
 type ScopedStore = KeyValueStoreLike;
 
 /**
- * 次级 IDB：裸实例 + 业务键前缀 `<scope>:<bareKey>`（对齐影策 drawing/media）。
+ * 次级 IDB：裸实例 + 业务键前缀 `<scope>:<bareKey>`。
  * 对外仍用 bareKey；clear/iterate/keys/listKeys 只触及当前账号。
  */
 export function createScopedIdbStore(store: KeyValueStoreLike): ScopedStore {

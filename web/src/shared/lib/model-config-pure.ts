@@ -62,7 +62,7 @@ export type AiConfig = {
     textModels: string[];
     audioModels: string[];
     quality: string;
-    /** 合同 imageResolution / 宿主参数（硬切与影策 preserveImageSettings 对齐）。 */
+    /** 合同 imageResolution / 宿主参数。 */
     imageResolution?: string;
     /** 合同 image.parameters 当前值（硬切写入 CreateTask input.imageParameters）。 */
     imageParameters: Record<string, string>;
@@ -174,6 +174,13 @@ export function catalogModelCostFor(config: AiConfig, modelKey: string, channelI
 
 export function modelIcon(config: AiConfig, model: string, channelId?: string) {
     return catalogModelCostFor(config, model, channelId)?.icon?.trim() || "";
+}
+
+/** 返回模型目录中配置的人类可读名称；未配置显示名时回退原始模型标识。 */
+export function modelDisplayName(config: AiConfig, model: string, channelId?: string): string {
+    const key = String(model || "").trim();
+    if (!key) return "";
+    return catalogModelCostFor(config, key, channelId)?.displayName?.trim() || key;
 }
 
 export function logicalModelIDForConfig(config: AiConfig, model = config.model, channelId?: string): string {

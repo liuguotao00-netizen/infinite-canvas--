@@ -15,7 +15,7 @@ type CachedResourceImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src">
 };
 
 /**
- * 远程资源图片优先使用资源访问接口返回的对象存储签名直链（对齐影策 CachedResourceImage）；
+ * 远程资源图片优先使用资源访问接口返回的对象存储签名直链；
  * 未登录或解析失败时回退同源 `/api/resources/{id}/file`。
  * Blob 缓存可用于导出/抽帧，但不作为媒体展示 src，避免 blob: 泄露到素材库。
  */

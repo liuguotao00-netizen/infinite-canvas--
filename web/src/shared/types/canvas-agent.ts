@@ -11,6 +11,7 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "list_models",
     "preflight_media",
     "get_generation_task",
+    "skill_search",
     "read_skill_file",
     "set_agent_state",
     "create_primary_script_node",
@@ -27,6 +28,8 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "edit_image",
     "generate_video",
     "generate_audio",
+    "generate_media_batch",
+    "media_batch_control",
     "get_media_task_status",
     "analyze_video",
 ] as const;
@@ -73,14 +76,67 @@ export const CANVAS_AGENT_TOOL_OUTCOMES = [
 ] as const;
 export type CanvasAgentToolOutcome = (typeof CANVAS_AGENT_TOOL_OUTCOMES)[number];
 
-/** tool_pending 非终态：等待审批、等待表单输入或结果待核对（含失租中断）。 */
+/** Agent Run 权威运行态枚举（含等待异步媒体生成/批量媒体完成的 waiting_media）。 */
+export const AGENT_RUN_STATUSES = [
+    "queued",
+    "running",
+    "waiting_input",
+    "waiting_approval",
+    "waiting_media",
+    "completed",
+    "failed",
+    "cancelled",
+] as const;
+
+/** tool_pending 非终态：等待审批、等待表单输入、等待媒体生成或结果待核对（含失租中断）。 */
 export const CANVAS_AGENT_TOOL_PENDING_CODES = [
     "waiting_approval",
     "waiting_input",
+    "waiting_media",
     "needs_review",
     "interrupted",
 ] as const;
 export type CanvasAgentToolPendingCode = (typeof CANVAS_AGENT_TOOL_PENDING_CODES)[number];
+
+/** 批量媒体生成模式（对齐后端 MediaBatchProgressPayload.Mode）。 */
+export type CanvasAgentMediaBatchMode = "image" | "video" | "audio";
+
+/** 批量媒体生成整体阶段（对齐后端 dto.MediaBatchPhase* 权威常量）。 */
+export type CanvasAgentMediaBatchPhase =
+    | "approval"
+    | "canary"
+    | "canary_done"
+    | "running"
+    | "done";
+
+/** 批量媒体生成单项状态（对齐后端 dto.MediaBatchItem* 权威常量）。 */
+export type CanvasAgentMediaBatchItemStatus =
+    | "pending"
+    | "submitted"
+    | "succeeded"
+    | "failed"
+    | "cancelled";
+
+/** 批量媒体生成单条任务进度项（对齐后端 dto.MediaBatchItemProgress）。 */
+export type CanvasAgentMediaBatchItem = {
+    index: number;
+    nodeId: string;
+    title?: string;
+    status: CanvasAgentMediaBatchItemStatus;
+    error?: string;
+    attempts?: number;
+};
+
+/** 批量媒体生成进度快照（对齐后端 dto.MediaBatchProgressPayload，支持全量与按 index 增量 delta 合并）。 */
+export type CanvasAgentMediaBatchProgress = {
+    batchId: string;
+    mode: CanvasAgentMediaBatchMode;
+    phase: CanvasAgentMediaBatchPhase;
+    concurrency: number;
+    total: number;
+    delta?: boolean;
+    items: CanvasAgentMediaBatchItem[];
+};
 
 /** tool_deferred 终态：确定未执行，不标红、不计真实失败。 */
 export const CANVAS_AGENT_TOOL_DEFERRED_CODES = [

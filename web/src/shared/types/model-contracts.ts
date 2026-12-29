@@ -64,11 +64,17 @@ export type PublicCatalogPriceTier = {
 
 export type OptionConstraint = { values?: unknown[]; min?: number; max?: number; step?: number };
 
+export type VideoDraftRequest = {
+    create?: boolean;
+    taskId?: string;
+};
+
 export type ModelRequestIntent = {
     capability: string;
     operation?: string;
     inputs?: Record<string, number>;
     options?: Record<string, unknown>;
+    videoDraft?: VideoDraftRequest;
     referenceVideoDurationsMs?: number[];
 };
 
@@ -138,6 +144,12 @@ export type CatalogVideoModeLimit = {
     ratios?: string[];
 };
 
+export type VideoDraftCapability = {
+    resolution?: string;
+    finalResolutions?: string[];
+    referenceOnly?: boolean;
+};
+
 export type CatalogVideoCapability = {
     ratios?: string[];
     resolutions?: string[];
@@ -169,11 +181,7 @@ export type CatalogVideoCapability = {
     generateAudio?: { supported?: boolean; default?: boolean };
     watermark?: { supported?: boolean; default?: boolean };
     modeLimits?: Record<string, CatalogVideoModeLimit>;
-    draft?: {
-        resolution?: string;
-        finalResolutions?: string[];
-        referenceOnly?: boolean;
-    } | null;
+    draft?: VideoDraftCapability | null;
     processing?: {
         fpsPolicy?: string;
         fpsOptions?: number[];

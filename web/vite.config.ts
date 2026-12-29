@@ -137,8 +137,8 @@ function resolveManualChunk(id: string): string | undefined {
         return "vendor-tiptap";
     }
     if (pkg === "leafer-ui" || pkg.startsWith("@leafer")) return "vendor-media";
-    if (pkg.startsWith("@photo-sphere-viewer/") || pkg === "three") return "vendor-media-panorama";
-    if (pkg.startsWith("@ffmpeg/") || pkg === "demucs-web" || pkg === "onnxruntime-web") return "vendor-media-codec";
+    if (pkg === "three") return "vendor-media-panorama";
+    if (pkg.startsWith("@ffmpeg/") || pkg === "demucs-web" || pkg === "onnxruntime-web" || pkg.startsWith("@mediapipe/")) return "vendor-media-codec";
     if (
         MARKDOWN_CORE_PACKAGES.has(pkg) ||
         pkg.startsWith("remark-") ||

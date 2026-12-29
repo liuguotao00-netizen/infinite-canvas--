@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { videoDraftCapabilityFor } from "@/shared/lib/catalog-capability";
 import { mediaSettingIssues, resolvedMediaConfig } from "@/shared/lib/media-settings";
 import { modelQuoteRequest, requestCreditCost, type LocalCreditCostInput } from "@/shared/lib/model-pricing";
 import type { ModelRequirements } from "@/shared/lib/model-selection";
@@ -9,6 +10,7 @@ import { type LogicalModelQuote } from "@/shared/api/logical-models";
 import { quoteModel } from "@/shared/api/logical-models";
 import { catalogModelCostFor, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useUserStore } from "@/shared/stores/use-user-store";
+import type { VideoDraftRequest } from "@/shared/types/model-contracts";
 
 type BillingQuoteTone = "quote" | "local" | "usage" | "loading" | "unavailable";
 
@@ -25,6 +27,8 @@ type UseBillingQuoteInput = {
     vquality?: string;
     operation?: string;
     videoGenerateAudio?: string;
+    /** 视频样片创建或升成片报价意图；未显式传入且 videoMode === "draft" 时自动推导 { create: true }。 */
+    videoDraft?: VideoDraftRequest;
     imageCount?: number;
     videoCount?: number;
     audioCount?: number;
@@ -149,10 +153,34 @@ export function useBillingQuote(input: UseBillingQuoteInput): BillingQuoteState 
     const token = useUserStore((state) => state.user?.id ?? "");
     const config = useMemo(() => capabilityQuoteConfig(input), [input]);
     const requirements = useMemo(() => (config && input.capability ? quoteRequirements(input, config) : undefined), [config, input]);
-    const hasSettingIssues = Boolean(config && input.capability && (input.capability === "image" || input.capability === "video") && mediaSettingIssues(config, input.capability, input.model).length);
+    const explicitDraftDefined = input.videoDraft !== undefined;
+    const explicitDraftCreate = input.videoDraft?.create;
+    const explicitDraftTaskId = input.videoDraft?.taskId?.trim() || "";
+    const videoDraftSupported = useMemo(
+        () => Boolean(input.capability === "video" && config && videoDraftCapabilityFor(config, input.model, input.channelId).supported),
+        [config, input.capability, input.channelId, input.model],
+    );
+    const effectiveVideoDraft = useMemo<VideoDraftRequest | undefined>(() => {
+        if (input.capability !== "video") return undefined;
+        if (explicitDraftDefined) {
+            if (explicitDraftTaskId) return { taskId: explicitDraftTaskId };
+            if (explicitDraftCreate === true) return { create: true };
+            return { create: false };
+        }
+        return input.config?.videoMode === "draft" && videoDraftSupported ? { create: true } : undefined;
+    }, [explicitDraftCreate, explicitDraftDefined, explicitDraftTaskId, input.capability, input.config?.videoMode, videoDraftSupported]);
+    const hasSettingIssues = useMemo(() => {
+        if (!config || (input.capability !== "image" && input.capability !== "video")) return false;
+        const issues = mediaSettingIssues(config, input.capability, input.model);
+        if (!issues.length) return false;
+        if (input.capability === "video" && effectiveVideoDraft?.create === true && videoDraftSupported) {
+            return issues.some((item) => item.field !== "vquality");
+        }
+        return true;
+    }, [config, effectiveVideoDraft, input.capability, input.model, videoDraftSupported]);
     const serverQuote = useMemo(
-        () => (config && input.capability && !hasSettingIssues ? modelQuoteRequest(config, input.model, input.capability, requirements) : undefined),
-        [config, hasSettingIssues, input.capability, input.model, requirements],
+        () => (config && input.capability && !hasSettingIssues ? modelQuoteRequest(config, input.model, input.capability, requirements, effectiveVideoDraft) : undefined),
+        [config, effectiveVideoDraft, hasSettingIssues, input.capability, input.model, requirements],
     );
     const localCredits = useMemo(() => {
         if (!config || !requirements || hasSettingIssues) return null;

@@ -55,6 +55,10 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
             Button: {
                 primaryShadow: "none",
             },
+            Tooltip: {
+                colorBgSpotlight: dark ? "#27272a" : "#18181b",
+                colorTextLightSolid: dark ? "#f4f4f5" : "#ffffff",
+            },
             Menu: {
                 itemActiveBg: color.menuBg,
                 itemHoverBg: color.menuBg,

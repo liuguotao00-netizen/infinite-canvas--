@@ -12,6 +12,7 @@ import { boolConfig } from "@/shared/lib/seedance-video";
 import { modelCapabilityConfigFor } from "@/shared/lib/model-capabilities";
 import {
     catalogModelCostFor,
+    catalogModelProtocol,
     channelIdForActiveModel,
     logicalModelIDForConfig,
     type AiConfig,
@@ -68,7 +69,7 @@ export function withTaskProvider(config: AiConfig, model: string, generation: Re
     };
 }
 
-function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode) {
+function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode, generation?: Record<string, unknown>) {
     const channelId = channelIdForActiveModel(config);
     const cost = catalogModelCostFor(config, config.model, channelId);
     const spec = cost?.logicalCapabilitySpec as { options?: Record<string, unknown> } | undefined;
@@ -80,11 +81,21 @@ function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode)
         );
         if (values) return values;
     }
+    const effectiveVQuality =
+        mode === "video" && generation && "vquality" in generation
+            ? (typeof generation.vquality === "string" ? generation.vquality.trim() : generation.vquality)
+            : config.vquality;
     const candidates: Record<string, unknown> =
         mode === "image"
             ? { size: config.size, quality: omittedImageQuality(config.quality), transparentBackground: config.transparentBackground === "true", count: Number(config.count) }
             : mode === "video"
-              ? { size: config.size, videoSeconds: Number(config.videoSeconds), vquality: config.vquality, videoGenerateAudio: config.videoGenerateAudio === "true", videoWatermark: config.videoWatermark === "true" }
+              ? {
+                    size: config.size,
+                    videoSeconds: Number(config.videoSeconds),
+                    ...(effectiveVQuality ? { vquality: effectiveVQuality } : {}),
+                    videoGenerateAudio: config.videoGenerateAudio === "true",
+                    videoWatermark: config.videoWatermark === "true",
+                }
               : mode === "audio"
                 ? { audioVoice: config.audioVoice, audioFormat: config.audioFormat, audioSpeed: Number(config.audioSpeed), audioLanguage: config.audioLanguage, audioDialect: config.audioDialect }
                 : {};
@@ -173,7 +184,7 @@ function stripDataUrl(url?: string) {
 }
 
 /**
- * 对齐影策参考图片准备策略：
+ * 参考图片准备策略：
  * 1. 已有服务端 resource: storageKey 时强制剥离 Base64 dataUrl，只传轻量引用；
  * 2. 外链 http(s) 直接透传；
  * 3. 本地未落库图片（data:/blob:/本地 storageKey）先走资源上传拿到 resource:<id>，绝不把大体积 Base64 塞进 /api/v1/tasks。
@@ -212,7 +223,7 @@ export async function prepareBackendImageReference<T extends BackendMediaRef>(im
     }
 }
 
-/** 对齐影策参考音视频准备策略：未落库本地音视频先上传换取 resource:<id>，不把 Base64 塞入任务请求体。 */
+/** 参考音视频准备策略：未落库本地音视频先上传换取 resource:<id>，不把 Base64 塞入任务请求体。 */
 export async function prepareBackendMediaReference<T extends BackendMediaRef>(media: T): Promise<T> {
     const storageKey = String(media.storageKey || "").trim();
     if (resourceIdFromStorageKey(storageKey)) {
@@ -311,6 +322,55 @@ function omittedImageQuality(value: string | undefined) {
     return !normalized || normalized === "auto" || normalized === "any" ? undefined : value;
 }
 
+function parsePositiveIntegerFps(raw: unknown): number | undefined {
+    const text = String(raw ?? "").trim();
+    if (!/^\d+$/.test(text)) return undefined;
+    const value = Number(text);
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/** 视频增强（或声明 user_select 帧率策略的处理模型）经通用面板选择精确整数帧率时，补齐命名空间 providerOptions[protocol].fps，避免 Execute 态 400。 */
+function applyVideoEnhanceFpsProviderOption(
+    config: AiConfig,
+    model: string,
+    effectiveOperation: string,
+    metadata: Record<string, unknown>,
+) {
+    const explicitFps = parsePositiveIntegerFps(config.fpsBand);
+    if (explicitFps === undefined) return;
+    const channelId = config.videoChannelId || config.activeChannelId || channelIdForActiveModel({ ...config, model });
+    const baseVideo = catalogVideoCapability(config, model, channelId);
+    if (effectiveOperation === "depth" || baseVideo?.defaultOperation === "depth") return;
+    const isEnhanceOperation = effectiveOperation === "enhance" && baseVideo?.processing?.fpsPolicy !== "keep_source";
+    const hasUserSelectProcessing = baseVideo?.processing?.fpsPolicy === "user_select";
+    if (!isEnhanceOperation && !hasUserSelectProcessing) return;
+    const protocol = catalogModelProtocol(config, model, channelId).trim();
+    if (!protocol) return;
+    const existingProviderOptions =
+        metadata.providerOptions && typeof metadata.providerOptions === "object" && !Array.isArray(metadata.providerOptions)
+            ? (metadata.providerOptions as Record<string, unknown>)
+            : undefined;
+    const existingScoped =
+        existingProviderOptions?.[protocol] &&
+        typeof existingProviderOptions[protocol] === "object" &&
+        !Array.isArray(existingProviderOptions[protocol])
+            ? (existingProviderOptions[protocol] as Record<string, unknown>)
+            : undefined;
+    const hasExistingFps =
+        existingScoped !== undefined &&
+        existingScoped.fps !== undefined &&
+        existingScoped.fps !== null &&
+        String(existingScoped.fps).trim() !== "";
+    if (hasExistingFps) return;
+    metadata.providerOptions = {
+        ...(existingProviderOptions || {}),
+        [protocol]: {
+            ...(existingScoped || {}),
+            fps: explicitFps,
+        },
+    };
+}
+
 /** input.config：系统渠道或本地直连凭证，加上当前模式的创作参数。 */
 export function backendProviderConfig(config: AiConfig, mode: BackendGenerationMode, refs: BackendVideoRefs = {}): Record<string, unknown> {
     return withTaskProvider(config, activeModel(config, mode), generationOptions(config, mode, refs));
@@ -332,6 +392,7 @@ export function backendGenerationTaskInput(
         draftTaskId?: string;
         draftResolution?: string;
         finalizeResolution?: string;
+        videoDraftReferenceOnly?: boolean;
         taskMetadata?: Record<string, unknown>;
     },
 ): CreateTaskBody {
@@ -346,18 +407,22 @@ export function backendGenerationTaskInput(
     } else {
         generation = generationOptions(config, mode, options.refs);
         if (options.draft) {
-            generation.draft = true;
-            if (options.draftResolution) {
-                generation.vquality = options.draftResolution;
-            }
+            generation.vquality = options.draftResolution || "";
         }
     }
     const operation = mode === "video" ? String(generation.operation || "video") : mode;
     const metadata: Record<string, unknown> = {};
-    if (mode === "video" && options.draft) metadata.videoDraft = true;
+    if (mode === "video" && options.draft) {
+        metadata.videoDraft = true;
+        if (options.videoDraftReferenceOnly) metadata.videoDraftReferenceOnly = true;
+    }
     if (mode === "video" && options.draftTaskId) metadata.videoDraftSourceTaskId = options.draftTaskId;
     if (mode === "video") metadata.videoEditOperation = operation;
     if (options.taskMetadata) Object.assign(metadata, options.taskMetadata);
+    if (mode === "video" && !options.draft && !options.draftTaskId) {
+        const effectiveOperation = String(metadata.videoEditOperation || operation || "").trim();
+        applyVideoEnhanceFpsProviderOption(config, model, effectiveOperation, metadata);
+    }
     const media =
         mode === "video"
             ? videoTaskReferencePayload(options.refs)
@@ -379,7 +444,7 @@ export function backendGenerationTaskInput(
             mode,
             prompt,
             config: withTaskProvider(config, model, generation),
-            ...(logicalModelId ? { capabilityOptions: logicalCapabilityOptions(config, mode) } : {}),
+            ...(logicalModelId ? { capabilityOptions: logicalCapabilityOptions(config, mode, generation) } : {}),
             ...media,
             ...(Object.keys(metadata).length ? { metadata } : {}),
         },

@@ -90,7 +90,7 @@ export function withResourceProxy(url: string) {
     return `${base}?${params.toString()}`;
 }
 
-/** 资源引用本身已含稳定 ID；恢复/展示阶段不查元数据，避免隐式 N+1（影策同构）。 */
+/** 资源引用本身已含稳定 ID；恢复/展示阶段不查元数据，避免隐式 N+1。 */
 export function resolveResourceUrl(storageKey?: string, fallback = "") {
     const id = resourceIdFromStorageKey(storageKey);
     return id ? resourceFileUrl(id) : fallback;

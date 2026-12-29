@@ -47,7 +47,7 @@ function imageSizeForSelection(profile: CatalogImageProfile, size: string, resol
     return size;
 }
 
-/** 影策 preserveImageSettings */
+/** preserveImageSettings： */
 export function preserveImageSettings(profile: ImageCapabilityConfig, value: ImageSettings, protocol?: string) {
     const defaults = normalizeImageValue(profile, {}, protocol);
     const fields = ["size", "quality", "imageResolution", "imageParameters", "count", "transparentBackground"] as const;

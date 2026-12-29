@@ -7,6 +7,7 @@ import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/messages";
 import { readImageMeta } from "@/shared/lib/image-utils";
 import { getProtectedMediaKeys } from "@/shared/media/media-key-protection";
 import { getActiveUserScope } from "@/shared/lib/user-scope";
+import { releaseMediaElementDecoder } from "@/shared/lib/media-decoder";
 import { uploadBlobViaServer } from "@/shared/media/chunk-upload";
 import {
     autoSyncToCloudResult,
@@ -145,7 +146,7 @@ function preferMeta(
     };
 }
 
-/** 上传前探测规格（对齐影策）：图片宽高 / 视频宽高+时长 / 音频时长。 */
+/** 上传前探测规格：图片宽高 / 视频宽高+时长 / 音频时长。 */
 export async function probeUploadMediaMeta(blob: Blob, previewUrl?: string) {
     const url = previewUrl || URL.createObjectURL(blob);
     const revoke = !previewUrl;
@@ -228,7 +229,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
 
 export async function cleanupUnusedMedia(usedData: unknown) {
     const scope = getActiveUserScope();
-    const usedKeys = collectMediaStorageKeys(usedData);
+    const usedKeys = collectMediaStorageKeys(usedData, scope);
     // 仅通过 getAllKeys() 扫描键名并分批删除，严禁 iterate() 将整库 Blob 一次性读入 JS 堆内存。
     const allKeys = await store.listKeys();
     const unused = allKeys.filter((key) => key.includes(`:${scope}:`) && !usedKeys.has(key));
@@ -236,22 +237,66 @@ export async function cleanupUnusedMedia(usedData: unknown) {
     await deleteStoredMedia(unused);
 }
 
-function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {
+const BARE_MEDIA_KEY_PREFIXES = ["image:", "video:", "audio:", "file:", "resource:"];
+const SCOPED_MEDIA_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]*:/i;
+
+function isBareMediaStorageKey(value: string, scope?: string) {
+    if (!value || !value.includes(":") || /\s/.test(value)) return false;
+    const lower = value.toLowerCase();
+    if (lower.startsWith("http:") || lower.startsWith("https:") || lower.startsWith("data:") || lower.startsWith("blob:")) {
+        return false;
+    }
+    if (BARE_MEDIA_KEY_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+    // 同步识别 uploadMediaFile(`${prefix}:${scope}:${id}`) 生成的扩展媒体前缀（如 asset-video / workflow-video / video-reference）。
+    return Boolean(scope && value.includes(`:${scope}:`) && SCOPED_MEDIA_KEY_PATTERN.test(value));
+}
+
+function collectMediaStorageKeys(value: unknown, scope?: string, keys = new Set<string>(), seen = new Set<object>()) {
+    if (typeof value === "string") {
+        if (isBareMediaStorageKey(value, scope)) keys.add(value);
+        return keys;
+    }
     if (!value || typeof value !== "object") return keys;
+    if (seen.has(value)) return keys;
+    seen.add(value);
+    if (Array.isArray(value)) {
+        value.forEach((child) => collectMediaStorageKeys(child, scope, keys, seen));
+        return keys;
+    }
     if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.includes(":")) keys.add(value.storageKey);
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectMediaStorageKeys(child, keys)) : collectMediaStorageKeys(item, keys)));
+    Object.values(value).forEach((item) => collectMediaStorageKeys(item, scope, keys, seen));
     return keys;
+}
+
+const MEDIA_META_PROBE_TIMEOUT_MS = 15_000;
+
+/** 探测完毕/失败/超时时统一硬释放临时媒体元素，避免游离解码器槽位泄漏。 */
+function releaseProbeMediaElement(media: HTMLMediaElement) {
+    media.onloadedmetadata = null;
+    media.onerror = null;
+    releaseMediaElementDecoder(media);
 }
 
 function readVideoMeta(url: string) {
     return new Promise<{ width: number; height: number; durationMs?: number }>((resolve) => {
         const video = document.createElement("video");
-        const done = () => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const width = video.videoWidth || 1280;
+            const height = video.videoHeight || 720;
             const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 1000) : undefined;
-            resolve({ width: video.videoWidth || 1280, height: video.videoHeight || 720, durationMs });
+            releaseProbeMediaElement(video);
+            resolve({ width, height, durationMs });
         };
-        video.onloadedmetadata = done;
-        video.onerror = done;
+        const timer = setTimeout(finish, MEDIA_META_PROBE_TIMEOUT_MS);
+        video.preload = "metadata";
+        video.muted = true;
+        video.playsInline = true;
+        video.onloadedmetadata = finish;
+        video.onerror = finish;
         video.src = url;
     });
 }
@@ -259,12 +304,19 @@ function readVideoMeta(url: string) {
 function readAudioMeta(url: string) {
     return new Promise<{ durationMs?: number }>((resolve) => {
         const audio = document.createElement("audio");
-        const done = () => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
             const durationMs = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration * 1000) : undefined;
+            releaseProbeMediaElement(audio);
             resolve({ durationMs });
         };
-        audio.onloadedmetadata = done;
-        audio.onerror = done;
+        const timer = setTimeout(finish, MEDIA_META_PROBE_TIMEOUT_MS);
+        audio.preload = "metadata";
+        audio.onloadedmetadata = finish;
+        audio.onerror = finish;
         audio.src = url;
     });
 }

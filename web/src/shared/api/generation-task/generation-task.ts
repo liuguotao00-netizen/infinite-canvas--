@@ -71,6 +71,14 @@ export async function recoverGenerationTaskMedia(id: string) {
     return result.task;
 }
 
+/** 取消排队中或运行中的当前用户统一生成任务（后端幂等处理终态任务）。 */
+export async function cancelGenerationTask(id: string) {
+    const taskId = id.trim();
+    if (!taskId) throw new Error("任务 ID 不能为空");
+    const result = await apiPost<CreateTaskResult>(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {});
+    return result.task;
+}
+
 /** 删除当前用户统一任务记录。 */
 export async function deleteGenerationTask(id: string) {
     const taskId = id.trim();

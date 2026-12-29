@@ -18,9 +18,70 @@ export enum CanvasNodeType {
     Config = "config",
     Video = "video",
     Audio = "audio",
+    ColorGrade = "colorgrade",
+    MediaConversion = "media-conversion",
     Director = "director",
     Group = "group",
 }
+
+/** 实时调色参数（单位与 CSS filter 一致：百分比 / 度）。 */
+export type CanvasColorGrade = {
+    brightness: number;
+    contrast: number;
+    saturate: number;
+    hueRotate: number;
+};
+
+/** 浏览器本地图像预处理算法枚举。 */
+export type CanvasMediaConversionOperation = "grayscale" | "edge-canny" | "invert-edge" | "sobel";
+
+type CanvasMediaConversionStatus = "idle" | "processing" | "completed" | "stale" | "error";
+
+export type CanvasMediaConversionState = {
+    operation: CanvasMediaConversionOperation;
+    status: CanvasMediaConversionStatus;
+    sourceNodeId?: string;
+    sourceFingerprint?: string;
+    resultWidth?: number;
+    resultHeight?: number;
+    errorMessage?: string;
+    updatedAt?: string;
+};
+
+/** 人像质感微调 5 维档位配置（单源定义，供节点元数据与提示词编译共用）。 */
+export type CanvasPortraitTextureSettings = {
+    personSceneFusion: "light" | "natural" | "deep";
+    lightingFusion: "soft" | "natural" | "atmosphere";
+    skin: "clear" | "natural" | "real";
+    texture: "soft" | "natural" | "grain";
+    sharpness: "soft" | "standard" | "high";
+};
+
+/** 表情精调局部重绘与边缘羽化融合元数据（支持异步轮询与页面刷新恢复后精准融合回原图）。 */
+export type CanvasPortraitEmotionEdit = {
+    sourceNodeId: string;
+    characterName: string;
+    presetId: string;
+    intimacy: number;
+    arousal: number;
+    label: string;
+    faceBox: {
+        id: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        source: "detected" | "manual";
+    };
+    editRegion: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
+    sourceWidth: number;
+    sourceHeight: number;
+};
 
 export type CanvasNodeTypeId = CanvasNodeType | `${CanvasNodeType}`;
 
@@ -202,6 +263,8 @@ export type CanvasNodeMetadata = {
     generateAudio?: string;
     characterOrientation?: string;
     watermark?: string;
+    /** 视频处理输出帧率设置，存具体整数帧率字符串（如 "24"/"30"/"60"）或报价档位（le30/le60/le120）。 */
+    fpsBand?: string;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;
@@ -222,14 +285,13 @@ export type CanvasNodeMetadata = {
         incomplete?: { completed: number; total: number; failed: number; missingBackground?: boolean };
     };
     imageLayer?: { groupId?: string; outputIndex?: number; kind?: "base" | "transparent" };
-    imageLayerMaterials?: { status?: string; groupId?: string; error?: string };
     layerDecomposition?: CanvasLayerDecomposition;
     imageLayerWorkflow?: CanvasImageLayerWorkflow;
     experimentalLayerPlan?: CanvasExperimentalLayerPlan;
-    regionMaskNodeId?: string;
-    regionBBox?: [number, number, number, number];
     referenceAudioNodeId?: string;
     references?: string[];
+    /** 标注区域编辑持久化蒙版 storageKey。 */
+    mask?: string;
     naturalWidth?: number;
     naturalHeight?: number;
     freeResize?: boolean;
@@ -248,9 +310,11 @@ export type CanvasNodeMetadata = {
     assetCategory?: AssetCategory;
     assetTags?: string[];
     originalFileName?: string;
-    workflowKind?: "character" | "scene" | "styleboard" | string;
-    layerExtraction?: { sourceResultStorageKey?: string; rejectedTaskId?: string };
-    emotionEdit?: { editRegion?: unknown };
+    workflowKind?: "character" | "scene" | "styleboard" | "portrait-texture" | string;
+    /** 人像质感微调 5 维参数。 */
+    portraitTexture?: CanvasPortraitTextureSettings;
+    /** 表情精调局部重绘与像素融合元数据。 */
+    portraitEmotionEdit?: CanvasPortraitEmotionEdit;
     fileUpload?: "uploading" | "error";
     imageRotation?: CanvasImageRotation;
     manualTitle?: boolean;
@@ -266,8 +330,16 @@ export type CanvasNodeMetadata = {
     /** 生成输出的显式序号：素材身份/物化按 taskId + outputIndex 匹配，不从节点 ID 后缀推断。 */
     outputIndex?: number;
     videoDraft?: boolean;
-    /** 草稿样片对应的源任务 ID（用于生成正片/续跑）。 */
+    /** 样片对应的源任务 ID（用于生成成片/续跑）。 */
     videoDraftSourceTaskId?: string;
+    /** 视频样片生命周期阶段（样片生成中/样片就绪/成片升级中/成片就绪）。 */
+    videoDraftStage?: "draft_generating" | "draft_ready" | "final_generating" | "final_ready";
+    /** 样片升级成片时选定/完成的分辨率（如 720p / 1080p / 4k）。 */
+    videoDraftResolution?: string;
+    /** 样片升成片失败时的错误摘要（原地回滚后展示供重试）。 */
+    videoDraftError?: string;
+    /** 标记该样片任务为仅参考素材无用户提示词模式（Seedance 2.5 referenceOnly）。 */
+    videoDraftReferenceOnly?: boolean;
     /** 视频截帧来源与时间点（仅截帧派生图片节点使用）。 */
     videoFrameSourceNodeId?: string;
     videoFrameTimeMs?: number;
@@ -286,11 +358,13 @@ export type CanvasNodeMetadata = {
     cameraControl?: CameraControlOptions;
     panoramaSourcePrompt?: string;
     panoramaFinalPrompt?: string;
-    panoramaProjection?: "equirectangular";
+    /** 全景投影模式：720° 等距柱状球面（equirectangular）或 360° 柱面（cylinder）。 */
+    panoramaProjection?: "equirectangular" | "cylinder";
+    /** 无损实时调色节点参数。 */
+    colorGrade?: CanvasColorGrade;
+    /** 浏览器本地图像预处理节点状态。 */
+    mediaConversion?: CanvasMediaConversionState;
     directorProject?: unknown;
-    versionOfNodeId?: string;
-    versionLabel?: string;
-    versionPrimary?: boolean;
     /** 节点内媒体版本历史（最近 30 条展示投影）；切换版本只替换媒体字段，节点 ID 与连线保持不变。 */
     mediaVersions?: CanvasMediaVersion[];
     /** 本地裁剪超过 30 条时暂存的早期版本；版本弹窗登记到服务端成功后从该列表移除，避免裁剪丢父版本。 */
@@ -344,6 +418,8 @@ export type CanvasNodeData =
     | CanvasNodeOfType<CanvasNodeType.Config>
     | CanvasNodeOfType<CanvasNodeType.Video>
     | CanvasNodeOfType<CanvasNodeType.Audio>
+    | CanvasNodeOfType<CanvasNodeType.ColorGrade>
+    | CanvasNodeOfType<CanvasNodeType.MediaConversion>
     | CanvasNodeOfType<CanvasNodeType.Director>
     | CanvasNodeOfType<CanvasNodeType.Group>;
 

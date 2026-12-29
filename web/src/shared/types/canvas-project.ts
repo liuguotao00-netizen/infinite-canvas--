@@ -32,6 +32,12 @@ export type SelectionBox = {
 
 export type ContextMenuState =
     | {
+          type: "canvas";
+          x: number;
+          y: number;
+          worldPosition: { x: number; y: number };
+      }
+    | {
           type: "node";
           x: number;
           y: number;
