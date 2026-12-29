@@ -39,6 +39,8 @@ description: 当前项目已实现的主要功能与前端模块归属
 - **全景图节点（`panorama`）**：支持文生全景、参考图生成全景与本地上传；生成固定 2048×1024；生成结果可作为球形全景背景发送到导演台
 - **导演台节点（`director`）**：独立 3D 场景，支持角色/群演/基础几何体/机位、全景背景、时间轴关键帧与截图/视频导出
 - **分组 / 图片组节点（`group`）**：支持将多个节点组织为逻辑分组，也用于承载多图批量生成的结果组（叠卡预览、展开查看、主图切换与版本管理）
+- **调色节点（`colorgrade`）**：接收上游图片做非破坏性实时调色预览（亮度/对比度/饱和度/色相），下游生成时自动烘焙为视觉参考
+- **图像预处理节点（`media-conversion`）**：浏览器端本地离线转换上游图片为灰度图、Canny 边缘线稿、反色线稿或 Sobel 素描底图（多输入冲突阻断，结果支持一键下载 PNG）
 - 节点支持拖拽移动与自动对齐吸附辅助线、四角缩放、查看基础信息和 JSON、锁定/解锁、删除/复制/粘贴、左右连接点建立上下游关系
 
 ### 摄像机
@@ -79,7 +81,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 - 计费：算力账户/流水/预占/结算/退款/待核对/人工复核、充值商品与库存原子预留、兑换码（整数微积分 `amountMicrocredits`）、会员周期；管理端可配置积分策略、自动退款与销售开关；账本运算使用受检整数溢出保护。`creditsEnabled` 关闭时任务与工作流草稿仍可生成、记录用量/日志并保留任务级防重，但不预占、不创建账单、不扣费；开启时创建事务内预占
 - 支付：支持支付宝网页支付与微信 Native 等 RPC 支付插件（`cmd/payment-alipay`、`cmd/payment-wechat` 与插件包）；配置字段单一来源（`siteOrigin`、支付宝必填 `sellerId`）、插件版本不匹配返回 `requiresReconfigure`；通知验签/大小上限/时间窗/幂等履约、事务内入账、过期关单、全量游标对账（详情真实分页 total）；`payment_orders.provider_trade_no` 部分唯一索引（空值除外）保证同一渠道流水号最多入账一笔订单
 - 支付异常：关单后收到真实支付写 `payment_anomalies` 一等记录，管理端按状态/渠道/订单/时间列表与详情，处理 `open → resolved|ignored`（备注必填、可登记外部退款流水号、CAS+审计）；**不实现网关自动原路退款**
-- 存储：对象存储 Provider 与位置快照归 storage 模块（公开存储配置唯一来源 `GET /api/storage/config`）；已接入 AWS SDK v2（S3/兼容 S3）、火山 TOS 官方 SDK、阿里云 OSS 官方 SDK、腾讯 COS SDK、七牛 Kodo SDK；云 SDK 请求统一注入 outbound 客户端并支持取消
+- 存储：对象存储 Provider 与位置快照归 storage 模块（公开存储配置唯一来源 `GET /api/storage/config`）；已接入 AWS SDK v2（S3/兼容 S3，含七牛 Kodo S3 兼容协议）、火山 TOS 官方 SDK、阿里云 OSS 官方 SDK、腾讯 COS SDK；云 SDK 请求统一注入 outbound 客户端并支持取消
 - 资源：`resources` 为用户媒体与生成结果真相源（`resource:{id}`）；访问统一经访问策略与 `/api/v1/resources/access` 批量解析；写入先对象后 DB、删除走 `resource_deletion_jobs` outbox（独立超时 context、失败退避重试）；隐藏任务/到期草稿清理正文后自动回收不再被任务/素材/画布/历史/日志/创作工作流/用户生图历史引用的资源；离线上传走 `resource_offload_jobs`；PostgreSQL 并发同 `uploadKey` 幂等
 - 上传与配额：支持普通上传分片与分片上传会话（`/api/v1/uploads`、`PUT /uploads/:id/chunks/:index`、`POST /uploads/:id/complete`）；`upload_reservations` 以 `reserved_bytes`/`status`/`expires_at` 在同一事务按 `used + active_reserved + size <= quota` 预留配额，完成/失败/过期结算或释放；分片合并失败保留分片可重试（仅成功消费/取消/过期清理删除目录）；同一 `uploadId` 并发/重复 `complete` 幂等
 - 出站安全：统一 `platform/outbound` 处理 HostPort（默认端口/IPv6/host:port）、本地 DNS 解析与全地址校验、代理 IP 直连保留 SNI/Host、多 IP 失败切换；`MCP_ALLOWED_PRIVATE_HOSTS` 与 `CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS` 相互独立；AI 视频代理写响应头前校验状态、`video/*` 内容类型与 Content-Length，超限返回 413 或中断响应，不伪装完整 200
@@ -99,7 +101,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 - **提示词库**：前台按标题搜索、标签/来源筛选、查看详情/封面/结果图、复制、加入我的素材；管理端支持提示词与分类的增删改查维护
 - **我的素材**：支持文本/图片素材新增、编辑、删除、搜索、类型筛选、分页、复制/下载；未登录保存在游客 IndexedDB scope，登录后同步到账号；云端优先返回 `resource:`；支持文件夹分类
 - **服务器素材库**：按标题/类型/标签搜索筛选、查看详情、复制文本或图片链接、加入我的素材或插入画布；管理端可维护
-- **Agent Skill**：系统 Skill、登录用户 Skill 与游客本地 Skill 统一选择（最多 5 个）；系统 Skill 支持目录与 Markdown/文本附属文件（全仓内置 Skill 均适配平台真实 33 工具，不含不可执行外部脚本）；单个根内容/附属文件最多 20000 Unicode 字符；全新数据库首次启动事务内 seed 内置 Skill
+- **Agent Skill**：系统 Skill、登录用户 Skill 与游客本地 Skill 统一选择（最多 5 个）；系统 Skill 支持目录与 Markdown/文本附属文件（全仓内置 Skill 均适配平台真实 39 工具，不含不可执行外部脚本）；单个根内容/附属文件最多 20000 Unicode 字符；全新数据库首次启动事务内 seed 内置 Skill
 
 ## 账号、认证与后台
 
@@ -114,7 +116,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 | Feature | 职责 |
 | --- | --- |
 | `auth` | 登录/注册/短信/找回表单与认证 API、会话 store、协议与验证码组件 |
-| `account` | 账户中心：概览、安全、外观/版本、账单/充值、用户级偏好设置 |
+| `account` | 独立个人中心（`/account/*`）：安全、账单、充值、偏好设置、长期记忆与更新日志 |
 | `canvas` | 画布工作区（`workspace/[id]` 页面私有结构、`components/` 可复用组件、`connection/`、`editor/`、`generation/`、`interaction/`、`lib/`、`media/`、`services/`、`stores/`、`viewport/`）、生成运行时接入、同步/租约/实时 |
 | `workbench` | 生图工作台、视频创作台、模型/媒体设置与选择器 |
 | `assets` / `asset-state` | 素材与服务器素材库 UI；`asset-state` 承载素材持久化 store 公共入口 |

@@ -52,7 +52,7 @@ cp .env.example .env
 | `CANVAS_VIDEO_FFMPEG_PATH` / `FFMPEG_PATH` / `FFPROBE_PATH` | 可选，视频分析与媒体探测使用的 ffmpeg / ffprobe 路径；配置时均必须为绝对且可执行路径（启动校验失败拒绝启动）；主镜像默认 `CANVAS_VIDEO_FFMPEG_PATH=/usr/bin/ffmpeg`，本地未配置时视频分析尝试使用缓存/下载精简 FFmpeg，不可用时启动准备任务告警并返回 `canvas_video_no_decoder` |
 | `WEB_DIST_DIR` | 后端托管的前端构建产物目录；仅当目录内存在 `index.html` 时生效，默认自动探测 `web/dist` |
 | `LOG_LEVEL` / `LOG_FORMAT` | `debug|info|warn|error`、`json|text`；日志对错误文本做 URL userinfo/令牌脱敏 |
-| `SHUTDOWN_TIMEOUT_SECONDS` | 优雅关停分段独立预算基准（默认 **35 秒**，匹配容器 `stop_grace_period: 45s`：立即摘流 `/readyz` 并关闭独立 `sseShutdownCh` 通知活跃 SSE 长流体面退出〔严禁设置 `http.Server.BaseContext`，保障在途写请求完成〕，随后按 15s HTTP / 10s Agent / 15s Worker 分段排空退出） |
+| `SHUTDOWN_TIMEOUT_SECONDS` | 优雅关停分段独立预算基准（默认 **35 秒**，匹配容器 `stop_grace_period: 45s`：立即摘流 `/readyz` 并关闭独立 `sseShutdownCh` 通知活跃 SSE 长流体面退出〔严禁设置 `http.Server.BaseContext`，保障在途写请求完成〕，随后按 14s HTTP / 9s Agent / 12s Worker 分段排空退出） |
 | `GIN_MODE` | 未配置时默认 `release`；本地调试可设 `debug` |
 | `AGENT_RUNNER_URL` / `AGENT_RUNNER_TOKEN` / `AGENT_BRIDGE_HOST` | 生产必填（`APP_ENV=production`/`RENDER=true`）：独立 agent-runner URL、≥32 位共享 token、Bridge 回调主机名；开发留空 `AGENT_RUNNER_URL` 回退本地内嵌 Node 子进程 |
 | `AGENT_BRIDGE_LISTEN_ADDR` | 进程级单一固定共享 Bridge 监听地址：**生产必填且禁止 `:0`**（Compose/Render 固定为 `0.0.0.0:18081`），本地开发默认 `127.0.0.1:0` 全进程复用 |

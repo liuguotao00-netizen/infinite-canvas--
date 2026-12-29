@@ -35,7 +35,7 @@ description: 画布本地存储、节点结构、媒体文件与清理机制
 画布/素材采用**本地优先、云端权威**：本地写入先落盘成功，再以每账号 scope 的 outbox/journal 同步到云端；远端失败不回滚本地，本地未同步项必须可见、可重试、可撤销。
 
 - **账号 scope 隔离**：IndexedDB 数据按 `guest` 或用户 ID 加前缀；切号前先刷出当前 scope 的防抖队列/持久化，旧账号队列保留在旧 scope，不与新账号合并；刷新页面按 scope 恢复本地草稿。
-- **outbox / pending journal 与叶子路径字段级并发合并**：画布编辑记录为待同步 mutation（`mutationId`、`baseRevision`、叶子 ops、`prepared/localPrepared/rebaseSource` 基线、`repairCount/reconcileCount`），按账号串行执行。首次发送封存业务身份；未知结果（断线/超时/5xx）复用同一 `mutationId + baseRevision + operations` 重放，只刷新临时 `editProofs`；服务端明确拒绝并与远端重新合并产生不同请求时才换新 `mutationId/baseRevision`；409 `canvas_mutation_id_reused` 先核对云端结果再重新合并，不换键盲发。服务端 `PATCH /api/v1/canvas-projects/:id/operations` 升级为**叶子路径字段级并发合并**（对齐影策）：非创建请求仍必填正整数 `baseRevision`，`patch_node` 强制要求完整 `Before` 基线校验，不再因 `baseRevision != currentRevision` 一刀切拒绝，而是在行锁保护下基于 `before/beforeValue` 将叶子补丁直接合并到最新文档——不同节点或同节点不同字段自动合并成功并递增 `revision`，仅同字段基线发生变化时才返回 `canvas_field_conflict`（旧 `canvas_revision_conflict` 客户端三路 rebase 逻辑保留兜底）。普通版本冲突自动合并有界（3 次），素材引用修复最多一次；只有不可合并、次数耗尽或落盘失败才 `conflict` 并保留原 journal 与 recovery 副本。回执只确认发送时的快照 A，期间新编辑 B 继续基于确认版本排队。页面文档（nodes/connections/chatSessions 等）以 `useCanvasStore` 为唯一事实来源，远端刷新/Agent 服务端写入直接驱动页面，不再由 React 局部副本回写覆盖 Store。
+- **outbox / pending journal 与叶子路径字段级并发合并**：画布编辑记录为待同步 mutation（`mutationId`、`baseRevision`、叶子 ops、`prepared/localPrepared/rebaseSource` 基线、`repairCount/reconcileCount`），按账号串行执行。首次发送封存业务身份；未知结果（断线/超时/5xx）复用同一 `mutationId + baseRevision + operations` 重放，只刷新临时 `editProofs`；服务端明确拒绝并与远端重新合并产生不同请求时才换新 `mutationId/baseRevision`；409 `canvas_mutation_id_reused` 先核对云端结果再重新合并，不换键盲发。服务端 `PATCH /api/v1/canvas-projects/:id/operations` 升级为**叶子路径字段级并发合并**：非创建请求仍必填正整数 `baseRevision`，`patch_node` 强制要求完整 `Before` 基线校验，不再因 `baseRevision != currentRevision` 一刀切拒绝，而是在行锁保护下基于 `before/beforeValue` 将叶子补丁直接合并到最新文档——不同节点或同节点不同字段自动合并成功并递增 `revision`，仅同字段基线发生变化时才返回 `canvas_field_conflict`（旧 `canvas_revision_conflict` 客户端三路 rebase 逻辑保留兜底）。普通版本冲突自动合并有界（3 次），素材引用修复最多一次；只有不可合并、次数耗尽或落盘失败才 `conflict` 并保留原 journal 与 recovery 副本。回执只确认发送时的快照 A，期间新编辑 B 继续基于确认版本排队。页面文档（nodes/connections/chatSessions 等）以 `useCanvasStore` 为唯一事实来源，远端刷新/Agent 服务端写入直接驱动页面，不再由 React 局部副本回写覆盖 Store。
 - **远删核实与恢复副本**：本地数值 `revision` 不代表已确认云端基线；远端快照列表缺项、无权限、单次 404 均不清理本地有内容项目。已确认基线项目缺项或 404 时必须再用 `GET /api/v1/canvas-projects/:id/sync-status` 核实，仅 `exists === false` 是明确远删事实；证据不足保留本地原稿、pending journal 与基线并标记 `conflict` 待核对。核实、备份与清理的异步回包每次返回后都重新校验账号 scope、会话 epoch 与令牌，并基于最新 store 项目、待同步 journal 与项目身份应用结果，禁止用请求前整包快照覆盖等待期间的新编辑、新项目或本地删除；缺项核实为存在/网络异常时保留原稿与 journal 待核对，本地已删除项目不复活。确认远删先可靠写入当前最新本地内容恢复副本（`mfncanvas:canvas-unverified-recovery:<id>` 及索引）和清理意图（`mfncanvas:canvas-remote-deletions`），全部写入成功并复核最新内容一致后才删除本地项目、journal 与基线；写失败禁止继续清理。真实 IndexedDB 使用单事务原子写恢复键与索引，非事务存储先写恢复键，索引写失败仍可经枚举恢复键发现并支持重试补齐索引；备份期间本地继续编辑时更新恢复副本但保留原稿与 journal 待核对，不用旧备份授权清理新内容。已确认远删的旧 ID 不自动复活；画布列表的“画布恢复副本”区域可导出压缩包或另存为新画布（新 ID）。
 - **pending 可见**：画布列表/选择器只合并服务端当前分页结果 + 经同一关键词/排序过滤后的本地 pending 项，并显示“待同步”标记；不再把全部本地缓存无条件追加到列表。素材库与选择器登录后展示本地 pending 分组并支持重试；远端 total=0 时仍显示本地已保存素材，上传先 durable 写入 IDB 再更新列表，远端保存成功后才 invalidate 更新状态，失败保留本地并提示“本地已保存、云端同步失败”。
 - **搜索/删除语义**：搜索/筛选只作用于服务端当前分页与经过相同条件的 pending 项，不把未命中本地缓存混入结果；批量删除只针对当前明确选中的可见 ID（或带确认的服务端 total 删除全部），不扩大删除范围；删除先写本地 tombstone/outbox，远端确认后再清理本地，失败保留可重试/撤销，不吞掉远端错误。
@@ -93,7 +93,7 @@ type CanvasProject = {
 ### 素材强删（`purge=true`）与画布自动断链修复
 
 - 个人素材删除（`DELETE /api/v1/assets/:id`、`POST /api/v1/assets/batch-delete`）默认 `purge=false` 受 `AssetUseGuard` 画布/历史引用保护（命中返回 `asset_in_use`）；支持显式传入 **`purge=true` 二次确认强删**：跳过画布/历史引用拦截（仍严格保护官方素材、跨用户资源与在途生成任务），在配额锁 → 账号写锁 → 素材行 → 资源行单事务内立即删除素材与不再被非画布实体引用的 `resources` 行并投递物理删除 outbox，提交后失效容量缓存**秒级释放存储配额**。
-- 画布加载严格对齐影策：`GET /api/v1/canvas-projects/:id` **不在内存改写 DB 原文**（已移除 `RepairPurgedCanvasMediaOnLoad`）；当素材被强删后，仅在画布保存/同步（`RepairPurgedCanvasMediaOnSave`）时自动温和检测已从 `resources` 彻底删除的断链媒体引用，剥离失效资源引用（含主媒体、`videoPreview`/`imageRotation`、`mediaVersions`）并重置受影响节点的任务绑定，既保证 `GET` 后的 `patch_node` 基于原文零 409 冲突，又确保保存时彻底清理断链。
+- 画布加载`GET /api/v1/canvas-projects/:id` **不在内存改写 DB 原文**（已移除 `RepairPurgedCanvasMediaOnLoad`）；当素材被强删后，仅在画布保存/同步（`RepairPurgedCanvasMediaOnSave`）时自动温和检测已从 `resources` 彻底删除的断链媒体引用，剥离失效资源引用（含主媒体、`videoPreview`/`imageRotation`、`mediaVersions`）并重置受影响节点的任务绑定，既保证 `GET` 后的 `patch_node` 基于原文零 409 冲突，又确保保存时彻底清理断链。
 
 ### 媒体身份、素材登记与绑定
 
@@ -134,7 +134,7 @@ type CanvasProject = {
 ```ts
 type CanvasNodeData = {
   id: string;
-  type: "image" | "panorama" | "text" | "config" | "video" | "audio" | "director" | "group";
+  type: "image" | "panorama" | "text" | "config" | "video" | "audio" | "director" | "group" | "colorgrade" | "media-conversion";
   title: string;
   position: { x: number; y: number };
   width: number;
@@ -146,7 +146,7 @@ type CanvasNodeData = {
 通用字段：
 
 - `id`：节点 ID。
-- `type`：节点类型：`image`（图片）、`panorama`（全景图）、`text`（文本）、`config`（生成配置）、`video`（视频）、`audio`（音频）、`director`（导演台）、`group`（图片组）。
+- `type`：节点类型：`image`（图片）、`panorama`（全景图）、`text`（文本）、`config`（生成配置）、`video`（视频）、`audio`（音频）、`director`（导演台）、`group`（图片组）、`colorgrade`（调色）、`media-conversion`（图像预处理）。
 - `title`：节点标题。
 - `position`：画布世界坐标，不是屏幕坐标。
 - `width` / `height`：画布世界坐标下的节点尺寸。
@@ -158,13 +158,13 @@ type CanvasNodeData = {
 - 生成配置与合同：`generationSpec`（规范生成合同，含版本/模式/提示词/模型/参数/引用绑定）、`inputSnapshot`、`generationMode`、`generationType`、`model`、`channelId`、`logicalModelId`、`size`、`quality`、`imageResolution`、`imageParameters`、`transparentBackground`、`imageOutputFormat`、`count`、`seconds`、`vquality`、`mode`、`negativePrompt`、`generateAudio`、`watermark`、`audioVoice`/`audioFormat`/`audioSpeed`/`audioInstructions`/`audioMode`/`audioVoiceBindings`、`references`、`firstFrameNodeId`/`lastFrameNodeId`、`videoReferenceMode`、`cameraControl`。
 - 任务追踪与交付：`taskId` 是**唯一任务/结果 ID**（轮询、恢复与素材归属只读该字段）；`outputIndex`（显式输出序号，素材身份/物化按 `taskId + outputIndex` 精确匹配，不再从节点 ID 后缀推断）；`deliveryReceipt`（统一交付回执，按物化结果/目标/交付意图独立去重）；`clientTaskId` 为客户端占位 ID；`taskBackend` 为 `"account" | "workflow"`；另有 `startedAt`、`progress`、`taskUpdatedAt`、`generationEffectKeys`。
 - 媒体与版本：`storageKey`、`mimeType`、`bytes`、`naturalWidth`/`naturalHeight`、`durationMs`、`hasAudio`、`waveform`、`imageRotation`、`mediaRecipe`（原件与本地/AI 配方步骤，AI 步骤只记录已保存产物）、`mediaVersions`（节点内最近 30 条版本展示投影）、`mediaVersionArchive`（本地裁剪超过 30 条时暂存的早期版本，版本弹窗登记到服务端后按服务端权威编号回写并清理暂存）、`currentMediaVersionId`、`currentMediaCandidateIndex`（版本候选当前下标）、`assetId`、`assetCategory`、`assetTags`、`originalFileName`。服务端版本表为完整历史权威来源；**媒体版本强归属前提**：`POST /api/v1/canvas-projects/:id/versions` 强制要求父 `canvas_projects`、目标节点与父版本均已存在且归属当前用户（否则直接返回 404/409 拒写且绝不落库、不扣配额，已彻底删除 `pending_reason` 列与 `canvas_version_pending` 状态；前端登记版本前先确保画布建库保存，再按父→子拓扑序提交）。
-- 画布结构：`isBatchRoot`、`batchRootId`、`batchChildIds`、`primaryImageId`、`imageBatchExpanded`、`groupId`、`collapsed`（`group` 折叠态，折叠为 56px 紧凑卡片并隐藏子节点/连线，不删数据）、`accentColor`（`group` 7 色语义背板：`blue | green | violet | amber | rose | teal | slate`）、`expandedHeight`（折叠前展开高度）、`versionOfNodeId`、`versionLabel`、`versionPrimary`、`copiedFromNodeId`、`generationResultPlacement`。
-- 其他领域：`directorProject`、`panoramaProjection`、`workflowKind`、`imageLayerGroup`/`imageLayer`、`regionMaskNodeId`/`regionBBox`、`videoDraft`/`videoDraftSourceTaskId` 等。
+- 画布结构：`isBatchRoot`、`batchRootId`、`batchChildIds`、`primaryImageId`、`imageBatchExpanded`、`groupId`、`collapsed`（`group` 折叠态，折叠为 56px 紧凑卡片并隐藏子节点/连线，不删数据）、`accentColor`（`group` 7 色语义背板：`blue | green | violet | amber | rose | teal | slate`）、`expandedHeight`（折叠前展开高度）、`copiedFromNodeId`、`generationResultPlacement`。
+- 其他领域：`directorProject`、`panoramaProjection`、`workflowKind`、`imageLayerGroup`/`imageLayer`、`mask`（区域标注持久化的蒙版 `storageKey`）、`videoDraft`/`videoDraftStage`（`draft_generating | draft_ready | final_generating | final_ready`）/`videoDraftSourceTaskId`/`videoDraftResolution`（样片升成片分辨率）/`videoDraftError`（升成片失败摘要）/`videoDraftReferenceOnly`（仅参考素材无提示词样片标记）等。
 
 不同节点的使用方式：
 
 - 图片节点：`content` 是当前可展示的图片 URL，通常是 `blob:` URL 或 `/api/resources/{id}/file`；`storageKey` 指向本地图片 Blob 或 `resource:{id}`；`naturalWidth/naturalHeight/bytes/mimeType` 保存原图信息。
-- 视频节点：`content` 是当前可播放的视频 URL；`storageKey` 指向本地/云端媒体；`bytes/mimeType/durationMs/hasAudio` 保存文件信息；`videoDraft` 标记草稿样片，`videoDraftSourceTaskId` 指向源任务。
+- 视频节点：`content` 是当前可播放的视频 URL；`storageKey` 指向本地/云端媒体；`bytes/mimeType/durationMs/hasAudio` 保存文件信息；`videoDraft` 标记草稿样片，`videoDraftStage` 记录样片/成片生命周期阶段（`draft_generating | draft_ready | final_generating | final_ready`），`videoDraftSourceTaskId` 指向源样片任务，`videoDraftResolution` 记录升成片选定分辨率，`videoDraftError` 记录升成片失败回滚后的错误摘要，`videoDraftReferenceOnly` 标记仅参考素材样片模式。
 - 文本节点：`content` 保存纯文本正文（权威文本）；`richText` 保存 Tiptap JSON 富文本结构，行内编辑、生成写回或 Agent 更新正文时清空；`textFormat` 为 `markdown` 时按 Markdown 排版展示；`fontSize` 保存字号基准并随节点尺寸缩放；`prompt/status/errorDetails` 保存生成状态。公开分享白名单保留 `content`、`richText`、`textFormat`、`fontSize`。
 - 生成配置节点：`generationMode/model/size/count/references` 保存生成配置；`generationMode` 可选择文本、图片、视频或音频；上游输入通过 `connections` 计算。
 - 图片组节点：根节点用 `isBatchRoot/batchChildIds/primaryImageId/imageBatchExpanded` 记录批量生成结果；子图节点用 `batchRootId` 指回根节点。
@@ -188,9 +188,9 @@ type CanvasConnection = {
 
 ### 编辑删除、锁定、历史与依赖重算规则
 
-- **删除命令与 UI 清理**：`CanvasEditor.deleteNodes`/删除工具返回实际删除集合（包含批次成员与组闭包）；键盘 `Delete/Backspace`、右键菜单、悬浮工具栏、选择工具栏与清空画布统一调用同一命令。成功提交后 UI 按实际删除集合清空选区、连线选择、所有关联浮层/预览/编辑/裁剪/蒙版/解码/视频处理/版本对话框与上下文菜单，并触发媒体引用回收；锁定、历史暂停或提交失败时返回空回执，不提前清理界面。
-- **服务端文档规则**（`internal/modules/canvas/document/document.go`）：`metadata.locked` 必须是 JSON 布尔，损坏的非布尔值按锁定处理；锁定节点只允许仅将 `metadata.locked` 置为布尔 `false` 的解锁补丁，删除、普通字段补丁与任务回写都被 409 拒绝。删除引用时按整批操作后的最终删除节点集合判断依赖：同一批共同删除引用者与被引用者不受输入顺序影响，单删仍被节点引用契约任一删除保护字段（首尾帧、蒙版、参考音频、参考列表、图层、生成绑定、配音绑定、截帧/派生来源、结构分组/批次、导演工程引用与提示词 `@[node:<id>]` 提及）引用的来源返回字段冲突；`versionOfNodeId`/`copiedFromNodeId` 仅作溯源，不阻止删除。
-- **节点引用契约**（`internal/modules/canvas/contract/node_references.go`，由 `go generate ./internal/modules/canvas/contract` 写入 `web/src/features/canvas/lib/generation-contract.generated.ts` 的 `NODE_REFERENCE_FIELDS`/`NODE_REFERENCE_MENTION_PATTERN`）：字段清单声明路径、形态与用途（`blocksDelete`/`dependsOn`），服务端删除校验与前端撤销/重做保护、依赖上游排序共用同一清单及 `internal/modules/canvas/contract/testdata/node_reference_cases.json` 跨端样例；覆盖单值引用（`firstFrameNodeId`/`lastFrameNodeId`/`regionMaskNodeId`/`referenceAudioNodeId`/`videoFrameSourceNodeId`/`groupId`/`batchRootId`/`primaryImageId`/`videoEnhance.sourceNodeId`/`videoDepth.sourceNodeId`/`layerDecomposition.sourceNodeId`/`imageLayerWorkflow.sourceNodeId`/`experimentalLayerPlan.sourceNodeId`）、列表引用（`references`/`batchChildIds`）、结构化对象引用（`imageLayerGroup.layers[].nodeId`、`generationSpec.referenceBindings[].nodeId`、`audioVoiceBindings[].characterNodeId/audioNodeId`、`experimentalLayerPlan.requests[].nodeId`）、提示词提及（`prompt`/`composerContent`/`generationSpec.prompt`）与导演工程 JSON 深引用（`directorProject`）。
+- **删除命令与 UI 清理**：`CanvasEditor.deleteNodes`/删除工具返回实际删除集合（包含批次成员与组闭包）；键盘 `Delete/Backspace`、右键菜单、悬浮工具栏、选择工具栏与清空画布统一调用同一命令。成功提交后 UI 按实际删除集合清空选区、连线选择、所有关联浮层/预览/编辑/裁剪/区域标注/涂鸦标注/解码/视频处理/版本对话框与上下文菜单，并触发媒体引用回收；锁定、历史暂停或提交失败时返回空回执，不提前清理界面。
+- **服务端文档规则**（`internal/modules/canvas/document/document.go`）：`metadata.locked` 必须是 JSON 布尔，损坏的非布尔值按锁定处理；锁定节点只允许仅将 `metadata.locked` 置为布尔 `false` 的解锁补丁，删除、普通字段补丁与任务回写都被 409 拒绝。删除引用时按整批操作后的最终删除节点集合判断依赖：同一批共同删除引用者与被引用者不受输入顺序影响，单删仍被节点引用契约任一删除保护字段（首尾帧、参考音频、参考列表、图层、生成绑定、配音绑定、截帧/派生来源、结构分组/批次、导演工程引用与提示词 `@[node:<id>]` 提及）引用的来源返回字段冲突；`copiedFromNodeId` 仅作溯源，不阻止删除（区域标注蒙版以节点自身的 `metadata.mask` 持久化，不再使用独立蒙版节点引用）。
+- **节点引用契约**（`internal/modules/canvas/contract/node_references.go`，由 `go generate ./internal/modules/canvas/contract` 写入 `web/src/features/canvas/lib/generation-contract.generated.ts` 的 `NODE_REFERENCE_FIELDS`/`NODE_REFERENCE_MENTION_PATTERN`）：字段清单声明路径、形态与用途（`blocksDelete`/`dependsOn`），服务端删除校验与前端撤销/重做保护、依赖上游排序共用同一清单及 `internal/modules/canvas/contract/testdata/node_reference_cases.json` 跨端样例；覆盖单值引用（`firstFrameNodeId`/`lastFrameNodeId`/`referenceAudioNodeId`/`videoFrameSourceNodeId`/`groupId`/`batchRootId`/`primaryImageId`/`videoEnhance.sourceNodeId`/`videoDepth.sourceNodeId`/`layerDecomposition.sourceNodeId`/`imageLayerWorkflow.sourceNodeId`/`experimentalLayerPlan.sourceNodeId`）、列表引用（`references`/`batchChildIds`）、结构化对象引用（`imageLayerGroup.layers[].nodeId`、`generationSpec.referenceBindings[].nodeId`、`audioVoiceBindings[].characterNodeId/audioNodeId`、`experimentalLayerPlan.requests[].nodeId`）、提示词提及（`prompt`/`composerContent`/`generationSpec.prompt`）与导演工程 JSON 深引用（`directorProject`）。
 - **交付保护**：已交付的媒体结果遇到目标锁定、换源（任务归属变化）或目标删除时，保留真实交付回执（`deliveryReceipt`）、媒体字段与物化事实作为可恢复结果，不覆盖目标节点、不新建任务、不重复扣费；解锁或恢复目标后可按原任务补写（Agent 写回与对账复用同一判断）。
 - **配置/提示词历史**：作者提示词写入（含配置节点组装提示词）使用 `author-input` 来源按 `节点 ID + 字段` 分组，连续输入合并为一组撤销；任务、远端与 Agent 回写不污染作者历史。增量历史最多保留 50 组；新动作清空未来栈（包括连续输入抵消为无变化）；历史淘汰、未来栈清空、撤销/重做与页面卸载会复核资源键，当前节点、其他项目、素材库以及仍存在的前/后栈引用都受保护。
 - **媒体替换**：上传替换与素材替换先清理旧 `taskId/clientTaskId/taskBackend`、`assetId`、`deliveryReceipt`、`generationEffectKeys`、`inputSnapshot`、预览/旋转/字幕/波形/视频处理/图层派生与批次字段等残留，再写入新媒体字段并按版本登记旧媒体；撤销替换可恢复旧媒体且新旧版本都不被提前清理。

@@ -90,7 +90,7 @@ cd web && bun install && bun run dev   # http://localhost:3000
 完整模板与注释见 [.env.example](.env.example)。要点：
 
 - `APP_ENV`：`development` / `production`（`RENDER=true` 同样视为生产）。
-- 生产必填：`ADMIN_PASSWORD`（≥12 位且非 `mfncanvas`；`ADMIN_PHONE` 可选无默认）、`JWT_SECRET`（≥32 字符且非默认）、`DATA_ENCRYPT_KEY`（≥16 字符）、`PUBLIC_BASE_URL`（合法 URL）、`METRICS_TOKEN`（≥16 字符）、`DATABASE_DSN`、`AGENT_RUNNER_URL`（合法 URL）、`AGENT_RUNNER_TOKEN`（≥32 字符）、`AGENT_BRIDGE_HOST`。生产强制使用独立 `agent-runner`，不回退本地内嵌 Node；`DATA_ENCRYPT_KEY` 用于存储/渠道/支付凭据加密，轮换后旧密文不可解，需重新录入凭据。
+- 生产必填：`ADMIN_PASSWORD`（≥12 位且非 `mfncanvas`；`ADMIN_PHONE` 可选无默认）、`JWT_SECRET`（≥32 字符且非默认）、`DATA_ENCRYPT_KEY`（≥16 字符）、`PUBLIC_BASE_URL`（合法 URL）、`METRICS_TOKEN`（≥16 字符）、`DATABASE_DSN`、`AGENT_RUNNER_URL`（合法 URL）、`AGENT_RUNNER_TOKEN`（≥32 字符）、`AGENT_BRIDGE_HOST`、`AGENT_BRIDGE_LISTEN_ADDR`（生产必填固定 `host:port` 且禁 `:0`）。生产强制使用独立 `agent-runner`，不回退本地内嵌 Node；`DATA_ENCRYPT_KEY` 用于存储/渠道/支付凭据加密，轮换后旧密文不可解，需重新录入凭据。
 - `STORAGE_DRIVER` / `DATABASE_DSN`：仅支持 `postgres`（默认 `postgres`，传 `sqlite` 等不支持驱动直接报错拒绝）。
 - `REDIS_ADDR` 等 Redis 配置：必需；`TRUSTED_PROXIES`：可信反向代理，默认不信任转发头；`CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS`：普通上游/对象存储私网出站白名单 `host[:port]`；`MCP_ALLOWED_PRIVATE_HOSTS`：MCP 专用私网白名单（独立）；`PAYMENT_PLUGIN_DEV_BUILD`：仅本地显式开启支付插件运行时构建（生产禁止）。
 - 端口与探针：Docker/Compose/Render/发布包 `PORT=3000`，本地默认 `8080`；`/readyz` 为就绪探针，`/metrics` 生产需 Bearer Token。

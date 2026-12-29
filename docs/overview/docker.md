@@ -41,7 +41,7 @@ openssl rand -hex 24      # AGENT_RUNNER_TOKEN（不少于 32 位，Go 服务与
 - `ADMIN_PASSWORD`：首次启动空库时创建管理员使用；已存在则忽略，不覆盖密码。`ADMIN_PHONE` 可选，留空表示不绑定（无默认值）。
 - `DATA_ENCRYPT_KEY` 轮换后旧密文不可解密，需要重新录入渠道/存储/支付凭据。
 - `AGENT_RUNNER_TOKEN` 必填且不少于 32 位；Compose 强制校验，未填写时直接报错拒绝启动。`AGENT_RUNNER_URL`（Compose 覆盖为 `http://agent-runner:8081`）、`AGENT_BRIDGE_HOST`（Compose 覆盖为 `app`）与 `AGENT_BRIDGE_LISTEN_ADDR=0.0.0.0:18081`（生产必填固定端口且禁止 `:0`）由 Compose 显式注入；独立部署/Render 需按实际地址填写。
-- Compose 会显式覆盖容器内 `PORT: "3000"`、`REDIS_ADDR=redis:6379`、`STORAGE_DRIVER=postgres`、容器内 `DATABASE_DSN`、`SHUTDOWN_TIMEOUT_SECONDS=35`（匹配容器 `stop_grace_period: 45s`，按 15s HTTP / 10s Agent / 15s Worker 分段独立预算关停）以及多实例友好连接池 `DB_MAX_OPEN_CONNS=20` / `DB_MAX_IDLE_CONNS=10`；对接云托管 TLS Redis 时可设 `REDIS_TLS=true`。`.env` 中的本地 `PORT=8080` 不会污染容器。
+- Compose 会显式覆盖容器内 `PORT: "3000"`、`REDIS_ADDR=redis:6379`、`STORAGE_DRIVER=postgres`、容器内 `DATABASE_DSN`、`SHUTDOWN_TIMEOUT_SECONDS=35`（匹配容器 `stop_grace_period: 45s`，按 14s HTTP / 9s Agent / 12s Worker 分段独立预算关停）以及多实例友好连接池 `DB_MAX_OPEN_CONNS=20` / `DB_MAX_IDLE_CONNS=10`；对接云托管 TLS Redis 时可设 `REDIS_TLS=true`。`.env` 中的本地 `PORT=8080` 不会污染容器。
 
 ## 2. Compose 编排
 
@@ -149,7 +149,7 @@ docker run -d --name mfncanvas --network mfncanvas-net \
   - `mfncanvas_agent_runner_up`：独立 Agent Runner 后台探活状态（`1` 可用 / `0` 不可用）；
   - `mfncanvas_storage_capacity_exceeded`：启用中的对象存储是否存在容量超限告警（`1` 告警 / `0` 正常，不禁用生产 S3）；
   - `mfncanvas_goroutine_panics_total{component}`：后台协程 panic 捕获计数。
-- `/readyz` 检查失败返回 HTTP 503；进程收到 SIGTERM/SIGINT 进入优雅关停时立即将 `/readyz` 置 503 并关闭独立 `sseShutdownCh` 通知活跃 SSE 长流体面退出（**严禁在 `http.Server` 上设置 `BaseContext`**，保障在途普通 HTTP 写请求正常完成），随后按分段独立预算（默认 `SHUTDOWN_TIMEOUT_SECONDS=35`：15s HTTP 排空 → 10s Agent 停机 → 15s Worker 退出）平稳停机。
+- `/readyz` 检查失败返回 HTTP 503；进程收到 SIGTERM/SIGINT 进入优雅关停时立即将 `/readyz` 置 503 并关闭独立 `sseShutdownCh` 通知活跃 SSE 长流体面退出（**严禁在 `http.Server` 上设置 `BaseContext`**，保障在途普通 HTTP 写请求正常完成），随后按分段独立预算（默认 `SHUTDOWN_TIMEOUT_SECONDS=35`：14s HTTP 排空 → 9s Agent 停机 → 12s Worker 退出）平稳停机。
 - 置于 Nginx 后时设置 `PUBLIC_BASE_URL` 为对外 HTTPS 地址；仅当存在可信反代时才配置 `TRUSTED_PROXIES`（IP/CIDR 逗号分隔），默认不信任 `X-Forwarded-For` / `X-Real-IP`。Nginx 反代模板（`nginx-mfncanvas.conf.example`）需保留：
   - `map $http_upgrade $connection_upgrade`（仅在 WebSocket 升级时传递 `Connection: upgrade`，避免破坏普通 HTTP/1.1 与 SSE 长连 keep-alive）；
   - `proxy_set_header Host $http_host;`（保留非标准端口，避免丢失端口引发 WebSocket / CSRF Origin 403）；

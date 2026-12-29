@@ -1,11 +1,11 @@
 ---
 title: 数据库说明
-description: PostgreSQL 专一支持 + Dialect 方言扩展口、Goose 原生 00001_init.sql 基线、SHA-256 指纹预检、14 模块 model/dto 92 张业务表归属与重置流程
+description: PostgreSQL 专一支持 + Dialect 方言扩展口、Goose 原生 00001_init.sql 基线、SHA-256 指纹预检、14 模块 model/dto 93 张业务表归属与重置流程
 ---
 
 # 数据库说明
 
-本文档描述后端当前目标 schema、版本化迁移流程、迁移锁与 14 模块 92 张业务表归属（另含 1 张元数据表 `schema_meta`）。后端通过 GORM 访问数据库，但**生产建表只允许版本化迁移**，启动路径不执行 `AutoMigrate`。
+本文档描述后端当前目标 schema、版本化迁移流程、迁移锁与 14 模块 93 张业务表归属（另含 1 张元数据表 `schema_meta`）。后端通过 GORM 访问数据库，但**生产建表只允许版本化迁移**，启动路径不执行 `AutoMigrate`。
 
 ## 1. 数据库支持范围
 
@@ -47,7 +47,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
-| 1 | `internal/platform/database/migrations/postgres/00001_init.sql` | **最终完整 PostgreSQL schema 单一来源**（92 张业务表 + 1 张 `schema_meta`，含部分索引与部分唯一索引）；与 14 模块 `model/` 通过真实 PG 物理测试双向对齐 |
+| 1 | `internal/platform/database/migrations/postgres/00001_init.sql` | **最终完整 PostgreSQL schema 单一来源**（93 张业务表 + 1 张 `schema_meta`，含部分索引与部分唯一索引）；与 14 模块 `model/` 通过真实 PG 物理测试双向对齐 |
 
 - **未发布前可直接修改 `00001_init.sql` 基线**：项目尚未上线，不保留旧数据兼容/回填/双读；任何 schema 变更直接同步对应模块的 `model/` 结构体与 `migrations/postgres/00001_init.sql`（不追加 `00002+` 修旧数据迁移，也不保留历史列兼容；已彻底删除旧 GORM `00001_init.go`、`initschema/` 64 文件与手写列/索引预检）。
 - **发布后只能追加版本**：一旦正式发布/冻结基线，`00001_init.sql` 不可再修改，后续结构变更必须新增 `00002_*.sql`、`00003_*.sql` 等版本，且迁移版本必须保持单向、可回滚。
@@ -57,8 +57,8 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
   - 已初始化库必须满足 `current == migrations.LatestVersion()`，且 `schema_meta(key='baseline_sha256')` 与嵌入 `00001_init.sql` 的 SHA-256 指纹完全一致；
   - 凡旧同号 v1、缺 `schema_meta`、手工改表或基线 SQL 已更新的旧库均只读拒绝并完整保留原库业务数据。
 - **物理 schema 自动防漂移（`internal/archtest`）**：
-  - `schema_ownership_test.go`（`TestTableOwnershipExplicitAndUnique`、`TestMigrationDisablesForeignKeyConstraints`）汇总 14 模块 `model.Models()` + `billing/team` + `platform/audit` 共 **92 张业务表**（另含 1 张元数据表 `schema_meta`），与 `00001_init.sql` 的 `CREATE TABLE` 双向精确对齐并断言零外键。
-  - `schema_physical_test.go`（`TestPhysicalSchemaPostgres`）在真实 PostgreSQL 隔离 schema 上执行 `00001_init.sql` 后，读取 `pg_attribute`/`format_type`、`pg_index`、`pg_constraint`、`pg_get_expr` 逐表自动核对全部 **92 张业务表** 的列、数据类型族、NotNull、复合主键（如 `canvas_edit_leases(owner_key, canvas_id, node_id)`、`canvas_media_version_counters(owner_key, canvas_id, node_id)`）、全部 **339 个索引**（唯一/普通/部分索引，含 `idx_canvas_snapshots_owner_canvas_created`、`idx_api_call_logs_health_7d`、`client_diagnostic_reports` 4 个索引与 `agent_canvas_mutations` 3 个索引）以及全部 **8 个部分索引**（6 个部分唯一索引 + 2 个 `tasks` 调度热部分索引）的 `WHERE` 谓词：
+  - `schema_ownership_test.go`（`TestTableOwnershipExplicitAndUnique`、`TestMigrationDisablesForeignKeyConstraints`）汇总 14 模块 `model.Models()` + `billing/team` + `platform/audit` 共 **93 张业务表**（另含 1 张元数据表 `schema_meta`），与 `00001_init.sql` 的 `CREATE TABLE` 双向精确对齐并断言零外键。
+  - `schema_physical_test.go`（`TestPhysicalSchemaPostgres`）在真实 PostgreSQL 隔离 schema 上执行 `00001_init.sql` 后，读取 `pg_attribute`/`format_type`、`pg_index`、`pg_constraint`、`pg_get_expr` 逐表自动核对全部 **93 张业务表** 的列、数据类型族、NotNull、复合主键（如 `canvas_edit_leases(owner_key, canvas_id, node_id)`、`canvas_media_version_counters(owner_key, canvas_id, node_id)`）、全部 **343 个索引**（唯一/普通/部分索引，含 `idx_canvas_snapshots_owner_canvas_created`、`idx_api_call_logs_health_7d`、`client_diagnostic_reports` 4 个索引与 `agent_canvas_mutations` 3 个索引）以及全部 **8 个部分索引**（6 个部分唯一索引 + 2 个 `tasks` 调度热部分索引）的 `WHERE` 谓词：
     - `idx_users_phone_unique ON users (phone) WHERE (phone <> ''::text)`（部分唯一）
     - `idx_channel_model_key_active ON channel_models (channel_id, model_key) WHERE (deleted_at IS NULL)`（部分唯一）
     - `idx_channel_model_price_tier_active ON channel_model_price_tiers (channel_model_id, selector_key) WHERE (deleted_at IS NULL)`（部分唯一）
@@ -86,20 +86,21 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 ### agent_runs / agent_run_events / agent_pi_sessions / agent_tool_calls
 
-- `agent_runs`：API/创作 Agent 持久化 Run（`id`、`user_id`、`project_id`、`conversation_id`、`status=queued/running/waiting_input/waiting_approval/completed/failed/cancelled`（`waiting_input` 等待表单、`waiting_approval` 等待审批，均释放进程与租约；回答/审批提交后原 Run 重新排队恢复）、`idempotency_key`、`request_hash`、`model_selection_json`、`thinking_level`、`agent_turn_id`、`max_credits/max_steps/max_generation_tasks/max_video_seconds`（`max_credits` 必填 >0，其余三项 `0 = 不限`，其中 `max_steps=0` 受防死循环安全硬上限 9999 保护）、预算元数据 `budget_version/budget_permission_version/budget_expires_at`、`state_json`、`revision`、`active_task_id`、`waiting_call_id`/`resume_waiting_call_id`/`resume_epoch`、`error_code/error`、租约字段 `lease_owner/lease_epoch/lease_expires_at/heartbeat_at/owner_started_at`、时间戳）。唯一约束 `ux_agent_runs_user_idempotency (user_id, idempotency_key)`；所有状态/事件写入必须在 `lease_owner + lease_epoch` 与 `revision` CAS fence 事务内完成。
+- `agent_runs`：API/创作 Agent 持久化 Run（`id`、`user_id`、`project_id`、`conversation_id`、`status=queued/running/waiting_input/waiting_approval/waiting_media/completed/failed/cancelled`（`waiting_input` 等待表单、`waiting_approval` 等待审批、`waiting_media` 等待单张或批量异步媒体完成，均释放进程与租约；回答/审批/终态到达后原 Run 重新排队恢复）、`idempotency_key`、`request_hash`、`model_selection_json`、`thinking_level`、`agent_turn_id`、`max_credits/max_steps/max_generation_tasks/max_video_seconds`（`max_credits` 必填 >0，其余三项 `0 = 不限`，其中 `max_steps=0` 受防死循环安全硬上限 9999 保护）、预算元数据 `budget_version/budget_permission_version/budget_expires_at`、`state_json`、`revision`、`active_task_id`、`waiting_call_id`/`resume_waiting_call_id`/`resume_epoch`、`error_code/error`、租约字段 `lease_owner/lease_epoch/lease_expires_at/heartbeat_at/owner_started_at`、时间戳）。唯一约束 `ux_agent_runs_user_idempotency (user_id, idempotency_key)`；所有状态/事件写入必须在 `lease_owner + lease_epoch` 与 `revision` CAS fence 事务内完成。
 - `agent_turn_budgets`：外部执行服务端签发的轮次预算记录（主键 `scope_key` 按 `external:<user>:<project>:<conversation>` 作用域唯一、`user_id/project_id/conversation_id/runtime/execution_id/run_id/agent_turn_id`、`permission_version`、单调 `version`、`source`、`max_credits_microcredits/max_generation_tasks/max_video_seconds`、`expires_at` 与时间戳）；各维度初始正上限只来自用户通过 `PUT /api/v1/agent/permission` 确认的 `agent_session_permissions` 对应列（积分 `max_credits_microcredits`、任务数 `max_generation_tasks`、视频秒数 `max_video_seconds`，0 表示该维度未确认），未确认维度不登记外部自报正数且需人工审批；绑定执行身份、权限版本与有效期，外部提案只能收紧，预算/权限/执行身份变化需重新确认并使旧授权失效。
 - `agent_session_permissions`：按 `(user_id, project_id, conversation_id)` 唯一的会话权限记录（`mode`、单调 `version`、用户显式确认的 `max_credits_microcredits`/`max_generation_tasks`/`max_video_seconds`，均默认 0 表示未确认）；权限模式/预算变更在权限版本 CAS 事务内生效，任一预算维度变化时同一事务同步该会话已存在的 `agent_turn_budgets` 对应上限与权限版本。
 - `agent_run_events`：append-only 检查点事件日志，联合主键 `(run_id, sequence)`；仅持久化检查点事件（`run_status`/`message_start`/`message_end`/`tool_*`/`waiting_call`/`model_retry`/`run_completed|failed|cancelled` 等），作为 Run 状态投影、SSE 游标重放与审计的唯一事件来源（热路径流式 token 走纯内存/Redis PubSub 直推 `event: agent_delta`，不写本表、不推进 `cursor`）；终态 Run 按保留策略清理。
 - `agent_pi_sessions`：Pi Agent Session JSONL 快照（`conversation_id`、`run_id`、`revision`、`session_jsonl`、时间戳，唯一 `(run_id, revision)`），是模型对话上下文恢复的唯一权威；新 Run 按 `conversation_id` 取最近快照续跑。
 - `agent_tool_calls`：Bridge `/tool` 幂等记录（`run_id`、`call_id`、`tool_name`、`arguments_json`、`result_json`、`status`、`lease_epoch`），唯一 `(run_id, call_id)`；相同 callId 直接 replay，不重复执行画布/媒体写操作。
-- `agent_waiting_calls`：等待表单与审批调用的统一持久记录（`kind=form|approval`、`runtime=api|codex`、`run_id`、`call_id`、`tool_name`、`form_id/form_version`、`status=waiting/ready/resuming/resumed/cancelled/expired`、`arguments_json`、`resume_json`、`resume_epoch`、`expires_at` 等），唯一 `(run_id, call_id)` 与 `form_id`；画布与媒体审批等待（`kind=approval`，Run 进入 `waiting_approval`）及表单提问等待（`kind=form`，Run 进入 `waiting_input`）共用此表，答案/审批决定与恢复权在同一事务 CAS 消费，恢复时只注入真实答案/拒绝/审批回执，不重跑原用户提示，不直接创建付费任务。
+- `agent_waiting_calls`：等待表单、审批与异步媒体/批量媒体调用的统一持久记录（`kind=form|approval|media|media_batch`、`runtime=api|codex`、`run_id`、`call_id`、`tool_name`、`form_id/form_version`、`task_id`、`batch_id`、`status=waiting/ready/resuming/resumed/cancelled/expired`、`arguments_json`、`resume_json`、`resume_epoch`、`expires_at` 等），唯一 `(run_id, call_id)` 与 `form_id`；画布与媒体审批等待（`kind=approval`，Run 进入 `waiting_approval`）、表单提问等待（`kind=form`，Run 进入 `waiting_input`）及异步单张/批量媒体等待（`kind=media|media_batch`，Run 进入 `waiting_media`）共用此表。
+- `agent_media_batches`：批量并发媒体生成任务的独立持久化表（`id`、`user_id`、`project_id`、`conversation_id`、`run_id`、`call_id`、`approval_id`、`mode`、`model_name`、`phase=approval|canary|canary_done|running|done`、`concurrency`、`canary`、`max_retries`、`cap_microcredits`、`total_items`、`items_json`、`revision`、`lease_owner`、`lease_expires_at`），以分布式调度租约保障多实例单赢家推进，支撑单卡审批重报价、三金额口径冻结、一等内部 `submitting` 先占后提、并发槽流控、试跑抽查、免二次审批重试与进程重启幂等对账续跑。
 - `agent_project_checkpoints`：确定性项目事实检查点（按 `user_id/project_id/conversation_id` 主键，`version`、`hash`、`payload_json`、`updated_at`），由当前画布 revision/对象版本、审批确认、待办步骤、未答表单、任务 ID 与等待调用确定归约；与 `agent_memory_*`、`agent_pi_sessions` 及实时事实分开，摘要不代表批准，恢复时重查真实版本。
 - 本模块持久化表实体归属 `internal/modules/agent/model`（纯契约归 `agent/dto`），运行时只有 `application` 事务内通过 `repository` 访问。
 - `agent_conversation_deletions`：瘦身后的会话永久不可复用墓碑表（`id`、`user_id`、`project_id`、`conversation_id`、`state=deleting|deleted`、`created_at`、`updated_at`；已硬切删除旧列 `session_version`/`scope_fingerprint` 与 `superseded` 状态；唯一墓碑索引 **`ux_agent_conversation_deletions_scope (user_id, project_id, conversation_id)`**）。删除会话先在事务内校验无未决支付（存在则 409 `agent_payment_unresolved` 且不落墓碑、不取消 Run）再写入 `deleting` 墓碑，取消活跃 Run 并等待退出后物理清理会话数据并将墓碑置为 `deleted` 永久保留；任何写入路径（`CreateRun`/`SaveProjectCheckpoint`/`SetPermission` 等）遇已存在墓碑的 `conversation_id` 一律返回 409 `conflict` 拒绝复用，彻底根治同 ID 复用清库竞态；不随会话数据清理而删除。
 
 ## 3. 表与模型归属
 
-每张业务表只允许有一个归属模块（`goose_db_version` 与 `schema_meta` 为迁移系统/元数据表，不计入业务表）。14 个业务模块的 `model/` 实体（`TableName()` / `model.Models()`）、`billing/team`（明确保留 `teams`/`team_memberships`/`credit_transfers` 3 张团队扩展骨架表）、`platform/audit`、`internal/archtest/schema_ownership_test.go`（共 **92 张运行时业务表 + 1 张 `schema_meta`**）与 `internal/platform/database/migrations/postgres/00001_init.sql` 必须与下表 100% 双向一致；新增表必须先确定唯一归属并同步本文档与 schema 门禁测试。
+每张业务表只允许有一个归属模块（`goose_db_version` 与 `schema_meta` 为迁移系统/元数据表，不计入业务表）。14 个业务模块的 `model/` 实体（`TableName()` / `model.Models()`）、`billing/team`（明确保留 `teams`/`team_memberships`/`credit_transfers` 3 张团队扩展骨架表）、`platform/audit`、`internal/archtest/schema_ownership_test.go`（共 **93 张运行时业务表 + 1 张 `schema_meta`**）与 `internal/platform/database/migrations/postgres/00001_init.sql` 必须与下表 100% 双向一致；新增表必须先确定唯一归属并同步本文档与 schema 门禁测试。
 
 | 归属（`model/` 路径） | 表数 | 表 |
 | --- | ---: | --- |
@@ -113,7 +114,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 | `channels` | 9 | `model_channels`、`channel_models`、`channel_model_price_tiers`、`logical_models`、`logical_model_revisions`、`logical_model_routes`、`model_capability_templates`、`channel_protocol_selections`、`channel_catalog_snapshots`（仅 `[]string` 模型 ID 快照） |
 | `generation` | 5 | `tasks`、`task_text_delta`、`route_attempts`、`video_generation_logs`、`image_generation_logs` |
 | `canvas` | 7 | `canvas_projects`、`canvas_edit_leases`、`canvas_mutation_receipts`、`canvas_shares`、`canvas_media_versions`、`canvas_media_version_counters`、`canvas_snapshots`（全部使用 `owner_key`） |
-| `agent` | 18 | `agent_conversation_work`、`agent_session_permissions`、`agent_action_intents`、`agent_approvals`、`agent_execution_attempts`、`agent_waiting_calls`、`agent_project_checkpoints`、`agent_turn_budgets`、`agent_runs`、`agent_run_events`、`agent_pi_sessions`、`agent_tool_calls`、`agent_canvas_mutations`、`agent_memory_documents`、`agent_memory_revisions`、`agent_profiles`、`agent_run_contexts`、`agent_conversation_deletions` |
+| `agent` | 19 | `agent_conversation_work`、`agent_session_permissions`、`agent_action_intents`、`agent_approvals`、`agent_execution_attempts`、`agent_waiting_calls`、`agent_media_batches`、`agent_project_checkpoints`、`agent_turn_budgets`、`agent_runs`、`agent_run_events`、`agent_pi_sessions`、`agent_tool_calls`、`agent_canvas_mutations`、`agent_memory_documents`、`agent_memory_revisions`、`agent_profiles`、`agent_run_contexts`、`agent_conversation_deletions` |
 | `workflows` | 3 | `creative_workflows`、`comfy_bridges`、`comfy_bridge_requests` |
 | `admin` | 6 | `prompts`、`prompt_categories`、`plugin_platform_states`、`user_plugin_states`、`plugin_registry_entries`、`plugin_package_blobs` |
 | `analytics` | 0 | 无表（只读聚合模块，消费其他模块公开 Reader） |
@@ -222,7 +223,7 @@ go run ./cmd/migrate down -target=1                  # 回滚到指定版本（�
 
 ## 6. CI 与验证
 
-- `.github/workflows/ci.yml` 的后端测试 job 在真实 **PostgreSQL** service 上设置 `TEST_DATABASE_DSN`，验证 `up → status → down（显式 --allow-destructive）→ status → up`、`go test -count=1 ./...`（含 `./internal/archtest`、`./internal/bootstrap` 与 92 张业务表 / 339 个索引物理 schema 校验 `TestPhysicalSchemaPostgres`）、Pi 运行时与 `agent-runner/server.test.mjs` 测试，以及关键并发包 `go test -race`。
+- `.github/workflows/ci.yml` 的后端测试 job 在真实 **PostgreSQL** service 上设置 `TEST_DATABASE_DSN`，验证 `up → status → down（显式 --allow-destructive）→ status → up`、`go test -count=1 ./...`（含 `./internal/archtest`、`./internal/bootstrap` 与 93 张业务表 / 343 个索引物理 schema 校验 `TestPhysicalSchemaPostgres`）、Pi 运行时与 `agent-runner/server.test.mjs` 测试，以及关键并发包 `go test -race`。
 - `docker-smoke` job 在构建主镜像与 `agent-runner` 镜像后，启动 PostgreSQL、Redis 与独立 runner，验证缺少 `AGENT_*` 的生产配置 fail-fast、通过容器内 `/app/migrate` 对空 PostgreSQL 执行迁移，并验证 `/readyz`、不带 token 的 `/metrics` 401、带 `METRICS_TOKEN` 的 `/metrics` 200 以及默认容器端口 3000。
 - 模块仓储与应用测试统一通过 `database.OpenTestDB(t)` 连接 `TEST_DATABASE_DSN`（支持 Unix Domain Socket 与 TCP）在隔离随机 PostgreSQL schema 上执行 `BaselineUpSQL("postgres")` 并自动清理，禁止手写建表。
 
