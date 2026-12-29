@@ -217,8 +217,8 @@ func TestListAdminAuditEventsMultiDimensionalFilters(t *testing.T) {
 
 	t.Run("权威TargetType枚举完备性校验", func(t *testing.T) {
 		all := AllTargetTypes()
-		if len(all) != 23 {
-			t.Fatalf("unexpected AllTargetTypes count: %d, want 23", len(all))
+		if len(all) != 27 {
+			t.Fatalf("unexpected AllTargetTypes count: %d, want 27", len(all))
 		}
 		for _, tt := range all {
 			if !ValidTargetType(string(tt)) {

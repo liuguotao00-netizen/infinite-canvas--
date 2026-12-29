@@ -26,6 +26,8 @@ const (
 	TargetTypeCapabilityTemplate       TargetType = "capability_template"
 	TargetTypeChannelModel             TargetType = "channel_model"
 	TargetTypeClientDiagnosticReport   TargetType = "client_diagnostic_report"
+	TargetTypeKnowledgeEntry           TargetType = "knowledge_entry"
+	TargetTypeKnowledgeSource          TargetType = "knowledge_source"
 	TargetTypeLogicalModel             TargetType = "logical_model"
 	TargetTypeMembership               TargetType = "membership"
 	TargetTypeModelChannel             TargetType = "model_channel"
@@ -33,6 +35,8 @@ const (
 	TargetTypePaymentProvider          TargetType = "payment_provider"
 	TargetTypePaymentReconciliationRun TargetType = "payment_reconciliation_run"
 	TargetTypePlugin                   TargetType = "plugin"
+	TargetTypePoseLibraryItem          TargetType = "pose_library_item"
+	TargetTypePoseLibrarySource        TargetType = "pose_library_source"
 	TargetTypePrompt                   TargetType = "prompt"
 	TargetTypePromptCategory           TargetType = "prompt_category"
 	TargetTypeRedeemBatch              TargetType = "redeem_batch"
@@ -54,6 +58,8 @@ func AllTargetTypes() []TargetType {
 		TargetTypeCapabilityTemplate,
 		TargetTypeChannelModel,
 		TargetTypeClientDiagnosticReport,
+		TargetTypeKnowledgeEntry,
+		TargetTypeKnowledgeSource,
 		TargetTypeLogicalModel,
 		TargetTypeMembership,
 		TargetTypeModelChannel,
@@ -61,6 +67,8 @@ func AllTargetTypes() []TargetType {
 		TargetTypePaymentProvider,
 		TargetTypePaymentReconciliationRun,
 		TargetTypePlugin,
+		TargetTypePoseLibraryItem,
+		TargetTypePoseLibrarySource,
 		TargetTypePrompt,
 		TargetTypePromptCategory,
 		TargetTypeRedeemBatch,

@@ -231,6 +231,25 @@ CREATE TABLE user_configs (
 ALTER TABLE ONLY user_configs
     ADD CONSTRAINT user_configs_pkey PRIMARY KEY (user_id);
 
+CREATE TABLE user_voices (
+    id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    name character varying(120) NOT NULL,
+    provider character varying(64) DEFAULT ''::character varying NOT NULL,
+    voice_id character varying(191) DEFAULT ''::character varying NOT NULL,
+    source_type character varying(32) NOT NULL,
+    description text,
+    preview_text text,
+    sample_resource_key character varying(255) DEFAULT ''::character varying NOT NULL,
+    sample_url text,
+    is_favorite boolean DEFAULT false NOT NULL,
+    created_at character varying(64) NOT NULL,
+    updated_at character varying(64) NOT NULL
+);
+ALTER TABLE ONLY user_voices
+    ADD CONSTRAINT user_voices_pkey PRIMARY KEY (id);
+CREATE INDEX idx_user_voices_user_updated ON user_voices USING btree (user_id, updated_at);
+
 CREATE TABLE assets (
     id character varying(80) NOT NULL,
     user_id character varying(64),
@@ -2281,8 +2300,125 @@ COMMENT ON TABLE plugin_package_blobs IS '内容寻址插件包二进制与 JSON
 COMMENT ON TABLE prompt_categories IS '提示词库多级分类目录';
 COMMENT ON TABLE prompts IS '广场与精选提示词条目库';
 
+CREATE TABLE knowledge_sources (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL DEFAULT 'system',
+    owner_user_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL DEFAULT 'general',
+    source_type TEXT NOT NULL DEFAULT 'manual',
+    repo_url TEXT NOT NULL DEFAULT '',
+    repository TEXT NOT NULL DEFAULT '',
+    commit_ref TEXT NOT NULL DEFAULT '',
+    license TEXT NOT NULL DEFAULT '',
+    license_text TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    bundle_hash TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    last_synced_at TIMESTAMPTZ,
+    duplicate_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_knowledge_sources_scope_owner ON knowledge_sources (scope, owner_user_id, status);
+
+CREATE TABLE knowledge_entries (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'system',
+    owner_user_id TEXT NOT NULL DEFAULT '',
+    knowledge_domain TEXT NOT NULL DEFAULT '',
+    entry_type TEXT NOT NULL DEFAULT 'general',
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    content_json TEXT NOT NULL DEFAULT '{}',
+    category TEXT NOT NULL DEFAULT 'general',
+    platforms_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    languages_json TEXT NOT NULL DEFAULT '[]',
+    regions_json TEXT NOT NULL DEFAULT '[]',
+    styles_json TEXT NOT NULL DEFAULT '[]',
+    image_types_json TEXT NOT NULL DEFAULT '[]',
+    source_url TEXT NOT NULL DEFAULT '',
+    source_commit TEXT NOT NULL DEFAULT '',
+    license TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    verified_at TIMESTAMPTZ,
+    valid_until TIMESTAMPTZ,
+    trust_level TEXT NOT NULL DEFAULT 'first_party',
+    review_status TEXT NOT NULL DEFAULT 'approved',
+    dedup_hash TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX uq_knowledge_entries_scope_owner_hash ON knowledge_entries (scope, owner_user_id, dedup_hash);
+CREATE INDEX idx_knowledge_entries_source ON knowledge_entries (source_id, updated_at);
+CREATE INDEX idx_knowledge_entries_retrieval ON knowledge_entries (scope, owner_user_id, review_status, category, entry_type);
+CREATE INDEX idx_knowledge_entries_domain ON knowledge_entries (scope, knowledge_domain) WHERE knowledge_domain <> '';
+CREATE INDEX idx_knowledge_entries_valid_until ON knowledge_entries (valid_until) WHERE valid_until IS NOT NULL;
+
+COMMENT ON TABLE knowledge_sources IS '通用画布知识库来源与用户私有知识集定义';
+COMMENT ON TABLE knowledge_entries IS '通用画布知识库结构化规范与事实卡片条目';
+
+CREATE TABLE pose_library_sources (
+    id VARCHAR(64) PRIMARY KEY,
+    source_key VARCHAR(64) NOT NULL,
+    name VARCHAR(200) NOT NULL,
+    attribution TEXT NOT NULL DEFAULT '',
+    homepage TEXT NOT NULL DEFAULT '',
+    base_url TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX ux_pose_library_sources_key ON pose_library_sources (source_key);
+
+CREATE TABLE pose_library_items (
+    id VARCHAR(64) PRIMARY KEY,
+    source_key VARCHAR(64) NOT NULL,
+    item_key VARCHAR(128) NOT NULL,
+    group_key VARCHAR(128) NOT NULL,
+    code VARCHAR(64) NOT NULL DEFAULT '',
+    system_name VARCHAR(120) NOT NULL,
+    category VARCHAR(120) NOT NULL DEFAULT '',
+    name VARCHAR(200) NOT NULL,
+    angle VARCHAR(40) NOT NULL DEFAULT '正面',
+    keywords TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    error_message TEXT NOT NULL DEFAULT '',
+    source_image_url TEXT NOT NULL DEFAULT '',
+    source_thumb_url TEXT NOT NULL DEFAULT '',
+    image_storage_key VARCHAR(255) NOT NULL DEFAULT '',
+    thumb_storage_key VARCHAR(255) NOT NULL DEFAULT '',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    mime_type VARCHAR(80) NOT NULL DEFAULT '',
+    size_bytes BIGINT NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX ux_pose_library_items_source_item ON pose_library_items (source_key, item_key);
+CREATE INDEX idx_pose_library_items_visible ON pose_library_items (enabled, status, system_name, category, group_key);
+CREATE INDEX idx_pose_library_items_group ON pose_library_items (group_key, sort_order);
+CREATE INDEX idx_pose_library_items_status ON pose_library_items (status, updated_at);
+
+COMMENT ON TABLE pose_library_sources IS '姿势参考图库来源定义与归属声明';
+COMMENT ON TABLE pose_library_items IS '姿势参考图库条目与对象存储同步状态';
+
 -- +goose Down
 -- 逆序清理全部业务表与迁移元数据表（CASCADE 同步清理关联 SEQUENCE）。
+DROP TABLE IF EXISTS pose_library_items CASCADE;
+DROP TABLE IF EXISTS pose_library_sources CASCADE;
+DROP TABLE IF EXISTS knowledge_entries CASCADE;
+DROP TABLE IF EXISTS knowledge_sources CASCADE;
 DROP TABLE IF EXISTS prompts CASCADE;
 DROP TABLE IF EXISTS prompt_categories CASCADE;
 DROP TABLE IF EXISTS plugin_package_blobs CASCADE;
@@ -2366,6 +2502,7 @@ DROP TABLE IF EXISTS agent_skills CASCADE;
 DROP TABLE IF EXISTS official_assets CASCADE;
 DROP TABLE IF EXISTS asset_folders CASCADE;
 DROP TABLE IF EXISTS assets CASCADE;
+DROP TABLE IF EXISTS user_voices CASCADE;
 DROP TABLE IF EXISTS user_configs CASCADE;
 DROP TABLE IF EXISTS user_group_channels CASCADE;
 DROP TABLE IF EXISTS user_groups CASCADE;

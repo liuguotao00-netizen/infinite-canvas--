@@ -287,6 +287,10 @@ func hydrateAuditEventsDisplay(ctx context.Context, db *gorm.DB, items []audit.A
 		{audit.TargetTypeCapabilityTemplate, "model_capability_templates", "id", "name"},
 		{audit.TargetTypePrompt, "prompts", "id", "title"},
 		{audit.TargetTypePromptCategory, "prompt_categories", "category", "name"},
+		{audit.TargetTypeKnowledgeSource, "knowledge_sources", "id", "name"},
+		{audit.TargetTypeKnowledgeEntry, "knowledge_entries", "id", "title"},
+		{audit.TargetTypePoseLibrarySource, "pose_library_sources", "source_key", "name"},
+		{audit.TargetTypePoseLibraryItem, "pose_library_items", "id", "name"},
 		{audit.TargetTypeTopupProduct, "topup_products", "id", "name"},
 		{audit.TargetTypeBannerAnnouncement, "banner_announcements", "id", "title"},
 	} {
