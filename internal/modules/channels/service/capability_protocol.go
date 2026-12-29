@@ -1,8 +1,10 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	"mfncanvas/internal/shared/protocol"
 	"strings"
 )
 
@@ -106,4 +108,32 @@ func ResolveModelCapabilityConfigForProtocol(protocol, capability string, raw []
 		}
 	}
 	return parsed, nil
+}
+
+// IsDeclarativeProtocolInRegistry 是判定协议是否为已安装声明式执行协议的唯一权威实现。
+func IsDeclarativeProtocolInRegistry(registry *protocol.Registry, protocolID string) bool {
+	protocolID = strings.TrimSpace(protocolID)
+	if registry == nil || protocolID == "" {
+		return false
+	}
+	adapter, ok := registry.Resolve(protocolID)
+	return ok && adapter.Metadata().Execution == "declarative"
+}
+
+// ResolveStoredChannelModelCapabilityWithRegistry 按渠道模型钉扎发行版校验并解析存库能力合同的唯一权威实现。
+func ResolveStoredChannelModelCapabilityWithRegistry(registry *protocol.Registry, row channelsdto.ChannelModel) (*ModelCapabilityConfig, error) {
+	protocolID := strings.TrimSpace(row.Protocol)
+	if protocolID != "" && !channelsdto.IsWorkflowProviderProtocol(protocolID) {
+		if registry == nil {
+			return nil, errors.New("协议注册表不可用")
+		}
+		if _, err := SelectModelRelease(registry, protocolID, row.ProtocolRelease); err != nil {
+			return nil, err
+		}
+	}
+	identity := strings.TrimSpace(row.ProviderModelKey)
+	if identity == "" {
+		identity = strings.TrimSpace(row.ModelKey)
+	}
+	return ResolveModelCapabilityConfigForProtocol(protocolID, row.Capability, []byte(row.CapabilityConfigJSON), identity)
 }

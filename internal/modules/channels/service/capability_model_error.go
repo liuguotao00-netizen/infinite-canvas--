@@ -4,7 +4,7 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
-// ModelErrorCode 模型选择、路由与供应商调用的稳定错误码（影策硬切）。
+// ModelErrorCode 模型选择、路由与供应商调用的稳定错误码。
 type ModelErrorCode string
 
 const (

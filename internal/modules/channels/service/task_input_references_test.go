@@ -101,3 +101,50 @@ func TestNormalizeTaskInputReferencesFramesAndVideoMode(t *testing.T) {
 		t.Fatalf("顺序不应被改变: %v", keys)
 	}
 }
+
+func TestNormalizeTaskInputReferencesDeletesEmptyMaskAndIntentIgnoresEmptyMask(t *testing.T) {
+	for _, rawMask := range []any{
+		map[string]any{},
+		map[string]any{"url": "   ", "storageKey": "", "dataUrl": nil},
+		nil,
+		"   ",
+	} {
+		input := map[string]any{
+			"mode":            "image",
+			"referenceImages": []any{map[string]any{"storageKey": "resource:img-1"}},
+			"mask":            rawMask,
+		}
+		intentBefore := ModelRequestIntentFromTaskInput(input, "canvas_image", "image_to_image")
+		if intentBefore.Inputs["mask"] != 0 {
+			t.Fatalf("empty mask %#v must not count in ModelRequestIntentFromTaskInput: %#v", rawMask, intentBefore.Inputs)
+		}
+		if err := NormalizeTaskInputReferences(input); err != nil {
+			t.Fatalf("NormalizeTaskInputReferences(mask=%#v) err = %v", rawMask, err)
+		}
+		if _, exists := input["mask"]; exists {
+			t.Fatalf("empty mask %#v must be deleted from input, got %#v", rawMask, input["mask"])
+		}
+	}
+
+	// 只有空 mask、无其他引用时同样删除。
+	onlyEmptyMask := map[string]any{"mode": "image", "mask": map[string]any{}}
+	if err := NormalizeTaskInputReferences(onlyEmptyMask); err != nil {
+		t.Fatalf("NormalizeTaskInputReferences(only empty mask) err = %v", err)
+	}
+	if _, exists := onlyEmptyMask["mask"]; exists {
+		t.Fatalf("only empty mask must be deleted, got %#v", onlyEmptyMask["mask"])
+	}
+
+	// 合法字符串型 mask 不得被误删。
+	stringMask := map[string]any{
+		"mode":            "image",
+		"referenceImages": []any{map[string]any{"storageKey": "resource:img-1"}},
+		"mask":            "resource:mask-1",
+	}
+	if err := NormalizeTaskInputReferences(stringMask); err != nil {
+		t.Fatalf("NormalizeTaskInputReferences(string mask) err = %v", err)
+	}
+	if stringMask["mask"] != "resource:mask-1" {
+		t.Fatalf("valid string mask must be preserved, got %#v", stringMask["mask"])
+	}
+}

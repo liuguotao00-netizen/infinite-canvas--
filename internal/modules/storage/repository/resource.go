@@ -35,7 +35,7 @@ func (store *Store) CreateResourceOnConflictDoNothingTx(tx *gorm.DB, resource *s
 	return result.RowsAffected > 0, nil
 }
 
-// GetResourceByUploadKey 按用户+幂等键取资源（影策 UploadKey）。
+// GetResourceByUploadKey 按用户+幂等键取资源。
 func (store *Store) GetResourceByUploadKey(userID, uploadKey string) (storagedto.Resource, error) {
 	db := store.DB()
 	var err error

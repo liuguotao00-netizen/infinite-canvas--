@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// WalletPolicy 用户钱包可见的赠送与签到状态（对齐影策 public credit policy）。
+// WalletPolicy 用户钱包可见的赠送与签到状态。
 type WalletPolicy struct {
 	SignupBonusMicrocredits  int64 `json:"signupBonusMicrocredits"`
 	CheckinBonusMicrocredits int64 `json:"checkinBonusMicrocredits"`

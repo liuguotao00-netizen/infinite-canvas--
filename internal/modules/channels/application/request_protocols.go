@@ -46,7 +46,7 @@ type PublishedRequestProtocol struct {
 
 // AdminCheckRequestProtocol 校验声明式请求协议的请求/响应映射（不发起网络请求）。
 func (svc Service) AdminCheckRequestProtocol(ctx context.Context, actor Actor, check channelssvc.RequestProtocolCheck) (*channelssvc.RequestProtocolCheckResult, error) {
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	return checkDeclarativeRequestProtocol(ctx, check)
@@ -175,7 +175,7 @@ func singleProviderManifest(base protocol.Manifest, provider protocol.ManifestPr
 
 // AdminRequestProtocols 返回协议管理列表（附当前渠道模型绑定与发行版历史）。
 func (svc Service) AdminRequestProtocols(actor Actor) ([]channelssvc.RequestProtocolView, error) {
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	if svc.deps.RequestProtocolRecords == nil {
@@ -273,7 +273,7 @@ func (svc Service) AdminRequestProtocols(actor Actor) ([]channelssvc.RequestProt
 
 // AdminPublishRequestProtocol 校验、发布声明式请求协议新版本并回读。
 func (svc Service) AdminPublishRequestProtocol(ctx context.Context, actor Actor, request channelssvc.PublishRequestProtocolRequest) (*channelssvc.RequestProtocolView, error) {
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	if _, err := svc.AdminCheckRequestProtocol(ctx, actor, request.Check); err != nil {

@@ -19,6 +19,8 @@ func (svc Service) ResolveAgentTextModel(userID, logicalModelID, channelID, mode
 	var channelModel channelsdto.ChannelModel
 	var resolvedConfig map[string]any
 	var routeID, displayName string
+	var contextBudget channelssvc.LogicalTextContextBudget
+	var hasBudget bool
 	switch {
 	case logicalID != "":
 		routed, err := svc.ResolveLogicalModelForUserExcluding(userID, logicalID, channelssvc.ModelRequestIntent{Capability: "text"}, excludeRouteIDs)
@@ -32,6 +34,7 @@ func (svc Service) ResolveAgentTextModel(userID, logicalModelID, channelID, mode
 		resolvedConfig, _ = resolved["config"].(map[string]any)
 		channelModel, routeID = routed.ChannelModel, routed.Route.ID
 		displayName = channelssvc.AdminFirstNonEmpty(routed.ChannelModel.DisplayName, routed.LogicalModel.Name, routed.ChannelModel.ModelKey)
+		contextBudget, hasBudget = svc.logicalTextContextBudget(userID, logicalID, excludeRouteIDs)
 	case chID != "" && mKey != "":
 		input := map[string]any{"mode": "text", "config": map[string]any{"channelId": chID, "model": mKey}}
 		resolved, err := svc.ResolveSystemChannelModelSelection(svc.store, svc.IsDeclarativeProtocol, Actor{ID: userID}, input, "canvas_text", "agent_text")
@@ -62,7 +65,55 @@ func (svc Service) ResolveAgentTextModel(userID, logicalModelID, channelID, mode
 	if err != nil {
 		return channelssvc.AgentTextModelInfo{}, err
 	}
-	return svc.buildAgentTextModelInfo(routeID, logicalID, channelModel, displayName, resolvedConfig, profile), nil
+	info := svc.buildAgentTextModelInfo(routeID, logicalID, channelModel, displayName, resolvedConfig, profile)
+	if hasBudget {
+		channelssvc.ApplyContextBudgetToAgentTextModel(&info, contextBudget)
+	}
+	return info, nil
+}
+
+// logicalTextContextBudget 聚合逻辑模型所有可用候选 text 路线的最小安全上下文窗口交集。
+func (svc Service) logicalTextContextBudget(userID, logicalID string, excludeRouteIDs []string) (channelssvc.LogicalTextContextBudget, bool) {
+	access, err := svc.userGroupAccess(userID)
+	if err != nil {
+		return channelssvc.LogicalTextContextBudget{}, false
+	}
+	snapshot, err := svc.getRouteCatalogSnapshot()
+	if err != nil {
+		return channelssvc.LogicalTextContextBudget{}, false
+	}
+	cached, visible := svc.groupLogicalModel(access, snapshot.Models[logicalID])
+	if !visible {
+		return channelssvc.LogicalTextContextBudget{}, false
+	}
+	excluded := make(map[string]bool, len(excludeRouteIDs))
+	for _, id := range excludeRouteIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			excluded[trimmed] = true
+		}
+	}
+	intent := ResolveModelRequestIntent(cached.ProductSpec, channelssvc.ModelRequestIntent{Capability: "text"}, cached.Defaults)
+	eligible := svc.eligibleLogicalRoutes(access, cached.Routes, intent, cached.Model.PricePolicy, excluded)
+	if len(eligible) == 0 {
+		return channelssvc.LogicalTextContextBudget{}, false
+	}
+	return svc.computeEligibleRoutesContextBudget(eligible), true
+}
+
+func (svc Service) computeEligibleRoutesContextBudget(eligible []channelssvc.CachedLogicalRoute) channelssvc.LogicalTextContextBudget {
+	budgets := make([]channelssvc.LogicalTextRouteBudget, 0, len(eligible))
+	for _, candidate := range eligible {
+		prof, profErr := svc.ResolveStoredChannelModelCapability(candidate.ChannelModel)
+		if profErr != nil || prof == nil || prof.Text == nil {
+			budgets = append(budgets, channelssvc.LogicalTextRouteBudget{})
+			continue
+		}
+		budgets = append(budgets, channelssvc.LogicalTextRouteBudget{
+			ContextWindow: prof.Text.ContextWindowTokens,
+			MaxTokens:     prof.Text.MaxOutputTokens,
+		})
+	}
+	return channelssvc.ComputeLogicalTextContextBudget(budgets, true)
 }
 
 // ListAgentTextModels 批量列出当前用户可用的文本模型（含视觉/图片上限能力），
@@ -131,7 +182,9 @@ func (svc Service) ListAgentTextModels(userID string) ([]channelssvc.AgentTextMo
 			return nil, profileErr
 		}
 		displayName := channelssvc.AdminFirstNonEmpty(chosen.ChannelModel.DisplayName, cached.Model.Name, chosen.ChannelModel.ModelKey)
-		appendUnique(svc.buildAgentTextModelInfo(chosen.Route.ID, cached.Model.ID, chosen.ChannelModel, displayName, resolvedConfig, profile))
+		info := svc.buildAgentTextModelInfo(chosen.Route.ID, cached.Model.ID, chosen.ChannelModel, displayName, resolvedConfig, profile)
+		channelssvc.ApplyContextBudgetToAgentTextModel(&info, svc.computeEligibleRoutesContextBudget(eligible))
+		appendUnique(info)
 	}
 	catalog, err := svc.ModelCatalogForUser(actor, &channelssvc.ModelCatalogIntent{Capability: "text"})
 	if err != nil {
@@ -168,7 +221,7 @@ func (svc Service) buildAgentTextModelInfo(routeID, logicalID string, cm channel
 		maxImages = profile.Text.References.MaxImages
 		supportsImages = maxImages > 0
 	}
-	return channelssvc.AgentTextModelInfo{
+	info := channelssvc.AgentTextModelInfo{
 		RouteID: routeID, LogicalModelID: logicalID, ChannelID: cm.ChannelID, ModelKey: cm.ModelKey,
 		DisplayName: displayName, Provider: cm.Protocol, Config: channelssvc.SanitizeResolvedModelConfig(resolvedConfig),
 		ContextWindow: contextWindow, MaxTokens: maxTokens,
@@ -176,6 +229,11 @@ func (svc Service) buildAgentTextModelInfo(routeID, logicalID string, cm channel
 		SupportsImages: supportsImages, MaxImages: maxImages,
 		SupportsNativeTools: svc.AgentToolCapable(cm.Protocol),
 	}
+	budget := channelssvc.ComputeLogicalTextContextBudget([]channelssvc.LogicalTextRouteBudget{
+		{ContextWindow: contextWindow, MaxTokens: maxTokens},
+	}, false)
+	channelssvc.ApplyContextBudgetToAgentTextModel(&info, budget)
+	return info
 }
 
 // ListAgentMediaCandidates 返回强类型媒体模型候选目录；所有数据库/目录错误显式向上透传。

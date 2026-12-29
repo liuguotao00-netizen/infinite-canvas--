@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// NormalizeVideoDurationConfig 整包规范化视频时长合同（影策同构）。
+// NormalizeVideoDurationConfig 整包规范化视频时长合同。
 // 始终写出完整的 selection + 对应字段；enum 清空 range 字段，range 清空 values。
 // 禁止留下 selection="" 的半截 duration。
 func NormalizeVideoDurationConfig(input VideoDurationConfig) VideoDurationConfig {
@@ -142,7 +142,7 @@ func normalizeVideoOperations(video *VideoCapabilityConfig) {
 		}
 		sort.Strings(ops)
 	}
-	// 不臆造 operations：无 ModeLimits 可回填时保持空，交给 Validate fail-closed（影策同构）。
+	// 不臆造 operations：无 ModeLimits 可回填时保持空，交给 Validate fail-closed。
 	video.Operations = ops
 	if len(ops) == 0 {
 		video.DefaultOperation = ""

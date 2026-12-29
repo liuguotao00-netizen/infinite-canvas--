@@ -16,7 +16,7 @@ func isBuiltInPluginSource(source string) bool {
 	}
 }
 
-// protocolUpstreamKind 影策同构：仅内置来源且在官方协议白名单内的才标「官方」，其余为「中转」。
+// protocolUpstreamKind 仅内置来源且在官方协议白名单内的才标「官方」，其余为「中转」。
 func ProtocolUpstreamKind(pluginID, source string) string {
 	if isBuiltInPluginSource(source) {
 		switch pluginID {

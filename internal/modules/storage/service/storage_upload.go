@@ -18,7 +18,7 @@ type UploadedStorageObject struct {
 	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
-// UploadMediaMeta 对齐影策：上传时由前端上报的媒体规格。
+// UploadMediaMeta 上传时由前端上报的媒体规格。
 type UploadMediaMeta struct {
 	Width      int
 	Height     int

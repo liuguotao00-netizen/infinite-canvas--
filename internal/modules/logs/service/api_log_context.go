@@ -7,7 +7,7 @@ import (
 
 type ProviderAnalyticsKey struct{}
 
-// providerAnalyticsContext 保存一次任务执行期间所有上游调用的归属信息（对齐 yingce）。
+// providerAnalyticsContext 保存一次任务执行期间所有上游调用的归属信息。
 type ProviderAnalyticsContext struct {
 	UserID                string
 	UserDisplayName       string

@@ -57,7 +57,7 @@ type ResourceDeletionJob struct {
 	UpdatedAt        time.Time                         `json:"updatedAt"`
 }
 
-// Resource 服务端持久媒体真相源（影策同构）。
+// Resource 服务端持久媒体真相源。
 // 生成结果与上传素材先落成 resource:{id}，经 /api/resources/{id}/file 取回；
 // 无对象存储时 provider=local，写入本机 data/resources。
 type Resource struct {

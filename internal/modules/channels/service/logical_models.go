@@ -80,6 +80,8 @@ type PublicLogicalModel struct {
 	ThinkingLevels   []string `json:"thinkingLevels,omitempty"`
 	ThinkingDefault  string   `json:"thinkingDefault,omitempty"`
 	SupportsThinking bool     `json:"supportsThinking"`
+	// VideoDraft 暴露视频逻辑模型当前可用供应线路聚合后的样片预览/成片能力（不暴露渠道/路由细节）。
+	VideoDraft *VideoDraftCapability `json:"videoDraft,omitempty"`
 }
 
 // PublicLogicalModelPriceTier 是创作端用于约束规格选择和展示当前报价的安全投影，
@@ -213,7 +215,7 @@ func BuildAdminLogicalModel(item channelsdto.LogicalModel, graph *channelsreposi
 		billingAvailable := LogicalModelRouteBillingReady(item, channelModel)
 		available := structurallyAvailable && billingAvailable
 		if structurallyAvailable {
-			projectionRoutes = append(projectionRoutes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel})
+			projectionRoutes = append(projectionRoutes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel, VideoDraft: RouteVideoDraft(channelModel)})
 		}
 		admin.Routes = append(admin.Routes, AdminLogicalRoute{ID: route.ID, ChannelModelID: channelModel.ID, ChannelID: channelModel.ChannelID, ChannelModelKey: channelModel.ModelKey, ChannelModelName: channelModel.DisplayName, Enabled: route.Enabled, Priority: route.Priority, Weight: route.Weight, Available: available, structurallyAvailable: structurallyAvailable, CapabilitySpec: capabilitySpec})
 	}

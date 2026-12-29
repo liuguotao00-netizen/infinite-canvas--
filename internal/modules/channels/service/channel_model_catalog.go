@@ -17,7 +17,7 @@ func PluginCatalogModelType(capabilities []string) string {
 	return ""
 }
 
-// ChannelModelCatalogItem 是渠道拉取模型目录后的合同（影策同构）。
+// ChannelModelCatalogItem 是渠道拉取模型目录后的合同。
 type ChannelModelCatalogItem struct {
 	ID                     string                               `json:"id"`
 	DisplayName            string                               `json:"displayName,omitempty"`

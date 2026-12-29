@@ -10,10 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"mfncanvas/internal/platform/kernel"
-	"strconv"
-	"strings"
-
+	"mfncanvas/internal/shared/billingrules"
 	"mfncanvas/internal/shared/protocol"
+	"strings"
 )
 
 type CapabilityImageSizePreset = ImageSizePreset
@@ -59,8 +58,15 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 			intent.Inputs[inputType] = len(values)
 		}
 	}
-	if mask, exists := input["mask"]; exists && mask != nil {
+	if hasEffectiveTaskMask(input["mask"]) {
 		intent.Inputs["mask"] = 1
+	}
+	if capability == "video" {
+		if metadata, ok := input["metadata"].(map[string]any); ok {
+			if draft, err := ParseVideoDraftMetadata(metadata); err == nil && draft != nil {
+				intent.VideoDraft = draft
+			}
+		}
 	}
 	explicitOptions := false
 	if options, ok := input["capabilityOptions"].(map[string]any); ok {
@@ -120,26 +126,31 @@ func normalizeModelRequestOption(name string, value any) any {
 	if !ok {
 		return value
 	}
-	switch strings.ToLower(strings.TrimSpace(resolution)) {
-	case "low", "480", "480p":
-		return "480p"
-	case "720", "720p":
-		return "720p"
-	case "1080", "1080p":
-		return "1080p"
-	case "2k", "1440", "1440p":
-		return "1440p"
-	case "4k", "2160", "2160p":
-		return "2160p"
-	default:
-		// Providers expose additional resolutions such as 768P and 960P.
-		// Canonicalize numeric P values generically so billing selectors match
-		// regardless of whether the client sends "960" or "960P".
-		pixels := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(resolution)), "p")
-		if numeric, err := strconv.Atoi(pixels); err == nil && numeric > 0 {
-			return strconv.Itoa(numeric) + "p"
+	if canonical := billingrules.CanonicalVideoResolution(resolution); canonical != "" {
+		return canonical
+	}
+	return value
+}
+
+// hasEffectiveTaskMask 判断任务输入中的 mask 是否包含有效媒体负载，空对象 {} 或全空字段不计入蒙版输入。
+func hasEffectiveTaskMask(mask any) bool {
+	if mask == nil {
+		return false
+	}
+	switch typed := mask.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case map[string]any:
+		for _, key := range []string{"storageKey", "url", "dataUrl"} {
+			if value, ok := typed[key]; ok && value != nil {
+				if text, isStr := value.(string); isStr && strings.TrimSpace(text) != "" {
+					return true
+				}
+			}
 		}
-		return value
+		return false
+	default:
+		return false
 	}
 }
 

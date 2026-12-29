@@ -175,12 +175,17 @@ func skuSelectorForIntent(intent ModelRequestIntent) map[string]string {
 	}
 	switch NormalizeCapability(intent.Capability) {
 	case "video":
-		// 画质增强 / 深度处理保留自身 operation。IC 能力类型没有 Processing 分支，这里只认操作名。
-		if selector["operation"] != "enhance" && selector["operation"] != "depth" {
-			if intent.Inputs["video"] > 0 {
-				selector["operation"] = "video_to_video"
+		// 显式声明的标准视频操作（reference_to_video / image_to_video / audio_to_video / extend / enhance / depth）直接保留；
+		// 仅在未指定操作或为默认 text_to_video / 非标准占位但携带参考素材时，按输入推导为规范视频操作名。
+		switch selector["operation"] {
+		case "reference_to_video", "image_to_video", "audio_to_video", "extend", "enhance", "depth":
+		default:
+			if intent.Inputs["video"] > 0 || intent.Inputs["image"] > 2 {
+				selector["operation"] = "reference_to_video"
 			} else if intent.Inputs["image"] > 0 {
 				selector["operation"] = "image_to_video"
+			} else if intent.Inputs["audio"] > 0 {
+				selector["operation"] = "audio_to_video"
 			}
 		}
 		if count := intent.Inputs["image"]; count > 0 {
@@ -246,7 +251,21 @@ func skuSelectorForTier(tier *channelsdto.ChannelModelPriceTier) map[string]stri
 	if tier == nil {
 		return map[string]string{}
 	}
-	return channelsdto.ChannelModelPriceTierSelector(*tier)
+	raw := channelsdto.ChannelModelPriceTierSelector(*tier)
+	if len(raw) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(raw))
+	for key, value := range raw {
+		if key == "vquality" {
+			if normalized := normalizeChannelModelTierResolution(value); normalized != "*" {
+				out[key] = normalized
+			}
+			continue
+		}
+		out[key] = value
+	}
+	return out
 }
 
 func tierSelectorResolution(tier channelsdto.ChannelModelPriceTier) string {
@@ -281,30 +300,11 @@ func matchSKUSelector(tier map[string]string, requested map[string]string) (bool
 }
 
 func normalizeChannelModelTierResolution(raw string) string {
-	value := strings.ToLower(strings.TrimSpace(raw))
-	if value == "" {
+	canonical := billingrules.CanonicalVideoResolution(raw)
+	if canonical == "" {
 		return "*"
 	}
-	switch value {
-	case "*", "any", "auto":
-		return "*"
-	case "low", "480", "480p":
-		return "480p"
-	case "720", "720p":
-		return "720p"
-	case "1080", "1080p":
-		return "1080p"
-	case "2k", "1440", "1440p":
-		return "1440p"
-	case "4k", "2160", "2160p":
-		return "2160p"
-	default:
-		pixels := strings.TrimSuffix(value, "p")
-		if numeric, err := strconv.Atoi(pixels); err == nil && numeric > 0 {
-			return strconv.Itoa(numeric) + "p"
-		}
-		return value
-	}
+	return strings.ToLower(canonical)
 }
 
 func imagePriceParametersForChannel(channelModel channelsdto.ChannelModel, specs ...CapabilitySpec) []protocol.ImageParameter {

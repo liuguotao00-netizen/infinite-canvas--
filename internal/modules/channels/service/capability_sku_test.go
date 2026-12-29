@@ -69,6 +69,17 @@ func TestSkuSelectorForTierEmptyDoesNotSynthesize(t *testing.T) {
 	}
 }
 
+func channelsdtoModelFor4KTest() channelsdto.ChannelModel {
+	return channelsdto.ChannelModel{
+		Capability: "video",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{
+			{ID: "tier-480p", Enabled: true, PriceConfigured: true, SelectorJSON: `{"vquality":"480p"}`},
+			{ID: "tier-720p", Enabled: true, PriceConfigured: true, SelectorJSON: `{"vquality":"720p"}`},
+			{ID: "tier-4k", Enabled: true, PriceConfigured: true, SelectorJSON: `{"vquality":"4k"}`},
+		},
+	}
+}
+
 func TestChannelModelPriceTierForIntentPinsExactSKU(t *testing.T) {
 	channel := channelsdto.ChannelModel{
 		PriceTiers: []channelsdto.ChannelModelPriceTier{
@@ -84,5 +95,103 @@ func TestChannelModelPriceTierForIntentPinsExactSKU(t *testing.T) {
 	missing := ChannelModelPriceTierForIntent(channel, ModelRequestIntent{Capability: "image", Options: map[string]any{"size": "1024x1024"}})
 	if missing != nil {
 		t.Fatalf("missing imageResolution should fail closed, got %s", missing.ID)
+	}
+}
+
+func TestSkuSelectorForIntentVideoOperations(t *testing.T) {
+	cases := []struct {
+		name   string
+		intent ModelRequestIntent
+		wantOp string
+	}{
+		{
+			name:   "unspecified operation with reference video derives reference_to_video",
+			intent: ModelRequestIntent{Capability: "video", Inputs: map[string]int{"video": 1}},
+			wantOp: "reference_to_video",
+		},
+		{
+			name:   "explicit reference_to_video with reference video preserved",
+			intent: ModelRequestIntent{Capability: "video", Operation: "reference_to_video", Inputs: map[string]int{"video": 1}},
+			wantOp: "reference_to_video",
+		},
+		{
+			name:   "explicit reference_to_video with single reference image preserved",
+			intent: ModelRequestIntent{Capability: "video", Operation: "reference_to_video", Inputs: map[string]int{"image": 1}},
+			wantOp: "reference_to_video",
+		},
+		{
+			name:   "explicit extend with reference video preserved",
+			intent: ModelRequestIntent{Capability: "video", Operation: "extend", Inputs: map[string]int{"video": 1}},
+			wantOp: "extend",
+		},
+		{
+			name:   "explicit enhance with reference video preserved",
+			intent: ModelRequestIntent{Capability: "video", Operation: "enhance", Inputs: map[string]int{"video": 1}},
+			wantOp: "enhance",
+		},
+		{
+			name:   "explicit depth with reference video preserved",
+			intent: ModelRequestIntent{Capability: "video", Operation: "depth", Inputs: map[string]int{"video": 1}},
+			wantOp: "depth",
+		},
+		{
+			name:   "unspecified operation with single image derives image_to_video",
+			intent: ModelRequestIntent{Capability: "video", Inputs: map[string]int{"image": 1}},
+			wantOp: "image_to_video",
+		},
+		{
+			name:   "unspecified operation with more than two images derives reference_to_video",
+			intent: ModelRequestIntent{Capability: "video", Inputs: map[string]int{"image": 3}},
+			wantOp: "reference_to_video",
+		},
+		{
+			name:   "unspecified operation with reference audio derives audio_to_video",
+			intent: ModelRequestIntent{Capability: "video", Inputs: map[string]int{"audio": 1}},
+			wantOp: "audio_to_video",
+		},
+		{
+			name:   "explicit text_to_video without inputs preserved",
+			intent: ModelRequestIntent{Capability: "video", Operation: "text_to_video"},
+			wantOp: "text_to_video",
+		},
+		{
+			name:   "unspecified operation without inputs leaves wildcard empty",
+			intent: ModelRequestIntent{Capability: "video"},
+			wantOp: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := skuSelectorForIntent(tc.intent)
+			if got["operation"] != tc.wantOp {
+				t.Fatalf("skuSelectorForIntent(%+v)[operation] = %q, want %q", tc.intent, got["operation"], tc.wantOp)
+			}
+		})
+	}
+
+	// 验证渠道模型按标准操作名（reference_to_video / extend / image_to_video）精准匹配价档，绝不再回退废弃操作名。
+	cm := channelsdto.ChannelModel{
+		Capability: "video",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{
+			{ID: "tier-ref", Enabled: true, PriceConfigured: true, SelectorJSON: `{"operation":"reference_to_video","vquality":"720p"}`},
+			{ID: "tier-extend", Enabled: true, PriceConfigured: true, SelectorJSON: `{"operation":"extend","vquality":"720p"}`},
+			{ID: "tier-i2v", Enabled: true, PriceConfigured: true, SelectorJSON: `{"operation":"image_to_video","vquality":"720p"}`},
+		},
+	}
+	if tier := ChannelModelPriceTierForIntent(cm, ModelRequestIntent{
+		Capability: "video", Inputs: map[string]int{"video": 1}, Options: map[string]any{"vquality": "720p"},
+	}); tier == nil || tier.ID != "tier-ref" {
+		t.Fatalf("video input without operation should match tier-ref, got %#v", tier)
+	}
+	if tier := ChannelModelPriceTierForIntent(cm, ModelRequestIntent{
+		Capability: "video", Operation: "extend", Inputs: map[string]int{"video": 1}, Options: map[string]any{"vquality": "720p"},
+	}); tier == nil || tier.ID != "tier-extend" {
+		t.Fatalf("extend with video input should match tier-extend, got %#v", tier)
+	}
+	if tier := ChannelModelPriceTierForIntent(cm, ModelRequestIntent{
+		Capability: "video", Operation: "reference_to_video", Inputs: map[string]int{"image": 1}, Options: map[string]any{"vquality": "720p"},
+	}); tier == nil || tier.ID != "tier-ref" {
+		t.Fatalf("reference_to_video with image input should match tier-ref, got %#v", tier)
 	}
 }

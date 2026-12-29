@@ -10,7 +10,18 @@ import (
 
 const videoProcessingMetadataKey = "videoProcessing"
 
-func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, profile *ModelCapabilityConfig) error {
+// VideoProcessingAdmissionMode 区分视频处理参数准入的执行态与报价估算态：
+//   - VideoProcessingAdmissionExecute：真实下单与切线，FPSPolicy=user_select 必须提供后台允许的具体整数 fps，严禁仅凭 fpsBand 放行；
+//   - VideoProcessingAdmissionQuote：报价估算态，未提供具体 fps 时允许提供 fpsBand，但仍强校验 FPSOptions 至少包含一个落在该档位的允许帧率。
+type VideoProcessingAdmissionMode int
+
+const (
+	VideoProcessingAdmissionExecute VideoProcessingAdmissionMode = iota
+	VideoProcessingAdmissionQuote
+)
+
+// ApplyVideoProcessingAdmission 按执行态或报价估算态校验并规范化视频处理参数（源视频、时长、帧率/码率与命名空间 providerOptions）。
+func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, profile *ModelCapabilityConfig, mode VideoProcessingAdmissionMode) error {
 	if profile == nil || profile.Video == nil || profile.Video.Processing == nil {
 		if metadata, ok := input["metadata"].(map[string]any); ok {
 			delete(metadata, videoProcessingMetadataKey)
@@ -73,7 +84,7 @@ func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, 
 		delete(config, "fpsBand")
 	} else {
 		var err error
-		band, err = normalizeVideoProcessingOptions(processing, options)
+		band, err = normalizeVideoProcessingOptions(processing, options, configVideoProcessingString(config, "fpsBand"), mode)
 		if err != nil {
 			return err
 		}
@@ -114,12 +125,23 @@ func ApplyVideoProcessingAdmission(input map[string]any, config map[string]any, 
 	return nil
 }
 
-func configVideoProcessingProtocol(config map[string]any) string {
+func configVideoProcessingString(config map[string]any, key string) string {
 	if config == nil {
 		return ""
 	}
-	value, _ := config["interfaceType"].(string)
-	return value
+	raw, ok := config[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	text := strings.TrimSpace(fmt.Sprint(raw))
+	if text == "<nil>" {
+		return ""
+	}
+	return text
+}
+
+func configVideoProcessingProtocol(config map[string]any) string {
+	return configVideoProcessingString(config, "interfaceType")
 }
 
 func videoProcessingMaxSourceSeconds(profile *VideoCapabilityConfig) int {
@@ -143,21 +165,38 @@ func validateVideoProcessingSourceSize(width, height int) error {
 	return nil
 }
 
-func normalizeVideoProcessingOptions(processing *VideoProcessingConfig, options map[string]any) (string, error) {
+func normalizeVideoProcessingOptions(processing *VideoProcessingConfig, options map[string]any, fallbackFPSBand string, mode VideoProcessingAdmissionMode) (string, error) {
 	band := "le30"
 	switch strings.TrimSpace(processing.FPSPolicy) {
 	case VideoProcessingFPSKeepSource:
 		delete(options, "fps")
 	case VideoProcessingFPSUserSelect:
-		fps, ok := NumericScalar(options["fps"])
-		if !ok || fps != math.Trunc(fps) || !containsInt(processing.FPSOptions, int(fps)) {
-			if bandValue := strings.TrimSpace(fmt.Sprint(options["fpsBand"])); bandValue == "le30" || bandValue == "le60" || bandValue == "le120" {
-				return bandValue, nil
+		rawFPS, hasFPS := options["fps"]
+		fpsProvided := hasFPS && rawFPS != nil && strings.TrimSpace(fmt.Sprint(rawFPS)) != ""
+		fps, ok := NumericScalar(rawFPS)
+		if !fpsProvided {
+			// 真实下单与切线态必须提交后台允许的具体整数 fps，严禁仅凭 fpsBand 放行。
+			if mode != VideoProcessingAdmissionQuote {
+				return "", kernel.BadRequest("请选择后台允许的输出帧率")
 			}
+			bandValue := ""
+			if rawBand, exists := options["fpsBand"]; exists && rawBand != nil {
+				bandValue = strings.TrimSpace(fmt.Sprint(rawBand))
+			}
+			if bandValue == "" {
+				bandValue = strings.TrimSpace(fallbackFPSBand)
+			}
+			if !processingSupportsFPSBand(processing.FPSOptions, bandValue) {
+				return "", kernel.BadRequest("请选择后台允许的输出帧率")
+			}
+			delete(options, "fps")
+			band = bandValue
+		} else if !ok || fps != math.Trunc(fps) || !containsInt(processing.FPSOptions, int(fps)) {
 			return "", kernel.BadRequest("请选择后台允许的输出帧率")
+		} else {
+			options["fps"] = int(fps)
+			band = videoFPSBand(fps)
 		}
-		options["fps"] = int(fps)
-		band = videoFPSBand(fps)
 	default:
 		return "", kernel.BadRequest("视频处理帧率策略无效，请联系管理员")
 	}
@@ -189,6 +228,18 @@ func normalizeVideoProcessingOptions(processing *VideoProcessingConfig, options 
 	return band, nil
 }
 
+func processingSupportsFPSBand(options []int, band string) bool {
+	if band != "le30" && band != "le60" && band != "le120" {
+		return false
+	}
+	for _, opt := range options {
+		if opt > 0 && videoFPSBand(float64(opt)) == band {
+			return true
+		}
+	}
+	return false
+}
+
 func videoFPSBand(fps float64) string {
 	switch {
 	case fps <= 0:
@@ -204,9 +255,6 @@ func videoFPSBand(fps float64) string {
 
 func mediaDurationMs(source map[string]any) int64 {
 	if value, ok := NumericScalar(source["durationMs"]); ok && value > 0 {
-		return int64(math.Ceil(value))
-	}
-	if value, ok := NumericScalar(source["duration_ms"]); ok && value > 0 {
 		return int64(math.Ceil(value))
 	}
 	return 0

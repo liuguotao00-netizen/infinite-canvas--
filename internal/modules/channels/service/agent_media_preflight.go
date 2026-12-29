@@ -7,21 +7,25 @@ import (
 
 // AgentTextModelInfo 是面向 Agent 的文本模型解析与能力投影，不暴露任何渠道凭据。
 type AgentTextModelInfo struct {
-	RouteID             string
-	LogicalModelID      string
-	ChannelID           string
-	ModelKey            string
-	DisplayName         string
-	Provider            string
-	Config              map[string]any
-	ContextWindow       int
-	MaxTokens           int
-	ThinkingLevels      []string
-	ThinkingDefault     string
-	SupportsThinking    bool
-	SupportsImages      bool
-	MaxImages           int
-	SupportsNativeTools bool
+	RouteID                 string
+	LogicalModelID          string
+	ChannelID               string
+	ModelKey                string
+	DisplayName             string
+	Provider                string
+	Config                  map[string]any
+	ContextWindow           int
+	MaxTokens               int
+	SafeContextWindow       int
+	SafeMaxTokens           int
+	ContextWindowConfigured bool
+	BudgetSource            string
+	ThinkingLevels          []string
+	ThinkingDefault         string
+	SupportsThinking        bool
+	SupportsImages          bool
+	MaxImages               int
+	SupportsNativeTools     bool
 }
 
 // AgentMediaModelSelection 是媒体模型的强类型定位（逻辑模型或渠道模型二选一）。

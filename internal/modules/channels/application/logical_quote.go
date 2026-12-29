@@ -26,7 +26,7 @@ func (svc Service) admitChannelModelSelectionWithPolicy(store *gorm.DB, userID s
 			return input, err
 		}
 	}
-	return bound.resolveSystemChannelModelSelection(store, bound.IsDeclarativeProtocol, Actor{ID: userID}, input, taskType, operation, pricePolicy)
+	return bound.resolveSystemChannelModelSelection(store, bound.IsDeclarativeProtocol, Actor{ID: userID}, input, taskType, operation, pricePolicy, channelssvc.VideoProcessingAdmissionQuote)
 }
 
 // QuoteChannelModel 用与任务相同的价档选择给系统渠道模型报价，不预留积分。
@@ -56,13 +56,14 @@ func (svc Service) QuoteChannelModel(userID string, req channelssvc.ChannelModel
 	if !channelssvc.RouteMatchesCapability(row.Capability, req.Intent.Capability) {
 		return nil, kernel.BadRequest("模型能力与报价请求不匹配")
 	}
-	input := quoteInput(req.Intent, req.ModelKey)
+	input := channelssvc.QuoteInput(req.Intent, req.ModelKey)
 	config, _ := input["config"].(map[string]any)
 	if config == nil {
 		config = map[string]any{}
 		input["config"] = config
 	}
 	config["channelId"] = req.ChannelID
+	seedQuoteVideoProcessingOptions(input, row.Protocol, req.Intent.Options)
 	taskType := "canvas_" + strings.ToLower(strings.TrimSpace(req.Intent.Capability))
 	input, err = svc.admitSystemChannelModelSelection(store, userID, input, taskType, req.Intent.Operation)
 	if err != nil {
@@ -72,7 +73,7 @@ func (svc Service) QuoteChannelModel(userID string, req channelssvc.ChannelModel
 	if operation := strings.TrimSpace(req.Intent.Operation); operation != "" {
 		input["operation"] = operation
 	}
-	if err := svc.ValidateTaskCapability(store, input); err != nil {
+	if err := svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionQuote); err != nil {
 		return nil, err
 	}
 	admittedConfig, _ := input["config"].(map[string]any)
@@ -111,12 +112,12 @@ func (svc Service) QuoteLogicalModel(userID string, logicalModelID string, inten
 	if err != nil {
 		return nil, err
 	}
-	// 复用规范 quoteInput，完整保留 referenceImages/referenceVideos（含 durationMs）/referenceAudios，
+	// 复用规范 QuoteInput，完整保留 referenceImages/referenceVideos（含 durationMs）/referenceAudios 与 videoDraft，
 	// 保证后续视频处理准入与 ValidateTaskCapability 校验与实际下单 100% 一致。
 	quoteIntent := routed.Intent
 	quoteIntent.Inputs = intent.Inputs
 	quoteIntent.ReferenceVideoDurationsMs = append([]int64(nil), intent.ReferenceVideoDurationsMs...)
-	input := quoteInput(quoteIntent, routed.ChannelModel.ModelKey)
+	input := channelssvc.QuoteInput(quoteIntent, routed.ChannelModel.ModelKey)
 	capability := strings.ToLower(strings.TrimSpace(routed.Intent.Capability))
 	if capability != "" {
 		input["mode"] = capability
@@ -138,7 +139,7 @@ func (svc Service) QuoteLogicalModel(userID string, logicalModelID string, inten
 	if operation := strings.TrimSpace(routed.Intent.Operation); operation != "" {
 		input["operation"] = operation
 	}
-	if err := svc.ValidateTaskCapability(store, input); err != nil {
+	if err := svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionQuote); err != nil {
 		return nil, err
 	}
 	config, _ := input["config"].(map[string]any)
@@ -228,32 +229,6 @@ func quotePriceRequestFromConfig(userID string, intent channelssvc.ModelRequestI
 	}
 }
 
-// quoteInput 与生成任务 QuoteInput 保持一致：把意图转换为选模输入。
-func quoteInput(intent channelssvc.ModelRequestIntent, modelKey string) map[string]any {
-	config := make(map[string]any, len(intent.Options)+1)
-	for key, value := range intent.Options {
-		if channelssvc.IsCapabilityOptionFor(intent.Capability, key) {
-			config[key] = channelssvc.NormalizedScalar(value)
-		} else {
-			config[key] = value
-		}
-	}
-	config["model"] = modelKey
-	input := map[string]any{"mode": intent.Capability, "config": config}
-	for kind, key := range map[string]string{"image": "referenceImages", "video": "referenceVideos", "audio": "referenceAudios"} {
-		if count := intent.Inputs[kind]; count > 0 {
-			references := make([]any, count)
-			if kind == "video" && len(intent.ReferenceVideoDurationsMs) == count {
-				for index, duration := range intent.ReferenceVideoDurationsMs {
-					references[index] = map[string]any{"durationMs": duration}
-				}
-			}
-			input[key] = references
-		}
-	}
-	return input
-}
-
 func applyRoutedProviderSelection(input map[string]any, routed *channelssvc.RoutedModel) map[string]any {
 	if input == nil {
 		input = map[string]any{}
@@ -273,6 +248,9 @@ func applyRoutedProviderSelection(input map[string]any, routed *channelssvc.Rout
 		if !channelssvc.IsProviderCapabilityOption(canonical) {
 			continue
 		}
+		if routed.Intent.VideoDraft != nil && canonical == "vquality" {
+			continue
+		}
 		if existing, exists := nextConfig[canonical]; !exists || existing == nil || strings.TrimSpace(fmt.Sprint(existing)) == "" {
 			nextConfig[canonical] = providerConfigOptionValue(value)
 		}
@@ -283,6 +261,11 @@ func applyRoutedProviderSelection(input map[string]any, routed *channelssvc.Rout
 			if channelssvc.IsProviderCapabilityOption(canonical) {
 				nextConfig[canonical] = providerConfigOptionValue(value)
 			}
+		}
+	}
+	if routed.Intent.VideoDraft != nil && routed.Intent.Options != nil {
+		if resolvedRes := intentOptionString(routed.Intent.Options, "vquality"); resolvedRes != "" {
+			nextConfig["vquality"] = resolvedRes
 		}
 	}
 	nextConfig["channelId"] = routed.ChannelModel.ChannelID

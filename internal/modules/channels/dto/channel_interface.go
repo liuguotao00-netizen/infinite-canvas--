@@ -2,7 +2,7 @@ package dto
 
 import "strings"
 
-// ChannelInterfaceType 与影策渠道协议 ID 一致（声明式 provider / channel_models.protocol）。
+// ChannelInterfaceType 与渠道协议 ID 一致（声明式 provider / channel_models.protocol）。
 type ChannelInterfaceType string
 
 const (

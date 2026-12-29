@@ -26,6 +26,7 @@ type CachedLogicalRoute struct {
 	Route          channelsdto.LogicalModelRoute
 	CapabilitySpec CapabilitySpec
 	ChannelModel   channelsdto.ChannelModel
+	VideoDraft     *VideoDraftCapability
 }
 
 type RouteSnapshot struct {
@@ -104,7 +105,7 @@ func LoadRouteCatalog(store *gorm.DB) (*RouteSnapshot, error) {
 			if specErr != nil {
 				continue
 			}
-			cached.Routes = append(cached.Routes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel})
+			cached.Routes = append(cached.Routes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel, VideoDraft: RouteVideoDraft(channelModel)})
 		}
 		productSpec = CapabilitySpecWithRoutePresets(productSpec, enabledLogicalRouteSpecs(cached.Routes))
 		defaults, defaultsErr := decodeLogicalDefaults(graph.Revision.DefaultOptionsJSON, productSpec)

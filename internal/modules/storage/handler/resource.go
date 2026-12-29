@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// ResourceFile 影策同构：GET/HEAD /api/resources/:id/file
+// ResourceFile GET/HEAD /api/resources/:id/file
 // 公网对象存储资源会 302 到预签名直链；proxy=1 强制流式代理，download=1 走下载用途。
 func (endpoints Endpoints) ResourceFile(w http.ResponseWriter, r *http.Request, id string) {
 	user, ok := endpoints.UserFromContext(r.Context())

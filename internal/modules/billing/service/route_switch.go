@@ -64,7 +64,7 @@ func parseBillingOrderCreatedAt(raw string, fallback time.Time) time.Time {
 	return fallback
 }
 
-// ApplyRouteSwitchInTx 在调用方事务内同步自动应用备用线路切换（对齐影策模型）：
+// ApplyRouteSwitchInTx 在调用方事务内同步自动应用备用线路切换：
 //   - unified 模式：锁定原订单用户售价、预占、版本与消费上限不变，仅核验目标线路有效成本价档并更新线路与供应商成本快照；
 //   - channel 模式：严格按原订单创建时间重算备用线路价格（含分时 TokenPriceRulesJSON 校验），
 //     在原授权消费上限（ChargeLimit）与冻结上限内原子补扣或退回预占差额；超上限、余额不足或轮次预算不足立即返回错误并保持零改动，

@@ -57,7 +57,6 @@ func AdmitVideoTaskInput(task map[string]any, protocolID string, profile *ModelC
 	gen.Mode = "video"
 	AttachCapabilityToInput(&gen, profile)
 	gen.Config.InterfaceType = strings.TrimSpace(protocolID)
-	ApplyDraftRequestResolution(&gen)
 	ApplyAutoDLVideoScreenSpec(&gen, profile.Video)
 	if channelID := strings.TrimSpace(gen.Config.ChannelID); channelID != "" && !strings.EqualFold(channelID, "custom") {
 		ApplyFixedVideoResolution(&gen, profile.Video)

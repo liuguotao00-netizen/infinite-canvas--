@@ -43,6 +43,7 @@ type LogicalCapabilityPreviewResponse struct {
 	Capability       string                          `json:"capability"`
 	Union            CapabilitySpec                  `json:"union"`
 	Intersection     CapabilitySpec                  `json:"intersection"`
+	VideoDraft       *VideoDraftCapability           `json:"videoDraft,omitempty"`
 	ActiveRouteCount int                             `json:"activeRouteCount"`
 	TotalRouteCount  int                             `json:"totalRouteCount"`
 	RouteSpecs       []LogicalCapabilityPreviewRoute `json:"routeSpecs"`

@@ -39,8 +39,12 @@ func taskInputHasChannelCredentialsForValidation(input map[string]any) bool {
 	return false
 }
 
-// ValidateTaskCapability 是创建任务与报价的统一能力准入入口。
+// ValidateTaskCapability 是创建任务与切线的统一能力准入入口（严格执行态，视频处理 user_select 必传具体 fps）。
 func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) error {
+	return svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionExecute)
+}
+
+func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, processingMode channelssvc.VideoProcessingAdmissionMode) error {
 	if input == nil {
 		return kernel.BadRequest("任务输入不能为空")
 	}
@@ -107,6 +111,14 @@ func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) 
 	case "image":
 		return channelssvc.AdmitImageTaskInput(input, protocolID, capabilityConfig)
 	case "video":
+		if cfg, ok := input["config"].(map[string]any); ok {
+			if strings.TrimSpace(taskConfigStringValue(cfg, "interfaceType")) == "" && protocolID != "" {
+				cfg["interfaceType"] = protocolID
+			}
+			if err := channelssvc.ApplyVideoProcessingAdmission(input, cfg, capabilityConfig, processingMode); err != nil {
+				return err
+			}
+		}
 		if err := channelssvc.AdmitVideoTaskInput(input, protocolID, capabilityConfig); err != nil {
 			return err
 		}

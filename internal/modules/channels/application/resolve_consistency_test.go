@@ -58,15 +58,21 @@ func TestCircuitBreakerReflectedInSimulationAndEligibleRoutes(t *testing.T) {
 	intent := channelssvc.ModelRequestIntent{Capability: "text"}
 	access := UserGroupAccess{UserID: "u1", AllChannels: true}
 
+	cached := channelssvc.CachedLogicalModel{
+		Model:       channelsdto.LogicalModel{Capability: "text", PricePolicy: "channel"},
+		ProductSpec: spec,
+		Routes:      routes,
+	}
+
 	// 熔断前主线命中 pool。
-	diagBefore := svc.sortedRouteDiagnostics(routes, intent, "channel")
+	diagBefore := svc.sortedRouteDiagnostics(cached, intent, "")
 	if len(diagBefore) != 2 || diagBefore[0].Blocked || !diagBefore[0].InPool || diagBefore[1].InPool {
 		t.Fatalf("unexpected diagnostics before block: %+v", diagBefore)
 	}
 
 	// 401 熔断 ch-1 后：路由模拟必须返回 Blocked=true & InPool=false，备线升级进入候选池，eligible 跳过 ch-1。
 	svc.RecordLogicalRouteUpstreamFailure(context.Background(), "ch-1", "cm-1", 401, 0)
-	diagAfter := svc.sortedRouteDiagnostics(routes, intent, "channel")
+	diagAfter := svc.sortedRouteDiagnostics(cached, intent, "")
 	if !diagAfter[0].Blocked || diagAfter[0].InPool {
 		t.Fatalf("primary route should be blocked and out of pool: %+v", diagAfter[0])
 	}

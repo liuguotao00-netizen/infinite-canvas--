@@ -120,6 +120,32 @@ func (store *Store) GetAgentSkillFile(skillID string, filePath string) (usersdto
 	return usersdto.AgentSkillFile(row), err == nil, err
 }
 
+// ListAgentSkillFilePathsBySkillIDs 批量读取指定 Skill 集合的附属文件路径（只取路径不读正文，避免建 Run 时拉取全量文件）。
+func (store *Store) ListAgentSkillFilePathsBySkillIDs(skillIDs []string) (map[string][]string, error) {
+	result := make(map[string][]string, len(skillIDs))
+	if len(skillIDs) == 0 {
+		return result, nil
+	}
+	type skillFilePathRow struct {
+		SkillID string
+		Path    string
+	}
+	rows := make([]skillFilePathRow, 0)
+	if err := store.DB().
+		Model(&usersmodel.AgentSkillFile{}).
+		Select("skill_id, path").
+		Where("skill_id IN ? AND kind = ?", skillIDs, usersdto.AgentSkillFileKindFile).
+		Order("sort asc, path asc").
+		Limit(20000).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.SkillID] = append(result[row.SkillID], row.Path)
+	}
+	return result, nil
+}
+
 func (store *Store) SaveAgentSkillPackage(item usersdto.AgentSkill, files []usersdto.AgentSkillFile) (usersdto.AgentSkill, error) {
 	db := store.DB()
 	var err error

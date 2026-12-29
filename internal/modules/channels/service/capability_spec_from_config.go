@@ -329,9 +329,10 @@ func CapabilitySpecWithPriceTiers(spec CapabilitySpec, channelModel channelsdto.
 	durations := make([]any, 0, len(tiers))
 	seenResolutions := make(map[string]bool, len(tiers))
 	seenDurations := make(map[int]bool, len(tiers))
+	declaredVQuality := spec.Options["vquality"]
 	for _, tier := range tiers {
 		selector := skuSelectorForTier(&tier)
-		resolution := videoTierResolution(selector)
+		resolution := videoTierResolution(selector, declaredVQuality)
 		if resolution == "*" {
 			hasResolutionWildcard = true
 		} else if !seenResolutions[resolution] {
@@ -373,10 +374,17 @@ func CapabilitySpecWithPriceTiers(spec CapabilitySpec, channelModel channelsdto.
 	return result
 }
 
-// videoTierResolution 从价档选择器取出视频输出分辨率。画幅比例不是分辨率，不能收进 vquality。
-func videoTierResolution(selector map[string]string) string {
+// videoTierResolution 从价档选择器取出视频输出分辨率（支持 <digits>p / <digits>k 及已声明特殊分辨率）。
+// 画幅比例不是分辨率，不能收进 vquality。
+func videoTierResolution(selector map[string]string, declared OptionConstraint) string {
 	resolution := normalizeChannelModelTierResolution(selector["vquality"])
-	if resolution == "*" || strings.HasSuffix(resolution, "p") {
+	if resolution == "*" {
+		return "*"
+	}
+	if isVideoResolutionToken(resolution) {
+		return resolution
+	}
+	if !strings.Contains(resolution, ":") && len(declared.Values) > 0 && MatchOptionConstraint("vquality", declared, resolution) {
 		return resolution
 	}
 	return "*"

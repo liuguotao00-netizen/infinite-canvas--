@@ -2,6 +2,7 @@ package application
 
 import (
 	"encoding/json"
+	"errors"
 	"mfncanvas/internal/testutil/testdb"
 	"strings"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
+	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/billingrules"
 	pricevalue "mfncanvas/internal/shared/pricing"
 	"mfncanvas/internal/shared/protocol"
 )
@@ -252,6 +255,152 @@ func TestQuoteLogicalModelAdmitsVideoProcessingAndUnifiedCostOnlyRoute(t *testin
 		Options:                   map[string]any{"vquality": "1080p", "fpsBand": "le60"},
 	}); err == nil || !strings.Contains(err.Error(), "180 秒上限") {
 		t.Fatalf("oversized source video must be rejected by ApplyVideoProcessingAdmission, err=%v", err)
+	}
+
+	// 4. 后台 FPSOptions=[30, 60] 不含 le120 档位时，报价传 fpsBand=le120 必须返回 400。
+	_, err = svc.QuoteLogicalModel("u-1", logical.ID, channelssvc.ModelRequestIntent{
+		Capability:                "video",
+		Operation:                 channelssvc.VideoProcessingOperationEnhance,
+		Inputs:                    map[string]int{"video": 1},
+		ReferenceVideoDurationsMs: []int64{9500},
+		Options:                   map[string]any{"vquality": "1080p", "fpsBand": "le120"},
+	})
+	var appErr *kernel.AppError
+	if !errors.As(err, &appErr) || appErr.Status != 400 {
+		t.Fatalf("fpsBand=le120 outside FPSOptions=[30,60] must return 400, got %v", err)
+	}
+
+	// 5. 真实下单（ResolveSystemChannelModelSelection / ValidateTaskCapability）不传 fps 仅传 fpsBand=le30 必返 400。
+	execOnlyBand := map[string]any{
+		"mode":      "video",
+		"operation": channelssvc.VideoProcessingOperationEnhance,
+		"config": map[string]any{
+			"channelId": "ch-proc-1",
+			"model":     "vid-enhance-1",
+			"vquality":  "1080p",
+			"fpsBand":   "le30",
+		},
+		"referenceVideos": []any{map[string]any{
+			"storageKey": "resource:vid-1",
+			"durationMs": 9500,
+			"width":      1280,
+			"height":     720,
+		}},
+		"metadata": map[string]any{
+			"providerOptions": map[string]any{
+				videoProto: map[string]any{"fpsBand": "le30"},
+			},
+		},
+	}
+	_, selErr := svc.ResolveSystemChannelModelSelection(db, svc.IsDeclarativeProtocol, Actor{ID: "u-1"}, execOnlyBand, "canvas_video", channelssvc.VideoProcessingOperationEnhance)
+	if !errors.As(selErr, &appErr) || appErr.Status != 400 {
+		t.Fatalf("ResolveSystemChannelModelSelection must reject fpsBand-only execute request with 400, got %v", selErr)
+	}
+	valErr := svc.ValidateTaskCapability(db, execOnlyBand)
+	if !errors.As(valErr, &appErr) || appErr.Status != 400 {
+		t.Fatalf("ValidateTaskCapability must reject fpsBand-only execute request with 400, got %v", valErr)
+	}
+
+	// 6. 真实下单提供合法具体 fps=30 时通过 ValidateTaskCapability。
+	execValidFPS := map[string]any{
+		"mode":      "video",
+		"operation": channelssvc.VideoProcessingOperationEnhance,
+		"config": map[string]any{
+			"channelId": "ch-proc-1",
+			"model":     "vid-enhance-1",
+			"vquality":  "1080p",
+		},
+		"referenceVideos": []any{map[string]any{
+			"storageKey": "resource:vid-1",
+			"durationMs": 9500,
+			"width":      1280,
+			"height":     720,
+		}},
+		"metadata": map[string]any{
+			"providerOptions": map[string]any{
+				videoProto: map[string]any{"fps": float64(30)},
+			},
+		},
+	}
+	if err := svc.ValidateTaskCapability(db, execValidFPS); err != nil {
+		t.Fatalf("ValidateTaskCapability with explicit fps=30 failed: %v", err)
+	}
+}
+
+// TestVideoResolutionConsistencyAcrossCatalogTiersBillingAndValidation 验证
+// "4K" / "4k" / "720" / "720p" / "4kp" 在目录、价档、计费、校验 4 处统一走唯一单源且行为 100% 一致。
+func TestVideoResolutionConsistencyAcrossCatalogTiersBillingAndValidation(t *testing.T) {
+	capCfg := channelssvc.ModelCapabilityConfig{
+		Video: &channelssvc.VideoCapabilityConfig{
+			Operations:        []string{"text_to_video"},
+			DefaultOperation:  "text_to_video",
+			Resolutions:       []string{"720p", "4k"},
+			DefaultResolution: "720p",
+			Ratios:            []string{"16:9"},
+			DefaultRatio:      "16:9",
+			Duration:          channelssvc.VideoDurationConfig{Selection: "enum", Values: []int{5}, Default: 5},
+		},
+	}
+	capRaw, err := json.Marshal(capCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := Service{}
+
+	// 1. 4K / 4k / 720 / 720p 在目录、价档、计费、校验四处完全等价；4kp 严禁误判等于 4k。
+	cases := []struct {
+		raw       string
+		wantCanon string
+		valid     bool
+	}{
+		{raw: "4K", wantCanon: "4k", valid: true},
+		{raw: "4k", wantCanon: "4k", valid: true},
+		{raw: "720", wantCanon: "720p", valid: true},
+		{raw: "720p", wantCanon: "720p", valid: true},
+		{raw: "4kp", wantCanon: "4kp", valid: false},
+	}
+	cm := channelsdto.ChannelModel{
+		Capability: "video",
+		PriceTiers: []channelsdto.ChannelModelPriceTier{
+			{ID: "tier-720p", Enabled: true, PriceConfigured: true, SelectorJSON: `{"vquality":"720"}`},
+			{ID: "tier-4k", Enabled: true, PriceConfigured: true, SelectorJSON: `{"vquality":"4K"}`},
+		},
+	}
+	optionConstraint := channelssvc.OptionConstraint{Values: []any{"720p", "4k"}}
+
+	for _, tc := range cases {
+		// 计费上下文
+		billingCtx := billingrules.BuildBillingQuoteContext(map[string]any{"vquality": tc.raw})
+		if billingCtx["vquality"] != tc.wantCanon {
+			t.Fatalf("billing context vquality(%q) = %q, want %q", tc.raw, billingCtx["vquality"], tc.wantCanon)
+		}
+		// 公开目录选择器
+		catalogSel := svc.publicCatalogTierSelector(channelsdto.ChannelModelPriceTier{
+			SelectorJSON: `{"vquality":"` + tc.raw + `"}`,
+		})
+		if catalogSel["vquality"] != tc.wantCanon {
+			t.Fatalf("catalog selector vquality(%q) = %q, want %q", tc.raw, catalogSel["vquality"], tc.wantCanon)
+		}
+		// 管理端价档选择器保存校验
+		_, normSel, tierErr := normalizePriceTierSelectorJSON("video", capRaw, `{"vquality":"`+tc.raw+`"}`)
+		if tc.valid {
+			if tierErr != nil || normSel["vquality"] != tc.wantCanon {
+				t.Fatalf("admin tier selector(%q) = %#v err=%v, want %q", tc.raw, normSel, tierErr, tc.wantCanon)
+			}
+		} else if tierErr == nil {
+			t.Fatalf("admin tier selector(%q) must be rejected", tc.raw)
+		}
+		// 能力规格匹配校验 & 价档 SKU 命中
+		matchedOpt := channelssvc.MatchOptionConstraint("vquality", optionConstraint, tc.raw)
+		matchedCap := channelssvc.MatchVideoResolution(capCfg.Video, tc.raw) != ""
+		tier := channelssvc.ChannelModelPriceTierForIntent(cm, channelssvc.ModelRequestIntent{
+			Capability: "video",
+			Options:    map[string]any{"vquality": tc.raw},
+		})
+		if matchedOpt != tc.valid || matchedCap != tc.valid || (tier != nil) != tc.valid {
+			t.Fatalf("resolution %q inconsistent: MatchOption=%v MatchVideo=%v tier=%#v wantValid=%v",
+				tc.raw, matchedOpt, matchedCap, tier, tc.valid)
+		}
 	}
 }
 

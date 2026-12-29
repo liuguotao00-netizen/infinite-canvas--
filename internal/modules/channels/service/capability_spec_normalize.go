@@ -11,6 +11,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"mfncanvas/internal/shared/billingrules"
 )
 
 // inactiveCapabilityOptionValue 判断取值是否表示“未请求该参数”。
@@ -122,9 +124,12 @@ func capabilityOptionValuesEqual(name string, candidate any, value any) bool {
 	left := NormalizedScalar(candidate)
 	right := NormalizedScalar(value)
 	if strings.TrimSpace(name) == "vquality" {
-		// Compare using the same aliases as request intents and price tiers.
-		left = strings.TrimSuffix(NormalizedScalar(normalizeModelRequestOption(name, left)), "p")
-		right = strings.TrimSuffix(NormalizedScalar(normalizeModelRequestOption(name, right)), "p")
+		// 使用唯一单源分辨率规范比较，防止 "4kp" 被错误截掉后缀误判等于 "4k"。
+		leftCanon := billingrules.CanonicalVideoResolution(left)
+		rightCanon := billingrules.CanonicalVideoResolution(right)
+		if leftCanon != "" && rightCanon != "" {
+			return strings.EqualFold(leftCanon, rightCanon)
+		}
 	}
 	return left == right
 }

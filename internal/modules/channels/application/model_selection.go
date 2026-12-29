@@ -25,11 +25,7 @@ func (svc Service) IsDeclarativeProtocol(protocolID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	adapter, ok := registry.Resolve(protocolID)
-	if !ok || adapter.Metadata().Execution != "declarative" {
-		return false, nil
-	}
-	return true, nil
+	return channelssvc.IsDeclarativeProtocolInRegistry(registry, protocolID), nil
 }
 
 func validateChannelModelProtocolSelection(check func(string) (bool, error), row channelsdto.ChannelModel) error {
@@ -54,14 +50,15 @@ func validateChannelModelProtocolSelection(check func(string) (bool, error), row
 }
 
 // ResolveSystemChannelModelSelection 选择系统渠道、价档并写入协议绑定与能力默认值。
-// 渠道报价、工作流选模与生成任务共用这一套唯一规则。
+// 真实下单、工作流选模与生成任务共用这一套唯一规则（严格按真实执行态校验视频处理帧率）。
 func (svc Service) ResolveSystemChannelModelSelection(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation string) (map[string]any, error) {
-	return svc.resolveSystemChannelModelSelection(store, check, actor, input, taskType, operation, "channel")
+	return svc.resolveSystemChannelModelSelection(store, check, actor, input, taskType, operation, "channel", channelssvc.VideoProcessingAdmissionExecute)
 }
 
 // resolveSystemChannelModelSelection 是渠道与逻辑模型共用的唯一模型准入、默认值补全与价档绑定实现。
 // pricePolicy="unified" 时校验成本价档（允许仅配成本、不配渠道销售价）；其余策略校验有效销售价档。
-func (svc Service) resolveSystemChannelModelSelection(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation, pricePolicy string) (map[string]any, error) {
+// processingMode 明确区分真实下单态（必须传具体 fps）与报价估算态（允许校验通过的 fpsBand）。
+func (svc Service) resolveSystemChannelModelSelection(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation, pricePolicy string, processingMode channelssvc.VideoProcessingAdmissionMode) (map[string]any, error) {
 	if input == nil {
 		input = map[string]any{}
 	}
@@ -132,11 +129,34 @@ func (svc Service) resolveSystemChannelModelSelection(store *gorm.DB, check func
 		}
 		capabilitySpec = &spec
 	}
+	if channelssvc.NormalizeCapability(channelModel.Capability) == "video" {
+		metadata, _ := input["metadata"].(map[string]any)
+		if err := channelssvc.ValidateVideoProviderOptions(metadata); err != nil {
+			return input, err
+		}
+		draft, draftErr := channelssvc.ParseVideoDraftMetadata(metadata)
+		if draftErr != nil {
+			return input, draftErr
+		}
+		if draft != nil {
+			var videoCap *channelssvc.VideoCapabilityConfig
+			if capabilityConfig != nil {
+				videoCap = capabilityConfig.Video
+			}
+			// 必须在默认值补全与确定 priceTierId 之前完成样片/升成片权威目标分辨率归一化与校验，
+			// 避免默认分辨率（如 480p）覆写空 vquality 导致升成片错选价档或校验失败。
+			resolvedRes, resErr := channelssvc.ResolveVideoDraftResolution(videoCap, draft, taskConfigString(nextConfig, "vquality"))
+			if resErr != nil {
+				return input, resErr
+			}
+			nextConfig["vquality"] = resolvedRes
+		}
+	}
 	channelssvc.ApplyChannelCapabilityDefaults(nextConfig, channelModel.Capability, capabilityConfig)
 	if protocolID := strings.TrimSpace(channelModel.Protocol); protocolID != "" {
 		nextConfig["interfaceType"] = protocolID
 	}
-	if err := channelssvc.ApplyVideoProcessingAdmission(input, nextConfig, capabilityConfig); err != nil {
+	if err := channelssvc.ApplyVideoProcessingAdmission(input, nextConfig, capabilityConfig, processingMode); err != nil {
 		return input, err
 	}
 	nextConfig["channelId"] = channel.ID

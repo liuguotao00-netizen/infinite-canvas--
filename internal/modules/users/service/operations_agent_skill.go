@@ -14,58 +14,89 @@ import (
 	"unicode/utf8"
 )
 
-// AgentSkillSelection 描述调用方选中的技能定位。
-type AgentSkillSelection struct {
-	Source string
-	ID     string
-}
-
-// ResolveSelectedAgentSkills 批量加载并按请求顺序解析选中的可用系统/用户 Skill（复用批量 HasFiles 标记，无 N+1 查文件）。
-func ResolveSelectedAgentSkills(store *gorm.DB, userID string, selected []AgentSkillSelection) ([]usersdto.AgentSkill, error) {
-	if len(selected) == 0 {
-		return nil, nil
-	}
+// ListAvailableAgentSkillCatalog 批量加载当前用户可用的全部系统与个人已启用 Skill 及其附属文件路径索引（不拉取附属文件正文）。
+func ListAvailableAgentSkillCatalog(store *gorm.DB, userID string) ([]usersdto.AgentSkill, map[string][]string, error) {
 	repo := usersrepository.NewStore(store)
 	systemSkills, err := repo.ListEnabledSystemAgentSkills()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	systemByID := make(map[string]usersdto.AgentSkill, len(systemSkills))
-	for _, item := range systemSkills {
-		systemByID[item.ID] = item
-	}
-	userByID := map[string]usersdto.AgentSkill{}
+	combined := make([]usersdto.AgentSkill, 0, len(systemSkills))
+	combined = append(combined, systemSkills...)
 	if trimmedUserID := strings.TrimSpace(userID); trimmedUserID != "" {
 		userSkills, userErr := repo.ListUserAgentSkills(trimmedUserID)
 		if userErr != nil {
-			return nil, userErr
+			return nil, nil, userErr
 		}
-		userByID = make(map[string]usersdto.AgentSkill, len(userSkills))
 		for _, item := range userSkills {
 			if item.Enabled {
-				userByID[item.ID] = item
+				combined = append(combined, item)
 			}
 		}
 	}
-	result := make([]usersdto.AgentSkill, 0, len(selected))
-	for _, sel := range selected {
-		source, id := strings.TrimSpace(sel.Source), strings.TrimSpace(sel.ID)
-		if (source == usersdto.AgentSkillSourceSystem || source == "") && id != "" {
-			if item, ok := systemByID[id]; ok {
-				result = append(result, item)
-				continue
-			}
-		}
-		if (source == usersdto.AgentSkillSourceUser || source == "") && id != "" {
-			if item, ok := userByID[id]; ok {
-				result = append(result, item)
-			}
+	skillIDs := make([]string, 0, len(combined))
+	for _, item := range combined {
+		if item.HasFiles {
+			skillIDs = append(skillIDs, item.ID)
 		}
 	}
-	if len(result) == 0 {
-		return nil, errors.New("所选 Skill 不可用")
+	filePaths, err := repo.ListAgentSkillFilePathsBySkillIDs(skillIDs)
+	if err != nil {
+		return nil, nil, err
 	}
-	return result, nil
+	return combined, filePaths, nil
+}
+
+// ReadAvailableAgentSkillFile 读取对当前用户可见的已启用系统/个人 Skill 的 SKILL.md 主正文或附属文件。
+func ReadAvailableAgentSkillFile(store *gorm.DB, userID, id, filePath string) (usersdto.AgentSkillFile, error) {
+	repo := usersrepository.NewStore(store)
+	item, found, err := repo.GetAgentSkill(strings.TrimSpace(id))
+	if err != nil {
+		return usersdto.AgentSkillFile{}, err
+	}
+	if !found || !item.Enabled {
+		return usersdto.AgentSkillFile{}, errors.New("Skill 不存在或未启用")
+	}
+	trimmedUserID := strings.TrimSpace(userID)
+	switch item.Source {
+	case usersdto.AgentSkillSourceSystem:
+		// 已启用的系统 Skill 对所有登录用户可见。
+	case usersdto.AgentSkillSourceUser:
+		if trimmedUserID == "" || item.OwnerUserID != trimmedUserID {
+			return usersdto.AgentSkillFile{}, errors.New("Skill 不存在或无权访问")
+		}
+	default:
+		return usersdto.AgentSkillFile{}, errors.New("Skill 来源无效")
+	}
+	trimmedPath := strings.TrimSpace(filePath)
+	if trimmedPath == "" || strings.EqualFold(trimmedPath, "SKILL.md") {
+		return usersdto.AgentSkillFile{
+			SkillID: item.ID,
+			Path:    "SKILL.md",
+			Kind:    usersdto.AgentSkillFileKindFile,
+			Content: item.Content,
+		}, nil
+	}
+	cleanPath, err := NormalizeAgentSkillPath(trimmedPath)
+	if err != nil {
+		return usersdto.AgentSkillFile{}, err
+	}
+	if strings.EqualFold(cleanPath, "SKILL.md") {
+		return usersdto.AgentSkillFile{
+			SkillID: item.ID,
+			Path:    "SKILL.md",
+			Kind:    usersdto.AgentSkillFileKindFile,
+			Content: item.Content,
+		}, nil
+	}
+	file, found, err := repo.GetAgentSkillFile(item.ID, cleanPath)
+	if err != nil {
+		return usersdto.AgentSkillFile{}, err
+	}
+	if !found {
+		return usersdto.AgentSkillFile{}, errors.New("Skill 文件不存在")
+	}
+	return file, nil
 }
 
 func ListEnabledSystemAgentSkills(store *gorm.DB) ([]usersdto.AgentSkill, error) {

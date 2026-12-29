@@ -497,3 +497,79 @@ func TestRunningHubWorkflowColdStartAlignmentWithoutPluginCenter(t *testing.T) {
 		t.Fatalf("平台开放且用户未配置时应与平台开放对齐避免死锁: %+v", staleState)
 	}
 }
+
+func TestPluginProviderCatalogProjectsVideoDrafts(t *testing.T) {
+	svc, _ := newTestPlugins(t)
+	actor := usersdto.Actor{ID: "admin-draft", Role: "admin"}
+	const pluginID = "video-draft-catalog-test"
+	const providerID = "video-draft-catalog-provider"
+	manifest := `{
+		"apiVersion": "yingce.plugin/v2",
+		"id": "` + pluginID + `",
+		"version": "1.0.0",
+		"name": "视频样片目录测试",
+		"author": "test",
+		"contributes": {
+			"providers": [{
+				"id": "` + providerID + `",
+				"label": "视频样片测试协议",
+				"capabilities": ["video"],
+				"scopes": ["admin.system-channel", "canvas"],
+				"videoDrafts": {
+					"demo-seedance": {
+						"resolution": "480p",
+						"finalResolutions": ["720p", "1080p"],
+						"referenceOnly": true
+					}
+				},
+				"create": {"method": "POST", "path": "/v1/videos"},
+				"response": {"taskIdPaths": ["id"]}
+			}]
+		}
+	}`
+	if _, err := svc.InstallPluginForAdmin(actor, zipManifest(t, manifest), "video-draft.yingce-plugin"); err != nil {
+		t.Fatalf("install video draft plugin: %v", err)
+	}
+	if _, err := svc.AdminSetPluginPlatformAvailability(actor, pluginID, true); err != nil {
+		t.Fatalf("enable video draft plugin: %v", err)
+	}
+
+	adminItems := svc.PluginProviderCatalog("admin.system-channel", "video", true)
+	foundAdmin := false
+	for _, item := range adminItems {
+		if item.ID != providerID {
+			continue
+		}
+		foundAdmin = true
+		capTop, okTop := item.VideoDrafts["demo-seedance"]
+		if !okTop || capTop.Resolution != "480p" || len(capTop.FinalResolutions) != 2 || !capTop.ReferenceOnly {
+			t.Fatalf("admin catalog item.VideoDrafts = %#v", item.VideoDrafts)
+		}
+		if len(item.Releases) == 0 {
+			t.Fatalf("admin catalog expected releases for %s", providerID)
+		}
+		capRel, okRel := item.Releases[0].VideoDrafts["demo-seedance"]
+		if !okRel || capRel.Resolution != "480p" || len(capRel.FinalResolutions) != 2 || !capRel.ReferenceOnly {
+			t.Fatalf("admin catalog release.VideoDrafts = %#v", item.Releases[0].VideoDrafts)
+		}
+	}
+	if !foundAdmin {
+		t.Fatalf("provider %s not found in admin catalog", providerID)
+	}
+
+	canvasItems := svc.PluginProviderCatalog("canvas", "video", false)
+	foundCanvas := false
+	for _, item := range canvasItems {
+		if item.ID != providerID {
+			continue
+		}
+		foundCanvas = true
+		capCanvas, okCanvas := item.VideoDrafts["demo-seedance"]
+		if !okCanvas || capCanvas.Resolution != "480p" || !capCanvas.ReferenceOnly {
+			t.Fatalf("canvas catalog item.VideoDrafts = %#v", item.VideoDrafts)
+		}
+	}
+	if !foundCanvas {
+		t.Fatalf("provider %s not found in canvas catalog", providerID)
+	}
+}

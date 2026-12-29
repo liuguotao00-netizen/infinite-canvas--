@@ -13,6 +13,7 @@ import (
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/billingrules"
 	pricevalue "mfncanvas/internal/shared/pricing"
 	"mfncanvas/internal/shared/protocol"
 )
@@ -302,7 +303,11 @@ func normalizePriceTierSelectorJSON(capability string, raw json.RawMessage, sele
 			continue
 		}
 		if key == "vquality" {
-			valueText = defaultNormalizeResolution(valueText)
+			if canonical := billingrules.NormalizeBillingResolution(valueText); canonical != "" {
+				valueText = canonical
+			} else {
+				valueText = strings.ToLower(strings.TrimSpace(valueText))
+			}
 		}
 		normalized[key] = valueText
 	}
@@ -345,9 +350,13 @@ func validatePriceTierSelector(capability string, raw json.RawMessage, selector 
 			}
 		}
 		if text, ok := specific(selector["vquality"]); ok {
-			text = defaultNormalizeResolution(text)
+			if canonical := billingrules.NormalizeBillingResolution(text); canonical != "" {
+				text = canonical
+			} else {
+				text = strings.ToLower(strings.TrimSpace(text))
+			}
 			selector["vquality"] = text
-			if len(profile.Video.Resolutions) > 0 && !channelssvc.ContainsString(profile.Video.Resolutions, text) {
+			if len(profile.Video.Resolutions) > 0 && channelssvc.MatchVideoResolution(profile.Video, text) == "" {
 				return kernel.BadRequest("价格档分辨率 " + text + " 不在当前视频能力的分辨率列表中")
 			}
 		}

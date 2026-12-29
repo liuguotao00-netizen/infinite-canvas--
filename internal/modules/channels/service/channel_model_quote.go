@@ -2,6 +2,7 @@ package service
 
 import (
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/protocol"
 
 	"strings"
 )
@@ -12,6 +13,8 @@ type ModelRequestIntent struct {
 	Operation  string         `json:"operation,omitempty"`
 	Inputs     map[string]int `json:"inputs,omitempty"`
 	Options    map[string]any `json:"options,omitempty"`
+	// VideoDraft 标记视频样片创建或升成片意图，用于逻辑模型选路过滤支持 Draft 的线路与分辨率归一化。
+	VideoDraft *protocol.VideoDraftRequest `json:"videoDraft,omitempty"`
 	// ReferenceVideoDurationsMs 仅用于报价；真实任务按后端实测时长计费。
 	ReferenceVideoDurationsMs []int64 `json:"referenceVideoDurationsMs,omitempty"`
 }

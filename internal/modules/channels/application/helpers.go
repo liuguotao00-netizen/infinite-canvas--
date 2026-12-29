@@ -21,13 +21,6 @@ func requireAdminChannelActor(actor Actor) error {
 	return nil
 }
 
-func requireAdminAuth(actor Actor) error {
-	if !actor.IsAdmin() {
-		return kernel.Forbidden("权限不足")
-	}
-	return nil
-}
-
 func (svc Service) protocolRegistry() (*protocol.Registry, error) {
 	if svc.deps.ProtocolRegistry == nil {
 		return nil, errors.New("协议注册表尚未初始化")
@@ -96,20 +89,15 @@ func (svc Service) loadAdminSystemChannel(channelID string) (channelsdto.ModelCh
 // resolveStoredChannelModelCapability 按渠道模型钉扎的 ProtocolRelease 校验发行包后，再解析存库能力合同。
 func (svc Service) resolveStoredChannelModelCapability(row channelsdto.ChannelModel) (*channelssvc.ModelCapabilityConfig, error) {
 	protocolID := strings.TrimSpace(row.Protocol)
+	var registry *protocol.Registry
 	if protocolID != "" && !channelsdto.IsWorkflowProviderProtocol(protocolID) {
-		registry, err := svc.protocolRegistry()
+		loaded, err := svc.protocolRegistry()
 		if err != nil {
 			return nil, err
 		}
-		if _, err := channelssvc.SelectModelRelease(registry, protocolID, row.ProtocolRelease); err != nil {
-			return nil, err
-		}
+		registry = loaded
 	}
-	identity := strings.TrimSpace(row.ProviderModelKey)
-	if identity == "" {
-		identity = strings.TrimSpace(row.ModelKey)
-	}
-	return channelssvc.ResolveModelCapabilityConfigForProtocol(protocolID, row.Capability, []byte(row.CapabilityConfigJSON), identity)
+	return channelssvc.ResolveStoredChannelModelCapabilityWithRegistry(registry, row)
 }
 
 // normalizedChannelModelCapability 归一化存库能力合同（供逻辑模型同步复用）。
@@ -146,10 +134,6 @@ func (svc Service) appendAudit(metadata map[string]any, actorID, action, targetT
 		return nil
 	}
 	return svc.deps.AppendAudit(svc.store, actorID, action, targetType, targetID, summary, metadata)
-}
-
-func defaultNormalizeResolution(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
 }
 
 func defaultNormalizePriceCurrency(currency string) (string, error) {

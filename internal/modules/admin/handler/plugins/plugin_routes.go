@@ -219,7 +219,7 @@ func (endpoints Endpoints) pluginCatalogGin(c *gin.Context) {
 	capability := strings.TrimSpace(c.Query("capability"))
 	if user.Role == "admin" {
 		scope := strings.TrimSpace(c.DefaultQuery("scope", string(protocol.SurfaceAdminSystemChannel)))
-		// 影策同构：管理端 system-channel 目录需含不可用项，由前端再筛 enabled。
+		// 管理端 system-channel 目录需含不可用项，由前端再筛 enabled。
 		includeUnavailable := scope == string(protocol.SurfaceAdminSystemChannel)
 		httpx.OK(c.Writer, pluginProvidersResponse{Providers: endpoints.PluginRoutesUseCases.PluginProviderCatalog(scope, capability, includeUnavailable)})
 		return

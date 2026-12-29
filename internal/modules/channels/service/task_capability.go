@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/billingrules"
 	"mfncanvas/internal/shared/protocol"
 )
 
@@ -38,55 +40,73 @@ func AssignVideoDraft(video *VideoCapabilityConfig, draft protocol.VideoDraftCap
 	}
 }
 
-// matchVideoResolution 只把纯数字和 p 后缀当成同一分辨率。2K 与 1440p、4K 与 2160p 不能互换。
-func matchVideoResolution(video *VideoCapabilityConfig, value string) string {
-	requested := strings.ToLower(strings.TrimSpace(value))
-	if requested == "" || requested == "auto" || video == nil || len(video.Resolutions) == 0 {
+// isVideoResolutionToken 报告规范化后的字符串是否为标准视频分辨率标记（<digits>p 或 <digits>k）。
+func isVideoResolutionToken(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if strings.HasSuffix(lower, "p") || strings.HasSuffix(lower, "k") {
+		bare := lower[:len(lower)-1]
+		if numeric, err := strconv.Atoi(bare); err == nil && numeric > 0 && strconv.Itoa(numeric) == bare {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchVideoResolution 只把纯数字和 p 后缀当成同一分辨率，大小写不敏感匹配模型声明的原写法。
+// 2K 与 1440p、4K 与 2160p 严禁互换，low/medium/high 旧别名不再识别。
+func MatchVideoResolution(video *VideoCapabilityConfig, value string) string {
+	if video == nil || len(video.Resolutions) == 0 {
 		return ""
 	}
-	candidates := []string{requested}
-	if strings.HasSuffix(requested, "p") {
-		bare := strings.TrimSuffix(requested, "p")
-		if numeric, err := strconv.Atoi(bare); err == nil && numeric > 0 && strconv.Itoa(numeric) == bare {
-			candidates = append(candidates, bare)
-		}
-	} else if numeric, err := strconv.Atoi(requested); err == nil && numeric > 0 && strconv.Itoa(numeric) == requested {
-		candidates = append(candidates, requested+"p")
+	canonical := billingrules.CanonicalVideoResolution(value)
+	if canonical == "" {
+		return ""
 	}
 	for _, supported := range video.Resolutions {
-		for _, candidate := range candidates {
-			if strings.EqualFold(strings.TrimSpace(supported), candidate) {
-				return strings.TrimSpace(supported)
-			}
+		trimmed := strings.TrimSpace(supported)
+		if trimmed == "" {
+			continue
+		}
+		if strings.EqualFold(billingrules.CanonicalVideoResolution(trimmed), canonical) {
+			return trimmed
 		}
 	}
 	return ""
 }
 
-// ValidateAudioTask 校验音频模式准入规则：
+func matchVideoResolution(video *VideoCapabilityConfig, value string) string {
+	return MatchVideoResolution(video, value)
+}
+
+// ValidateAudioModeAdmission 是音频模式准入的唯一权威实现：
 //   - tts 模式严禁携带参考音频；
 //   - unified_edit 模式必须携带至少一段参考音频。
-func ValidateAudioTask(input *Input) error {
-	if input == nil {
-		return fmt.Errorf("任务输入不能为空")
-	}
-	audioMode := strings.ToLower(strings.TrimSpace(input.Config.AudioMode))
-	switch audioMode {
+func ValidateAudioModeAdmission(audioMode string, referenceAudioCount int) error {
+	mode := strings.ToLower(strings.TrimSpace(audioMode))
+	switch mode {
 	case "":
 		return nil
 	case "tts":
-		if len(input.ReferenceAudios) > 0 {
-			return fmt.Errorf("TTS 模式（tts）不支持携带参考音频，如需参考音频请使用 unified_edit 模式")
+		if referenceAudioCount > 0 {
+			return kernel.BadRequest("TTS 模式（tts）不支持携带参考音频，如需参考音频请使用 unified_edit 模式")
 		}
 		return nil
 	case "unified_edit":
-		if len(input.ReferenceAudios) == 0 {
-			return fmt.Errorf("音频编辑模式（unified_edit）必须携带参考音频")
+		if referenceAudioCount == 0 {
+			return kernel.BadRequest("音频编辑模式（unified_edit）必须携带参考音频")
 		}
 		return nil
 	default:
-		return fmt.Errorf("音频模式 %q 无效，仅支持 tts 或 unified_edit", input.Config.AudioMode)
+		return kernel.BadRequest(fmt.Sprintf("音频模式 %q 无效，仅支持 tts 或 unified_edit", audioMode))
 	}
+}
+
+// ValidateAudioTask 委托唯一音频模式准入规则。
+func ValidateAudioTask(input *Input) error {
+	if input == nil {
+		return kernel.BadRequest("任务输入不能为空")
+	}
+	return ValidateAudioModeAdmission(input.Config.AudioMode, len(input.ReferenceAudios))
 }
 
 // ValidateTaskAgainstCapability 按已挂上的能力合同拒绝不合规的生成请求。
@@ -216,6 +236,44 @@ func validateImageParameterValues(image *ImageCapabilityConfig, values map[strin
 	return nil
 }
 
+// ValidateVideoProviderOptions 封堵客户端经 metadata.providerOptions 注入 draft / draft_task_id 的旁路双轨，
+// 确保样片创建与升成片严格由宿主平铺字段与 request.VideoDraft 单源控制。
+func ValidateVideoProviderOptions(metadata map[string]any) error {
+	if metadata == nil {
+		return nil
+	}
+	rawProviderOptions, ok := metadata["providerOptions"]
+	if !ok || rawProviderOptions == nil {
+		return nil
+	}
+	checkMap := func(options map[string]any) error {
+		for key := range options {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "draft", "draft_task_id":
+				return kernel.BadRequest("视频样片参数必须通过标准样片入口提交，禁止在 providerOptions 中指定 draft 或 draft_task_id")
+			}
+		}
+		return nil
+	}
+	switch typed := rawProviderOptions.(type) {
+	case map[string]any:
+		for _, raw := range typed {
+			if options, ok := raw.(map[string]any); ok {
+				if err := checkMap(options); err != nil {
+					return err
+				}
+			}
+		}
+	case map[string]map[string]any:
+		for _, options := range typed {
+			if err := checkMap(options); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateVideoTask 按视频能力合同拒绝不合规请求。不改时长，也不把未声明的分辨率就近改写。
 func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
 	if profile == nil {
@@ -224,10 +282,20 @@ func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
 	if input == nil {
 		return fmt.Errorf("任务输入不能为空")
 	}
-	video := profile
-	if draft := videoDraftRequest(input); draft != nil && video.Draft != nil {
-		return validateVideoDraftTask(video, input, draft)
+	if err := ValidateVideoProviderOptions(input.Metadata); err != nil {
+		return err
 	}
+	draft, err := ParseVideoDraftMetadata(input.Metadata)
+	if err != nil {
+		return err
+	}
+	if draft != nil {
+		return validateVideoDraftTask(profile, input, draft)
+	}
+	return validateRegularVideoTask(profile, input)
+}
+
+func validateRegularVideoTask(video *VideoCapabilityConfig, input *Input) error {
 	if limit := video.References.PromptMaxChars; limit > 0 && utf8.RuneCountInString(input.Prompt) > limit {
 		return fmt.Errorf("提示词超过当前视频模型 %d 字符上限", limit)
 	}
@@ -298,63 +366,113 @@ func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
 	return nil
 }
 
-func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *protocol.VideoDraftRequest) error {
-	if video.Draft == nil {
-		return fmt.Errorf("当前视频模型不支持草稿")
+// ResolveVideoDraftResolution 是样片创建与升成片分辨率归一化及校验的唯一权威实现：
+//   - 创建样片：未指定分辨率（空/auto/default）时回落到协议声明的 Draft.Resolution；
+//     显式指定了不匹配 Draft.Resolution 的分辨率时直接返回 400 错误，绝不静默改写。
+//   - 升成片：未指定分辨率时回落到 Draft.FinalResolutions[0]；
+//     显式指定分辨率时必须命中 Draft.FinalResolutions，否则返回 400 错误。
+func ResolveVideoDraftResolution(video *VideoCapabilityConfig, draft *protocol.VideoDraftRequest, currentVQuality string) (string, error) {
+	if draft == nil {
+		return strings.TrimSpace(currentVQuality), nil
 	}
-	quality := strings.TrimSpace(input.Config.VQuality)
-	if draft.Create && strings.TrimSpace(draft.TaskID) == "" {
-		if quality != "" && !strings.EqualFold(quality, video.Draft.Resolution) {
-			return fmt.Errorf("草稿预览分辨率必须是 %s", video.Draft.Resolution)
+	if video == nil || video.Draft == nil {
+		return "", kernel.BadRequest("当前模型所绑定的协议未开放样片模式")
+	}
+	draftTaskID := strings.TrimSpace(draft.TaskID)
+	if draft.Create && draftTaskID != "" {
+		return "", kernel.BadRequest("视频样片请求无效")
+	}
+	if draft.Create {
+		quality := strings.TrimSpace(currentVQuality)
+		if isAutomaticVideoResolution(quality) && strings.TrimSpace(video.Draft.Resolution) != "" {
+			quality = strings.TrimSpace(video.Draft.Resolution)
 		}
-		return nil
+		matchedDraft := matchVideoResolution(&VideoCapabilityConfig{Resolutions: []string{video.Draft.Resolution}}, quality)
+		if matchedDraft == "" {
+			return "", kernel.BadRequest(fmt.Sprintf("样片预览分辨率必须是 %s", video.Draft.Resolution))
+		}
+		return matchedDraft, nil
 	}
-	if strings.TrimSpace(draft.TaskID) != "" && quality != "" && !containsCapabilityString(video.Draft.FinalResolutions, quality) && !strings.EqualFold(quality, video.Draft.Resolution) {
-		return fmt.Errorf("成片分辨率不在当前草稿型号支持范围内")
+	if draftTaskID != "" {
+		quality := strings.TrimSpace(currentVQuality)
+		if isAutomaticVideoResolution(quality) && len(video.Draft.FinalResolutions) > 0 {
+			quality = strings.TrimSpace(video.Draft.FinalResolutions[0])
+		}
+		matchedFinal := matchVideoResolution(&VideoCapabilityConfig{Resolutions: video.Draft.FinalResolutions}, quality)
+		if matchedFinal == "" {
+			return "", kernel.BadRequest("成片分辨率不在当前草稿型号支持范围内")
+		}
+		return matchedFinal, nil
+	}
+	return strings.TrimSpace(currentVQuality), nil
+}
+
+func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *protocol.VideoDraftRequest) error {
+	resolvedQuality, err := ResolveVideoDraftResolution(video, draft, input.Config.VQuality)
+	if err != nil {
+		return err
+	}
+	input.Config.VQuality = resolvedQuality
+	if draft.Create {
+		if referenceOnly, _ := input.Metadata["videoDraftReferenceOnly"].(bool); referenceOnly {
+			if !video.Draft.ReferenceOnly || len(input.ReferenceImages)+len(input.ReferenceVideos)+len(input.ReferenceAudios) == 0 {
+				return fmt.Errorf("当前样片需要填写提示词，或提供协议支持的参考素材")
+			}
+		}
+		return validateRegularVideoTask(video, input)
 	}
 	return nil
 }
 
-// ApplyDraftRequestResolution 创建草稿时使用协议声明的预览分辨率。
-func ApplyDraftRequestResolution(input *Input) {
-	if input == nil || input.Config.CapabilityConfig == nil || input.Config.CapabilityConfig.Video == nil || input.Config.CapabilityConfig.Video.Draft == nil {
-		return
+func draftMetadataString(metadata map[string]any, key string) (string, error) {
+	if metadata == nil {
+		return "", nil
 	}
-	draft := videoDraftRequest(input)
-	if draft == nil || !draft.Create || strings.TrimSpace(draft.TaskID) != "" {
-		return
+	raw, ok := metadata[key]
+	if !ok || raw == nil {
+		return "", nil
 	}
-	input.Config.VQuality = input.Config.CapabilityConfig.Video.Draft.Resolution
+	text, ok := raw.(string)
+	if !ok {
+		return "", kernel.BadRequest("视频样片请求无效")
+	}
+	return strings.TrimSpace(text), nil
 }
 
-func videoDraftRequest(input *Input) *protocol.VideoDraftRequest {
-	if input == nil || input.Metadata == nil {
-		return nil
+// ParseVideoDraftMetadata 硬切纯平铺单源解析视频样片元数据：
+// 仅接受 metadata["videoDraft"]（必须为 bool）与平铺字符串 videoDraftProviderTaskId / videoDraftSourceTaskId；
+// 传入非 bool 的 videoDraft（如嵌套对象）、非 string 的 taskId 字段或同时传 create 与 taskId 一律返回 400 错误，杜绝绕过常规视频校验。
+func ParseVideoDraftMetadata(metadata map[string]any) (*protocol.VideoDraftRequest, error) {
+	if metadata == nil {
+		return nil, nil
 	}
-	raw, ok := input.Metadata["videoDraft"]
-	if !ok || raw == nil {
-		return nil
+	var creating bool
+	if raw, exists := metadata["videoDraft"]; exists && raw != nil {
+		value, ok := raw.(bool)
+		if !ok {
+			return nil, kernel.BadRequest("视频样片请求无效")
+		}
+		creating = value
 	}
-	switch value := raw.(type) {
-	case *protocol.VideoDraftRequest:
-		return value
-	case protocol.VideoDraftRequest:
-		return &value
-	case map[string]any:
-		draft := &protocol.VideoDraftRequest{}
-		if create, ok := value["create"].(bool); ok {
-			draft.Create = create
-		}
-		if taskID, ok := value["taskId"].(string); ok {
-			draft.TaskID = strings.TrimSpace(taskID)
-		}
-		if !draft.Create && draft.TaskID == "" {
-			return nil
-		}
-		return draft
-	default:
-		return nil
+	providerTaskID, err := draftMetadataString(metadata, "videoDraftProviderTaskId")
+	if err != nil {
+		return nil, err
 	}
+	sourceTaskID, err := draftMetadataString(metadata, "videoDraftSourceTaskId")
+	if err != nil {
+		return nil, err
+	}
+	flatTaskID := providerTaskID
+	if flatTaskID == "" {
+		flatTaskID = sourceTaskID
+	}
+	if creating && flatTaskID != "" {
+		return nil, kernel.BadRequest("视频样片请求无效")
+	}
+	if !creating && flatTaskID == "" {
+		return nil, nil
+	}
+	return &protocol.VideoDraftRequest{Create: creating, TaskID: flatTaskID}, nil
 }
 
 func videoOperation(input *Input, video *VideoCapabilityConfig) string {

@@ -115,11 +115,23 @@ func NormalizeTaskInputReferences(input map[string]any) error {
 			candidates = append(candidates, readTaskRefCandidate(item, spec.kind, role, index, index))
 		}
 	}
-	if maskRaw, exists := input["mask"]; exists && maskRaw != nil {
-		if item, ok := taskMediaMap(maskRaw); ok {
-			index := len(sources)
-			sources = append(sources, taskReferenceSource{array: "mask", index: index, raw: item})
-			candidates = append(candidates, readTaskRefCandidate(item, "image", "mask", index, index))
+	hasValidStringMask := false
+	if maskRaw, exists := input["mask"]; exists {
+		switch typed := maskRaw.(type) {
+		case string:
+			if strings.TrimSpace(typed) != "" {
+				hasValidStringMask = true
+			} else {
+				delete(input, "mask")
+			}
+		default:
+			if item, ok := taskMediaMap(maskRaw); ok && hasEffectiveTaskMask(item) {
+				index := len(sources)
+				sources = append(sources, taskReferenceSource{array: "mask", index: index, raw: item})
+				candidates = append(candidates, readTaskRefCandidate(item, "image", "mask", index, index))
+			} else {
+				delete(input, "mask")
+			}
 		}
 	}
 	if len(candidates) == 0 {
@@ -188,6 +200,8 @@ func NormalizeTaskInputReferences(input map[string]any) error {
 	}
 	if hasMask {
 		input["mask"] = maskItem
+	} else if !hasValidStringMask {
+		delete(input, "mask")
 	}
 	return nil
 }

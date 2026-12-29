@@ -29,7 +29,7 @@ func (svc Service) getRouteCatalogSnapshot() (*channelssvc.RouteSnapshot, error)
 func (svc Service) PublicLogicalModelsForUser(actor Actor, intent *channelssvc.ModelRequestIntent) ([]channelssvc.PublicLogicalModel, error) {
 	access, err := svc.userGroupAccess(actor.ID)
 	if err != nil {
-		return nil, kernel.BadRequest("用户不存在")
+		return nil, err
 	}
 	return svc.PublicLogicalModels(access, intent)
 }
@@ -53,11 +53,16 @@ func (svc Service) PublicLogicalModels(access UserGroupAccess, intent *channelss
 		coverageValid := channelssvc.LogicalModelCapabilityCovered(cached.ProductSpec, structuralSpecs)
 		available := coverageValid && channelssvc.HasHealthyCachedRoute(cached.Routes, svc.isLogicalRouteBlocked)
 		if intent != nil {
+			rawUserVQ := intentOptionString(intent.Options, "vquality")
 			resolvedIntent := *intent
 			resolvedIntent.Options = channelssvc.MergeIntentDefaults(intent.Options, cached.Defaults)
-			productMatch := MatchCapability(cached.ProductSpec, resolvedIntent)
-			if !productMatch.Matched {
-				continue
+			if intent.VideoDraft != nil {
+				resolvedIntent = preserveRawUserVQuality(resolvedIntent, rawUserVQ)
+			} else {
+				productMatch := MatchCapability(cached.ProductSpec, resolvedIntent)
+				if !productMatch.Matched {
+					continue
+				}
 			}
 			available = false
 			if coverageValid {
@@ -65,20 +70,34 @@ func (svc Service) PublicLogicalModels(access UserGroupAccess, intent *channelss
 					if svc.isLogicalRouteBlocked(route) {
 						continue
 					}
-					priceCompatible := cached.Model.PricePolicy != "channel" ||
-						(channelssvc.ChannelModelHasCompatiblePriceTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec) &&
-							channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec))
-					if cached.Model.PricePolicy == "unified" {
-						priceCompatible = channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, resolvedIntent, route.CapabilitySpec)
+					routeIntent := resolvedIntent
+					if intent.VideoDraft != nil {
+						var supported bool
+						var draftErr error
+						routeIntent, supported, draftErr = resolveRouteVideoDraftIntent(route, cached.ProductSpec, resolvedIntent, rawUserVQ)
+						if !supported || draftErr != nil {
+							continue
+						}
+						if !MatchCapability(cached.ProductSpec, routeIntent).Matched {
+							continue
+						}
 					}
-					if route.Route.Enabled && route.Route.Weight > 0 && MatchCapability(route.CapabilitySpec, resolvedIntent).Matched && priceCompatible {
+					priceCompatible := cached.Model.PricePolicy != "channel" ||
+						(channelssvc.ChannelModelHasCompatiblePriceTier(route.ChannelModel, routeIntent, route.CapabilitySpec) &&
+							channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, routeIntent, route.CapabilitySpec))
+					if cached.Model.PricePolicy == "unified" {
+						priceCompatible = channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, routeIntent, route.CapabilitySpec)
+					}
+					if route.Route.Enabled && route.Route.Weight > 0 && MatchCapability(route.CapabilitySpec, routeIntent).Matched && priceCompatible {
 						available = true
 						break
 					}
 				}
 			}
 		}
-		result = append(result, channelssvc.BuildPublicLogicalModel(cached, available))
+		publicModel := channelssvc.BuildPublicLogicalModel(cached, available)
+		publicModel.VideoDraft = channelssvc.PublicLogicalVideoDraft(cached, svc.isLogicalRouteBlocked)
+		result = append(result, publicModel)
 	}
 	return result, nil
 }
@@ -106,15 +125,14 @@ func (svc Service) resolveLogicalModel(access UserGroupAccess, logicalModelID st
 	if !ok {
 		return nil, kernel.BadRequest("所选模型不可用")
 	}
+	rawUserVQuality := intentOptionString(intent.Options, "vquality")
 	intent = ResolveModelRequestIntent(cached.ProductSpec, intent, cached.Defaults)
 	if parameters := cached.ProductSpec.ImageParameters; parameters != nil {
 		if _, err := channelssvc.ResolveImageParameterValues(parameters, intent.Options); err != nil {
 			return nil, err
 		}
 	}
-	if match := MatchCapability(cached.ProductSpec, intent); !match.Matched {
-		return nil, channelssvc.CapabilityMismatchError(match)
-	}
+	requiredRouteID = strings.TrimSpace(requiredRouteID)
 	if requiredRouteID != "" {
 		filtered := make([]channelssvc.CachedLogicalRoute, 0, 1)
 		for _, route := range cached.Routes {
@@ -125,11 +143,134 @@ func (svc Service) resolveLogicalModel(access UserGroupAccess, logicalModelID st
 		}
 		cached.Routes = filtered
 	}
+	if intent.VideoDraft != nil {
+		if intent.VideoDraft.Create && strings.TrimSpace(intent.VideoDraft.TaskID) != "" {
+			return nil, kernel.BadRequest("视频样片请求无效")
+		}
+		// 样片创建/升成片不得被 cached.Defaults["vquality"] 覆盖用户原始值；
+		// 在确定 priceTierId 之前，先过滤仅保留支持 Draft 的候选线路并按权威目标分辨率归一化。
+		baseIntent := preserveRawUserVQuality(intent, rawUserVQuality)
+		return svc.resolveLogicalVideoDraftModel(access, cached, baseIntent, rawUserVQuality, requiredRouteID, excludeRouteIDs)
+	}
+	if match := MatchCapability(cached.ProductSpec, intent); !match.Matched {
+		return nil, channelssvc.CapabilityMismatchError(match)
+	}
 	eligible := svc.eligibleLogicalRoutes(access, cached.Routes, intent, cached.Model.PricePolicy, excludeRouteIDs)
 	if len(eligible) == 0 {
 		return nil, kernel.BadRequest("当前模型暂时无法满足这组输入和参数")
 	}
 	selected := channelssvc.WeightedLogicalRoute(eligible)
+	return svc.finalizeLogicalRouteSelection(cached, selected, intent)
+}
+
+func (svc Service) resolveLogicalVideoDraftModel(access UserGroupAccess, cached channelssvc.CachedLogicalModel, baseIntent channelssvc.ModelRequestIntent, rawUserVQuality string, requiredRouteID string, excludeRouteIDs map[string]bool) (*channelssvc.RoutedModel, error) {
+	if channelssvc.NormalizeCapability(cached.Model.Capability) != "video" {
+		return nil, kernel.BadRequest("当前模型不支持视频样片模式")
+	}
+	if requiredRouteID != "" && len(cached.Routes) == 0 {
+		return nil, kernel.BadRequest("原样片对应供应线路已停用、下线或不存在，无法继续样片操作")
+	}
+	eligible := make([]channelssvc.CachedLogicalRoute, 0, len(cached.Routes))
+	resolvedByRoute := make(map[string]channelssvc.ModelRequestIntent, len(cached.Routes))
+	maxPriority := math.MinInt
+	hasDraftRoute := false
+	hasConfiguredDraftRoute := false
+	var firstDraftErr error
+	var firstProductMismatch *channelssvc.CapabilityMatch
+
+	for _, route := range cached.Routes {
+		if channelssvc.CachedRouteVideoDraft(route, cached.ProductSpec) != nil {
+			hasConfiguredDraftRoute = true
+		}
+		if !route.Route.Enabled || route.Route.Weight <= 0 {
+			if requiredRouteID != "" {
+				return nil, kernel.BadRequest("原样片对应供应线路已停用，无法继续样片操作")
+			}
+			continue
+		}
+		if excludeRouteIDs != nil && excludeRouteIDs[strings.TrimSpace(route.Route.ID)] {
+			if requiredRouteID != "" {
+				return nil, kernel.BadRequest("原样片对应供应线路当前不可用，请稍后重试")
+			}
+			continue
+		}
+		if svc.isLogicalRouteBlocked(route) {
+			if requiredRouteID != "" {
+				return nil, kernel.BadRequest("原样片对应供应线路当前处于故障熔断中，请稍后重试")
+			}
+			continue
+		}
+		if !accessAllowsChannel(access, route.ChannelModel.ChannelID) {
+			if requiredRouteID != "" {
+				return nil, kernel.BadRequest("当前账号分组无权使用原样片对应供应线路")
+			}
+			continue
+		}
+		routeIntent, supported, draftErr := resolveRouteVideoDraftIntent(route, cached.ProductSpec, baseIntent, rawUserVQuality)
+		if !supported {
+			continue
+		}
+		hasDraftRoute = true
+		if draftErr != nil {
+			if firstDraftErr == nil {
+				firstDraftErr = draftErr
+			}
+			continue
+		}
+		if match := MatchCapability(cached.ProductSpec, routeIntent); !match.Matched {
+			if firstProductMismatch == nil {
+				copyMatch := match
+				firstProductMismatch = &copyMatch
+			}
+			continue
+		}
+		if match := MatchCapability(route.CapabilitySpec, routeIntent); !match.Matched {
+			continue
+		}
+		if !logicalRoutePriceCompatible(route, routeIntent, cached.Model.PricePolicy) {
+			continue
+		}
+		resolvedByRoute[route.Route.ID] = routeIntent
+		if route.Route.Priority > maxPriority {
+			eligible = eligible[:0]
+			maxPriority = route.Route.Priority
+		}
+		if route.Route.Priority == maxPriority {
+			eligible = append(eligible, route)
+		}
+	}
+	if len(eligible) == 0 {
+		if !hasDraftRoute {
+			if hasConfiguredDraftRoute {
+				return nil, kernel.BadRequest("当前模型支持视频样片模式的供应线路暂不可用，请稍后重试")
+			}
+			return nil, kernel.BadRequest("当前模型不支持视频样片模式")
+		}
+		if firstDraftErr != nil {
+			return nil, firstDraftErr
+		}
+		if firstProductMismatch != nil {
+			return nil, channelssvc.CapabilityMismatchError(*firstProductMismatch)
+		}
+		return nil, kernel.BadRequest("当前模型暂时无法满足这组输入和参数")
+	}
+	selected := channelssvc.WeightedLogicalRoute(eligible)
+	return svc.finalizeLogicalRouteSelection(cached, selected, resolvedByRoute[selected.Route.ID])
+}
+
+func logicalRoutePriceCompatible(route channelssvc.CachedLogicalRoute, intent channelssvc.ModelRequestIntent, pricePolicy string) bool {
+	switch pricePolicy {
+	case "channel":
+		return channelssvc.ChannelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) != nil &&
+			channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, intent, route.CapabilitySpec)
+	case "unified":
+		return channelssvc.ChannelModelCostTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) != nil
+	default:
+		return false
+	}
+}
+
+func (svc Service) finalizeLogicalRouteSelection(cached channelssvc.CachedLogicalModel, selected channelssvc.CachedLogicalRoute, intent channelssvc.ModelRequestIntent) (*channelssvc.RoutedModel, error) {
 	var priceTier *channelsdto.ChannelModelPriceTier
 	switch cached.Model.PricePolicy {
 	case "channel":

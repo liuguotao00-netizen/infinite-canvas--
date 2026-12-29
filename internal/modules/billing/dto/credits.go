@@ -2,7 +2,7 @@ package dto
 
 import "strings"
 
-// CreditScale 1 算力点 = 1_000_000 microcredits（对齐 Yingce）。
+// CreditScale 1 算力点 = 1_000_000 microcredits。
 const CreditScale int64 = 1_000_000
 
 type CreditPool string

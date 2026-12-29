@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// ReserveBillingOrder 影策式预授权：池子 + 订单 + reserve 账本同一事务。
+// ReserveBillingOrder 预授权：池子 + 订单 + reserve 账本同一事务。
 func (store *Store) ReserveBillingOrder(order *billingdto.BillingOrder) (*billingdto.BillingOrder, error) {
 	if order == nil {
 		return nil, errors.New("billing order required")

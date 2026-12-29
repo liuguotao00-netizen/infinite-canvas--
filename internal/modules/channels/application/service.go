@@ -31,6 +31,7 @@ type PluginProtocolItem struct {
 	ImageParameters   []protocol.ImageParameter
 	VideoModes        protocol.VideoModelModes
 	VideoOutputs      map[string]protocol.VideoOutputLimit
+	VideoDrafts       map[string]protocol.VideoDraftCapability
 	Releases          []PluginProtocolRelease
 }
 
@@ -42,6 +43,7 @@ type PluginProtocolRelease struct {
 	ImageParameters []protocol.ImageParameter
 	VideoModes      protocol.VideoModelModes
 	VideoOutputs    map[string]protocol.VideoOutputLimit
+	VideoDrafts     map[string]protocol.VideoDraftCapability
 }
 
 // UserGroupAccess 是渠道目录/逻辑模型路由使用的用户分组权限投影。
@@ -116,7 +118,6 @@ type Deps struct {
 	CombineMultipliers     func(parts ...int64) int64
 	ConvertPrice           func(rateMicrocredits int64, raw int64) (int64, error)
 	CreditAmount           func(unit int64, qty int64, multiplierBPS int64) (int64, error)
-	NormalizeResolution    func(string) string
 	// QuoteModelPrice 调用计费域统一定价（入参/结果均为窄 DTO）。
 	QuoteModelPrice func(store *gorm.DB, req ModelPriceQuoteRequest) (*ModelPriceQuoteResult, error)
 	// ApplyProtocolAuth 对声明式协议鉴权（Bearer/Header/Query/SigV4/TC3）进行请求签名。

@@ -458,6 +458,114 @@ func TestBindableProtocolsIncludeWorkflows(t *testing.T) {
 	}
 }
 
+func TestBindableProtocolsProjectsVideoDrafts(t *testing.T) {
+	db := testdb.OpenTestDB(t)
+	svc := New(db, Deps{
+		PluginProtocolCatalog: func(capability string) ([]PluginProtocolItem, error) {
+			return []PluginProtocolItem{
+				{
+					ID:         "proto-release-draft",
+					PluginID:   "plugin-release",
+					Name:       "发行版样片协议",
+					Version:    "1.0.0",
+					Enabled:    true,
+					Categories: []string{"video"},
+					VideoDrafts: map[string]protocol.VideoDraftCapability{
+						"legacy-model": {Resolution: "360p", FinalResolutions: []string{"720p"}},
+					},
+					Releases: []PluginProtocolRelease{
+						{
+							PluginID: "plugin-release",
+							Version:  "1.0.0",
+							Current:  false,
+							VideoDrafts: map[string]protocol.VideoDraftCapability{
+								"old-model": {Resolution: "360p", FinalResolutions: []string{"720p"}},
+							},
+						},
+						{
+							PluginID: "plugin-release",
+							Version:  "2.0.0",
+							Current:  true,
+							VideoDrafts: map[string]protocol.VideoDraftCapability{
+								"seedance-pro": {Resolution: "480p", FinalResolutions: []string{"720p", "1080p"}, ReferenceOnly: true},
+							},
+						},
+					},
+				},
+				{
+					ID:         "proto-top-draft",
+					PluginID:   "plugin-top",
+					Name:       "顶层样片协议",
+					Version:    "1.2.0",
+					Enabled:    true,
+					Categories: []string{"video"},
+					VideoDrafts: map[string]protocol.VideoDraftCapability{
+						"top-video": {Resolution: "480p", FinalResolutions: []string{"1080p"}},
+					},
+					Releases: []PluginProtocolRelease{
+						{PluginID: "plugin-top", Version: "1.2.0", Current: true},
+					},
+				},
+			}, nil
+		},
+	})
+
+	items, err := svc.AdminListChannelModelBindableProtocols(testAdmin(), "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]channelssvc.ChannelModelBindableProtocol{}
+	for _, item := range items {
+		byID[item.ProviderID] = item
+	}
+
+	relProto, ok := byID["proto-release-draft"]
+	if !ok {
+		t.Fatalf("missing proto-release-draft: %#v", items)
+	}
+	if capRelease, ok := relProto.VideoDrafts["seedance-pro"]; !ok || capRelease.Resolution != "480p" || !capRelease.ReferenceOnly || len(capRelease.FinalResolutions) != 2 {
+		t.Fatalf("release VideoDrafts not projected: %#v", relProto.VideoDrafts)
+	}
+	if _, stale := relProto.VideoDrafts["legacy-model"]; stale {
+		t.Fatalf("current release VideoDrafts should override top-level VideoDrafts: %#v", relProto.VideoDrafts)
+	}
+
+	topProto, ok := byID["proto-top-draft"]
+	if !ok {
+		t.Fatalf("missing proto-top-draft: %#v", items)
+	}
+	if capTop, ok := topProto.VideoDrafts["top-video"]; !ok || capTop.Resolution != "480p" || len(capTop.FinalResolutions) != 1 || capTop.FinalResolutions[0] != "1080p" {
+		t.Fatalf("top-level VideoDrafts not preserved when release omits it: %#v", topProto.VideoDrafts)
+	}
+
+	// 验证 HTTP JSON 序列化响应体包含完整的 videoDrafts 字段。
+	raw, err := json.Marshal(map[string]any{"protocols": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Protocols []struct {
+			ProviderID  string                                   `json:"providerId"`
+			VideoDrafts map[string]protocol.VideoDraftCapability `json:"videoDrafts"`
+		} `json:"protocols"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	foundJSON := false
+	for _, item := range payload.Protocols {
+		if item.ProviderID == "proto-release-draft" {
+			got := item.VideoDrafts["seedance-pro"]
+			if got.Resolution == "480p" && got.ReferenceOnly && len(got.FinalResolutions) == 2 {
+				foundJSON = true
+			}
+		}
+	}
+	if !foundJSON {
+		t.Fatalf("JSON response missing videoDrafts: %s", string(raw))
+	}
+}
+
 func TestCapabilityConfigNormalizeAndWorkflowProtocol(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)

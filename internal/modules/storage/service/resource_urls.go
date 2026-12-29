@@ -2,7 +2,7 @@ package service
 
 import "strings"
 
-// ResourceFileURL 影策同构：站内资源取回路径。
+// ResourceFileURL 站内资源取回路径。
 func ResourceFileURL(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -11,7 +11,7 @@ func ResourceFileURL(id string) string {
 	return "/api/resources/" + id + "/file"
 }
 
-// ResourceStorageKey 影策同构：持久 storageKey。
+// ResourceStorageKey 持久 storageKey。
 func ResourceStorageKey(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {

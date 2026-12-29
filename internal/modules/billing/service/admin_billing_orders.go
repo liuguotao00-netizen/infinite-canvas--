@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// AdminBillingOrderItem 管理端计费核对列表（对齐影策字段命名；展示「算力」在前端）。
+// AdminBillingOrderItem 管理端计费核对列表。
 type AdminBillingOrderItem struct {
 	billingdto.BillingOrder
 	Model                string                        `json:"model"`

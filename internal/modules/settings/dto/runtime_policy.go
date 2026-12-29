@@ -1,6 +1,6 @@
 package dto
 
-// RuntimePolicySetting 运行时配额与对象存储传输策略（对齐 Yingce RuntimePolicy）。
+// RuntimePolicySetting 运行时配额与对象存储传输策略。
 type RuntimePolicySetting struct {
 	Resource RuntimeResourcePolicy `json:"resource"`
 	Storage  RuntimeStoragePolicy  `json:"storage"`

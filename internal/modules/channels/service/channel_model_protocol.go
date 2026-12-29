@@ -7,16 +7,17 @@ import (
 
 // ChannelModelBindableProtocol 是模型绑定唯一合法的协议选项；channel_models.protocol 只存 ProviderID。
 type ChannelModelBindableProtocol struct {
-	ProviderID        string                               `json:"providerId"`
-	PluginID          string                               `json:"pluginId"`
-	Label             string                               `json:"label"`
-	Capabilities      []string                             `json:"capabilities"`
-	Enabled           bool                                 `json:"enabled"`
-	Version           string                               `json:"version,omitempty"`
-	UnavailableReason string                               `json:"unavailableReason,omitempty"`
-	ImageParameters   []protocol.ImageParameter            `json:"imageParameters,omitempty"`
-	VideoModes        protocol.VideoModelModes             `json:"videoModes,omitempty"`
-	VideoOutputs      map[string]protocol.VideoOutputLimit `json:"videoOutputs,omitempty"`
+	ProviderID        string                                   `json:"providerId"`
+	PluginID          string                                   `json:"pluginId"`
+	Label             string                                   `json:"label"`
+	Capabilities      []string                                 `json:"capabilities"`
+	Enabled           bool                                     `json:"enabled"`
+	Version           string                                   `json:"version,omitempty"`
+	UnavailableReason string                                   `json:"unavailableReason,omitempty"`
+	ImageParameters   []protocol.ImageParameter                `json:"imageParameters,omitempty"`
+	VideoModes        protocol.VideoModelModes                 `json:"videoModes,omitempty"`
+	VideoOutputs      map[string]protocol.VideoOutputLimit     `json:"videoOutputs,omitempty"`
+	VideoDrafts       map[string]protocol.VideoDraftCapability `json:"videoDrafts,omitempty"`
 }
 
 func WorkflowBindableProtocol(id, label, pluginID, capability string, enabled bool, reason string) ChannelModelBindableProtocol {

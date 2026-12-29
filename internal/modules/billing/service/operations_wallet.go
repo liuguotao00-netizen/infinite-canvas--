@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// GetUserWallet 个人钱包摘要：账户、影策式流水投影与赠送策略。
+// GetUserWallet 个人钱包摘要：账户、流水投影与赠送策略。
 func GetUserWallet(store *gorm.DB, userID string, q kernel.Query) (WalletSummary, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {

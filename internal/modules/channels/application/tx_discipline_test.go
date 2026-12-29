@@ -105,10 +105,16 @@ func TestResolveLogicalModelTaskSelectionReusesTxWithoutPoolDeadlock(t *testing.
 	svc.InvalidateCatalog()
 	receivedStores = nil
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, routed, err := svc.ResolveLogicalModelTaskSelection(tx, "u-tx", created.ID, map[string]any{}, "canvas_audio", "tts"); err != nil {
+		if _, routed, err := svc.ResolveLogicalModelTaskSelection(tx, "u-tx", created.ID, map[string]any{}, "canvas_audio", "tts", ""); err != nil {
 			return err
 		} else if routed == nil || routed.Route.ID != route1ID {
 			t.Fatalf("ResolveLogicalModelTaskSelection routed = %#v, want route %s", routed, route1ID)
+		}
+		// 指定 requiredRouteID 时强制锁定低优先级 route2，不回退到更高优先级的 route1。
+		if _, routed, err := svc.ResolveLogicalModelTaskSelection(tx, "u-tx", created.ID, map[string]any{}, "canvas_audio", "tts", route2ID); err != nil {
+			return err
+		} else if routed == nil || routed.Route.ID != route2ID {
+			t.Fatalf("ResolveLogicalModelTaskSelection(requiredRouteID) routed = %#v, want route %s", routed, route2ID)
 		}
 		if _, routed, err := svc.ResolveLogicalModelTaskSelectionExcluding(tx, "u-tx", created.ID, map[string]any{}, "canvas_audio", "tts", []string{route1ID}); err != nil {
 			return err
@@ -118,6 +124,9 @@ func TestResolveLogicalModelTaskSelectionReusesTxWithoutPoolDeadlock(t *testing.
 		// 事务内停用 route2，验证直连 tx 视图立即反映变更而非命中过期的共享缓存。
 		if err := tx.Model(&channelsmodel.LogicalModelRoute{}).Where("id = ?", route2ID).Update("enabled", false).Error; err != nil {
 			return err
+		}
+		if _, _, err := svc.ResolveLogicalModelTaskSelection(tx, "u-tx", created.ID, map[string]any{}, "canvas_audio", "tts", route2ID); err == nil {
+			t.Fatal("disabled required route inside tx must be rejected instead of falling back to route1")
 		}
 		if _, _, err := svc.ResolveLogicalModelTaskSelectionExcluding(tx, "u-tx", created.ID, map[string]any{}, "canvas_audio", "tts", []string{route1ID}); err == nil {
 			t.Fatal("disabled route inside tx must be rejected immediately without stale cache read")
@@ -132,7 +141,7 @@ func TestResolveLogicalModelTaskSelectionReusesTxWithoutPoolDeadlock(t *testing.
 	if err != nil {
 		t.Fatalf("tx selection failed (possible pool deadlock): %v", err)
 	}
-	if len(receivedStores) != 3 {
-		t.Fatalf("expected 3 tx-bound group access lookups, got %d", len(receivedStores))
+	if len(receivedStores) != 5 {
+		t.Fatalf("expected 5 tx-bound group access lookups, got %d", len(receivedStores))
 	}
 }

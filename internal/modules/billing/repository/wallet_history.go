@@ -100,7 +100,7 @@ func walletRowsToEntries(rows []walletHistoryRow, accountID string) []billingdto
 	return out
 }
 
-// WalletHistory 影策式 UNION：无 billing_order_id 的流水 + 账单投影（隐藏 reserve 行）。
+// WalletHistory 流水合并查询：无 billing_order_id 的流水 + 账单投影（隐藏 reserve 行）。
 func (store *Store) WalletHistory(accountID string, q kernel.Query) ([]billingdto.CreditLedgerEntry, int64, error) {
 	accountID = strings.TrimSpace(accountID)
 	if accountID == "" {

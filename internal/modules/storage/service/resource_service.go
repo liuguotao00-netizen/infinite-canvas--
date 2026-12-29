@@ -134,6 +134,16 @@ func (svc Service) StoreGeneratedResourceFromFileContext(ctx context.Context, us
 	return ToStoredResource(resource), nil
 }
 
+// GetUserResourceContext 按当前账号与 ctx 读取未删除的持久化资源元数据，供 Agent 准备类工具等内部用例核验归属与大小。
+func (svc Service) GetUserResourceContext(ctx context.Context, userID, resourceID string) (storagedto.Resource, error) {
+	userID = strings.TrimSpace(userID)
+	resourceID = strings.TrimSpace(resourceID)
+	if userID == "" || resourceID == "" {
+		return storagedto.Resource{}, kernel.BadRequest("资源参数无效")
+	}
+	return storagerepository.NewStore(svc.store.WithContext(ctx)).GetResourceForUser(userID, resourceID)
+}
+
 // UploadUserResourceContext 沿上传请求 ctx 将用户上传字节落 Resource；idempotencyKey 非空时按 UploadKey 幂等。
 func (svc Service) UploadUserResourceContext(ctx context.Context, userID, fileName, mimeType string, data []byte, idempotencyKey string, width, height int, durationMs int64) (StoredResource, error) {
 	userID = strings.TrimSpace(userID)

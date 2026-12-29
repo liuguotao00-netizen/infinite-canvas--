@@ -136,7 +136,7 @@ func videoCompletionTokens(payload map[string]any, arkProtocol bool) (int64, boo
 	}
 }
 
-// ProviderResponsePayloads 对齐影策：整包 JSON 直接解；流式则按 SSE 帧拆 data，不能把整段当 JSON。
+// ProviderResponsePayloads 整包 JSON 直接解；流式则按 SSE 帧拆 data，不能把整段当 JSON。
 func ProviderResponsePayloads(responseBody []byte) []map[string]any {
 	if len(responseBody) == 0 {
 		return nil

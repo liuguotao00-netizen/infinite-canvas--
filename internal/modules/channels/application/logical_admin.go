@@ -120,7 +120,7 @@ func validateUnifiedLogicalModelPricing(capability, billingMode string, req *cha
 // AdminLogicalModels 返回全部前台逻辑模型（含停用）及线路诊断；损坏配置保留可见便于修复。
 func (svc Service) AdminLogicalModels(actor Actor) ([]channelssvc.AdminLogicalModel, error) {
 	store := svc.store
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	items, err := channelsrepository.NewStore(store).ListLogicalModels(true)
@@ -174,7 +174,7 @@ func (svc Service) AdminLogicalModels(actor Actor) ([]channelssvc.AdminLogicalMo
 // SaveAdminLogicalModel 保存前台模型、能力合同与供应线路（单事务），并写入审计。
 func (svc Service) SaveAdminLogicalModel(actor Actor, id string, req channelssvc.LogicalModelRequest) (*channelssvc.AdminLogicalModel, error) {
 	store := svc.store
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	item, revision, routes, creating, err := svc.logicalModelBundle(store, actor, id, req)
@@ -214,7 +214,7 @@ func (svc Service) SaveAdminLogicalModel(actor Actor, id string, req channelssvc
 // DeleteAdminLogicalModel 归档前台模型；系统同步项与被进行中任务引用的模型拒绝删除。
 func (svc Service) DeleteAdminLogicalModel(actor Actor, id string, taskUsage func(tx *gorm.DB, id string) (int64, error)) error {
 	store := svc.store
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return err
 	}
 	item, err := channelsrepository.NewStore(store).GetLogicalModel(strings.TrimSpace(id))
@@ -246,7 +246,7 @@ func (svc Service) DeleteAdminLogicalModel(actor Actor, id string, taskUsage fun
 
 // PreviewLogicalModelCapability 基于所选供应线路计算逻辑模型能力并集/交集边界（与保存校验共用 LogicalCapabilityBounds）。
 func (svc Service) PreviewLogicalModelCapability(actor Actor, req channelssvc.LogicalCapabilityPreviewRequest) (*channelssvc.LogicalCapabilityPreviewResponse, error) {
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	capability := channelssvc.NormalizeCapability(req.Capability)
@@ -271,6 +271,8 @@ func (svc Service) PreviewLogicalModelCapability(actor Actor, req channelssvc.Lo
 	routeViews := make([]channelssvc.LogicalCapabilityPreviewRoute, 0, len(req.Routes))
 	structuralSpecs := make([]channelssvc.CapabilitySpec, 0, len(req.Routes))
 	billingReadySpecs := make([]channelssvc.CapabilitySpec, 0, len(req.Routes))
+	structuralCached := make([]channelssvc.CachedLogicalRoute, 0, len(req.Routes))
+	billingReadyCached := make([]channelssvc.CachedLogicalRoute, 0, len(req.Routes))
 	warnings := make([]string, 0)
 
 	for _, input := range req.Routes {
@@ -330,8 +332,16 @@ func (svc Service) PreviewLogicalModelCapability(actor Actor, req channelssvc.Lo
 		billingReady := routeAvailable && channelssvc.LogicalModelRouteBillingReady(probeLogical, *channelModel)
 		if routeAvailable {
 			structuralSpecs = append(structuralSpecs, spec)
+			cachedRoute := channelssvc.CachedLogicalRoute{
+				Route:          channelsdto.LogicalModelRoute{ChannelModelID: channelModel.ID, Enabled: input.Enabled, Priority: input.Priority, Weight: input.Weight},
+				CapabilitySpec: spec,
+				ChannelModel:   *channelModel,
+				VideoDraft:     channelssvc.RouteVideoDraft(*channelModel),
+			}
+			structuralCached = append(structuralCached, cachedRoute)
 			if billingReady {
 				billingReadySpecs = append(billingReadySpecs, spec)
+				billingReadyCached = append(billingReadyCached, cachedRoute)
 			} else {
 				warnings = append(warnings, fmt.Sprintf("渠道模型 %s 未满足当前计费策略（%s）的价档/成本配置，启用后将无法参与结算路由", channelModel.ModelKey, pricePolicy))
 			}
@@ -349,10 +359,12 @@ func (svc Service) PreviewLogicalModelCapability(actor Actor, req channelssvc.Lo
 	}
 
 	activeSpecs := billingReadySpecs
+	activeCached := billingReadyCached
 	if len(billingReadySpecs) == 0 {
 		if len(structuralSpecs) > 0 {
 			warnings = append(warnings, "当前没有满足计费条件的可用供应线路，启用前台模型前请先补齐对应价档或成本价档")
 			activeSpecs = structuralSpecs
+			activeCached = structuralCached
 		} else if len(routeViews) > 0 {
 			warnings = append(warnings, "当前没有已启用的可用供应线路")
 		}
@@ -363,10 +375,16 @@ func (svc Service) PreviewLogicalModelCapability(actor Actor, req channelssvc.Lo
 		bounds.Union.Capability = capability
 		bounds.Intersection.Capability = capability
 	}
+	videoDraft := channelssvc.PublicLogicalVideoDraft(channelssvc.CachedLogicalModel{
+		Model:       probeLogical,
+		ProductSpec: bounds.Union,
+		Routes:      activeCached,
+	}, nil)
 	return &channelssvc.LogicalCapabilityPreviewResponse{
 		Capability:       capability,
 		Union:            bounds.Union,
 		Intersection:     bounds.Intersection,
+		VideoDraft:       videoDraft,
 		ActiveRouteCount: len(billingReadySpecs),
 		TotalRouteCount:  len(routeViews),
 		RouteSpecs:       routeViews,
@@ -376,7 +394,7 @@ func (svc Service) PreviewLogicalModelCapability(actor Actor, req channelssvc.Lo
 
 // SimulateLogicalModelRoute 用给定意图模拟前台模型的路由匹配与候选项。
 func (svc Service) SimulateLogicalModelRoute(actor Actor, id string, intent channelssvc.ModelRequestIntent) (*channelssvc.RouteSimulationResult, error) {
-	if err := requireAdminAuth(actor); err != nil {
+	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
 	snapshot, err := svc.getRouteCatalogSnapshot()
@@ -387,8 +405,12 @@ func (svc Service) SimulateLogicalModelRoute(actor Actor, id string, intent chan
 	if !ok {
 		return nil, kernel.BadRequest("前台模型未启用或尚未发布")
 	}
+	rawUserVQuality := intentOptionString(intent.Options, "vquality")
 	intent.Options = channelssvc.MergeIntentDefaults(intent.Options, cached.Defaults)
-	return &channelssvc.RouteSimulationResult{ProductMatch: MatchCapability(cached.ProductSpec, intent), Candidates: svc.sortedRouteDiagnostics(cached.Routes, intent, cached.Model.PricePolicy)}, nil
+	if intent.VideoDraft != nil {
+		intent = preserveRawUserVQuality(intent, rawUserVQuality)
+	}
+	return &channelssvc.RouteSimulationResult{ProductMatch: MatchCapability(cached.ProductSpec, intent), Candidates: svc.sortedRouteDiagnostics(cached, intent, rawUserVQuality)}, nil
 }
 
 func (svc Service) logicalModelBundle(store *gorm.DB, actor Actor, id string, req channelssvc.LogicalModelRequest) (*channelsdto.LogicalModel, *channelsdto.LogicalModelRevision, []channelsdto.LogicalModelRoute, bool, error) {
@@ -644,26 +666,45 @@ func (svc Service) logicalModelBundle(store *gorm.DB, actor Actor, id string, re
 	return item, revision, routes, creating, nil
 }
 
-func (svc Service) sortedRouteDiagnostics(routes []channelssvc.CachedLogicalRoute, intent channelssvc.ModelRequestIntent, pricePolicy string) []channelssvc.RouteSimulationCandidate {
+func (svc Service) sortedRouteDiagnostics(cached channelssvc.CachedLogicalModel, intent channelssvc.ModelRequestIntent, rawUserVQuality string) []channelssvc.RouteSimulationCandidate {
+	routes := cached.Routes
+	pricePolicy := cached.Model.PricePolicy
 	result := make([]channelssvc.RouteSimulationCandidate, 0, len(routes))
 	poolPriority := math.MinInt
 	for _, route := range routes {
-		match := MatchCapability(route.CapabilitySpec, intent)
-		matched := match.Matched
-		reasons := append([]string(nil), match.Reasons...)
+		routeIntent := intent
+		reasons := make([]string, 0)
+		matched := true
+		if intent.VideoDraft != nil {
+			var supported bool
+			var draftErr error
+			routeIntent, supported, draftErr = resolveRouteVideoDraftIntent(route, cached.ProductSpec, intent, rawUserVQuality)
+			if !supported {
+				matched = false
+				reasons = append(reasons, "当前线路不支持视频样片模式")
+			} else if draftErr != nil {
+				matched = false
+				reasons = append(reasons, draftErr.Error())
+			}
+		}
+		match := MatchCapability(route.CapabilitySpec, routeIntent)
+		if !match.Matched {
+			matched = false
+			reasons = append(reasons, match.Reasons...)
+		}
 		// 与运行时 eligibleLogicalRoutes 对齐：同步核验当前意图在价格策略下是否命中有效价档/成本价档。
 		switch pricePolicy {
 		case "channel":
-			if channelssvc.ChannelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil {
+			if channelssvc.ChannelModelPriceTierForIntent(route.ChannelModel, routeIntent, route.CapabilitySpec) == nil {
 				matched = false
 				reasons = append(reasons, "当前规格未配置销售价档")
 			}
-			if !channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, intent, route.CapabilitySpec) {
+			if !channelssvc.ChannelModelHasCompatibleCostTier(route.ChannelModel, routeIntent, route.CapabilitySpec) {
 				matched = false
 				reasons = append(reasons, "当前规格未配置成本价档")
 			}
 		case "unified":
-			if channelssvc.ChannelModelCostTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil {
+			if channelssvc.ChannelModelCostTierForIntent(route.ChannelModel, routeIntent, route.CapabilitySpec) == nil {
 				matched = false
 				reasons = append(reasons, "当前规格未配置成本价档")
 			}

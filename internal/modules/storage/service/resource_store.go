@@ -24,7 +24,7 @@ import (
 	"golang.org/x/image/webp"
 )
 
-// StoredResource 写入后的对外引用（影策同构合同）。
+// StoredResource 写入后的对外引用。
 type StoredResource struct {
 	ID         string
 	URL        string
@@ -53,7 +53,7 @@ func ImageDimensionsFromFile(filePath string) (int, int) {
 	return 0, 0
 }
 
-// imageDimensions 对齐影策：从图片字节探测宽高；失败返回 0,0。
+// imageDimensions 从图片字节探测宽高；失败返回 0,0。
 func ImageDimensions(data []byte) (int, int) {
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {

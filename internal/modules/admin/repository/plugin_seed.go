@@ -19,7 +19,7 @@ type seedPluginManifest struct {
 	Enabled bool   `json:"enabled"`
 }
 
-// SeedBundledPluginPlatformStates 为官方 bundled 插件写入平台可用种子（与影策 bootstrap 一致）。
+// SeedBundledPluginPlatformStates 为官方 bundled 插件写入平台可用种子。
 func SeedBundledPluginPlatformStates(db *gorm.DB) error {
 	if db == nil {
 		return nil

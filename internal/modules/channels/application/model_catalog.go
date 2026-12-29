@@ -10,6 +10,7 @@ import (
 	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/billingrules"
 	pricevalue "mfncanvas/internal/shared/pricing"
 	"mfncanvas/internal/shared/protocol"
 )
@@ -346,7 +347,10 @@ func (svc Service) publicCatalogTierSelector(tier channelsdto.ChannelModelPriceT
 			continue
 		}
 		if key == "vquality" {
-			text = svc.normalizeResolution(text)
+			text = billingrules.NormalizeBillingResolution(text)
+			if text == "" {
+				continue
+			}
 		}
 		out[key] = text
 	}

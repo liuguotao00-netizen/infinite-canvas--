@@ -111,6 +111,7 @@ func (svc Service) ListChannelModelBindableProtocols(capability string) ([]chann
 				ImageParameters:   item.ImageParameters,
 				VideoModes:        item.VideoModes,
 				VideoOutputs:      item.VideoOutputs,
+				VideoDrafts:       item.VideoDrafts,
 			}
 			if release := currentRelease(item.Releases); release != nil {
 				if entry.PluginID == "" {
@@ -124,6 +125,9 @@ func (svc Service) ListChannelModelBindableProtocols(capability string) ([]chann
 				}
 				if len(release.VideoOutputs) > 0 {
 					entry.VideoOutputs = release.VideoOutputs
+				}
+				if len(release.VideoDrafts) > 0 {
+					entry.VideoDrafts = release.VideoDrafts
 				}
 				if strings.TrimSpace(release.Version) != "" {
 					entry.Version = release.Version

@@ -127,6 +127,18 @@ func QuoteInput(intent ModelRequestIntent, modelKey string) map[string]any {
 	}
 	config["model"] = modelKey
 	input := map[string]any{"mode": intent.Capability, "config": config}
+	if intent.VideoDraft != nil {
+		metadata := map[string]any{}
+		if intent.VideoDraft.Create {
+			metadata["videoDraft"] = true
+		}
+		if taskID := strings.TrimSpace(intent.VideoDraft.TaskID); taskID != "" {
+			metadata["videoDraftProviderTaskId"] = taskID
+		}
+		if len(metadata) > 0 {
+			input["metadata"] = metadata
+		}
+	}
 	for kind, key := range map[string]string{"image": "referenceImages", "video": "referenceVideos", "audio": "referenceAudios"} {
 		if count := intent.Inputs[kind]; count > 0 {
 			references := make([]any, count)

@@ -117,14 +117,15 @@ func (svc Plugins) PluginsForUser(actor usersdto.Actor) ([]AdminPluginListItem, 
 
 type ProviderReleaseOption struct {
 	protocol.ProviderRelease
-	Create          string                               `json:"create"`
-	Poll            string                               `json:"poll,omitempty"`
-	ImageParameters []protocol.ImageParameter            `json:"imageParameters,omitempty"`
-	VideoModes      protocol.VideoModelModes             `json:"videoModes,omitempty"`
-	VideoOutputs    map[string]protocol.VideoOutputLimit `json:"videoOutputs,omitempty"`
+	Create          string                                   `json:"create"`
+	Poll            string                                   `json:"poll,omitempty"`
+	ImageParameters []protocol.ImageParameter                `json:"imageParameters,omitempty"`
+	VideoModes      protocol.VideoModelModes                 `json:"videoModes,omitempty"`
+	VideoOutputs    map[string]protocol.VideoOutputLimit     `json:"videoOutputs,omitempty"`
+	VideoDrafts     map[string]protocol.VideoDraftCapability `json:"videoDrafts,omitempty"`
 }
 
-// PluginProviderCatalog 影策同构：一次 Plugins()+注册表投影；重字段挂 Releases。
+// PluginProviderCatalog 一次 Plugins+注册表投影；重字段挂 Releases。
 func (svc Plugins) PluginProviderCatalog(scope, capability string, includeUnavailable bool) []PluginProviderCatalogItem {
 	wantScope := protocol.Surface(strings.TrimSpace(scope))
 	wantCapability := protocol.Capability(strings.TrimSpace(capability))
@@ -144,6 +145,7 @@ func (svc Plugins) PluginProviderCatalog(scope, capability string, includeUnavai
 				Vendor: plugin.Manifest.Author, Categories: provider.Capabilities, Scopes: provider.Scopes,
 				BaseURL: provider.BaseURL, Enabled: plugin.Status == "enabled", UnavailableReason: plugin.Error,
 				Parameters: provider.Parameters, ImageParameters: provider.ImageParameters,
+				VideoDrafts: provider.VideoDrafts,
 			}
 			item.Create = operationSummary(provider.Create)
 			item.Poll = operationSummaryPtr(provider.Poll)
@@ -153,6 +155,9 @@ func (svc Plugins) PluginProviderCatalog(scope, capability string, includeUnavai
 					metadata := adapter.Metadata()
 					item.Create, item.Poll, item.ContentType = metadata.Create, metadata.Poll, metadata.ContentType
 					item.TextWire = metadata.TextWire
+					if len(metadata.VideoDrafts) > 0 {
+						item.VideoDrafts = metadata.VideoDrafts
+					}
 				}
 			}
 			if includeUnavailable || item.Enabled {
@@ -186,7 +191,7 @@ func (svc Plugins) PluginProviderCatalog(scope, capability string, includeUnavai
 						ID: id, Version: release.Version, Name: info.Name, Vendor: info.Vendor,
 						Categories: info.Categories, Scopes: info.Scopes,
 						Create: info.Create, Poll: info.Poll, ContentType: info.ContentType, Enabled: true,
-						TextWire: info.TextWire,
+						TextWire: info.TextWire, VideoDrafts: info.VideoDrafts,
 					})
 				}
 				items[index].Releases = append(items[index].Releases, ProviderReleaseOption{
@@ -196,6 +201,7 @@ func (svc Plugins) PluginProviderCatalog(scope, capability string, includeUnavai
 					ImageParameters: info.ImageParameters,
 					VideoModes:      info.VideoModes,
 					VideoOutputs:    info.VideoOutputs,
+					VideoDrafts:     info.VideoDrafts,
 				})
 			}
 		}
@@ -238,8 +244,9 @@ type PluginProviderCatalogItem struct {
 	TextWire          string                    `json:"textWire,omitempty"`
 	Releases          []ProviderReleaseOption   `json:"releases,omitempty"`
 	// 非 admin 发行版路径可能仍带顶层画面字段；admin.system-channel 以 Releases 为准。
-	VideoModes   protocol.VideoModelModes             `json:"videoModes,omitempty"`
-	VideoOutputs map[string]protocol.VideoOutputLimit `json:"videoOutputs,omitempty"`
+	VideoModes   protocol.VideoModelModes                 `json:"videoModes,omitempty"`
+	VideoOutputs map[string]protocol.VideoOutputLimit     `json:"videoOutputs,omitempty"`
+	VideoDrafts  map[string]protocol.VideoDraftCapability `json:"videoDrafts,omitempty"`
 }
 
 // FilterUserPluginProviderCatalog 过滤普通用户不可见的内部目录项（如 admin.system-channel、不可用项与管理发行版）。

@@ -3,14 +3,14 @@
 package service
 
 import (
-	channelsdto "mfncanvas/internal/modules/channels/dto"
-
 	"encoding/json"
 	"fmt"
-	pricevalue "mfncanvas/internal/shared/pricing"
-
 	"sort"
 	"strings"
+
+	channelsdto "mfncanvas/internal/modules/channels/dto"
+	"mfncanvas/internal/shared/billingrules"
+	pricevalue "mfncanvas/internal/shared/pricing"
 )
 
 func BuildPublicLogicalModel(cached CachedLogicalModel, available bool) PublicLogicalModel {
@@ -32,6 +32,7 @@ func BuildPublicLogicalModel(cached CachedLogicalModel, available bool) PublicLo
 	priceTiers := publicLogicalModelPriceTiers(cached)
 	pricingMode, displayPrice, priceLabel := computeModelPriceDisplay(item, priceTiers)
 	thinkingLevels, thinkingDefault, supportsThinking := publicLogicalThinking(cached)
+	videoDraft := PublicLogicalVideoDraft(cached, nil)
 
 	return PublicLogicalModel{
 		ImagePricing: item.ImagePricing,
@@ -51,6 +52,144 @@ func BuildPublicLogicalModel(cached CachedLogicalModel, available bool) PublicLo
 		CapabilitySpec: productSpec, CapabilityProfiles: profiles,
 		DefaultOptions: cached.Defaults, Available: available,
 		ThinkingLevels: thinkingLevels, ThinkingDefault: thinkingDefault, SupportsThinking: supportsThinking,
+		VideoDraft: videoDraft,
+	}
+}
+
+// RouteVideoDraft 从渠道模型存库能力合同中提取有效的视频样片能力（深拷贝）。
+func RouteVideoDraft(channelModel channelsdto.ChannelModel) *VideoDraftCapability {
+	if NormalizeCapability(channelModel.Capability) != "video" {
+		return nil
+	}
+	raw := strings.TrimSpace(channelModel.CapabilityConfigJSON)
+	if raw == "" {
+		return nil
+	}
+	profile, err := DecodeModelCapabilityConfig([]byte(raw))
+	if err != nil || profile == nil || profile.Video == nil || profile.Video.Draft == nil {
+		return nil
+	}
+	draft := profile.Video.Draft
+	resolution := strings.TrimSpace(draft.Resolution)
+	if resolution == "" || len(draft.FinalResolutions) == 0 {
+		return nil
+	}
+	finals := make([]string, 0, len(draft.FinalResolutions))
+	for _, item := range draft.FinalResolutions {
+		trimmed := strings.TrimSpace(item)
+		if trimmed != "" && !containsCapabilityString(finals, trimmed) {
+			finals = append(finals, trimmed)
+		}
+	}
+	if len(finals) == 0 {
+		return nil
+	}
+	return &VideoDraftCapability{
+		Resolution:       resolution,
+		FinalResolutions: finals,
+		ReferenceOnly:    draft.ReferenceOnly,
+	}
+}
+
+// CachedRouteVideoDraft 返回路由缓存或即时解码的视频样片能力，并按逻辑模型产品规格裁剪允许的分辨率。
+func CachedRouteVideoDraft(route CachedLogicalRoute, productSpec CapabilitySpec) *VideoDraftCapability {
+	draft := route.VideoDraft
+	if draft == nil {
+		draft = RouteVideoDraft(route.ChannelModel)
+	}
+	if draft == nil {
+		return nil
+	}
+	resolution := strings.TrimSpace(draft.Resolution)
+	if resolution == "" {
+		return nil
+	}
+	vqConstraint, hasVQConstraint := productSpec.Options["vquality"]
+	if hasVQConstraint && !MatchOptionConstraint("vquality", vqConstraint, resolution) {
+		return nil
+	}
+	finals := make([]string, 0, len(draft.FinalResolutions))
+	for _, item := range draft.FinalResolutions {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if hasVQConstraint && !MatchOptionConstraint("vquality", vqConstraint, trimmed) {
+			continue
+		}
+		if !containsCapabilityString(finals, trimmed) {
+			finals = append(finals, trimmed)
+		}
+	}
+	if len(finals) == 0 {
+		return nil
+	}
+	return &VideoDraftCapability{
+		Resolution:       resolution,
+		FinalResolutions: finals,
+		ReferenceOnly:    draft.ReferenceOnly,
+	}
+}
+
+// PublicLogicalVideoDraft 从健康且支持视频样片的启用供应线路聚合对外样片能力；
+// 仅当至少存在一条未熔断的支持线路时返回非空配置，并对同预览分辨率的支持线路求成片分辨率与 referenceOnly 交集。
+func PublicLogicalVideoDraft(cached CachedLogicalModel, isBlocked func(CachedLogicalRoute) bool) *VideoDraftCapability {
+	if NormalizeCapability(cached.Model.Capability) != "video" {
+		return nil
+	}
+	type candidate struct {
+		priority int
+		draft    *VideoDraftCapability
+	}
+	candidates := make([]candidate, 0, len(cached.Routes))
+	for _, route := range cached.Routes {
+		if !route.Route.Enabled || route.Route.Weight <= 0 {
+			continue
+		}
+		if isBlocked != nil && isBlocked(route) {
+			continue
+		}
+		draft := CachedRouteVideoDraft(route, cached.ProductSpec)
+		if draft == nil {
+			continue
+		}
+		candidates = append(candidates, candidate{priority: route.Route.Priority, draft: draft})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].priority > candidates[j].priority
+	})
+	primary := candidates[0].draft
+	primaryResKey := strings.ToLower(billingrules.CanonicalVideoResolution(primary.Resolution))
+	matching := make([]*VideoDraftCapability, 0, len(candidates))
+	for _, item := range candidates {
+		if strings.ToLower(billingrules.CanonicalVideoResolution(item.draft.Resolution)) == primaryResKey {
+			matching = append(matching, item.draft)
+		}
+	}
+	finals := append([]string(nil), primary.FinalResolutions...)
+	refOnly := primary.ReferenceOnly
+	for _, other := range matching[1:] {
+		refOnly = refOnly && other.ReferenceOnly
+		next := make([]string, 0, len(finals))
+		for _, res := range finals {
+			if MatchVideoResolution(&VideoCapabilityConfig{Resolutions: other.FinalResolutions}, res) != "" {
+				next = append(next, res)
+			}
+		}
+		finals = next
+	}
+	if len(finals) == 0 {
+		// 多路由成片交集为空时退回最高优先级支持线路的有效配置，保证暴露能力可真实执行。
+		finals = append([]string(nil), primary.FinalResolutions...)
+		refOnly = primary.ReferenceOnly
+	}
+	return &VideoDraftCapability{
+		Resolution:       primary.Resolution,
+		FinalResolutions: finals,
+		ReferenceOnly:    refOnly,
 	}
 }
 

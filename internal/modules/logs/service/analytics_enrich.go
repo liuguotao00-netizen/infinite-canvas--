@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// EnrichAPICallLog 影策硬切：从响应体（JSON 或 SSE）补全用量与上游 ID，再估算费用。
+// EnrichAPICallLog 从响应体（JSON 或 SSE）补全用量与上游 ID，再估算费用。
 func EnrichAPICallLog(log *logsdto.ApiCallLog, responseBody []byte) (bool, error) {
 	if log == nil {
 		return false, nil

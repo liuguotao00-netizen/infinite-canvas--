@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// ChannelModelsRequest 用户/代拉模型目录请求（影策同构）。
+// ChannelModelsRequest 用户/代拉模型目录请求。
 type ChannelModelsRequest struct {
 	BaseURL   string                    `json:"baseUrl"`
 	APIKey    string                    `json:"apiKey"`

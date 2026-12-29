@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math/big"
 	"strings"
+
+	"mfncanvas/internal/platform/kernel"
 )
 
 const creditsScale int64 = 1_000_000
@@ -82,22 +84,6 @@ func (svc Service) convertPrice(rateMicrocredits int64, raw int64) (int64, error
 	return product.Int64(), nil
 }
 
-func (svc Service) normalizeResolution(raw string) string {
-	if svc.deps.NormalizeResolution != nil {
-		return svc.deps.NormalizeResolution(raw)
-	}
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		return ""
-	}
-	lower := strings.ToLower(value)
-	trimmed := strings.TrimSuffix(lower, "p")
-	if trimmed != lower && trimmed != "" {
-		return trimmed + "p"
-	}
-	return value
-}
-
 func (svc Service) groupPricing(userID, currency, modelKey string) (GroupPricing, error) {
 	normalized, err := svc.normalizePriceCurrency(currency)
 	if err != nil {
@@ -139,7 +125,7 @@ func (svc Service) userGroupAccess(userID string) (UserGroupAccess, error) {
 		return svc.deps.ResolveUserGroupAccess(svc.store, userID)
 	}
 	if strings.TrimSpace(userID) == "" {
-		return UserGroupAccess{}, errors.New("用户不存在")
+		return UserGroupAccess{}, kernel.BadRequest("用户不存在")
 	}
 	return UserGroupAccess{UserID: strings.TrimSpace(userID), GroupCode: "default", AllChannels: true, MultiplierBPS: 10_000}, nil
 }

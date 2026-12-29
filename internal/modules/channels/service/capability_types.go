@@ -191,7 +191,7 @@ type TextCapabilityConfig struct {
 	Thinking            *TextThinkingConfig `json:"thinking,omitempty"`
 }
 
-// TextThinkingConfig 与影策文本思考声明同构。Preset 只用于后台回显，保存时展开为 mode/switch/intensity。
+// TextThinkingConfig 文本思考声明。Preset 只用于后台回显，保存时展开为 mode/switch/intensity。
 type TextThinkingConfig struct {
 	Preset    string                  `json:"preset,omitempty"`
 	Mode      string                  `json:"mode"`

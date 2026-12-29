@@ -33,7 +33,7 @@ func TestRefreshOrderCostFromStoredUsagePreservesReferenceVideoCost(t *testing.T
 		if err := refreshOrderCostFromStoredUsage(order); err != nil {
 			t.Fatalf("refresh cost: %v", err)
 		}
-		// 对齐影策 A1 口径：带参考视频按秒成本 = 总秒数(5+3) × 参考视频成本单价(2 积分) = 16 积分。
+		//  A1 口径：带参考视频按秒成本 = 总秒数(5+3) × 参考视频成本单价(2 积分) = 16 积分。
 		if order.CostBillingMode != billingdto.BillingModePerSecond || order.CostQuantity != 8 || order.CostAmountMicrocredits != 16_000_000 {
 			t.Fatalf("refreshed per-second cost = %#v", order.BillingCostSnapshot)
 		}
