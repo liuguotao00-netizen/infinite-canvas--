@@ -46,7 +46,6 @@ func TestOfficialVolcengineArkSeedance25BuildsOfficialRequest(t *testing.T) {
 			"omni_reference_task_type": "reference",
 			"output_format":            "mov",
 			"return_last_frame":        true,
-			"draft":                    false,
 			"priority":                 3,
 		}},
 	}
@@ -68,10 +67,13 @@ func TestOfficialVolcengineArkSeedance25BuildsOfficialRequest(t *testing.T) {
 	if content[0].(map[string]any)["type"] != "text" || content[1].(map[string]any)["role"] != "reference_image" || content[2].(map[string]any)["role"] != "reference_image" || content[3].(map[string]any)["role"] != "reference_video" || content[4].(map[string]any)["role"] != "reference_audio" {
 		t.Fatalf("content roles = %#v", content)
 	}
-	for key, want := range map[string]any{"omni_reference_task_type": "reference", "output_format": "mov", "return_last_frame": true, "draft": false, "priority": float64(3)} {
+	for key, want := range map[string]any{"omni_reference_task_type": "reference", "output_format": "mov", "return_last_frame": true, "priority": float64(3)} {
 		if body[key] != want {
 			t.Fatalf("body[%s] = %#v, want %#v; body=%#v", key, body[key], want, body)
 		}
+	}
+	if _, hasDraft := body["draft"]; hasDraft {
+		t.Fatalf("regular request must omit draft field: %#v", body)
 	}
 }
 
@@ -128,12 +130,25 @@ func TestOfficialVolcengineArkSeedance25BuildsDraftAndUpgradeRequests(t *testing
 		Model:      "doubao-seedance-2-5-260628",
 		Prompt:     "不得重复传入",
 		Resolution: "1080p",
-		ProviderOptions: map[string]map[string]any{seedance25Provider: {
-			"draft_task_id": "cgt-draft-1",
-		}},
+		VideoDraft: &VideoDraftRequest{TaskID: "cgt-draft-1"},
 	}})
 	if err == nil || !strings.Contains(err.Error(), "不能重复传入提示词") {
 		t.Fatalf("upgrade prompt validation = %v", err)
+	}
+
+	// providerOptions.draft / draft_task_id 死双轨已彻底移除，必须被协议校验拒绝。
+	for key, val := range map[string]any{"draft": true, "draft_task_id": "cgt-draft-1"} {
+		_, err = adapter.BuildCreate(context.Background(), RequestContext{Request: GenerationRequest{
+			Model:      "doubao-seedance-2-5-260628",
+			Prompt:     "test",
+			Resolution: "480p",
+			ProviderOptions: map[string]map[string]any{seedance25Provider: {
+				key: val,
+			}},
+		}})
+		if err == nil {
+			t.Fatalf("providerOptions.%s must be rejected", key)
+		}
 	}
 }
 

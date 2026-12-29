@@ -11,7 +11,7 @@ var (
 	builtinRegistry *Registry
 )
 
-// BuiltinRegistry 返回本仓库唯一权威的内置画布节点能力注册表（8 基础节点 + character 变体）。
+// BuiltinRegistry 返回本仓库唯一权威的内置画布节点能力注册表（10 基础节点 + character 变体）。
 func BuiltinRegistry() *Registry {
 	builtinOnce.Do(func() {
 		reg, err := NewRegistry(builtinDescriptors()...)
@@ -255,6 +255,46 @@ func builtinDescriptors() []Descriptor {
 			},
 			CanUpdate:   true,
 			PatchFields: mergePatchFields(promptField),
+		},
+		{
+			Type:          "colorgrade",
+			Version:       SetVersion,
+			Label:         "调色",
+			Purpose:       "吃上游图片做非破坏性实时调色预览（亮度/对比度/饱和度/色相），下游生成时自动烘焙为视觉参考",
+			GoodFor:       []string{"实时调节图片色调与光影对比", "零上传非破坏性连线给下游生图/生视频"},
+			NotIdealFor:   []string{"接收视频或音频输入"},
+			Actions:       []string{"create", "update", "connect"},
+			DefaultWidth:  320,
+			DefaultHeight: 340,
+			InputKind:     "image",
+			Connection: ConnectionPolicy{
+				CanSource:          true,
+				CanTarget:          true,
+				CanReference:       true,
+				RejectedInputKinds: []string{"video", "audio"},
+			},
+			CanUpdate:   true,
+			PatchFields: baseGeometryPatchFields(),
+		},
+		{
+			Type:          "media-conversion",
+			Version:       SetVersion,
+			Label:         "图像预处理",
+			Purpose:       "在浏览器本地将上游图片转换为灰度图、Canny 边缘线稿、反色线稿或 Sobel 素描底图，供下游控图生成",
+			GoodFor:       []string{"本地离线提取线稿与边缘轮廓", "为图生图/视频提供结构控制底图"},
+			NotIdealFor:   []string{"接收视频或音频输入"},
+			Actions:       []string{"create", "update", "connect"},
+			DefaultWidth:  340,
+			DefaultHeight: 320,
+			InputKind:     "image",
+			Connection: ConnectionPolicy{
+				CanSource:          true,
+				CanTarget:          true,
+				CanReference:       true,
+				RejectedInputKinds: []string{"video", "audio"},
+			},
+			CanUpdate:   true,
+			PatchFields: baseGeometryPatchFields(),
 		},
 		{
 			Type:          "director",

@@ -112,7 +112,7 @@ func TestComputeCostIndependentUnits(t *testing.T) {
 	if err != nil || fixed.Quantity != 1 || fixed.AmountMicrocredits != 5_000_000 {
 		t.Fatalf("fixed cost = %#v err=%v", fixed, err)
 	}
-	// 带参考视频按秒成本对齐影策口径：总秒数统一按参考视频成本单价计算：(5+3)×500_000 = 4_000_000。
+	// 带参考视频按秒成本口径：总秒数统一按参考视频成本单价计算：(5+3)×500_000 = 4_000_000。
 	perSecond, err := ComputeCost("video", BillingModePerSecond, pricevalue.CreditCostPricing{
 		Configured: true, UnitPriceMicrocredits: 1_000_000, ReferenceVideoUnitPriceMicrocredits: 500_000,
 	}, CostUsage{VideoSeconds: 5, ReferenceVideoSeconds: 3, ReferenceVideoBilled: true})
@@ -210,5 +210,38 @@ func TestComputeCostFixedRequestUsesActualQuantity(t *testing.T) {
 	aud, err := ComputeCost("audio", BillingModeFixedRequest, cost, CostUsage{RequestCount: 3, AudioSeconds: 8})
 	if err != nil || aud.Quantity != 1 || aud.AmountMicrocredits != 5_000_000 {
 		t.Fatalf("fixed audio cost must stay 1 per request, got %#v err=%v", aud, err)
+	}
+}
+
+func TestCanonicalAndBillingVideoResolutionConsistency(t *testing.T) {
+	cases := []struct {
+		raw       string
+		canonical string
+		billing   string
+	}{
+		{raw: "4K", canonical: "4k", billing: "4k"},
+		{raw: "4k", canonical: "4k", billing: "4k"},
+		{raw: "2K", canonical: "2k", billing: "2k"},
+		{raw: "720", canonical: "720p", billing: "720p"},
+		{raw: "720p", canonical: "720p", billing: "720p"},
+		{raw: "720P", canonical: "720p", billing: "720p"},
+		{raw: "2160", canonical: "2160p", billing: "2160p"},
+		{raw: "4kp", canonical: "4kp", billing: "4kp"},
+		{raw: "4KP", canonical: "4KP", billing: "4kp"},
+		{raw: "768p横", canonical: "768p横", billing: "768p横"},
+		{raw: "auto", canonical: "", billing: ""},
+		{raw: "*", canonical: "", billing: ""},
+	}
+	for _, tc := range cases {
+		if got := CanonicalVideoResolution(tc.raw); got != tc.canonical {
+			t.Fatalf("CanonicalVideoResolution(%q) = %q, want %q", tc.raw, got, tc.canonical)
+		}
+		if got := NormalizeBillingResolution(tc.raw); got != tc.billing {
+			t.Fatalf("NormalizeBillingResolution(%q) = %q, want %q", tc.raw, got, tc.billing)
+		}
+		ctx := BuildBillingQuoteContext(map[string]any{"vquality": tc.raw})
+		if ctx["vquality"] != tc.billing {
+			t.Fatalf("BuildBillingQuoteContext(vquality=%q) = %q, want %q", tc.raw, ctx["vquality"], tc.billing)
+		}
 	}
 }

@@ -45,7 +45,7 @@ func NormalizeFulfillSnapshot(order FulfillOrder) error {
 	return nil
 }
 
-// ValidateFulfillOrder 履约前校验订单商品快照（对齐影策 CompletePaymentOrder）。
+// ValidateFulfillOrder 履约前校验订单商品快照。
 // 校验不通过必须返回错误并回滚事务，禁止按默认值猜测缺失规格。
 func ValidateFulfillOrder(order FulfillOrder) error {
 	if err := NormalizeFulfillSnapshot(order); err != nil {

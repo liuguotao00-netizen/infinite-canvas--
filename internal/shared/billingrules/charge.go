@@ -82,18 +82,44 @@ func ParsePositiveBillingInt64(value any) int64 {
 	return n
 }
 
-// NormalizeBillingResolution 规范化分辨率计费上下文（小写并保留 p 后缀）。
-func NormalizeBillingResolution(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
+// CanonicalVideoResolution 是全仓视频分辨率的唯一规范化规则：
+//   - 空值、*、any、auto、default 归一为空字符串；
+//   - 纯正整数（如 "720"、"2160"）与 <正整数>p（忽略大小写）归一为小写 "<digits>p"；
+//   - <正整数>k（如 "2K"、"4k"）归一为小写 "<digits>k"，绝不与 1440p/2160p 互换，也不接受 low/medium/high 旧别名；
+//   - 其余显式声明文本（如 AutoDL "768p横"）保留原值（去首尾空白）。
+func CanonicalVideoResolution(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "", "*", "any", "auto", "default":
 		return ""
 	}
-	lower := strings.ToLower(value)
-	trimmed := strings.TrimSuffix(lower, "p")
-	if trimmed != lower && trimmed != "" {
-		return trimmed + "p"
+	if strings.HasSuffix(lower, "p") {
+		bare := strings.TrimSuffix(lower, "p")
+		if numeric, err := strconv.Atoi(bare); err == nil && numeric > 0 && strconv.Itoa(numeric) == bare {
+			return bare + "p"
+		}
+		return trimmed
 	}
-	return lower
+	if strings.HasSuffix(lower, "k") {
+		bare := strings.TrimSuffix(lower, "k")
+		if numeric, err := strconv.Atoi(bare); err == nil && numeric > 0 && strconv.Itoa(numeric) == bare {
+			return bare + "k"
+		}
+		return trimmed
+	}
+	if numeric, err := strconv.Atoi(lower); err == nil && numeric > 0 && strconv.Itoa(numeric) == lower {
+		return lower + "p"
+	}
+	return trimmed
+}
+
+// NormalizeBillingResolution 规范化计费/目录/价档上下文中的分辨率键（统一复用 CanonicalVideoResolution 并小写化）。
+func NormalizeBillingResolution(value string) string {
+	if canonical := CanonicalVideoResolution(value); canonical != "" {
+		return strings.ToLower(canonical)
+	}
+	return ""
 }
 
 // allowedImageBillingQuoteKey 严格限定 imageParameters 允许进入计费上下文的安全图片创作参数，
@@ -574,7 +600,7 @@ func ComputeCost(capability, costMode string, cost pricevalue.CreditCostPricing,
 		totalSeconds := seconds + referenceSeconds
 		unitPrice := cost.UnitPriceMicrocredits
 		if referenceSeconds > 0 {
-			// 对齐影策口径：带参考视频计费时，总秒数统一按参考视频成本单价计算。
+			// 口径：带参考视频计费时，总秒数统一按参考视频成本单价计算。
 			unitPrice = cost.ReferenceVideoUnitPriceMicrocredits
 		}
 		amount, err := CreditAmount(unitPrice, totalSeconds, 10_000)

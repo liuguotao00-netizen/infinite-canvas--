@@ -42,6 +42,7 @@ const (
 	ReasonCanvasObjectMissing      ErrorReason = "canvas_object_missing"
 	ReasonCanvasEditLeaseConflict  ErrorReason = "canvas_edit_lease_conflict"
 	ReasonCanvasRevisionConflict   ErrorReason = "canvas_revision_conflict"
+	ReasonCanvasSnapshotConflict   ErrorReason = "canvas_snapshot_conflict"
 	ReasonCanvasMutationIDReused   ErrorReason = "canvas_mutation_id_reused"
 	ReasonCanvasAgentBusy          ErrorReason = "canvas_agent_busy"
 	ReasonAssetInUse               ErrorReason = "asset_in_use"
@@ -117,7 +118,7 @@ func StatusForReason(reason ErrorReason) int {
 	case ReasonConflict, ReasonIdempotencyKeyConflict, ReasonRefreshInProgress,
 		ReasonCanvasResourcesMissing, ReasonCanvasMediaAssetsPending,
 		ReasonCanvasFieldConflict, ReasonCanvasObjectMissing, ReasonCanvasEditLeaseConflict,
-		ReasonCanvasRevisionConflict, ReasonCanvasMutationIDReused, ReasonCanvasAgentBusy, ReasonAssetInUse,
+		ReasonCanvasRevisionConflict, ReasonCanvasSnapshotConflict, ReasonCanvasMutationIDReused, ReasonCanvasAgentBusy, ReasonAssetInUse,
 		ReasonAgentPaymentUnresolved, ReasonUploadReservationExpired:
 		return CodeConflict
 	case ReasonCanvasVideoTooLarge, ReasonUploadFileTooLarge:

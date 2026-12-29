@@ -26,6 +26,7 @@ func TestStatusForReasonMappings(t *testing.T) {
 		ReasonCanvasObjectMissing:          http.StatusConflict,
 		ReasonCanvasEditLeaseConflict:      http.StatusConflict,
 		ReasonCanvasRevisionConflict:       http.StatusConflict,
+		ReasonCanvasSnapshotConflict:       http.StatusConflict,
 		ReasonCanvasMutationIDReused:       http.StatusConflict,
 		ReasonCanvasAgentBusy:              http.StatusConflict,
 		ReasonAssetInUse:                   http.StatusConflict,

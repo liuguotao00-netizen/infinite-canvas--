@@ -10,7 +10,7 @@ import (
 
 func TestBuiltinRegistryTypesSizesAndVariants(t *testing.T) {
 	reg := BuiltinRegistry()
-	wantTypes := []string{"audio", "config", "director", "group", "image", "panorama", "text", "video"}
+	wantTypes := []string{"audio", "colorgrade", "config", "director", "group", "image", "media-conversion", "panorama", "text", "video"}
 	if got := reg.Types(); !reflect.DeepEqual(got, wantTypes) {
 		t.Fatalf("Types() = %v, want %v", got, wantTypes)
 	}
@@ -22,14 +22,16 @@ func TestBuiltinRegistryTypesSizesAndVariants(t *testing.T) {
 	}
 
 	wantSizes := map[string][2]float64{
-		"image":    {420, 236},
-		"panorama": {340, 170},
-		"text":     {340, 240},
-		"config":   {440, 240},
-		"video":    {420, 236},
-		"audio":    {340, 160},
-		"director": {360, 320},
-		"group":    {760, 480},
+		"image":            {420, 236},
+		"panorama":         {340, 170},
+		"text":             {340, 240},
+		"config":           {440, 240},
+		"video":            {420, 236},
+		"audio":            {340, 160},
+		"colorgrade":       {320, 340},
+		"media-conversion": {340, 320},
+		"director":         {360, 320},
+		"group":            {760, 480},
 	}
 	for typ, want := range wantSizes {
 		w, h, ok := reg.DefaultSize(typ)

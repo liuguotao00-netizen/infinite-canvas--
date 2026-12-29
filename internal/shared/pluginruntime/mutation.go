@@ -581,7 +581,7 @@ func checkBuiltInReplacement(source string) error {
 	if !isBuiltInSource(source) {
 		return nil
 	}
-	return kernel.NewAppError(kernel.CodeConflict, "内置插件不能通过上传覆盖，请随影策版本更新。")
+	return kernel.NewAppError(kernel.CodeConflict, "内置插件不能通过上传覆盖，请随系统版本更新。")
 }
 
 // packageContainsBackendPayload 检查插件包内是否携带 backend/ 下的后端可执行载荷。

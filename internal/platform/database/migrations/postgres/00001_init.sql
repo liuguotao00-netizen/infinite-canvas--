@@ -1870,6 +1870,8 @@ CREATE TABLE agent_conversation_deletions (
     project_id character varying(80) NOT NULL,
     conversation_id character varying(80) NOT NULL,
     state character varying(24) NOT NULL,
+    claim_owner character varying(80) DEFAULT ''::character varying NOT NULL,
+    claim_expires_at timestamp with time zone,
     created_at timestamp with time zone,
     updated_at timestamp with time zone
 );
@@ -1965,11 +1967,14 @@ CREATE TABLE agent_waiting_calls (
     project_id character varying(80) NOT NULL,
     conversation_id character varying(80) NOT NULL,
     runtime character varying(12) NOT NULL,
+    kind character varying(24) DEFAULT 'form'::character varying NOT NULL,
     run_id character varying(80) NOT NULL,
     call_id character varying(190) NOT NULL,
     tool_name character varying(80) NOT NULL,
     form_id character varying(64) NOT NULL,
     form_version bigint NOT NULL,
+    task_id character varying(80) DEFAULT ''::character varying NOT NULL,
+    batch_id character varying(64) DEFAULT ''::character varying NOT NULL,
     status character varying(24) NOT NULL,
     arguments_json text,
     resume_json text,
@@ -1986,10 +1991,40 @@ CREATE TABLE agent_waiting_calls (
 ALTER TABLE ONLY agent_waiting_calls
     ADD CONSTRAINT agent_waiting_calls_pkey PRIMARY KEY (id);
 CREATE INDEX idx_agent_waiting_calls_injected_at ON agent_waiting_calls USING btree (injected_at);
+CREATE INDEX idx_agent_waiting_calls_kind_status ON agent_waiting_calls USING btree (kind, status);
 CREATE INDEX idx_agent_waiting_calls_status_updated ON agent_waiting_calls USING btree (status, updated_at);
 CREATE INDEX idx_agent_waiting_scope ON agent_waiting_calls USING btree (user_id, project_id, conversation_id);
 CREATE UNIQUE INDEX idx_agent_waiting_calls_form_id ON agent_waiting_calls USING btree (form_id);
 CREATE UNIQUE INDEX ux_agent_waiting_run_call ON agent_waiting_calls USING btree (run_id, call_id);
+
+CREATE TABLE agent_media_batches (
+    id character varying(64) NOT NULL,
+    user_id character varying(80) NOT NULL,
+    project_id character varying(80) NOT NULL,
+    conversation_id character varying(80) NOT NULL,
+    run_id character varying(80) NOT NULL,
+    call_id character varying(190) NOT NULL,
+    approval_id character varying(64) DEFAULT ''::character varying NOT NULL,
+    mode character varying(24) NOT NULL,
+    model_name character varying(160) DEFAULT ''::character varying NOT NULL,
+    phase character varying(24) NOT NULL,
+    concurrency bigint DEFAULT 3 NOT NULL,
+    canary boolean DEFAULT false NOT NULL,
+    max_retries bigint DEFAULT 1 NOT NULL,
+    cap_microcredits bigint DEFAULT 0 NOT NULL,
+    total_items bigint DEFAULT 0 NOT NULL,
+    items_json text NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    lease_owner character varying(120) DEFAULT ''::character varying NOT NULL,
+    lease_expires_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+ALTER TABLE ONLY agent_media_batches
+    ADD CONSTRAINT agent_media_batches_pkey PRIMARY KEY (id);
+CREATE INDEX idx_agent_media_batches_approval ON agent_media_batches USING btree (approval_id);
+CREATE INDEX idx_agent_media_batches_phase_updated ON agent_media_batches USING btree (phase, updated_at);
+CREATE INDEX idx_agent_media_batches_run_updated ON agent_media_batches USING btree (run_id, updated_at);
 
 CREATE TABLE agent_project_checkpoints (
     user_id character varying(80) NOT NULL,
@@ -2135,6 +2170,116 @@ CREATE TABLE prompts (
 ALTER TABLE ONLY prompts
     ADD CONSTRAINT prompts_pkey PRIMARY KEY (id);
 CREATE INDEX idx_prompts_category ON prompts USING btree (category);
+
+-- ============================================================================
+-- 全量表中文业务注释（供 PostgreSQL 元数据查询及 Navicat 等客户端直显）
+-- ============================================================================
+COMMENT ON TABLE schema_meta IS '数据库基线迁移元数据（记录 baseline_sha256 指纹）';
+COMMENT ON TABLE admin_audit_events IS '管理端操作审计事件日志（覆盖 23 类目标类型）';
+COMMENT ON TABLE settings IS '全局系统设置键值对（站点、认证、短信与功能开关等）';
+COMMENT ON TABLE banner_announcements IS '首页横幅与系统公告';
+COMMENT ON TABLE api_call_logs IS '外部上游模型接口调用与耗时健康日志';
+COMMENT ON TABLE client_diagnostic_reports IS '前端客户端异常与性能诊断上报记录';
+
+COMMENT ON TABLE users IS '用户账号主表（身份、状态、角色与会员归属）';
+COMMENT ON TABLE user_groups IS '用户分组与会员等级权益配置';
+COMMENT ON TABLE user_group_channels IS '用户分组可用系统渠道白名单关联';
+COMMENT ON TABLE user_configs IS '用户个人偏好与工作台配置';
+COMMENT ON TABLE assets IS '用户个人素材库（图片、视频、音频与文档）';
+COMMENT ON TABLE asset_folders IS '用户素材文件夹分类树';
+COMMENT ON TABLE official_assets IS '平台官方内置公开素材库';
+COMMENT ON TABLE agent_skills IS 'Agent 可调用技能包定义与元数据';
+COMMENT ON TABLE agent_skill_files IS 'Agent 技能包附属文件清单';
+
+COMMENT ON TABLE user_sessions IS '用户登录会话与 Refresh Token 状态';
+COMMENT ON TABLE login_logs IS '用户登录历史与终端 IP 记录';
+COMMENT ON TABLE risk_events IS '登录与业务安全风控告警事件';
+COMMENT ON TABLE sms_send_records IS '短信验证码发送流水与频控记录';
+
+COMMENT ON TABLE storage_settings IS '对象存储全局模式与容量告警策略设置';
+COMMENT ON TABLE storage_locations IS '对象存储节点配置（本地/S3/OSS/COS/Kodo/TOS）';
+COMMENT ON TABLE resources IS '统一托管媒体文件资源元数据表';
+COMMENT ON TABLE resource_references IS '资源反向引用索引（防误删与 GC 回收依据）';
+COMMENT ON TABLE user_storage_grants IS '用户额外存储配额授予记录';
+COMMENT ON TABLE user_storage_states IS '用户当前已用存储空间汇总状态';
+COMMENT ON TABLE user_daily_upload_usages IS '用户每日上传流量与次数统计';
+COMMENT ON TABLE upload_reservations IS '上传预占与 S3 分片上传会话状态';
+COMMENT ON TABLE resource_offload_jobs IS '本地资源异步转存云端对象存储任务队列';
+COMMENT ON TABLE resource_deletion_jobs IS '软删资源延迟异步物理清理任务队列';
+
+COMMENT ON TABLE credit_accounts IS '用户算力账户余额（可用与冻结微积分）';
+COMMENT ON TABLE credit_ledger_entries IS '算力账户变动总账流水（充值、扣费、退款与划转）';
+COMMENT ON TABLE billing_orders IS 'AI 生成与直连调用计费预占、结算与退款订单';
+COMMENT ON TABLE topup_products IS '算力充值包与会员商品配置';
+COMMENT ON TABLE membership_periods IS '用户生效与历史会员有效期分段记录';
+COMMENT ON TABLE redeem_batches IS '兑换码生成批次与配额规则';
+COMMENT ON TABLE redeem_codes IS '单个兑换码核销状态与领取记录';
+
+COMMENT ON TABLE teams IS '团队空间基础信息';
+COMMENT ON TABLE team_memberships IS '团队成员角色与加入关系';
+COMMENT ON TABLE credit_transfers IS '团队与成员间的算力划转记录';
+
+COMMENT ON TABLE model_channels IS '上游 AI 模型供应商渠道连接配置与加密密钥';
+COMMENT ON TABLE channel_catalog_snapshots IS '上游渠道远端模型列表抓取快照';
+COMMENT ON TABLE channel_models IS '渠道下具体物理模型能力配置与协议绑定';
+COMMENT ON TABLE channel_model_price_tiers IS '渠道模型细粒度计费价档（按分辨率、时长与画质等）';
+COMMENT ON TABLE model_capability_templates IS '模型能力默认配置模板库';
+COMMENT ON TABLE channel_protocol_selections IS '渠道模型协议自动推荐与历史选择记录';
+COMMENT ON TABLE logical_models IS '对外统一逻辑模型与统一定价/跟随渠道策略';
+COMMENT ON TABLE logical_model_revisions IS '逻辑模型配置变更历史版本快照';
+COMMENT ON TABLE logical_model_routes IS '逻辑模型指向多条上游渠道模型的路由与权重';
+
+COMMENT ON TABLE payment_provider_configs IS '第三方支付插件渠道配置（支付宝、微信与易支付等）';
+COMMENT ON TABLE payment_orders IS '用户充值与购买会员支付订单';
+COMMENT ON TABLE payment_notifications IS '支付渠道异步回调原始报文与验签记录';
+COMMENT ON TABLE payment_anomalies IS '支付异常人工核查单（关单后付款与会员组缺失等）';
+COMMENT ON TABLE payment_reconciliation_runs IS '支付日对账批次执行记录';
+COMMENT ON TABLE payment_reconciliation_items IS '支付对账差异明细项（平台与渠道流水比对）';
+
+COMMENT ON TABLE tasks IS '统一异步 AI 生成任务主表（图片、视频、音频与工作流）';
+COMMENT ON TABLE route_attempts IS '任务多线路自动切线与上游尝试明细记录';
+COMMENT ON TABLE task_text_delta IS '文本类任务增量流式输出片段表';
+COMMENT ON TABLE video_generation_logs IS '视频工作台生成历史记录';
+COMMENT ON TABLE image_generation_logs IS '图片工作台生成历史记录';
+
+COMMENT ON TABLE canvas_projects IS '无限画布项目主表（节点连线文档、版本号与封面缩略图）';
+COMMENT ON TABLE canvas_edit_leases IS '画布协同编辑锁与租约状态';
+COMMENT ON TABLE canvas_shares IS '画布公开分享链接与访问权限配置';
+COMMENT ON TABLE canvas_mutation_receipts IS '画布增量同步幂等回执摘要记录';
+COMMENT ON TABLE canvas_media_versions IS '画布节点内多版本媒体历史快照';
+COMMENT ON TABLE canvas_media_version_counters IS '画布节点媒体版本号单调递增计数器';
+COMMENT ON TABLE canvas_snapshots IS '服务端整画布定时历史快照（支持时空回滚）';
+
+COMMENT ON TABLE creative_workflows IS '自定义可视化创意工作流定义与草稿';
+COMMENT ON TABLE comfy_bridges IS 'ComfyUI 本地与远端桥接节点注册及在线心跳';
+COMMENT ON TABLE comfy_bridge_requests IS 'ComfyUI 桥接任务派发与轮询状态记录';
+
+COMMENT ON TABLE agent_runs IS 'Agent 持久化运行实例、租约与状态机主表';
+COMMENT ON TABLE agent_run_events IS 'Agent 运行过程增量事件流日志';
+COMMENT ON TABLE agent_pi_sessions IS 'Agent 底层 Pi 运行时会话绑定与状态';
+COMMENT ON TABLE agent_tool_calls IS 'Agent 工具调用入参、输出与耗时记录';
+COMMENT ON TABLE agent_memory_documents IS 'Agent 长期用户与项目记忆文档主表';
+COMMENT ON TABLE agent_memory_revisions IS 'Agent 记忆文档历史修改版本';
+COMMENT ON TABLE agent_profiles IS 'Agent 角色人设与系统提示词模板配置';
+COMMENT ON TABLE agent_run_contexts IS 'Agent 运行上下文摘要与压缩检查点';
+COMMENT ON TABLE agent_conversation_deletions IS '已删除 Agent 会话永久墓碑索引（禁止 ID 复用）';
+COMMENT ON TABLE agent_action_intents IS 'Agent 待执行画布与媒体动作意图单';
+COMMENT ON TABLE agent_session_permissions IS 'Agent 会话级三档权限与预算授权配置';
+COMMENT ON TABLE agent_conversation_work IS 'Agent 会话当前在途工作状态投影';
+COMMENT ON TABLE agent_approvals IS 'Agent 需用户确认的收费与敏感操作审批单';
+COMMENT ON TABLE agent_execution_attempts IS 'Agent 动作受控执行与重试尝试记录';
+COMMENT ON TABLE agent_waiting_calls IS 'Agent 挂起等待用户输入、审批或外部任务的工具调用';
+COMMENT ON TABLE agent_media_batches IS 'Agent 批量媒体生成子任务编排与并发控制表';
+COMMENT ON TABLE agent_project_checkpoints IS 'Agent 画布项目阶段性状态检查点';
+COMMENT ON TABLE agent_turn_budgets IS 'Agent 单轮对话算力、任务数与视频时长可信预算追踪';
+COMMENT ON TABLE agent_canvas_mutations IS 'Agent 画布写入单步语义快照（支持双哈希 CAS 精准撤销）';
+
+COMMENT ON TABLE plugin_platform_states IS '平台级插件启停与全局版本状态';
+COMMENT ON TABLE user_plugin_states IS '用户级插件授权与个人启停状态';
+COMMENT ON TABLE plugin_registry_entries IS '声明式协议插件注册表权威记录';
+COMMENT ON TABLE plugin_package_blobs IS '内容寻址插件包二进制与 JSON 存储块';
+COMMENT ON TABLE prompt_categories IS '提示词库多级分类目录';
+COMMENT ON TABLE prompts IS '广场与精选提示词条目库';
 
 -- +goose Down
 -- 逆序清理全部业务表与迁移元数据表（CASCADE 同步清理关联 SEQUENCE）。

@@ -1,5 +1,5 @@
 {
-    "generatedAt": "2026-12-24T17:26:44.012356Z",
+    "generatedAt": "2026-12-29T05:03:28.315777Z",
     "source": "plugin-packages archive pinned baseline",
     "count": 129,
     "packages": [
@@ -169,7 +169,7 @@
         },
         {
             "name": "haryai.yingce-plugin",
-            "sha256": "0870ff942c837532543fecd7a36ecef0e297b931fbfb016a03ad8635f0066356"
+            "sha256": "59e47ac4eb1f55c629686e8ea92b43f149b71bd215362082d0a13879a945e36f"
         },
         {
             "name": "ideogram-image.yingce-plugin",
@@ -453,7 +453,7 @@
         },
         {
             "name": "volcengine-ark-seedance-25.yingce-plugin",
-            "sha256": "4856ff3c660ab603c2cfb268782e4d81db31841aee139ea3e34be7c63f1dc3f9"
+            "sha256": "2ecc501e3bf031f5ed62e995cfb4177b1446d6fc1d4b2c4d84198c24a5608230"
         },
         {
             "name": "volcengine-ark-seedance.yingce-plugin",

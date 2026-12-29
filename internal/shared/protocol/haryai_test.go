@@ -6,6 +6,7 @@ package protocol
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +32,10 @@ func TestHaryAIPackageIdentity(t *testing.T) {
 	if provider.RequiresPublicMediaURLs {
 		t.Fatal("references must be allowed inline")
 	}
+	draftCap, ok := provider.VideoDrafts["doubao-seedance-2-5-flash-261115"]
+	if !ok || draftCap.Resolution != "480p" || len(draftCap.FinalResolutions) == 0 {
+		t.Fatalf("haryai videoDrafts = %#v", provider.VideoDrafts)
+	}
 }
 
 func TestHaryAISendsReferencesInline(t *testing.T) {
@@ -40,16 +45,14 @@ func TestHaryAISendsReferencesInline(t *testing.T) {
 		Model:  "doubao-seedance-2-5-flash-261115",
 		Prompt: "参考图1 里的人走进咖啡馆",
 		Images: []MediaReference{
-			// A canvas resource: 影策 keeps its own URL beside the inlined bytes.
+			// A canvas resource: keeps： its own URL beside the inlined bytes.
 			{URL: "http://47.100.97.117:3000/api/public/resources/x/file", DataURL: inline, Role: "reference_image", Order: 1},
 			// A public URL with no bytes goes as is.
 			{URL: "https://cdn.example/second.png", Role: "reference_image", Order: 2},
 		},
 		Duration:   4,
 		Resolution: "480p",
-		ProviderOptions: map[string]map[string]any{haryaiProvider: {
-			"draft": true,
-		}},
+		VideoDraft: &VideoDraftRequest{Create: true},
 	}
 	create, err := adapter.BuildCreate(context.Background(), RequestContext{Request: request})
 	if err != nil {
@@ -70,6 +73,42 @@ func TestHaryAISendsReferencesInline(t *testing.T) {
 	}
 	if body["duration"] != float64(4) || body["resolution"] != "480p" || body["draft"] != true {
 		t.Fatalf("body = %#v", body)
+	}
+
+	// 升成片通过权威 request.videoDraft.taskId 触发，并省略提示词与时长等复用参数。
+	upgrade, err := adapter.BuildCreate(context.Background(), RequestContext{Request: GenerationRequest{
+		Model:      "doubao-seedance-2-5-flash-261115",
+		Resolution: "1080p",
+		VideoDraft: &VideoDraftRequest{TaskID: "task-draft-haryai-1"},
+	}})
+	if err != nil {
+		t.Fatalf("upgrade draft failed: %v", err)
+	}
+	upgradeBody := manifestTestBody(t, upgrade)
+	if upgradeBody["resolution"] != "1080p" {
+		t.Fatalf("upgrade body = %#v", upgradeBody)
+	}
+	upgradeContent, ok := upgradeBody["content"].([]any)
+	if !ok || len(upgradeContent) != 1 || upgradeContent[0].(map[string]any)["type"] != "draft_task" {
+		t.Fatalf("upgrade content = %#v", upgradeBody["content"])
+	}
+	if _, exists := upgradeBody["draft"]; exists {
+		t.Fatalf("upgrade must omit draft: %#v", upgradeBody)
+	}
+
+	// providerOptions.haryai-video.draft / draft_task_id 死双轨必须被拒绝。
+	for key, val := range map[string]any{"draft": true, "draft_task_id": "task-draft-haryai-1"} {
+		_, err := adapter.BuildCreate(context.Background(), RequestContext{Request: GenerationRequest{
+			Model:      "doubao-seedance-2-5-flash-261115",
+			Prompt:     "test",
+			Resolution: "480p",
+			ProviderOptions: map[string]map[string]any{haryaiProvider: {
+				key: val,
+			}},
+		}})
+		if err == nil || !strings.Contains(err.Error(), "videoDraft") {
+			t.Fatalf("providerOptions.%s must be rejected, got %v", key, err)
+		}
 	}
 }
 
