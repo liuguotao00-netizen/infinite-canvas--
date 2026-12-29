@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { cpSync, existsSync, readFileSync } from "node:fs";
+import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import { parseChangelog } from "./src/features/layout/lib/release";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
@@ -136,6 +136,9 @@ function resolveManualChunk(id: string): string | undefined {
     if (pkg.startsWith("@tiptap/") || pkg.startsWith("prosemirror-") || pkg === "orderedmap" || pkg === "rope-sequence") {
         return "vendor-tiptap";
     }
+    if (pkg === "@excalidraw/excalidraw" || pkg.startsWith("@excalidraw/")) {
+        return "vendor-excalidraw";
+    }
     if (pkg === "leafer-ui" || pkg.startsWith("@leafer")) return "vendor-media";
     if (pkg === "three") return "vendor-media-panorama";
     if (pkg.startsWith("@ffmpeg/") || pkg === "demucs-web" || pkg === "onnxruntime-web" || pkg.startsWith("@mediapipe/")) return "vendor-media-codec";
@@ -156,9 +159,57 @@ export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, repoRoot, "");
     const apiTarget = (env.API_BASE_URL || process.env.API_BASE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
     const { version, releases } = readReleaseEnv();
+    const excalidrawDistDir = resolve(webDir, "node_modules/@excalidraw/excalidraw/dist/prod");
+    const excalidrawAssetDirs = ["fonts", "locales", "data"];
+    const excalidrawMimeByExt: Record<string, string> = {
+        ".woff2": "font/woff2",
+        ".woff": "font/woff",
+        ".ttf": "font/ttf",
+        ".json": "application/json; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+    };
+    /** 自托管 Excalidraw 静态字体与本地化资产，消除私有化/内网部署下的外网 CDN 依赖。 */
+    const excalidrawLocalAssetsPlugin = (): Plugin => ({
+        name: "excalidraw-local-assets",
+        configureServer(server) {
+            server.middlewares.use("/excalidraw-assets", (req, res, next) => {
+                const rawPath = (req.url || "").split("?")[0] || "";
+                const cleaned = rawPath.replace(/^\/+/, "");
+                if (!cleaned || cleaned.includes("..")) {
+                    next();
+                    return;
+                }
+                const target = resolve(excalidrawDistDir, cleaned);
+                if (!target.startsWith(excalidrawDistDir + sep) || !existsSync(target)) {
+                    next();
+                    return;
+                }
+                try {
+                    const content = readFileSync(target);
+                    res.setHeader("Content-Type", excalidrawMimeByExt[extname(target).toLowerCase()] || "application/octet-stream");
+                    res.setHeader("Cache-Control", "public, max-age=3600");
+                    res.end(content);
+                } catch {
+                    next();
+                }
+            });
+        },
+        closeBundle() {
+            const targetBase = resolve(webDir, "dist/excalidraw-assets");
+            for (const dir of excalidrawAssetDirs) {
+                const src = resolve(excalidrawDistDir, dir);
+                if (!existsSync(src)) continue;
+                cpSync(src, resolve(targetBase, dir), {
+                    recursive: true,
+                    filter: (srcPath) => !srcPath.split("/").pop()?.startsWith("._"),
+                });
+            }
+        },
+    });
 
     return {
-        plugins: [react(), tailwindcss()],
+        plugins: [react(), tailwindcss(), excalidrawLocalAssetsPlugin()],
         // Demucs 分离 Worker 使用 ES 模块并按需加载 ONNX/WASM。
         worker: { format: "es" },
         resolve: {

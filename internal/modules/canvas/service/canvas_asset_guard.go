@@ -146,6 +146,10 @@ func CanvasAssetReferences(raw json.RawMessage) ([]CanvasAssetReference, error) 
 			if resourceID := firstCanvasResourceID(canvasStringValue(metadata["storageKey"]), canvasStringValue(metadata["content"])); resourceID != "" {
 				add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
 			}
+			// 涂鸦草图节点的云端矢量场景文件（drawingStorageKey）同样属于主内容引用，防止被素材清理误回收。
+			if drawingResourceID := firstCanvasResourceID(canvasStringValue(metadata["drawingStorageKey"])); drawingResourceID != "" {
+				add(CanvasAssetReference{ResourceID: drawingResourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
+			}
 		} else {
 			// 非媒体节点（如文本节点）正文内嵌的 /api/resources/<id> 与 resource:<id> 属于画布主内容引用，
 			// 必须纳入反向素材守卫，防止删除素材时漏检文本节点引用。
