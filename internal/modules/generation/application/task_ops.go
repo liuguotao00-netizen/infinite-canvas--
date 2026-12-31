@@ -74,8 +74,8 @@ func (svc Service) TaskSummariesForOutput(tasks []generationdto.Task) []generati
 }
 
 func taskSummaryForOutput(task generationdto.Task, order *generationdto.BillingOrderView) generationsvc.TaskSummary {
-	input := generationsvc.ParseTaskInputMap(task.InputJSON)
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
+	input := exec.InputMap
 	result := generationsvc.PublicResultMap(task.ResultJSON)
 	text := kernel.FirstNonBlankRaw(strings.TrimSpace(task.TextDraft), generationsvc.TaskResultString(result, "text"))
 	outputs := taskOutputsFromResult(task.Type, result)

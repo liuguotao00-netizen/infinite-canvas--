@@ -52,7 +52,7 @@ type LogicalCapabilityPreviewResponse struct {
 
 // LogicalCapabilityBounds 从已收紧价档的供应线路能力规格列表推导逻辑模型的权威并集与交集边界。
 // 规则：
-//   - 每条线路的 CapabilitySpec 应已由 ChannelModelCapabilitySpec（含 CapabilitySpecWithPriceTiers）生成；
+//   - 每条线路的 CapabilitySpec 应已由 ChannelModelCapabilitySpecForPolicy（含 CapabilitySpecWithPriceTiers）生成；
 //   - 文本模型的 thinkingLevel 隐式支持 "off"；
 //   - 图片模型复用 EffectiveImageParameterSpec 作为并集参数权威来源。
 func LogicalCapabilityBounds(routes []CapabilitySpec) LogicalCapabilityBoundsResult {
@@ -200,7 +200,7 @@ func computeUnionCapabilitySpec(capability string, routes []CapabilitySpec) Capa
 			spec.Options = reconciled.Options
 			spec.ImageSize = reconciled.ImageSize
 		} else {
-			spec.ImageSize = mergeCapabilityImageSize(routes)
+			spec.ImageSize = filterCapabilityImageSizeByOptions(mergeCapabilityImageSize(routes), spec.Options)
 		}
 	}
 	return spec
@@ -236,6 +236,9 @@ func computeIntersectionCapabilitySpec(capability string, routes []CapabilitySpe
 		if hasImageParams {
 			spec.ImageParameters = intersectImageParameters(routes)
 			spec.Options = imageParameterConstraints(spec.ImageParameters)
+		}
+		if _, hasSize := spec.Options["size"]; hasSize || len(spec.Options) == 0 {
+			spec.ImageSize = filterCapabilityImageSizeByOptions(intersectCapabilityImageSize(routes), spec.Options)
 		}
 	}
 	return spec

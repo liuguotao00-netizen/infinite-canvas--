@@ -7,9 +7,8 @@ import (
 
 func ProtocolTransportFromInput(input channelsservice.Input) ProtocolTransportConfig {
 	return ProtocolTransportConfig{
-		BaseURL:   strings.TrimSpace(input.Config.BaseURL),
-		APIKey:    strings.TrimSpace(input.Config.APIKey),
-		SecretKey: strings.TrimSpace(input.Config.SecretKey),
-		Headers:   input.Config.Headers,
+		BaseURL: strings.TrimSpace(input.Config.BaseURL),
+		APIKey:  strings.TrimSpace(input.Config.APIKey),
+		Headers: input.Config.Headers,
 	}
 }

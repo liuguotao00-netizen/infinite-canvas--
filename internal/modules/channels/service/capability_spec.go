@@ -20,6 +20,7 @@ type CapabilityImageSizePreset = ImageSizePreset
 type CapabilityImageSize struct {
 	Parameter   string                      `json:"parameter,omitempty"`
 	AllowCustom bool                        `json:"allowCustom,omitempty"`
+	DefaultTier string                      `json:"defaultTier,omitempty"`
 	Presets     []CapabilityImageSizePreset `json:"presets,omitempty"`
 }
 
@@ -52,7 +53,13 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 	if capability == "" {
 		capability = CapabilityFromTaskType(taskType)
 	}
-	intent := ModelRequestIntent{Capability: capability, Operation: strings.TrimSpace(operation), Inputs: map[string]int{}, Options: map[string]any{}}
+	intent := ModelRequestIntent{
+		Capability:  capability,
+		Operation:   strings.TrimSpace(operation),
+		Inputs:      map[string]int{},
+		Options:     map[string]any{},
+		AffinityKey: ExtractTaskAffinityKey(input),
+	}
 	for inputType, key := range map[string]string{"image": "referenceImages", "video": "referenceVideos", "audio": "referenceAudios"} {
 		if values, ok := input[key].([]any); ok {
 			intent.Inputs[inputType] = len(values)
@@ -109,6 +116,36 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 		}
 	}
 	return intent
+}
+
+// ResolveAffinityKey 是全仓唯一的会话级渠道/Key 亲和键推导函数：
+// 优先使用显式 promptCacheKey，其次使用规范 conversationId（加 conv: 前缀避免命名空间碰撞）。
+func ResolveAffinityKey(promptCacheKey, conversationID string) string {
+	if key := strings.TrimSpace(promptCacheKey); key != "" {
+		return key
+	}
+	if conv := strings.TrimSpace(conversationID); conv != "" {
+		return "conv:" + conv
+	}
+	return ""
+}
+
+// ExtractTaskAffinityKey 从任务输入 map 提取稳定的会话级亲和键（仅认 promptCacheKey 与规范 metadata.conversationId）。
+func ExtractTaskAffinityKey(input map[string]any) string {
+	if input == nil {
+		return ""
+	}
+	promptCacheKey, _ := input["promptCacheKey"].(string)
+	if strings.TrimSpace(promptCacheKey) == "" {
+		if cfg, ok := input["config"].(map[string]any); ok {
+			promptCacheKey, _ = cfg["promptCacheKey"].(string)
+		}
+	}
+	conversationID := ""
+	if metadata, ok := input["metadata"].(map[string]any); ok {
+		conversationID, _ = metadata["conversationId"].(string)
+	}
+	return ResolveAffinityKey(promptCacheKey, conversationID)
 }
 
 func normalizeModelRequestOption(name string, value any) any {

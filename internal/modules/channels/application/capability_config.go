@@ -222,6 +222,9 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 			}
 		}
 	}
+	if metadata.DisallowsAudioWithoutVisual {
+		video.References.DisallowsAudioWithoutVisual = true
+	}
 	draft, hasDraft := metadata.VideoDrafts[modelName]
 	channelssvc.AssignVideoDraft(video, draft, hasDraft)
 	output, ok := metadata.VideoOutputs[modelName]

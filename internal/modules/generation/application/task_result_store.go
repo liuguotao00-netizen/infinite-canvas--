@@ -389,9 +389,9 @@ func generationAssetMetadata(task *generationdto.Task) map[string]any {
 	if task == nil {
 		return nil
 	}
-	input := generationsvc.ParseTaskInputMap(task.InputJSON)
-	config, _ := input["config"].(map[string]any)
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
+	input := exec.InputMap
+	config, _ := input["config"].(map[string]any)
 	pick := func(keys ...string) string {
 		for _, key := range keys {
 			if config != nil {

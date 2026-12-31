@@ -15,6 +15,7 @@ import (
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
+	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	storageservice "mfncanvas/internal/modules/storage/service"
 	workflowsrepository "mfncanvas/internal/modules/workflows/repository"
@@ -139,7 +140,7 @@ func (svc Service) createWorkflowTaskRecord(store *gorm.DB, ctx context.Context,
 	}
 	traceID, requestID := generationsvc.TaskTraceIDs(ctx)
 	submitKey := strings.TrimSpace(id)
-	record := generationsvc.WorkflowTaskRecord{
+	record := generationdto.Task{
 		ID:                id,
 		TraceID:           traceID,
 		RequestID:         requestID,
@@ -151,17 +152,18 @@ func (svc Service) createWorkflowTaskRecord(store *gorm.DB, ctx context.Context,
 		ProviderSubmitKey: submitKey,
 		ProjectID:         strings.TrimSpace(input.SourceID),
 		Type:              taskType,
-		Status:            "queued",
+		Status:            taskstate.TaskStatusQueued,
 		Prompt:            input.Prompt,
 		Provider:          entry.Provider,
 		Model:             modelName,
+		ChannelKeyID:      strings.TrimSpace(channel.SelectedKeyID),
 		BillingOrderID:    billingOrderID,
 		InputJSON:         inputJSON,
 		WorkflowPlanJSON:  planJSON,
 		RouteRun:          1,
 		CreatedAt:         time.Now(),
 	}
-	if err := generationsvc.CreateWorkflowTaskRecord(store, record); err != nil {
+	if err := generationsvc.CreateTaskRecord(store, &record); err != nil {
 		return err
 	}
 	if strings.TrimSpace(billingOrderID) != "" {
@@ -433,6 +435,7 @@ func (svc Service) finishWorkflowTaskWithReview(ctx context.Context, store *gorm
 	planProtocol, planRelease := "", ""
 	if snapshot, found, lookupErr := svc.workflowTaskSnapshot(store, completion.UserID, taskID); lookupErr == nil && found {
 		logInput.UserDisplayName, logInput.Model, logInput.ChannelName = snapshot.log.UserDisplayName, snapshot.log.Model, snapshot.log.ChannelName
+		logInput.ChannelKeyID, logInput.ChannelKeyMasked = snapshot.log.ChannelKeyID, snapshot.log.ChannelKeyMasked
 		logInput.TraceID, logInput.RequestID, logInput.RouteRun = snapshot.log.TraceID, snapshot.log.RequestID, snapshot.log.RouteRun
 		logInput.Capability = snapshot.log.Capability
 		logInput.BillingOrderID = kernel.FirstNonBlankRaw(snapshot.log.BillingOrderID, completion.BillingOrderID)
@@ -445,6 +448,12 @@ func (svc Service) finishWorkflowTaskWithReview(ctx context.Context, store *gorm
 		if decodedPlan, planErr := decodeWorkflowPlan(snapshot.planJSON); planErr == nil {
 			planProtocol = decodedPlan.Protocol
 			planRelease = decodedPlan.ProtocolRelease
+			if strings.TrimSpace(logInput.ChannelKeyID) == "" {
+				logInput.ChannelKeyID = strings.TrimSpace(decodedPlan.ChannelKeyID)
+			}
+			if strings.TrimSpace(logInput.ChannelKeyMasked) == "" {
+				logInput.ChannelKeyMasked = strings.TrimSpace(decodedPlan.ChannelKeyMasked)
+			}
 		}
 	}
 	logInput.ProtocolPluginID, logInput.ProtocolPluginName, logInput.ProtocolPluginVersion, logInput.ProtocolProviderID = workflowLogProtocol(

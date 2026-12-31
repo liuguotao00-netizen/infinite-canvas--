@@ -28,7 +28,7 @@ func TestAdminSingleChannelCRUDOptimisticLockSoftDeleteAndDuplicate(t *testing.T
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	audioProto := audioProtocolID(t, registry)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 		AppendAudit:      audit.AppendAdminAudit,
 	})
@@ -164,8 +164,12 @@ func TestAdminSingleChannelCRUDOptimisticLockSoftDeleteAndDuplicate(t *testing.T
 	if err := db.Unscoped().Where("id = ?", ch1.ID).First(&rawDeleted).Error; err != nil {
 		t.Fatalf("unscoped query deleted ch1: %v", err)
 	}
-	if rawDeleted.APIKey != "" || rawDeleted.UploadAPIKey != "" || !rawDeleted.DeletedAt.Valid {
-		t.Fatalf("soft deleted channel must clear secrets and set deleted_at: %#v", rawDeleted)
+	var remainingKeys int64
+	if err := db.Model(&channelsmodel.ChannelAPIKey{}).Where("channel_id = ?", ch1.ID).Count(&remainingKeys).Error; err != nil {
+		t.Fatalf("count remaining channel_api_keys: %v", err)
+	}
+	if remainingKeys != 0 || rawDeleted.UploadAPIKey != "" || !rawDeleted.DeletedAt.Valid {
+		t.Fatalf("soft deleted channel must clear secrets and set deleted_at: remainingKeys=%d row=%#v", remainingKeys, rawDeleted)
 	}
 	ch1Models, _ := channelsrepository.NewStore(db).ListChannelModelsByChannelID(ch1.ID)
 	ch2Models, _ := channelsrepository.NewStore(db).ListChannelModelsByChannelID(ch2.ID)
@@ -209,7 +213,7 @@ func TestModelCatalogPricingConversionTokenRulesAvailabilityAndGroupOrder(t *tes
 	var healthCalls atomic.Int32
 	now := time.Now().UTC()
 
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		Health: health,
 		GroupPricing: func(_ *gorm.DB, _ string, currency, _ string) (GroupPricing, error) {
 			// USD 汇率 2.0 积分/USD，用户组倍率 1.5x（15000 BPS） => 总倍率 3.0x。
@@ -366,7 +370,7 @@ func TestModelCatalogPricingConversionTokenRulesAvailabilityAndGroupOrder(t *tes
 
 func TestLogicalModelCapabilityScopeValidationRejectsOutOfRangeAndNarrowsThinking(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{})
+	svc := mustNewTestService(t, db, Deps{})
 	admin := testAdmin()
 	ch, err := svc.AdminCreateChannel(admin, channelssvc.AdminChannelCreateInput{
 		Name: "逻辑路由渠道", BaseURL: "https://logic.example", APIKey: "sk-logic",

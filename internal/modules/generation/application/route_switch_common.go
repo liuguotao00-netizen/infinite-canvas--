@@ -206,8 +206,8 @@ func routeSwitchOriginalEnvelope(task *generationdto.Task) generationsvc.TaskExe
 	if task == nil {
 		return generationsvc.TaskExecEnvelope{}
 	}
-	input := generationsvc.ParseTaskInputMap(task.InputJSON)
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
+	input := exec.InputMap
 	if strings.TrimSpace(exec.ChannelID) == "" {
 		if config, ok := input["config"].(map[string]any); ok {
 			exec.ChannelID = strings.TrimSpace(generationsvc.TaskConfigString(config, "channelId"))

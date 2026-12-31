@@ -116,6 +116,32 @@ func BuildAgentMediaTaskRequest(req AgentMediaCommandInput) (CreateTaskRequest, 
 		} else if value := agentCommandString(options["watermark"]); value != "" {
 			config["watermark"] = value
 		}
+		if value, ok := options["promptExtend"].(bool); ok {
+			config["videoPromptExtend"] = value
+		} else if value, ok := options["videoPromptExtend"].(bool); ok {
+			config["videoPromptExtend"] = value
+		} else if value := agentCommandString(options["videoPromptExtend"]); value != "" {
+			config["videoPromptExtend"] = value
+		}
+		if value := strings.ToLower(agentCommandString(options["outputFormat"])); value == "mp4" || value == "mov" {
+			config["videoOutputFormat"] = value
+		} else if value := strings.ToLower(agentCommandString(options["videoOutputFormat"])); value == "mp4" || value == "mov" {
+			config["videoOutputFormat"] = value
+		}
+		if value, ok := options["cameraFixed"].(bool); ok {
+			config["videoCameraFixed"] = value
+		} else if value, ok := options["videoCameraFixed"].(bool); ok {
+			config["videoCameraFixed"] = value
+		} else if value := agentCommandString(options["videoCameraFixed"]); value != "" {
+			config["videoCameraFixed"] = value
+		}
+		if value, ok := options["returnLastFrame"].(bool); ok {
+			config["videoReturnLastFrame"] = value
+		} else if value, ok := options["videoReturnLastFrame"].(bool); ok {
+			config["videoReturnLastFrame"] = value
+		} else if value := agentCommandString(options["videoReturnLastFrame"]); value != "" {
+			config["videoReturnLastFrame"] = value
+		}
 	case "audio":
 		if operation == "" {
 			operation = "audio"

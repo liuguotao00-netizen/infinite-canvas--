@@ -99,7 +99,7 @@ func standardVideoDraftTiers(prefix string) []channelssvc.AdminChannelModelPrice
 func TestSystemChannelVideoDraftResolutionAppliedBeforePriceTierSelection(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry:     func() (*protocol.Registry, error) { return registry, nil },
 		RequireChannelAccess: func(*gorm.DB, string, string) error { return nil },
 		ResolveUserGroupAccess: func(_ *gorm.DB, userID string) (UserGroupAccess, error) {
@@ -174,7 +174,7 @@ func TestLogicalModelProjectsVideoDraftAndFiltersUnsupportedRoutes(t *testing.T)
 	registry := testRegistry(t)
 	breaker := channelssvc.NewRouteCircuitBreaker(nil)
 	var lastQuoteReq ModelPriceQuoteRequest
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		CircuitBreaker:       breaker,
 		ProtocolRegistry:     func() (*protocol.Registry, error) { return registry, nil },
 		RequireChannelAccess: func(*gorm.DB, string, string) error { return nil },
@@ -274,7 +274,7 @@ func TestLogicalModelProjectsVideoDraftAndFiltersUnsupportedRoutes(t *testing.T)
 	}
 
 	// 4. 熔断支持 Draft 的路由后，PublicLogicalModel.VideoDraft 必须清空为 nil 且不再路由到已熔断线路。
-	svc.RecordLogicalRouteUpstreamFailure(context.Background(), cmWithDraft.ChannelID, cmWithDraft.ID, 401, 0)
+	svc.RecordLogicalRouteUpstreamFailure(context.Background(), cmWithDraft.ChannelID, cmWithDraft.ID, 401, "", 0)
 	afterBlock, err := svc.PublicLogicalModelsForUser(testAdmin(), nil)
 	if err != nil || len(afterBlock) != 1 {
 		t.Fatalf("PublicLogicalModelsForUser(after block) = (%#v, %v)", afterBlock, err)
@@ -318,7 +318,7 @@ func TestResolveLogicalVideoDraftRequiredRouteSpecificErrors(t *testing.T) {
 	registry := testRegistry(t)
 	breaker := channelssvc.NewRouteCircuitBreaker(nil)
 	allowChannel := true
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		CircuitBreaker:       breaker,
 		ProtocolRegistry:     func() (*protocol.Registry, error) { return registry, nil },
 		RequireChannelAccess: func(*gorm.DB, string, string) error { return nil },
@@ -380,7 +380,7 @@ func TestResolveLogicalVideoDraftRequiredRouteSpecificErrors(t *testing.T) {
 	allowChannel = true
 
 	// 3. 指定线路已熔断。
-	svc.RecordLogicalRouteUpstreamFailure(context.Background(), cmWithDraft.ChannelID, cmWithDraft.ID, 401, 0)
+	svc.RecordLogicalRouteUpstreamFailure(context.Background(), cmWithDraft.ChannelID, cmWithDraft.ID, 401, "", 0)
 	if _, _, err := svc.ResolveLogicalModelTaskSelection(db, "u-1", logical.ID, upgradeInput(), "canvas_video", "text_to_video", targetRouteID); err == nil || !strings.Contains(err.Error(), "熔断") || strings.Contains(err.Error(), "不支持视频样片") {
 		t.Fatalf("blocked requiredRouteID err = %v", err)
 	}
@@ -423,7 +423,7 @@ func TestResolveLogicalVideoDraftRequiredRouteSpecificErrors(t *testing.T) {
 func TestExternalUserGroupAccessPropagatesDBError(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	dbErr := errors.New("postgres connection reset by peer")
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ResolveUserGroupAccess: func(_ *gorm.DB, _ string) (UserGroupAccess, error) {
 			return UserGroupAccess{}, dbErr
 		},

@@ -58,7 +58,7 @@ func TestQuoteLogicalModelAppliesDefaultsAndRejectsReferenceLimit(t *testing.T) 
 		t.Fatal(err)
 	}
 	var lastQuoteReq ModelPriceQuoteRequest
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry:     func() (*protocol.Registry, error) { return registry, nil },
 		RequireChannelAccess: func(*gorm.DB, string, string) error { return nil },
 		ResolveUserGroupAccess: func(_ *gorm.DB, userID string) (UserGroupAccess, error) {
@@ -161,7 +161,7 @@ func TestQuoteLogicalModelAdmitsVideoProcessingAndUnifiedCostOnlyRoute(t *testin
 		t.Fatal(err)
 	}
 	var lastQuoteReq ModelPriceQuoteRequest
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry:     func() (*protocol.Registry, error) { return registry, nil },
 		RequireChannelAccess: func(*gorm.DB, string, string) error { return nil },
 		ResolveUserGroupAccess: func(_ *gorm.DB, userID string) (UserGroupAccess, error) {
@@ -430,7 +430,7 @@ func TestSimulateLogicalModelRouteChecksPriceTierCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 		AppendAudit:      func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil },
 	})

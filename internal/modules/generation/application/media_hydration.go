@@ -1,11 +1,15 @@
 package application
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -13,6 +17,13 @@ import (
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	kernel "mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
+)
+
+const (
+	// ephemeralHydratedMediaTTL 是压缩/EXIF 扶正后衍生参考图在对象存储中的短效签名 URL 有效期。
+	ephemeralHydratedMediaTTL = 30 * time.Minute
+	// jpegExifProbeBytes 仅预读 JPEG 头部前 64KB 即可覆盖 APP1 EXIF 段，避免无旋转大图全量读入内存。
+	jpegExifProbeBytes = 64 * 1024
 )
 
 // applyResolvedMediaTransport 合并渠道默认发送方式与模型覆盖，写入 input.Config.ResolvedMediaTransport。
@@ -123,39 +134,16 @@ func (svc Service) prepareCanvasGenerationMedia(store *gorm.DB, ctx context.Cont
 }
 
 func providerMediaHydrationPolicyFor(ctx context.Context, input channelsvc.Input) generationsvc.ProviderMediaHydrationPolicy {
-	policy := generationsvc.ProviderMediaHydrationPolicy{PreferURL: providerPrefersMediaURLs(input.Config.InterfaceType, input)}
-	switch strings.TrimSpace(input.Config.InterfaceType) {
-	case "newapi", "newapi-channel-1", "newapi-channel-2",
-		"volcengine-ark-video", "volcengine-ark-seedance-25", "volcengine-ark-agent-plan-video",
-		"minimax-video":
-		policy.RequireURL = true
-		policy.PreferURL = true
-	}
-	if adapter, ok := channelsvc.ProtocolAdapterForContext(ctx, input.Config.InterfaceType); ok && adapter.Metadata().RequiresPublicMediaURLs {
-		policy.RequireURL = true
-		policy.PreferURL = true
-	}
 	if input.Mask != nil {
-		policy.RequireURL = false
-		policy.PreferURL = false
+		return generationsvc.ProviderMediaHydrationPolicy{}
+	}
+	policy := generationsvc.ProviderMediaHydrationPolicy{}
+	if adapter, ok := channelsvc.ProtocolAdapterForContext(ctx, input.Config.InterfaceType); ok {
+		meta := adapter.Metadata()
+		policy.RequireURL = meta.RequiresPublicMediaURLs
+		policy.PreferURL = meta.RequiresPublicMediaURLs || meta.PrefersPublicMediaURLs
 	}
 	return policy
-}
-
-func providerPrefersMediaURLs(interfaceType string, input channelsvc.Input) bool {
-	if input.Mask != nil {
-		return false
-	}
-	switch strings.TrimSpace(interfaceType) {
-	case "chat-completion", "openai-response", "claude-api", "grok-image",
-		"volcengine-ark-image", "volcengine-ark-agent-plan-image", "xai-video",
-		"novita-video", "minimax-video", "newapi", "newapi-channel-1", "newapi-channel-2",
-		"volcengine-ark-video", "volcengine-ark-seedance-25", "volcengine-ark-agent-plan-video",
-		"doubao-streaming-tts":
-		return true
-	default:
-		return false
-	}
 }
 
 func (svc Service) hydrateGenerationMedia(ctx context.Context, store *gorm.DB, userID string, input *channelsvc.Input, policy generationsvc.ProviderMediaHydrationPolicy) error {
@@ -186,6 +174,19 @@ func (svc Service) hydrateGenerationMediaWithOps(ctx context.Context, store *gor
 			mediaPolicy, err = generationsvc.ReferenceMediaPolicy(mediaPolicy, mode, input.Mask != nil && groupIndex == 0)
 			if err != nil {
 				return err
+			}
+			// 补齐 image / video 模式下参考图的模型字节上限，确保水合阶段压缩与超限校验使用准确上限。
+			if groupIndex == 0 && input.Config.CapabilityConfig != nil {
+				switch input.Mode {
+				case "image":
+					if input.Config.CapabilityConfig.Image != nil && input.Config.CapabilityConfig.Image.References.MaxImageBytes > 0 {
+						mediaPolicy.MaxBytes = input.Config.CapabilityConfig.Image.References.MaxImageBytes
+					}
+				case "video":
+					if input.Config.CapabilityConfig.Video != nil && input.Config.CapabilityConfig.Video.References.MaxImageBytes > 0 {
+						mediaPolicy.MaxBytes = input.Config.CapabilityConfig.Video.References.MaxImageBytes
+					}
+				}
 			}
 		}
 		for index := range group {
@@ -488,7 +489,9 @@ func (svc Service) hydrateProviderMedia(ctx context.Context, store *gorm.DB, ops
 	if policy.ImageOnly && !strings.HasPrefix(strings.ToLower(object.MimeType), "image/") {
 		return errors.New("看图资源不是图片")
 	}
-	if !policy.ImageOnly && policy.MaxBytes > 0 && object.Size > policy.MaxBytes {
+	isImageObject := strings.HasPrefix(strings.ToLower(object.MimeType), "image/")
+	canAutoCompressImage := isImageObject && svc.imageCompressEnabled()
+	if !policy.ImageOnly && !canAutoCompressImage && policy.MaxBytes > 0 && object.Size > policy.MaxBytes {
 		return errors.New("参考图片文件超过当前模型大小限制")
 	}
 	if policy.ImageOnly && policy.PreferURL && object.ObjectStorage {
@@ -496,6 +499,16 @@ func (svc Service) hydrateProviderMedia(ctx context.Context, store *gorm.DB, ops
 	}
 	useObjectURL := policy.RequireURL || (policy.PreferURL && object.ObjectStorage)
 	if useObjectURL {
+		// URL 模式下若对象为图片且允许自动压缩/EXIF 扶正，先按需检查是否需要生成内存衍生图并发布短效签名 URL。
+		if isImageObject && canAutoCompressImage {
+			handled, transformErr := svc.tryHydrateTransformedObjectURL(ctx, store, ops, object, media, policy)
+			if transformErr != nil {
+				return transformErr
+			}
+			if handled {
+				return nil
+			}
+		}
 		if svc.deps.Media.ProviderResourceURL == nil {
 			return errors.New("生成参考素材地址失败：资源签名能力未配置")
 		}
@@ -512,40 +525,184 @@ func (svc Service) hydrateProviderMedia(ctx context.Context, store *gorm.DB, ops
 	if !policy.ImageOnly && !policy.ForceBase64 && strings.HasPrefix(strings.TrimSpace(media.DataURL), "data:") {
 		return nil
 	}
-	stream, err := svc.openGenerationMedia(ctx, store, ops, object)
-	if err != nil {
-		return fmt.Errorf("读取任务参考资源失败：%w", err)
-	}
-	defer stream.Close()
-	resourceLimit, err := svc.mediaReadLimit(store, ops)
+	data, err := svc.readGenerationMediaBytes(ctx, store, ops, object, policy, canAutoCompressImage)
 	if err != nil {
 		return err
-	}
-	if !policy.ImageOnly && policy.MaxBytes > 0 && policy.MaxBytes < resourceLimit {
-		resourceLimit = policy.MaxBytes
-	}
-	data, err := io.ReadAll(io.LimitReader(stream, resourceLimit+1))
-	if err != nil {
-		return err
-	}
-	if int64(len(data)) > resourceLimit {
-		return fmt.Errorf("任务参考资源超过读取上限 %d 字节", resourceLimit)
 	}
 	if policy.ImageOnly && len(data) == 0 {
 		return errors.New("看图资源内容为空")
 	}
-	if policy.ImageOnly && policy.MaxBytes > 0 && int64(len(data)) > policy.MaxBytes {
+	mimeType := generationsvc.NormalizedMediaMimeType(kernel.FirstNonBlankRaw(media.MimeType, object.MimeType), data)
+	var compressed *generationsvc.CompressedImageResult
+	if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+		res := svc.compressHydratedReferenceImage(ctx, data, mimeType, policy.MaxBytes)
+		if res.Changed {
+			data = res.Data
+			mimeType = res.MimeType
+			compressed = &res
+		}
+	}
+	if policy.MaxBytes > 0 && int64(len(data)) > policy.MaxBytes {
 		return errors.New("参考图片文件超过当前模型大小限制")
 	}
-	mimeType := generationsvc.NormalizedMediaMimeType(kernel.FirstNonBlankRaw(media.MimeType, object.MimeType), data)
 	media.DataURL = generationsvc.MediaDataURL(mimeType, data)
 	if policy.ImageOnly || policy.ForceBase64 {
 		media.URL = ""
 	}
 	media.MimeType = mimeType
 	applyAuthoritativeMediaMeta(media, object)
+	// 若图片已执行缩放或 EXIF 旋转，用变换后的最新宽高与字节数覆盖，绝不回退原图旧宽高。
+	if compressed != nil && compressed.Width > 0 && compressed.Height > 0 {
+		media.Width = compressed.Width
+		media.Height = compressed.Height
+	}
 	media.Bytes = int64(len(data))
 	return nil
+}
+
+// tryHydrateTransformedObjectURL 在 URL 传输模式下检查图片是否触发体积压缩或 JPEG EXIF 扶正：
+// 若仅因 JPEG 可能含 EXIF 而探头且前 64KB 确认 Orientation <= 1，立即返回 handled=false 复用原图签名 URL；
+// 若确实产生衍生变换，优先走 PublishEphemeralMedia 生成短效签名 URL，否则对非 RequireURL 协议安全回退 DataURL。
+func (svc Service) tryHydrateTransformedObjectURL(
+	ctx context.Context,
+	store *gorm.DB,
+	ops generationsvc.GenerationMediaOps,
+	object generationsvc.GenerationMediaObject,
+	media *channelsvc.Media,
+	policy generationsvc.ProviderMediaHydrationPolicy,
+) (bool, error) {
+	exceedsMax := policy.MaxBytes > 0 && object.Size > policy.MaxBytes
+	reachesTrigger := object.Size >= svc.imageCompressTriggerBytes()
+	isJPEG := isJPEGMimeType(kernel.FirstNonBlankRaw(media.MimeType, object.MimeType))
+	if !exceedsMax && !reachesTrigger && !isJPEG {
+		return false, nil
+	}
+	stream, err := svc.openGenerationMedia(ctx, store, ops, object)
+	if err != nil {
+		return false, fmt.Errorf("读取任务参考资源失败：%w", err)
+	}
+	defer stream.Close()
+
+	resourceLimit, err := svc.mediaReadLimit(store, ops)
+	if err != nil {
+		return false, err
+	}
+
+	var data []byte
+	if !exceedsMax && !reachesTrigger && isJPEG {
+		// 仅需探测 EXIF Orientation：先读前 64KB，无旋转标记时直接退出，避免不必要的大图全量读取。
+		probeLimit := int64(jpegExifProbeBytes)
+		if resourceLimit < probeLimit {
+			probeLimit = resourceLimit
+		}
+		head, readErr := io.ReadAll(io.LimitReader(stream, probeLimit))
+		if readErr != nil {
+			return false, readErr
+		}
+		if generationsvc.ReadJPEGExifOrientation(head) <= 1 {
+			return false, nil
+		}
+		restLimit := resourceLimit - int64(len(head))
+		if restLimit < 0 {
+			restLimit = 0
+		}
+		rest, restErr := io.ReadAll(io.LimitReader(stream, restLimit+1))
+		if restErr != nil {
+			return false, restErr
+		}
+		if int64(len(head))+int64(len(rest)) > resourceLimit {
+			return false, fmt.Errorf("任务参考资源超过读取上限 %d 字节", resourceLimit)
+		}
+		data = make([]byte, 0, len(head)+len(rest))
+		data = append(data, head...)
+		data = append(data, rest...)
+	} else {
+		var readErr error
+		data, readErr = io.ReadAll(io.LimitReader(stream, resourceLimit+1))
+		if readErr != nil {
+			return false, readErr
+		}
+		if int64(len(data)) > resourceLimit {
+			return false, fmt.Errorf("任务参考资源超过读取上限 %d 字节", resourceLimit)
+		}
+	}
+
+	mimeType := generationsvc.NormalizedMediaMimeType(kernel.FirstNonBlankRaw(media.MimeType, object.MimeType), data)
+	res := svc.compressHydratedReferenceImage(ctx, data, mimeType, policy.MaxBytes)
+	if policy.MaxBytes > 0 && int64(len(res.Data)) > policy.MaxBytes {
+		return false, errors.New("参考图片文件超过当前模型大小限制")
+	}
+	if !res.Changed {
+		return false, nil
+	}
+
+	if svc.deps.Media.PublishEphemeralMedia != nil {
+		sum := sha256.Sum256(res.Data)
+		ephemeralURL, pubErr := svc.deps.Media.PublishEphemeralMedia(ctx, hex.EncodeToString(sum[:]), res.MimeType, res.Data, ephemeralHydratedMediaTTL)
+		if pubErr != nil {
+			if !policy.RequireURL {
+				media.DataURL = generationsvc.MediaDataURL(res.MimeType, res.Data)
+				media.URL = ""
+			} else {
+				return false, fmt.Errorf("发布衍生参考图签名地址失败：%w", pubErr)
+			}
+		} else {
+			media.URL = ephemeralURL
+			media.DataURL = ""
+		}
+	} else if !policy.RequireURL {
+		media.DataURL = generationsvc.MediaDataURL(res.MimeType, res.Data)
+		media.URL = ""
+	} else if exceedsMax {
+		return false, errors.New("生成衍生参考图签名地址失败：未配置临时对象发布能力")
+	} else {
+		// RequireURL 且未注入 PublishEphemeralMedia 且原图未超模型上限：回退原对象签名地址。
+		return false, nil
+	}
+
+	media.MimeType = res.MimeType
+	applyAuthoritativeMediaMeta(media, object)
+	if res.Width > 0 && res.Height > 0 {
+		media.Width = res.Width
+		media.Height = res.Height
+	}
+	media.Bytes = int64(len(res.Data))
+	return true, nil
+}
+
+func (svc Service) readGenerationMediaBytes(
+	ctx context.Context,
+	store *gorm.DB,
+	ops generationsvc.GenerationMediaOps,
+	object generationsvc.GenerationMediaObject,
+	policy generationsvc.ProviderMediaHydrationPolicy,
+	canAutoCompressImage bool,
+) ([]byte, error) {
+	stream, err := svc.openGenerationMedia(ctx, store, ops, object)
+	if err != nil {
+		return nil, fmt.Errorf("读取任务参考资源失败：%w", err)
+	}
+	defer stream.Close()
+	resourceLimit, err := svc.mediaReadLimit(store, ops)
+	if err != nil {
+		return nil, err
+	}
+	if !policy.ImageOnly && !canAutoCompressImage && policy.MaxBytes > 0 && policy.MaxBytes < resourceLimit {
+		resourceLimit = policy.MaxBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(stream, resourceLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > resourceLimit {
+		return nil, fmt.Errorf("任务参考资源超过读取上限 %d 字节", resourceLimit)
+	}
+	return data, nil
+}
+
+func isJPEGMimeType(mimeType string) bool {
+	lower := strings.ToLower(strings.TrimSpace(mimeType))
+	return lower == "image/jpeg" || lower == "image/jpg" || bytes.Equal([]byte(lower), []byte("image/pjpeg"))
 }
 
 func applyAuthoritativeMediaMeta(media *channelsvc.Media, object generationsvc.GenerationMediaObject) {
@@ -577,7 +734,7 @@ func isVideoProcessingInput(input *channelsvc.Input) bool {
 }
 
 func prepareArkPrivateAssetReferences(ctx context.Context, userID string, input *channelsvc.Input) error {
-	if input == nil || input.Mode != "video" || !isArkPrivateAssetVideoConfig(input.Config.InterfaceType) {
+	if input == nil || input.Mode != "video" {
 		return nil
 	}
 	if !generationsvc.ParseBool(input.Config.ArkPrivateAssetUpload, false) {
@@ -586,15 +743,4 @@ func prepareArkPrivateAssetReferences(ctx context.Context, userID string, input 
 	_ = ctx
 	_ = userID
 	return errors.New("方舟可信素材上传未接入：请关闭 videoArkPrivateAssetUpload，或先配置 IAM 与素材绑定")
-}
-
-func isArkPrivateAssetVideoConfig(interfaceType string) bool {
-	switch strings.TrimSpace(interfaceType) {
-	case "volcengine-ark-image", "volcengine-ark-agent-plan-image":
-		return false
-	case "volcengine-ark-video", "volcengine-ark-seedance-25", "volcengine-ark-agent-plan-video":
-		return true
-	default:
-		return false
-	}
 }

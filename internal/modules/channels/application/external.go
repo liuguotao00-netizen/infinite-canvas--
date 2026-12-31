@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelsrepository "mfncanvas/internal/modules/channels/repository"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/platform/kernel"
 )
@@ -36,12 +38,93 @@ func (svc Service) ResolveLogicalModelForUserExcluding(userID, logicalModelID st
 	return svc.ResolveLogicalModelExcluding(access, logicalModelID, intent, excludeRouteIDs)
 }
 
-// RecordLogicalRouteUpstreamFailure 记录逻辑模型线路的上游明确错误（401/403/404/429）以触发分布式熔断。
-func (svc Service) RecordLogicalRouteUpstreamFailure(ctx context.Context, channelID, channelModelID string, statusCode int, retryAfter time.Duration) {
-	if svc.breaker == nil {
+// RecordLogicalRouteUpstreamFailure 根据动态策略（报错正文关键词优先，其次状态码区间）触发分布式熔断。
+func (svc Service) RecordLogicalRouteUpstreamFailure(ctx context.Context, channelID, channelModelID string, statusCode int, errorText string, retryAfter time.Duration) {
+	svc.RecordLogicalRouteUpstreamFailureWithKey(ctx, channelID, channelModelID, "", statusCode, errorText, retryAfter)
+}
+
+const autoDisableChannelKeyTimeout = 5 * time.Second
+
+// RecordLogicalRouteUpstreamFailureWithKey 结合单把 API Key 维度触发分布式熔断；
+// 当策略开启 AutoDisableInvalidKey 且确认凭证失效/欠费停用时，同步将单把 Key 置为 auto_disabled 并刷新路由快照。
+// 停用落库使用 context.WithoutCancel 脱离请求取消信号，避免客户端超时断连造成数据库漏写。
+func (svc Service) RecordLogicalRouteUpstreamFailureWithKey(ctx context.Context, channelID, channelModelID, channelKeyID string, statusCode int, errorText string, retryAfter time.Duration) {
+	if svc.deps.CircuitBreaker == nil {
 		return
 	}
-	svc.breaker.RecordUpstreamFailure(ctx, channelID, channelModelID, statusCode, retryAfter)
+	decision := svc.deps.CircuitBreaker.RecordUpstreamFailureWithKey(ctx, channelID, channelModelID, channelKeyID, statusCode, errorText, retryAfter)
+	if decision.ShouldAutoDisableKey && strings.TrimSpace(channelKeyID) != "" && svc.store != nil {
+		disableCtx, cancel := context.WithTimeout(context.WithoutCancel(kernel.EnsureContext(ctx)), autoDisableChannelKeyTimeout)
+		defer cancel()
+		changed, err := channelsrepository.NewStore(svc.store).AutoDisableChannelAPIKey(disableCtx, channelKeyID, decision.AutoDisableCode, decision.AutoDisableReason)
+		if err != nil {
+			slog.Warn("auto disable channel api key failed",
+				"channelId", channelID,
+				"channelModelId", channelModelID,
+				"channelKeyId", channelKeyID,
+				"code", decision.AutoDisableCode,
+				"err", err,
+			)
+			return
+		}
+		if changed {
+			if m := svc.metrics(); m != nil {
+				m.IncChannelKeyEvent("auto_disabled")
+			}
+			svc.InvalidateCatalog()
+		}
+	}
+}
+
+// RecordLogicalRouteSuccess 在逻辑模型线路成功响应后记录或刷新会话级渠道亲和绑定。
+// switched 表示本次成功是通过故障切线落在备用线路上的，仅在策略允许切线迁移时覆写粘性指向。
+func (svc Service) RecordLogicalRouteSuccess(ctx context.Context, logicalModelID, affinityKey, routeID string, switched bool) {
+	if svc.deps.RouteAffinity == nil || svc.deps.PolicyHolder == nil {
+		return
+	}
+	logicalModelID = strings.TrimSpace(logicalModelID)
+	affinityKey = strings.TrimSpace(affinityKey)
+	routeID = strings.TrimSpace(routeID)
+	if logicalModelID == "" || affinityKey == "" || routeID == "" {
+		return
+	}
+	policy := svc.deps.PolicyHolder.Policy()
+	if !policy.AffinityEnabled {
+		return
+	}
+	if switched && !policy.AffinitySwitchOnSuccess {
+		return
+	}
+	svc.deps.RouteAffinity.Bind(ctx, logicalModelID, affinityKey, routeID, time.Duration(policy.AffinityTTLSeconds)*time.Second)
+}
+
+// RecordChannelKeySuccess 在渠道单把 API Key 成功响应后绑定或刷新会话级 Key 亲和，最大化上游账号级 Prompt Cache 命中率。
+func (svc Service) RecordChannelKeySuccess(ctx context.Context, channelID, affinityKey, keyID string, switched bool) {
+	if svc.deps.RouteAffinity == nil || svc.deps.PolicyHolder == nil {
+		return
+	}
+	channelID = strings.TrimSpace(channelID)
+	affinityKey = strings.TrimSpace(affinityKey)
+	keyID = strings.TrimSpace(keyID)
+	if channelID == "" || affinityKey == "" || keyID == "" {
+		return
+	}
+	policy := svc.deps.PolicyHolder.Policy()
+	if !policy.AffinityEnabled {
+		return
+	}
+	if switched && !policy.AffinitySwitchOnSuccess {
+		return
+	}
+	svc.deps.RouteAffinity.BindKey(ctx, channelID, affinityKey, keyID, time.Duration(policy.AffinityTTLSeconds)*time.Second)
+}
+
+// MaxFailoverAttempts 返回当前生效的无感切线最大尝试次数（含首次尝试）。
+func (svc Service) MaxFailoverAttempts() int {
+	if svc.deps.PolicyHolder == nil {
+		return channelssvc.DefaultRoutePolicy().MaxFailoverAttempts
+	}
+	return svc.deps.PolicyHolder.MaxFailoverAttempts()
 }
 
 func validateLogicalTaskDraftMetadata(input map[string]any) error {

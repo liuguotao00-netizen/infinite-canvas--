@@ -77,7 +77,6 @@ type Config struct {
 	InterfaceType         string                    `json:"interfaceType"`
 	BaseURL               string                    `json:"baseUrl"`
 	APIKey                string                    `json:"apiKey"`
-	SecretKey             string                    `json:"secretKey"`
 	Headers               []outbound.OutboundHeader `json:"headers"`
 	Model                 string                    `json:"model"`
 	Size                  string                    `json:"size"`
@@ -89,6 +88,10 @@ type Config struct {
 	VQuality              string                    `json:"vquality"`
 	VideoGenerateAudio    string                    `json:"videoGenerateAudio"`
 	VideoWatermark        string                    `json:"videoWatermark"`
+	VideoPromptExtend     string                    `json:"videoPromptExtend,omitempty"`
+	VideoOutputFormat     string                    `json:"videoOutputFormat,omitempty"`
+	VideoCameraFixed      string                    `json:"videoCameraFixed,omitempty"`
+	VideoReturnLastFrame  string                    `json:"videoReturnLastFrame,omitempty"`
 	ArkPrivateAssetUpload string                    `json:"videoArkPrivateAssetUpload"`
 	AudioVoice            string                    `json:"audioVoice"`
 	AudioFormat           string                    `json:"audioFormat"`
@@ -181,6 +184,67 @@ type WorkflowCapabilityConfig struct {
 	Fields        []settingsdto.WorkflowFieldMapping `json:"fields,omitempty"`
 	WorkflowJSON  map[string]any                     `json:"workflowJson,omitempty"`
 	WorkflowGraph map[string]any                     `json:"workflowGraph,omitempty"`
+}
+
+// PublicWorkflowCapability 是前台模型与逻辑模型安全投影的工作流能力契约：
+// 仅暴露 kind 与 enabled != false 的字段定义，严禁携带 workflowJson / workflowGraph 等底层节点图拓扑。
+type PublicWorkflowCapability struct {
+	Kind   string                             `json:"kind,omitempty"` // workflow | app
+	Fields []settingsdto.WorkflowFieldMapping `json:"fields,omitempty"`
+}
+
+// CloneSanitizedPublicWorkflow 克隆供前台模型目录返回的脱敏工作流能力配置：
+// 强制清空 WorkflowJSON 与 WorkflowGraph，仅保留 Kind 与 enabled != false 的字段契约（全仓单一权威脱敏实现）。
+func CloneSanitizedPublicWorkflow(src *WorkflowCapabilityConfig) *WorkflowCapabilityConfig {
+	if src == nil {
+		return nil
+	}
+	fields := cloneEnabledWorkflowFields(src.Fields)
+	return &WorkflowCapabilityConfig{
+		Kind:          src.Kind,
+		Fields:        fields,
+		WorkflowJSON:  nil,
+		WorkflowGraph: nil,
+	}
+}
+
+// SanitizePublicWorkflowCapability 将工作流配置投影为不含 workflowJson/workflowGraph 的强类型脱敏结构。
+func SanitizePublicWorkflowCapability(src *WorkflowCapabilityConfig) *PublicWorkflowCapability {
+	sanitized := CloneSanitizedPublicWorkflow(src)
+	if sanitized == nil {
+		return nil
+	}
+	return &PublicWorkflowCapability{
+		Kind:   sanitized.Kind,
+		Fields: sanitized.Fields,
+	}
+}
+
+func cloneEnabledWorkflowFields(src []settingsdto.WorkflowFieldMapping) []settingsdto.WorkflowFieldMapping {
+	fields := make([]settingsdto.WorkflowFieldMapping, 0, len(src))
+	for _, field := range src {
+		if field.Enabled != nil && !*field.Enabled {
+			continue
+		}
+		copied := field
+		if field.Options != nil {
+			copied.Options = append([]any(nil), field.Options...)
+		}
+		if field.Enabled != nil {
+			v := *field.Enabled
+			copied.Enabled = &v
+		}
+		if field.SafeToOverride != nil {
+			v := *field.SafeToOverride
+			copied.SafeToOverride = &v
+		}
+		if field.SourceAutomatic != nil {
+			v := *field.SourceAutomatic
+			copied.SourceAutomatic = &v
+		}
+		fields = append(fields, copied)
+	}
+	return fields
 }
 
 type TextCapabilityConfig struct {
@@ -307,6 +371,10 @@ type VideoCapabilityConfig struct {
 	FixedScreenSpec   *VideoScreenSpecConfig    `json:"fixedScreenSpec,omitempty"`
 	GenerateAudio     VideoBooleanConfig        `json:"generateAudio"`
 	Watermark         VideoBooleanConfig        `json:"watermark"`
+	PromptExtend      VideoBooleanConfig        `json:"promptExtend,omitempty"`
+	CameraFixed       VideoBooleanConfig        `json:"cameraFixed,omitempty"`
+	ReturnLastFrame   VideoBooleanConfig        `json:"returnLastFrame,omitempty"`
+	OutputFormat      *VideoOutputFormatConfig  `json:"outputFormat,omitempty"`
 	Operations        []string                  `json:"operations"`
 	DefaultOperation  string                    `json:"defaultOperation"`
 	ModeLimits        map[string]VideoModeLimit `json:"modeLimits,omitempty"`
@@ -327,6 +395,13 @@ type VideoProcessingConfig struct {
 	FPSPolicy        string `json:"fpsPolicy"`
 	FPSOptions       []int  `json:"fpsOptions,omitempty"`
 	MaxSourceSeconds int    `json:"maxSourceSeconds,omitempty"`
+}
+
+// VideoOutputFormatConfig 声明视频模型的输出容器格式能力（如 mp4/mov）。
+type VideoOutputFormatConfig struct {
+	Supported bool     `json:"supported"`
+	Values    []string `json:"values,omitempty"`
+	Default   string   `json:"default,omitempty"`
 }
 
 type VideoScreenSpecConfig struct {
@@ -351,16 +426,17 @@ type VideoModeLimit struct {
 }
 
 type VideoReferenceConfig struct {
-	PromptMaxChars        int   `json:"promptMaxChars"`
-	MinImages             int   `json:"minImages"`
-	MaxImages             int   `json:"maxImages"`
-	MaxImageBytes         int64 `json:"maxImageBytes"`
-	MaxVideos             int   `json:"maxVideos"`
-	MaxVideoBytes         int64 `json:"maxVideoBytes"`
-	MaxTotalVideoDuration *int  `json:"maxTotalVideoDurationSeconds,omitempty"`
-	MaxAudios             int   `json:"maxAudios"`
-	MaxAudioBytes         int64 `json:"maxAudioBytes"`
-	MaxTotalAudioDuration *int  `json:"maxTotalAudioDurationSeconds,omitempty"`
+	PromptMaxChars              int   `json:"promptMaxChars"`
+	MinImages                   int   `json:"minImages"`
+	MaxImages                   int   `json:"maxImages"`
+	MaxImageBytes               int64 `json:"maxImageBytes"`
+	MaxVideos                   int   `json:"maxVideos"`
+	MaxVideoBytes               int64 `json:"maxVideoBytes"`
+	MaxTotalVideoDuration       *int  `json:"maxTotalVideoDurationSeconds,omitempty"`
+	MaxAudios                   int   `json:"maxAudios"`
+	MaxAudioBytes               int64 `json:"maxAudioBytes"`
+	MaxTotalAudioDuration       *int  `json:"maxTotalAudioDurationSeconds,omitempty"`
+	DisallowsAudioWithoutVisual bool  `json:"disallowsAudioWithoutVisual,omitempty"`
 }
 
 type VideoDurationConfig struct {

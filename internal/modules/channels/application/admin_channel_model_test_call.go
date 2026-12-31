@@ -30,9 +30,18 @@ func (svc Service) TestAdminChannelModel(ctx context.Context, actor Actor, chann
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(channel.BaseURL) == "" || strings.TrimSpace(channel.APIKey) == "" {
+	if strings.TrimSpace(channel.BaseURL) == "" {
 		return nil, kernel.BadRequest("请先在渠道中配置 Base URL 和 API Key")
 	}
+	// 优先通过 AcquireChannelRuntime 选取健康单 Key 并按需解密，避免使用已停用/熔断密钥或全池解密。
+	rt, found, rtErr := svc.AcquireChannelRuntime(ctx, store, channel.ID, channelssvc.KeySelectOptions{})
+	if rtErr != nil {
+		return nil, rtErr
+	}
+	if !found || strings.TrimSpace(rt.APIKey) == "" {
+		return nil, kernel.BadRequest("请先在渠道中配置 Base URL 和 API Key")
+	}
+	channel.APIKey = rt.APIKey
 	profile, capability, protocolID, modelKey, providerKey, err := svc.prepareAdminChannelModelCapabilityForProbe(input)
 	if err != nil {
 		return nil, err

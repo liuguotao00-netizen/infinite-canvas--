@@ -430,6 +430,41 @@ func (store *Store) CancelTaskForUser(userID, id, actorID string) (task *generat
 	return &out, previousStatus, changed, nil
 }
 
+// CountActiveTasksUsingChannelKey 统计仍绑定指定渠道密钥且处于在途（queued/running）状态的任务数，
+// 供删除渠道 API Key 时的 409 占用守卫使用，避免删掉正在轮询或排队任务依赖的凭据。
+func CountActiveTasksUsingChannelKey(store *gorm.DB, keyID string) (int64, error) {
+	keyID = strings.TrimSpace(keyID)
+	if store == nil || keyID == "" {
+		return 0, nil
+	}
+	var count int64
+	err := store.Model(&generationmodel.Task{}).
+		Where("channel_key_id = ? AND status IN ?", keyID, []taskstate.TaskStatus{
+			taskstate.TaskStatusQueued,
+			taskstate.TaskStatusRunning,
+		}).
+		Count(&count).Error
+	return count, err
+}
+
+// UpdateTaskChannelKeyIDForLease 在当前运行租约下原子持久化任务选定的渠道 API Key ID（可选同步刷新 protocol_binding_json），
+// 保证异步任务后续轮询、上游取消与视频样片升成片严格复用同一把 Key，且同渠道未提交换 Key 时连接指纹保持一致。
+func (store *Store) UpdateTaskChannelKeyIDForLease(taskID, leaseOwner, channelKeyID, protocolBindingJSON string) error {
+	taskID = strings.TrimSpace(taskID)
+	leaseOwner = strings.TrimSpace(leaseOwner)
+	channelKeyID = strings.TrimSpace(channelKeyID)
+	if taskID == "" || leaseOwner == "" || channelKeyID == "" {
+		return nil
+	}
+	updates := map[string]any{"channel_key_id": channelKeyID}
+	if strings.TrimSpace(protocolBindingJSON) != "" {
+		updates["protocol_binding_json"] = strings.TrimSpace(protocolBindingJSON)
+	}
+	return store.DB().Model(&generationmodel.Task{}).
+		Where("id = ? AND lease_owner = ?", taskID, leaseOwner).
+		Updates(updates).Error
+}
+
 // taskSourceFromInputJSON 从输入信封提取任务来源，保证按来源过滤可下推到 source 列。
 func taskSourceFromInputJSON(raw string) string {
 	raw = strings.TrimSpace(raw)

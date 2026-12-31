@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -34,15 +35,12 @@ func (svc Service) getBillingOrder(store *gorm.DB, orderID string) (*generationd
 	return svc.deps.Billing.GetBillingOrder(store, orderID)
 }
 
-func (svc Service) billingFailureRequiresReview(store *gorm.DB, orderID, taskID string, cause error) bool {
+func (svc Service) billingFailureRequiresReview(store *gorm.DB, orderID, dispatchState string, cause error) bool {
 	if strings.TrimSpace(orderID) == "" {
 		return false
 	}
 	if svc.deps.Billing.BillingFailureRequiresReview != nil {
-		return svc.deps.Billing.BillingFailureRequiresReview(store, orderID, taskID, cause)
-	}
-	if billingsvc.BillingFailureUncertain(cause) {
-		return true
+		return svc.deps.Billing.BillingFailureRequiresReview(store, orderID, dispatchState, cause)
 	}
 	order, orderErr := svc.getBillingOrder(store, orderID)
 	if orderErr != nil {
@@ -51,32 +49,95 @@ func (svc Service) billingFailureRequiresReview(store *gorm.DB, orderID, taskID 
 	if order != nil && order.Status == billingStatusUncertain {
 		return true
 	}
-	if svc.deps.Logs.DocumentLooksSuccessful != nil {
-		success, logErr := svc.deps.Logs.DocumentLooksSuccessful(store, orderID)
-		return logErr != nil || success
+	state := strings.TrimSpace(dispatchState)
+	switch state {
+	case taskstate.DispatchSending, taskstate.DispatchUnknown, taskstate.DispatchAccepted:
+		return true
+	case taskstate.DispatchPending:
+		if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+			return true
+		}
+		var netErr net.Error
+		if errors.As(cause, &netErr) && netErr.Timeout() {
+			return true
+		}
+		var upstreamErr taskstate.UpstreamHTTPStatusError
+		if errors.As(cause, &upstreamErr) && upstreamErr != nil && !taskstate.IsDefinitiveRejectionStatus(upstreamErr.UpstreamHTTPStatus()) {
+			return true
+		}
+		if svc.deps.Logs.DocumentLooksSuccessful != nil {
+			success, logErr := svc.deps.Logs.DocumentLooksSuccessful(store, orderID)
+			return logErr != nil || success
+		}
+		return false
+	default:
+		if billingsvc.BillingFailureUncertain(cause) {
+			return true
+		}
+		if svc.deps.Logs.DocumentLooksSuccessful != nil {
+			success, logErr := svc.deps.Logs.DocumentLooksSuccessful(store, orderID)
+			return logErr != nil || success
+		}
+		return false
 	}
-	return false
+}
+
+func isConfirmedPendingUnsubmitted(task *generationdto.Task, cause error) bool {
+	if task == nil || strings.TrimSpace(task.ProviderRequestID) != "" {
+		return false
+	}
+	if strings.TrimSpace(task.ProviderDispatchState) != generationdto.ProviderDispatchPending {
+		return false
+	}
+	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(cause, &netErr) && netErr.Timeout() {
+		return false
+	}
+	var upstreamErr taskstate.UpstreamHTTPStatusError
+	if errors.As(cause, &upstreamErr) && upstreamErr != nil && !taskstate.IsDefinitiveRejectionStatus(upstreamErr.UpstreamHTTPStatus()) {
+		return false
+	}
+	return true
+}
+
+func (svc Service) billingFailureRequiresReviewForTask(store *gorm.DB, task *generationdto.Task, orderID string, cause error) bool {
+	dispatchState := ""
+	if task != nil {
+		if strings.TrimSpace(task.ProviderRequestID) != "" {
+			dispatchState = taskstate.DispatchAccepted
+		} else {
+			dispatchState = strings.TrimSpace(task.ProviderDispatchState)
+		}
+	}
+	return svc.billingFailureRequiresReview(store, orderID, dispatchState, cause)
 }
 
 // billingSubmissionOutcome 判断失败/取消时上游提交状态：有上游 ID/accepted 为 accepted；
 // sending/unknown 或超时/网络等未知为 unknown（必须待核对，绝不静默退款）；
-// 本地校验/准备阶段显式失败或明确未受理为 not_submitted（允许自动退款/切线）。
+// 本地校验/准备阶段显式失败或明确未受理（回退至 pending）为 not_submitted（允许自动退款/切线）。
 func billingSubmissionOutcome(task *generationdto.Task, channelSlotFailedBeforeRequest bool, providerSucceeded bool, cause error) string {
 	if providerSucceeded {
 		return billingdto.SubmissionOutcomeAccepted
 	}
 	var dispatch string
 	if task != nil {
-		dispatch = strings.TrimSpace(task.ProviderDispatchState)
-		if strings.TrimSpace(task.ProviderRequestID) != "" || dispatch == generationdto.ProviderDispatchAccepted {
+		dispatch = strings.TrimSpace(task.ProviderRequestID)
+		if dispatch != "" || strings.TrimSpace(task.ProviderDispatchState) == generationdto.ProviderDispatchAccepted {
 			return billingdto.SubmissionOutcomeAccepted
 		}
+		dispatch = strings.TrimSpace(task.ProviderDispatchState)
 	}
 	if channelSlotFailedBeforeRequest {
 		return billingdto.SubmissionOutcomeNotSubmitted
 	}
 	if dispatch == generationdto.ProviderDispatchSending || dispatch == generationdto.ProviderDispatchUnknown {
 		return billingdto.SubmissionOutcomeUnknown
+	}
+	if isConfirmedPendingUnsubmitted(task, cause) {
+		return billingdto.SubmissionOutcomeNotSubmitted
 	}
 	if billingsvc.BillingFailureUncertain(cause) {
 		return billingdto.SubmissionOutcomeUnknown
@@ -151,7 +212,7 @@ func (svc Service) handleExecutionFailure(store *gorm.DB, task *generationdto.Ta
 			return lockErr
 		}
 		if !requiresReview && !channelSlotFailedBeforeRequest {
-			requiresReview = svc.billingFailureRequiresReview(tx, task.BillingOrderID, task.ID, cause)
+			requiresReview = svc.billingFailureRequiresReviewForTask(tx, task, task.BillingOrderID, cause)
 		}
 		if !requiresReview && outcome == billingdto.SubmissionOutcomeNotSubmitted {
 			evidence.UpstreamFailed = true
@@ -568,7 +629,7 @@ func (svc Service) failUnifiedTask(ctx context.Context, task *generationdto.Task
 		evidence.RecordedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	review := submissionOutcome == billingdto.SubmissionOutcomeAccepted || submissionOutcome == billingdto.SubmissionOutcomeUnknown
-	if !review && svc.billingFailureRequiresReview(store, task.BillingOrderID, task.ID, cause) {
+	if !review && svc.billingFailureRequiresReviewForTask(store, task, task.BillingOrderID, cause) {
 		review = true
 	}
 	if !review {

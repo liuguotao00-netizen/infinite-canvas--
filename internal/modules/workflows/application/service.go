@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	"mfncanvas/internal/modules/workflows"
@@ -94,6 +95,8 @@ type LogEntry struct {
 	Model                 string
 	ChannelID             string
 	ChannelName           string
+	ChannelKeyID          string
+	ChannelKeyMasked      string
 	Capability            string
 	RequestKind           string
 	StatusCode            int
@@ -114,6 +117,8 @@ type ProviderLogMeta struct {
 	UserDisplayName       string
 	ChannelID             string
 	ChannelName           string
+	ChannelKeyID          string
+	ChannelKeyMasked      string
 	Model                 string
 	Capability            string
 	BillingOrderID        string
@@ -146,6 +151,7 @@ type Deps struct {
 
 	// channels
 	SelectModelChannel                 func(store *gorm.DB, modelName string) (channelsdto.ChannelRuntime, error)
+	AcquireChannelRuntime              func(ctx context.Context, store *gorm.DB, channelID string, opts channelssvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error)
 	ListEnabledModels                  func(store *gorm.DB, capability string) ([]string, error)
 	LoadSystemChannels                 func(store *gorm.DB) ([]channelsdto.ChannelRuntime, error)
 	HydrateChannels                    func(store *gorm.DB, channels []channelsdto.ChannelRuntime) ([]channelsdto.ChannelRuntime, error)
@@ -154,6 +160,10 @@ type Deps struct {
 	SetModelChannelAuthHeader          func(req *http.Request, channel channelsdto.ChannelRuntime)
 	IsDeclarativeProtocol              func(id string) (bool, error)
 	ResolveSystemChannelModelSelection func(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType string, operation string) (map[string]any, error)
+
+	// moderation
+	// ModerateInput 对工作流草稿（DraftCreativeWorkflow）的文本需求与参考图在调用上游前执行内容合规审核。
+	ModerateInput func(ctx context.Context, texts []string, imageURLs []string) error
 
 	// settings
 	WorkflowAgentSettings func(store *gorm.DB) (WorkflowAgentSettings, error)

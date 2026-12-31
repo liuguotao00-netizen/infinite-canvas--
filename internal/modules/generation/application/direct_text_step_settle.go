@@ -46,7 +46,8 @@ func (svc Service) trySwitchDirectTextRoute(
 	if hasBilling && svc.deps.Billing.ApplyRouteSwitch == nil {
 		return nil, false, nil
 	}
-	for try := 0; try < maxRouteSwitchAttempts; try++ {
+	maxAttempts := svc.maxFailoverAttempts()
+	for try := 0; try < maxAttempts; try++ {
 		excludeIDs := make([]string, 0, len(excluded))
 		for id := range excluded {
 			if id != "" {
@@ -72,7 +73,7 @@ func (svc Service) trySwitchDirectTextRoute(
 		}
 		excluded[candidateRouteID] = true
 
-		candidate, buildErr := svc.buildDirectTextRouteCandidate(store, actor, resolvedMap, routed, current.logicalModelID)
+		candidate, buildErr := svc.buildDirectTextRouteCandidate(ctx, store, actor, resolvedMap, routed, current.logicalModelID)
 		if buildErr != nil {
 			if isFatalRouteSwitchError(buildErr) {
 				return nil, false, buildErr
@@ -124,6 +125,7 @@ func (svc Service) trySwitchDirectTextRoute(
 }
 
 func (svc Service) buildDirectTextRouteCandidate(
+	ctx context.Context,
 	store *gorm.DB,
 	actor Actor,
 	resolvedMap map[string]any,
@@ -137,7 +139,7 @@ func (svc Service) buildDirectTextRouteCandidate(
 	if isWorkflowProviderProtocol(protocolID) {
 		return nil, kernel.NewBusinessError(kernel.ReasonConflict, "候选线路为工作流协议，不支持切线")
 	}
-	return svc.finalizeDirectTextRouteSelection(store, actor, resolvedMap, routed, logicalModelID)
+	return svc.finalizeDirectTextRouteSelection(ctx, store, actor, resolvedMap, routed, logicalModelID)
 }
 
 func directTextRouteSwitchRequest(orderID, userID string, candidate *directTextRouteSelection) (billingsvc.RouteSwitchRequest, error) {
@@ -300,17 +302,19 @@ func (svc Service) withDirectTextAnalytics(
 	sel *directTextRouteSelection,
 ) context.Context {
 	meta := logssvc.ProviderAnalyticsContext{
-		UserID:         userID,
-		TaskID:         "",
-		TraceID:        traceID,
-		RequestID:      requestID,
-		BillingOrderID: orderID,
-		ChannelID:      sel.routeCtx.channel.ID,
-		ChannelName:    kernel.FirstNonBlankRaw(sel.routeCtx.channel.Name, sel.routeCtx.row.ChannelLabel),
-		Model:          kernel.FirstNonBlankRaw(sel.logicalCode, sel.routeCtx.row.ModelKey),
-		Capability:     "text",
-		Operation:      operation,
-		RouteRun:       routeRun,
+		UserID:           userID,
+		TaskID:           "",
+		TraceID:          traceID,
+		RequestID:        requestID,
+		BillingOrderID:   orderID,
+		ChannelID:        sel.routeCtx.channel.ID,
+		ChannelName:      kernel.FirstNonBlankRaw(sel.routeCtx.channel.Name, sel.routeCtx.row.ChannelLabel),
+		ChannelKeyID:     sel.routeCtx.channel.SelectedKeyID,
+		ChannelKeyMasked: sel.routeCtx.channel.SelectedKeyMasked,
+		Model:            kernel.FirstNonBlankRaw(sel.routeCtx.row.ModelKey, sel.logicalCode),
+		Capability:       "text",
+		Operation:        operation,
+		RouteRun:         routeRun,
 	}
 	meta.APICallProtocol.ProtocolPluginID = strings.TrimSpace(sel.routeCtx.binding.PluginID)
 	meta.APICallProtocol.ProtocolPluginVersion = strings.TrimSpace(sel.routeCtx.binding.Version)
@@ -334,23 +338,25 @@ func (svc Service) emitDirectTextFallbackLog(
 	defer cancel()
 	logCtx = svc.withDirectTextAnalytics(logCtx, userID, traceID, requestID, orderID, operation, routeRun, sel)
 	svc.deps.Logs.LogUpstreamCall(logCtx, generationdto.TaskLogEntry{
-		UserID:         userID,
-		TaskID:         "",
-		TraceID:        traceID,
-		RequestID:      requestID,
-		BillingOrderID: orderID,
-		Source:         "agent",
-		Path:           "/direct-text-step",
-		Method:         http.MethodPost,
-		RequestKind:    requestKindCreate,
-		Model:          kernel.FirstNonBlankRaw(sel.logicalCode, sel.routeCtx.row.ModelKey),
-		ChannelID:      sel.routeCtx.channel.ID,
-		ChannelName:    kernel.FirstNonBlankRaw(sel.routeCtx.channel.Name, sel.routeCtx.row.ChannelLabel),
-		Capability:     "text",
-		StatusCode:     statusCode,
-		Error:          causeText(cause),
-		RouteRun:       routeRun,
-		Billable:       false,
+		UserID:           userID,
+		TaskID:           "",
+		TraceID:          traceID,
+		RequestID:        requestID,
+		BillingOrderID:   orderID,
+		Source:           "agent",
+		Path:             "/direct-text-step",
+		Method:           http.MethodPost,
+		RequestKind:      requestKindCreate,
+		Model:            kernel.FirstNonBlankRaw(sel.routeCtx.row.ModelKey, sel.logicalCode),
+		ChannelID:        sel.routeCtx.channel.ID,
+		ChannelName:      kernel.FirstNonBlankRaw(sel.routeCtx.channel.Name, sel.routeCtx.row.ChannelLabel),
+		ChannelKeyID:     sel.routeCtx.channel.SelectedKeyID,
+		ChannelKeyMasked: sel.routeCtx.channel.SelectedKeyMasked,
+		Capability:       "text",
+		StatusCode:       statusCode,
+		Error:            causeText(cause),
+		RouteRun:         routeRun,
+		Billable:         false,
 	})
 }
 

@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -40,7 +41,7 @@ func (svc Service) FetchChannelModelCatalog(request channelssvc.ChannelModelsReq
 	}
 	channel := request.ToModelChannel()
 	channel.APIKey = apiKey
-	return svc.fetchAdminChannelModelCatalog(channel, request.Headers)
+	return svc.fetchAdminChannelModelCatalog(svc.requestContext(), channel, request.Headers)
 }
 
 func (svc Service) finalizeChannelModelCatalog(channel channelsdto.ModelChannel, headers []outbound.OutboundHeader, catalog []channelssvc.ChannelModelCatalogItem) []channelssvc.ChannelModelCatalogItem {
@@ -57,13 +58,13 @@ func catalogIncompleteError(detail string) error {
 	return kernel.NewBusinessError(kernel.ReasonBadGateway, detail)
 }
 
-func (svc Service) fetchAdminChannelModelCatalog(channel channelsdto.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]channelssvc.ChannelModelCatalogItem, error) {
+func (svc Service) fetchAdminChannelModelCatalog(ctx context.Context, channel channelsdto.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]channelssvc.ChannelModelCatalogItem, error) {
 	apiFormat, err := ChannelAPIFormatForCatalog(channel.APIFormat)
 	if err != nil {
 		return nil, err
 	}
 	channel.APIFormat = apiFormat
-	catalog, err := svc.fetchPaginatedAdminChannelModelCatalog(channel, extraHeaders)
+	catalog, err := svc.fetchPaginatedAdminChannelModelCatalog(ctx, channel, extraHeaders)
 	if err != nil {
 		return nil, err
 	}
@@ -77,10 +78,15 @@ func catalogListTargetURL(channel channelsdto.ModelChannel, apiFormat string) st
 	return channelssvc.BuildOpenAIModelChannelURL(channel, "/models")
 }
 
-func (svc Service) fetchPaginatedAdminChannelModelCatalog(channel channelsdto.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]channelssvc.ChannelModelCatalogItem, error) {
+func (svc Service) fetchPaginatedAdminChannelModelCatalog(ctx context.Context, channel channelsdto.ModelChannel, extraHeaders []outbound.OutboundHeader) ([]channelssvc.ChannelModelCatalogItem, error) {
 	apiFormat, err := ChannelAPIFormatForCatalog(channel.APIFormat)
 	if err != nil {
 		return nil, err
+	}
+	parentCtx := kernel.EnsureContext(ctx)
+	pageTimeout := 30 * time.Second
+	if channel.Timeout > 0 {
+		pageTimeout = time.Duration(channel.Timeout) * time.Second
 	}
 	target := catalogListTargetURL(channel, apiFormat)
 	allItems := []channelssvc.ChannelModelsPageItem{}
@@ -91,7 +97,7 @@ func (svc Service) fetchPaginatedAdminChannelModelCatalog(channel channelsdto.Mo
 			return nil, catalogIncompleteError("模型目录分页未完整结束，本次未更新读取结果")
 		}
 		seenPages[pageURL] = true
-		pageCtx, cancelPage := kernel.BoundedContext(30 * time.Second)
+		pageCtx, cancelPage := context.WithTimeout(parentCtx, pageTimeout)
 		httpReq, err := http.NewRequestWithContext(pageCtx, http.MethodGet, pageURL, nil)
 		if err != nil {
 			cancelPage()
@@ -104,7 +110,7 @@ func (svc Service) fetchPaginatedAdminChannelModelCatalog(channel channelsdto.Mo
 			cancelPage()
 			return nil, kernel.NewBusinessError(kernel.ReasonBadGateway, "读取模型失败：出站客户端尚未初始化")
 		}
-		response, err := pool.OutboundHTTPClient(30 * time.Second).Do(httpReq)
+		response, err := pool.OutboundHTTPClient(pageTimeout).Do(httpReq)
 		if err != nil {
 			cancelPage()
 			return nil, kernel.NewBusinessError(kernel.ReasonBadGateway, "读取模型失败：上游接口无响应或网络不可达")

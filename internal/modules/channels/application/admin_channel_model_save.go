@@ -234,7 +234,7 @@ func (svc Service) applyAdminChannelModelSave(store *gorm.DB, existing *channels
 
 func adminSystemChannel(store *gorm.DB, channelID string) (channelsdto.ModelChannel, error) {
 	channelID = strings.TrimSpace(channelID)
-	ch, ok, err := channelsrepository.NewStore(store).GetModelChannel(channelID)
+	ch, ok, err := channelsrepository.NewStore(store).GetModelChannelMeta(channelID)
 	if err != nil {
 		return channelsdto.ModelChannel{}, err
 	}

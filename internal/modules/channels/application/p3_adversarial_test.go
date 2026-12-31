@@ -52,7 +52,7 @@ func TestP3_HB1_ImageOutOfBoundsRejectedAndBoundsConsistentWithPreview(t *testin
 		t.Fatal(err)
 	}
 
-	svc := New(db, Deps{})
+	svc := mustNewTestService(t, db, Deps{})
 	// 1. 图片逻辑模型保存传入越界取值（2048x2048 不在线路支持列表中）必须被拒绝，不能被 EffectiveImageParameterSpec 静默清洗绕过。
 	_, err := svc.SaveAdminLogicalModel(testAdmin(), "", channelssvc.LogicalModelRequest{
 		Code: "img-oob", Name: "越界图模", Capability: "image", Enabled: true,
@@ -161,7 +161,7 @@ func TestP3_HB1_ImageOutOfBoundsRejectedAndBoundsConsistentWithPreview(t *testin
 
 func TestP3_MB_ChannelDefaultsConflictDetailsImportAndGroupOrder(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ActiveChannelModelTasks: func(_ *gorm.DB, _ []string) (int64, error) { return 2, nil },
 	})
 

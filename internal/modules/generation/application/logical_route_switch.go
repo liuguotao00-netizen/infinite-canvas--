@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -18,15 +19,10 @@ import (
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
-const maxRouteSwitchAttempts = 4
-
-// canAttemptTaskRouteSwitch 仅允许确认未提交上游的标准逻辑模型任务同步切换备用线路（含免单逻辑模型任务）：
-// 已取得上游任务号、提交状态未知/已受理、媒体恢复中、视频样片升成片或非运行租约任务一律不自动换线。
-func canAttemptTaskRouteSwitch(task *generationdto.Task) bool {
+// canAttemptTaskChannelKeySwitch 判定运行中任务是否允许在确认未提交上游前执行同渠道内无感切换健康 API Key：
+// 同时覆盖直连系统渠道任务与逻辑模型任务，零差价、零账单变更；已拿到上游任务号、非 pending 派发态、媒体恢复或视频样片升成片一律禁止切 Key。
+func canAttemptTaskChannelKeySwitch(task *generationdto.Task) bool {
 	if task == nil || task.Status != taskstate.TaskStatusRunning {
-		return false
-	}
-	if strings.TrimSpace(task.LogicalModelID) == "" || strings.TrimSpace(task.RouteID) == "" {
 		return false
 	}
 	if strings.TrimSpace(task.ProviderRequestID) != "" || strings.TrimSpace(task.MediaRecoveryJSON) != "" {
@@ -39,13 +35,22 @@ func canAttemptTaskRouteSwitch(task *generationdto.Task) bool {
 	return dispatchState == "" || dispatchState == generationdto.ProviderDispatchPending
 }
 
+// canAttemptTaskRouteSwitch 仅允许确认未提交上游的标准逻辑模型任务同步切换备用线路（含免单逻辑模型任务）：
+// 已取得上游任务号、提交状态未知/已受理、媒体恢复中、视频样片升成片或非运行租约任务一律不自动换线。
+func canAttemptTaskRouteSwitch(task *generationdto.Task) bool {
+	if !canAttemptTaskChannelKeySwitch(task) {
+		return false
+	}
+	return strings.TrimSpace(task.LogicalModelID) != "" && strings.TrimSpace(task.RouteID) != ""
+}
+
 // isVideoDraftFinalizeTask 判断是否为视频样片升成片任务：
 // 样片任务 ID 严格绑定原渠道，绝不允许跨渠道自动切换备用线路。
 func isVideoDraftFinalizeTask(task *generationdto.Task) bool {
 	if task == nil || strings.TrimSpace(task.InputJSON) == "" {
 		return false
 	}
-	input := generationsvc.ParseTaskInputMap(task.InputJSON)
+	input := generationsvc.ParseTaskExecEnvelope(task.InputJSON).InputMap
 	metadata, _ := input["metadata"].(map[string]any)
 	return generationsvc.MetadataString(metadata, "videoDraftProviderTaskId") != "" ||
 		generationsvc.MetadataString(metadata, "videoDraftSourceTaskId") != ""
@@ -78,28 +83,55 @@ func isSkippableCandidateRouteError(err error) bool {
 	return errors.As(err, &appErr) && appErr != nil
 }
 
-// recordTaskRouteUpstreamFailure 在逻辑模型任务遭遇上游明确 HTTP 失败（401/403/404/429）时写入分布式线路熔断。
+// recordTaskRouteUpstreamFailure 在任务遭遇上游明确 HTTP 失败（401/403/404/429）时写入分布式线路/渠道熔断：
+// 逻辑模型任务与系统渠道直连任务（LogicalModelID == "" 但含真实渠道 ID / 模型标识）共用同一上报逻辑。
 func (svc Service) recordTaskRouteUpstreamFailure(ctx context.Context, task *generationdto.Task, cause error) {
-	if task == nil || strings.TrimSpace(task.LogicalModelID) == "" {
+	if task == nil {
 		return
 	}
-	channelID := routeSwitchOriginalEnvelope(task).ChannelID
-	svc.recordRouteUpstreamFailure(ctx, channelID, task.ChannelModelID, cause)
+	exec := routeSwitchOriginalEnvelope(task)
+	channelID := strings.TrimSpace(exec.ChannelID)
+	channelModelID := kernel.FirstNonBlankRaw(strings.TrimSpace(task.ChannelModelID), strings.TrimSpace(exec.ChannelModelID))
+	if channelModelID == "" && channelID != "" && strings.TrimSpace(exec.ModelKey) != "" && svc.deps.Channels.GetChannelModel != nil && svc.store != nil {
+		if row, found, err := svc.deps.Channels.GetChannelModel(svc.store, channelID, strings.TrimSpace(exec.ModelKey)); err == nil && found {
+			channelModelID = strings.TrimSpace(row.ID)
+		}
+	}
+	if channelID == "" && channelModelID == "" {
+		return
+	}
+	svc.recordRouteUpstreamFailureWithKey(ctx, channelID, channelModelID, strings.TrimSpace(task.ChannelKeyID), cause)
 }
 
-// recordRouteUpstreamFailure 提取上游 401/403/404/429 HTTP 状态码与 Retry-After 并上报渠道熔断器。
+// recordRouteUpstreamFailure 提取上游 HTTP 状态码、错误正文与 Retry-After 并上报动态渠道熔断器（不含单 Key 维度）。
 func (svc Service) recordRouteUpstreamFailure(ctx context.Context, channelID, channelModelID string, cause error) {
-	if cause == nil || svc.deps.Channels.RecordRouteUpstreamFailure == nil {
+	svc.recordRouteUpstreamFailureWithKey(ctx, channelID, channelModelID, "", cause)
+}
+
+// recordRouteUpstreamFailureWithKey 提取上游 HTTP 状态码、错误正文、Retry-After 与本次命中的 Key ID 上报动态熔断器。
+func (svc Service) recordRouteUpstreamFailureWithKey(ctx context.Context, channelID, channelModelID, channelKeyID string, cause error) {
+	if cause == nil {
 		return
 	}
+	if svc.deps.Channels.RecordRouteUpstreamFailureWithKey == nil && svc.deps.Channels.RecordRouteUpstreamFailure == nil {
+		return
+	}
+	statusCode := 0
+	errorText := cause.Error()
+	var retryAfter time.Duration
 	var httpErr generationsvc.ProtocolHTTPStatusError
-	if !errors.As(cause, &httpErr) {
+	if errors.As(cause, &httpErr) {
+		statusCode = httpErr.StatusCode
+		if strings.TrimSpace(httpErr.Body) != "" {
+			errorText = httpErr.Body + "\n" + errorText
+		}
+		retryAfter = httpErr.RetryAfter
+	}
+	if svc.deps.Channels.RecordRouteUpstreamFailureWithKey != nil {
+		svc.deps.Channels.RecordRouteUpstreamFailureWithKey(ctx, strings.TrimSpace(channelID), strings.TrimSpace(channelModelID), strings.TrimSpace(channelKeyID), statusCode, errorText, retryAfter)
 		return
 	}
-	switch httpErr.StatusCode {
-	case 401, 403, 404, 429:
-		svc.deps.Channels.RecordRouteUpstreamFailure(ctx, strings.TrimSpace(channelID), strings.TrimSpace(channelModelID), httpErr.StatusCode, httpErr.RetryAfter)
-	}
+	svc.deps.Channels.RecordRouteUpstreamFailure(ctx, strings.TrimSpace(channelID), strings.TrimSpace(channelModelID), statusCode, errorText, retryAfter)
 }
 
 // trySwitchFailedTaskRoute 在任务确认未提交上游且原线路失败时同步自动切换下一候选可用线路：
@@ -134,23 +166,25 @@ func (svc Service) trySwitchFailedTaskRoute(ctx context.Context, task *generatio
 	for _, id := range attempted {
 		exclude[id] = true
 	}
-	previousChannelID := routeSwitchOriginalEnvelope(task).ChannelID
+	previousEnv := routeSwitchOriginalEnvelope(task)
+	previousChannelID := previousEnv.ChannelID
 
 	// 事务外探测候选线路并构造执行入参（最多收集 4 条有效候选），不持有任何行锁；
 	// 因余额不足、超限、缺价等在事务内被跳过的候选会写入本次排除集，绝不重复选中消耗 maxRouteSwitchAttempts。
 	skippedInTx := make(map[string]bool)
 	var lastBusinessErr error
-	for round := 0; round < maxRouteSwitchAttempts; round++ {
-		candidates := make([]*routeSwitchCandidate, 0, maxRouteSwitchAttempts)
+	maxAttempts := svc.maxFailoverAttempts()
+	for round := 0; round < maxAttempts; round++ {
+		candidates := make([]*routeSwitchCandidate, 0, maxAttempts)
 		exhausted := false
-		for len(candidates) < maxRouteSwitchAttempts {
+		for len(candidates) < maxAttempts {
 			excludeRouteIDs := make([]string, 0, len(exclude))
 			for id := range exclude {
 				if id != "" {
 					excludeRouteIDs = append(excludeRouteIDs, id)
 				}
 			}
-			inputCopy := generationsvc.ParseTaskInputMap(task.InputJSON)
+			inputCopy := cloneTaskInputMap(previousEnv.InputMap)
 			resolvedInput, routed, resolveErr := svc.deps.Channels.ResolveLogicalModelSelectionExcluding(
 				store, Actor{ID: task.UserID}, task.LogicalModelID, inputCopy, task.Type, task.Operation, excludeRouteIDs)
 			if resolveErr != nil {
@@ -233,7 +267,8 @@ func (svc Service) trySwitchFailedTaskRoute(ctx context.Context, task *generatio
 
 				attempt := &generationmodel.RouteAttempt{
 					RouteID: locked.RouteID, ChannelModelID: locked.ChannelModelID, ChannelID: previousChannelID,
-					Status: "failed", DispatchState: "rejected_no_job", ProtocolBindingJSON: locked.ProtocolBindingJSON,
+					ChannelKeyID: strings.TrimSpace(locked.ChannelKeyID),
+					Status:       "failed", DispatchState: "rejected_no_job", ProtocolBindingJSON: locked.ProtocolBindingJSON,
 					FailureCode: routeSwitchFailureCode(cause), FailureMessage: kernel.TruncateRunes(strings.TrimSpace(causeText(cause)), 1000),
 				}
 				updated, switchErr := generationrepository.NewStore(tx).SwitchTaskRouteInTx(tx, task.ID, generationrepository.TaskRouteSwitch{
@@ -280,4 +315,31 @@ func routeSwitchFailureCode(cause error) string {
 		return string(appErr.Reason)
 	}
 	return "task_failed"
+}
+
+// cloneTaskInputMap 深拷贝已解析的任务输入字典，避免候选线路解析修改共享 map 结构。
+func cloneTaskInputMap(src map[string]any) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneTaskInputValue(v)
+	}
+	return out
+}
+
+func cloneTaskInputValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return cloneTaskInputMap(typed)
+	case []any:
+		cp := make([]any, len(typed))
+		for i, elem := range typed {
+			cp[i] = cloneTaskInputValue(elem)
+		}
+		return cp
+	default:
+		return v
+	}
 }

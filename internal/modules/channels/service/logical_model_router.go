@@ -23,10 +23,13 @@ type CachedLogicalModel struct {
 }
 
 type CachedLogicalRoute struct {
-	Route          channelsdto.LogicalModelRoute
-	CapabilitySpec CapabilitySpec
-	ChannelModel   channelsdto.ChannelModel
-	VideoDraft     *VideoDraftCapability
+	Route            channelsdto.LogicalModelRoute
+	CapabilitySpec   CapabilitySpec
+	ChannelModel     channelsdto.ChannelModel
+	VideoDraft       *VideoDraftCapability
+	WorkflowContract *RouteWorkflowContract
+	ActiveKeyIDs     []string
+	AllKeysExhausted bool
 }
 
 type RouteSnapshot struct {
@@ -75,8 +78,14 @@ func LoadRouteCatalog(store *gorm.DB) (*RouteSnapshot, error) {
 		return nil, err
 	}
 	enabledSystemChannels := make(map[string]bool, len(systemChannels))
+	enabledChannelIDs := make([]string, 0, len(systemChannels))
 	for _, channel := range systemChannels {
 		enabledSystemChannels[channel.ID] = true
+		enabledChannelIDs = append(enabledChannelIDs, channel.ID)
+	}
+	activeKeyIDsByChannel, configuredKeysByChannel, err := channelsrepository.NewStore(store).ActiveKeyIDsByChannelIDs(enabledChannelIDs)
+	if err != nil {
+		return nil, err
 	}
 	for _, item := range items {
 		graph := graphs[item.ID]
@@ -101,11 +110,20 @@ func LoadRouteCatalog(store *gorm.DB) (*RouteSnapshot, error) {
 			if !LogicalModelRouteBillingReady(item, channelModel) {
 				continue
 			}
-			capabilitySpec, specErr := ChannelModelCapabilitySpec(channelModel)
+			capabilitySpec, specErr := ChannelModelCapabilitySpecForPolicy(channelModel, item.PricePolicy)
 			if specErr != nil {
 				continue
 			}
-			cached.Routes = append(cached.Routes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel, VideoDraft: RouteVideoDraft(channelModel)})
+			activeKeys := append([]string(nil), activeKeyIDsByChannel[channelModel.ChannelID]...)
+			cached.Routes = append(cached.Routes, CachedLogicalRoute{
+				Route:            route,
+				CapabilitySpec:   capabilitySpec,
+				ChannelModel:     channelModel,
+				VideoDraft:       RouteVideoDraft(channelModel),
+				WorkflowContract: ExtractRouteWorkflowContract(channelModel),
+				ActiveKeyIDs:     activeKeys,
+				AllKeysExhausted: configuredKeysByChannel[channelModel.ChannelID] && len(activeKeys) == 0,
+			})
 		}
 		productSpec = CapabilitySpecWithRoutePresets(productSpec, enabledLogicalRouteSpecs(cached.Routes))
 		defaults, defaultsErr := decodeLogicalDefaults(graph.Revision.DefaultOptionsJSON, productSpec)

@@ -20,6 +20,8 @@ type WorkflowPlan struct {
 	ModelName        string                          `json:"modelName"`
 	ChannelID        string                          `json:"channelId"`
 	ChannelName      string                          `json:"channelName"`
+	ChannelKeyID     string                          `json:"channelKeyId,omitempty"`
+	ChannelKeyMasked string                          `json:"channelKeyMasked,omitempty"`
 	ChannelBaseURL   string                          `json:"channelBaseUrl,omitempty"`
 	ChannelAPIFormat string                          `json:"channelApiFormat,omitempty"`
 	BridgeID         string                          `json:"bridgeId,omitempty"`

@@ -33,6 +33,13 @@ func BuildPublicLogicalModel(cached CachedLogicalModel, available bool) PublicLo
 	pricingMode, displayPrice, priceLabel := computeModelPriceDisplay(item, priceTiers)
 	thinkingLevels, thinkingDefault, supportsThinking := publicLogicalThinking(cached)
 	videoDraft := PublicLogicalVideoDraft(cached, nil)
+	workflowContract := PublicLogicalWorkflowContract(cached, nil)
+	publicProtocol := ""
+	var publicWorkflow *PublicWorkflowCapability
+	if workflowContract != nil {
+		publicProtocol = workflowContract.Protocol
+		publicWorkflow = workflowContract.Workflow
+	}
 
 	return PublicLogicalModel{
 		ImagePricing: item.ImagePricing,
@@ -53,7 +60,97 @@ func BuildPublicLogicalModel(cached CachedLogicalModel, available bool) PublicLo
 		DefaultOptions: cached.Defaults, Available: available,
 		ThinkingLevels: thinkingLevels, ThinkingDefault: thinkingDefault, SupportsThinking: supportsThinking,
 		VideoDraft: videoDraft,
+		Protocol:   publicProtocol,
+		Workflow:   publicWorkflow,
 	}
+}
+
+// RouteWorkflowContract 保存单条供应线路的工作流脱敏契约（与 RouteVideoDraft 同构）。
+type RouteWorkflowContract struct {
+	Protocol string
+	Workflow *PublicWorkflowCapability
+}
+
+// ExtractRouteWorkflowContract 从工作流协议渠道模型的存库能力合同中提取脱敏工作流契约（零 workflowJson / workflowGraph）。
+func ExtractRouteWorkflowContract(channelModel channelsdto.ChannelModel) *RouteWorkflowContract {
+	if !channelsdto.IsWorkflowProviderProtocol(channelModel.Protocol) {
+		return nil
+	}
+	raw := strings.TrimSpace(channelModel.CapabilityConfigJSON)
+	if raw == "" {
+		return nil
+	}
+	profile, err := DecodeModelCapabilityConfig([]byte(raw))
+	if err != nil || profile == nil || profile.Workflow == nil {
+		return nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(profile.Workflow.Kind))
+	if kind != "workflow" && kind != "app" {
+		return nil
+	}
+	sanitized := SanitizePublicWorkflowCapability(profile.Workflow)
+	if sanitized == nil {
+		return nil
+	}
+	sanitized.Kind = kind
+	return &RouteWorkflowContract{
+		Protocol: "workflow",
+		Workflow: sanitized,
+	}
+}
+
+// cloneRouteWorkflowContract 深拷贝工作流脱敏契约，防止前台目录返回共享底层切片。
+func cloneRouteWorkflowContract(src *RouteWorkflowContract) *RouteWorkflowContract {
+	if src == nil || src.Workflow == nil {
+		return nil
+	}
+	return &RouteWorkflowContract{
+		Protocol: src.Protocol,
+		Workflow: &PublicWorkflowCapability{
+			Kind:   src.Workflow.Kind,
+			Fields: cloneEnabledWorkflowFields(src.Workflow.Fields),
+		},
+	}
+}
+
+// PublicLogicalWorkflowContract 按启用且权重 > 0 的主活跃路线（优先高 Priority、同级高 Weight）提取脱敏工作流协议与字段契约。
+func PublicLogicalWorkflowContract(cached CachedLogicalModel, isBlocked func(CachedLogicalRoute) bool) *RouteWorkflowContract {
+	type candidate struct {
+		priority int
+		weight   int
+		contract *RouteWorkflowContract
+	}
+	candidates := make([]candidate, 0, len(cached.Routes))
+	for _, route := range cached.Routes {
+		if !route.Route.Enabled || route.Route.Weight <= 0 {
+			continue
+		}
+		if isBlocked != nil && isBlocked(route) {
+			continue
+		}
+		contract := route.WorkflowContract
+		if contract == nil {
+			contract = ExtractRouteWorkflowContract(route.ChannelModel)
+		}
+		if contract == nil || contract.Workflow == nil {
+			continue
+		}
+		candidates = append(candidates, candidate{
+			priority: route.Route.Priority,
+			weight:   route.Route.Weight,
+			contract: contract,
+		})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].priority != candidates[j].priority {
+			return candidates[i].priority > candidates[j].priority
+		}
+		return candidates[i].weight > candidates[j].weight
+	})
+	return cloneRouteWorkflowContract(candidates[0].contract)
 }
 
 // RouteVideoDraft 从渠道模型存库能力合同中提取有效的视频样片能力（深拷贝）。

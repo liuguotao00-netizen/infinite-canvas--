@@ -26,8 +26,11 @@ func (svc Service) baseSettlementEvidence(store *gorm.DB, task *generationdto.Ta
 	if store == nil {
 		store = svc.store
 	}
-	input := generationsvc.ParseTaskInputMap(task.InputJSON)
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
+	input := exec.InputMap
+	if input == nil {
+		input = map[string]any{}
+	}
 	channelID := strings.TrimSpace(exec.ChannelID)
 	if channelID == "" {
 		if config, ok := input["config"].(map[string]any); ok {

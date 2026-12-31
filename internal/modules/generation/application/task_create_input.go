@@ -155,8 +155,11 @@ func (svc Service) resolveStoredChannelModelCapability(store *gorm.DB, row Chann
 	return channelsvc.ResolveStoredChannelModelCapabilityWithRegistry(nil, dtoRow)
 }
 
-// ValidateTaskCapability 委托渠道域的唯一能力准入规则，生成层不重复实现。
+// ValidateTaskCapability 委托渠道域的唯一能力准入规则，并透传当前生效的参考图压缩开关。
 func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) error {
+	if svc.deps.Channels.ValidateTaskCapabilityWithOptions != nil {
+		return svc.deps.Channels.ValidateTaskCapabilityWithOptions(store, input, svc.imageCompressEnabled())
+	}
 	if svc.deps.Channels.ValidateTaskCapability == nil {
 		return errors.New("能力准入能力未配置")
 	}

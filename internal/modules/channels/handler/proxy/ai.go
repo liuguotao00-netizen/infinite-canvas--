@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelssvc "mfncanvas/internal/modules/channels/service"
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	"mfncanvas/internal/platform/httpx"
@@ -66,6 +67,7 @@ func validAIVideoID(id string) bool {
 }
 
 // AIVideoContent 代理上游视频内容：ID 严格白名单 + PathEscape，且必须是当前登录用户自己的视频任务。
+// 生产优先走 ResolveOwnedVideoTaskTarget，以任务权威 ProviderRequestID/ChannelID/ChannelKeyID 代理拉流，杜绝客户端伪造。
 func (endpoints Endpoints) AIVideoContent(w http.ResponseWriter, r *http.Request, id string) {
 	if !validAIVideoID(id) {
 		httpx.FailWithStatus(w, http.StatusBadRequest, "视频 ID 无效")
@@ -74,6 +76,25 @@ func (endpoints Endpoints) AIVideoContent(w http.ResponseWriter, r *http.Request
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
 		httpx.Fail(w, "未登录或权限不足")
+		return
+	}
+	if endpoints.ResolveOwnedVideoTaskTarget != nil {
+		target, owned, err := endpoints.ResolveOwnedVideoTaskTarget(user.ID, id)
+		if err != nil {
+			slog.Warn("AI video ownership target resolve failed", "err", err)
+			httpx.Fail(w, "AI 接口请求失败")
+			return
+		}
+		if !owned {
+			httpx.FailWithStatus(w, http.StatusNotFound, "视频不存在")
+			return
+		}
+		providerID := kernel.FirstNonBlankRaw(strings.TrimSpace(target.ProviderRequestID), id)
+		if !validAIVideoID(providerID) {
+			httpx.FailWithStatus(w, http.StatusBadRequest, "视频 ID 无效")
+			return
+		}
+		endpoints.proxyAIGetRequestWithTarget(w, r, "/videos/"+url.PathEscape(providerID)+"/content", &target)
 		return
 	}
 	if endpoints.OwnsVideoTask == nil {
@@ -116,6 +137,10 @@ func aiProxyResponseHeaderAllowlist() []string {
 }
 
 func (endpoints Endpoints) proxyAIGetRequest(w http.ResponseWriter, r *http.Request, path string) {
+	endpoints.proxyAIGetRequestWithTarget(w, r, path, nil)
+}
+
+func (endpoints Endpoints) proxyAIGetRequestWithTarget(w http.ResponseWriter, r *http.Request, path string, videoTarget *VideoProxyTarget) {
 	startedAt := time.Now()
 	user, ok := endpoints.UserFromContext(r.Context())
 	if !ok {
@@ -123,16 +148,76 @@ func (endpoints Endpoints) proxyAIGetRequest(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	modelName := strings.TrimSpace(r.URL.Query().Get("model"))
-	if modelName == "" {
+	channelID := strings.TrimSpace(r.Header.Get("X-Model-Channel-ID"))
+	pinnedKeyID := ""
+	if videoTarget != nil {
+		// 严格优先采用任务权威字段，禁止客户端通过 query/header 篡改视频拉流上游渠道或模型。
+		if trimmedModel := strings.TrimSpace(videoTarget.ModelKey); trimmedModel != "" {
+			modelName = trimmedModel
+		}
+		if trimmedChannel := strings.TrimSpace(videoTarget.ChannelID); trimmedChannel != "" {
+			channelID = trimmedChannel
+		}
+		pinnedKeyID = strings.TrimSpace(videoTarget.ChannelKeyID)
+	}
+	if modelName == "" && channelID == "" {
 		httpx.Fail(w, "缺少模型名称")
 		return
 	}
-	channel, _, err := endpoints.selectAIRequestChannel(user, modelName, r.Header.Get("X-Model-Channel-ID"))
-	if err != nil {
-		slog.Warn("AI proxy select channel failed", "model", modelName, "err", err)
-		failAIChannelSelect(w, err, "AI 接口请求失败")
-		return
+	var (
+		channel       channelsdto.ModelChannel
+		selectedKeyID string
+		selectedMask  string
+		err           error
+	)
+	if videoTarget != nil && channelID != "" && endpoints.AiUseCases.AcquireChannelRuntime != nil {
+		if !endpoints.AiUseCases.UserCanUseRemoteModelChannel(user.Actor()) {
+			httpx.Fail(w, "请先登录")
+			return
+		}
+		if err := endpoints.AiUseCases.RequireAuthUserChannelAccess(user, channelID); err != nil {
+			failAIChannelSelect(w, err, "AI 接口请求失败")
+			return
+		}
+		rt, found, rtErr := endpoints.AiUseCases.AcquireChannelRuntime(r.Context(), channelID, channelssvc.KeySelectOptions{PinnedKeyID: pinnedKeyID})
+		if rtErr != nil {
+			slog.Warn("AI proxy acquire channel runtime failed", "channelId", channelID, "pinnedKeyId", pinnedKeyID, "err", rtErr)
+			httpx.Fail(w, rtErr.Error())
+			return
+		}
+		if !found {
+			httpx.Fail(w, "指定模型渠道不可用")
+			return
+		}
+		channel = channelssvc.ModelChannelFromRuntime(rt)
+		selectedKeyID = rt.SelectedKeyID
+		selectedMask = rt.SelectedKeyMasked
+	} else {
+		if modelName == "" {
+			httpx.Fail(w, "缺少模型名称")
+			return
+		}
+		channel, _, err = endpoints.selectAIRequestChannel(user, modelName, channelID)
+		if err != nil {
+			slog.Warn("AI proxy select channel failed", "model", modelName, "err", err)
+			failAIChannelSelect(w, err, "AI 接口请求失败")
+			return
+		}
+		if endpoints.AiUseCases.AcquireChannelRuntime != nil && strings.TrimSpace(channel.ID) != "" {
+			rt, found, rtErr := endpoints.AiUseCases.AcquireChannelRuntime(r.Context(), channel.ID, channelssvc.KeySelectOptions{PinnedKeyID: pinnedKeyID})
+			if rtErr != nil {
+				slog.Warn("AI proxy acquire channel runtime failed", "channelId", channel.ID, "err", rtErr)
+				httpx.Fail(w, rtErr.Error())
+				return
+			}
+			if found {
+				channel.APIKey = rt.APIKey
+				selectedKeyID = rt.SelectedKeyID
+				selectedMask = rt.SelectedKeyMasked
+			}
+		}
 	}
+
 	upstreamPath := resolveAIProxyPath(channel, modelName, path)
 	method := http.MethodGet
 	var body io.Reader
@@ -162,23 +247,38 @@ func (endpoints Endpoints) proxyAIGetRequest(w http.ResponseWriter, r *http.Requ
 	}
 	replyCtx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	endpoints.copyAIResponse(w, request.WithContext(replyCtx), channel, apiLogContext{Context: replyCtx, StartedAt: startedAt, Endpoint: path, Method: method, UpstreamURL: targetURL, Model: modelName, Channel: channel, UserID: user.ID, UserDisplayName: user.Username, RequestBody: summarizeQueryParams(r.URL.Query())}, nil)
+	endpoints.copyAIResponse(w, request.WithContext(replyCtx), channel, apiLogContext{
+		Context:          replyCtx,
+		StartedAt:        startedAt,
+		Endpoint:         path,
+		Method:           method,
+		UpstreamURL:      targetURL,
+		Model:            modelName,
+		Channel:          channel,
+		ChannelKeyID:     selectedKeyID,
+		ChannelKeyMasked: selectedMask,
+		UserID:           user.ID,
+		UserDisplayName:  user.Username,
+		RequestBody:      summarizeQueryParams(r.URL.Query()),
+	}, nil)
 }
 
 type apiLogContext struct {
-	Context         context.Context
-	StartedAt       time.Time
-	Endpoint        string
-	Method          string
-	UpstreamURL     string
-	Model           string
-	Channel         channelsdto.ModelChannel
-	UserID          string
-	UserDisplayName string
-	RequestBody     string
-	BillingOrderID  string
-	Capability      string
-	Protocol        logsdto.APICallProtocol
+	Context          context.Context
+	StartedAt        time.Time
+	Endpoint         string
+	Method           string
+	UpstreamURL      string
+	Model            string
+	Channel          channelsdto.ModelChannel
+	ChannelKeyID     string
+	ChannelKeyMasked string
+	UserID           string
+	UserDisplayName  string
+	RequestBody      string
+	BillingOrderID   string
+	Capability       string
+	Protocol         logsdto.APICallProtocol
 }
 
 func (endpoints Endpoints) copyAIResponse(w http.ResponseWriter, request *http.Request, channel channelsdto.ModelChannel, logCtx apiLogContext, onFailure func()) string {
@@ -203,6 +303,17 @@ func (endpoints Endpoints) copyAIResponse(w http.ResponseWriter, request *http.R
 		payload, _ := io.ReadAll(io.LimitReader(response.Body, 256*1024))
 		// AI 代理错误日志只记录脱敏截断摘要，禁止输出请求体或上游原文。
 		slog.Warn("AI upstream error", "url", logssvc.RedactLogURL(request.URL.String()), "status", response.StatusCode, "bodyBytes", len(payload), "summary", sanitizeUpstreamLogSnippet(payload))
+		if endpoints.AiUseCases.RecordUpstreamFailureWithKey != nil && strings.TrimSpace(channel.ID) != "" {
+			endpoints.AiUseCases.RecordUpstreamFailureWithKey(
+				kernel.EnsureContext(logCtx.Context),
+				channel.ID,
+				"",
+				logCtx.ChannelKeyID,
+				response.StatusCode,
+				strings.TrimSpace(string(payload)),
+				parseProxyRetryAfter(response.Header.Get("Retry-After")),
+			)
+		}
 		if onFailure != nil {
 			onFailure()
 		}
@@ -384,14 +495,16 @@ func (endpoints Endpoints) saveAPIProxyLog(entry apiLogContext, statusCode int, 
 		}
 	}
 	meta := logssvc.ProviderAnalyticsMeta{
-		UserID:          entry.UserID,
-		UserDisplayName: entry.UserDisplayName,
-		Model:           entry.Model,
-		ChannelID:       entry.Channel.ID,
-		ChannelName:     entry.Channel.Name,
-		BillingOrderID:  entry.BillingOrderID,
-		Capability:      entry.Capability,
-		APICallProtocol: proto,
+		UserID:           entry.UserID,
+		UserDisplayName:  entry.UserDisplayName,
+		Model:            entry.Model,
+		ChannelID:        entry.Channel.ID,
+		ChannelName:      entry.Channel.Name,
+		ChannelKeyID:     entry.ChannelKeyID,
+		ChannelKeyMasked: entry.ChannelKeyMasked,
+		BillingOrderID:   entry.BillingOrderID,
+		Capability:       entry.Capability,
+		APICallProtocol:  proto,
 	}
 	if endpoints.AiUseCases.IsGeminiChannel != nil && endpoints.AiUseCases.IsGeminiChannel(entry.Channel) {
 		if entry.Endpoint == "/images/generations" || entry.Endpoint == "/images/edits" || entry.Endpoint == "/audio/speech" {
@@ -407,23 +520,25 @@ func (endpoints Endpoints) saveAPIProxyLog(entry apiLogContext, statusCode int, 
 	// entry.Context 正常情况下来自请求；直接调用测试未传时使用带值载体，不执行额外 I/O。
 	ctx := kernel.EnsureContext(entry.Context)
 	endpoints.AiUseCases.LogUpstreamCall(endpoints.AiUseCases.WithProviderAnalytics(ctx, meta), logsdto.ApiCallLog{
-		APICallProtocol: proto,
-		UserID:          entry.UserID,
-		Source:          "proxy",
-		Path:            entry.Endpoint,
-		Method:          entry.Method,
-		UpstreamURL:     logssvc.RedactLogURL(entry.UpstreamURL),
-		Model:           entry.Model,
-		ChannelID:       entry.Channel.ID,
-		Capability:      entry.Capability,
-		BillingOrderID:  entry.BillingOrderID,
-		RequestKind:     requestKind,
-		StatusCode:      statusCode,
-		DurationMs:      time.Since(entry.StartedAt).Milliseconds(),
-		RequestBody:     entry.RequestBody,
-		ResponseBody:    responseBody,
-		Error:           logssvc.RedactLogText(errorMessage),
-		Billable:        false,
+		APICallProtocol:  proto,
+		UserID:           entry.UserID,
+		Source:           "proxy",
+		Path:             entry.Endpoint,
+		Method:           entry.Method,
+		UpstreamURL:      logssvc.RedactLogURL(entry.UpstreamURL),
+		Model:            entry.Model,
+		ChannelID:        entry.Channel.ID,
+		ChannelKeyID:     entry.ChannelKeyID,
+		ChannelKeyMasked: entry.ChannelKeyMasked,
+		Capability:       entry.Capability,
+		BillingOrderID:   entry.BillingOrderID,
+		RequestKind:      requestKind,
+		StatusCode:       statusCode,
+		DurationMs:       time.Since(entry.StartedAt).Milliseconds(),
+		RequestBody:      entry.RequestBody,
+		ResponseBody:     responseBody,
+		Error:            logssvc.RedactLogText(errorMessage),
+		Billable:         false,
 	})
 }
 
@@ -556,6 +671,23 @@ func resolveAIProxyPath(channel channelsdto.ModelChannel, modelName string, path
 }
 
 var upstreamSecretPattern = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]{8,}|sk-[A-Za-z0-9_-]{8,}|"(?:api[_-]?key|authorization|token|secret)"\s*:\s*"[^"]*")`)
+
+// parseProxyRetryAfter 解析上游响应头 Retry-After（秒数或 HTTP 日期），用于代理失败上报熔断窗口。
+func parseProxyRetryAfter(raw string) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(trimmed); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if ts, err := http.ParseTime(trimmed); err == nil {
+		if d := time.Until(ts); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
 
 // sanitizeUpstreamLogSnippet 把上游错误响应裁剪为短摘要并脱敏常见凭据模式。
 func sanitizeUpstreamLogSnippet(payload []byte) string {

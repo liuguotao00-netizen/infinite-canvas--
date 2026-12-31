@@ -22,7 +22,7 @@ const maxLogicalModelTokenPriceMicrocredits = int64(1_000_000) * creditsScale
 
 func (svc Service) loadAdminSystemChannelChecked(store *gorm.DB, channelID string) (channelsdto.ModelChannel, error) {
 	channelID = strings.TrimSpace(channelID)
-	channel, found, err := channelsrepository.NewStore(store).GetModelChannel(channelID)
+	channel, found, err := channelsrepository.NewStore(store).GetModelChannelMeta(channelID)
 	if err != nil {
 		return channelsdto.ModelChannel{}, err
 	}
@@ -686,6 +686,8 @@ func (svc Service) sortedRouteDiagnostics(cached channelssvc.CachedLogicalModel,
 				matched = false
 				reasons = append(reasons, draftErr.Error())
 			}
+		} else {
+			routeIntent = channelssvc.NormalizeImageSizeIntent(route.CapabilitySpec, routeIntent)
 		}
 		match := MatchCapability(route.CapabilitySpec, routeIntent)
 		if !match.Matched {

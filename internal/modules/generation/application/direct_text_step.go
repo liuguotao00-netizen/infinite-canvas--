@@ -157,6 +157,10 @@ func (svc Service) ExecuteDirectTextStep(
 	if err := svc.ensureActiveUser(ctx, store, actor.ID); err != nil {
 		return nil, err
 	}
+	// 事务外执行前置内容合规审核：命中违禁直接返回 400 content_policy_violation，零扣费、零发上游。
+	if err := svc.enforceDirectTextModeration(ctx, actor.ID, req); err != nil {
+		return nil, err
+	}
 
 	operation := strings.TrimSpace(req.Operation)
 	if operation == "" {
@@ -182,7 +186,7 @@ func (svc Service) ExecuteDirectTextStep(
 	if err != nil {
 		return nil, err
 	}
-	current, err := svc.selectInitialDirectTextRoute(store, actor, resolvedInput, operation, strings.TrimSpace(req.LogicalModelID), frontendEnabled)
+	current, err := svc.selectInitialDirectTextRoute(ctx, store, actor, resolvedInput, operation, strings.TrimSpace(req.LogicalModelID), frontendEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +222,7 @@ func (svc Service) ExecuteDirectTextStep(
 	if current.routeID != "" {
 		excludedRoutes[current.routeID] = true
 	}
+	excludedKeys := map[string]bool{}
 
 	var finalOut map[string]any
 	var finalUsageBody []byte
@@ -225,7 +230,8 @@ func (svc Service) ExecuteDirectTextStep(
 	var stepTimedOut bool
 	var routeRun int
 
-	for attempt := 1; attempt <= maxRouteSwitchAttempts; attempt++ {
+	maxAttempts := svc.maxFailoverAttempts()
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		routeRun = attempt
 		attemptCtx := svc.withDirectTextAnalytics(execCtx, actor.ID, traceID, requestID, orderID, operation, routeRun, current)
 		attemptCtx = generationsvc.WithProviderLogSource(attemptCtx, "agent")
@@ -240,13 +246,35 @@ func (svc Service) ExecuteDirectTextStep(
 		if errors.Is(execErr, context.DeadlineExceeded) || (cancelStep != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded)) {
 			stepTimedOut = true
 		}
-		if current != nil && strings.TrimSpace(current.logicalModelID) != "" {
-			svc.recordRouteUpstreamFailure(execCtx, current.routeCtx.channel.ID, current.routeCtx.row.ID, execErr)
+		if current != nil {
+			usedKeyID := strings.TrimSpace(current.routeCtx.channel.SelectedKeyID)
+			if usedKeyID != "" {
+				excludedKeys[usedKeyID] = true
+			}
+			svc.recordRouteUpstreamFailureWithKey(execCtx, current.routeCtx.channel.ID, current.routeCtx.row.ID, usedKeyID, execErr)
 		}
-		// 仅在仍有剩余尝试次数、确认未发送/明确未受理上游且尚未吐出任何流式字节、且上下文未取消/超时时尝试同价/授权内备线直切。
+		// 仅在仍有剩余尝试次数、确认未发送/明确未受理上游且尚未吐出任何流式字节、且上下文未取消/超时时尝试重试。
 		// 末次尝试失败绝不再执行切线与预占流水调整。
-		if attempt >= maxRouteSwitchAttempts || ctx.Err() != nil || execCtx.Err() != nil || stepTimedOut || !tracker.confirmedNotSubmitted() {
+		if attempt >= maxAttempts || ctx.Err() != nil || execCtx.Err() != nil || stepTimedOut || !tracker.confirmedNotSubmitted() {
 			break
+		}
+		// 优先尝试同渠道内秒切下一把健康 API Key（零渠道差价、零账单事务变更）；池耗尽再切备用渠道。
+		if current != nil && svc.deps.Channels.AcquireModelChannel != nil && strings.TrimSpace(current.routeCtx.channel.SelectedKeyID) != "" {
+			excludeList := make([]string, 0, len(excludedKeys))
+			for id := range excludedKeys {
+				excludeList = append(excludeList, id)
+			}
+			nextKeyChannel, found, keyErr := svc.deps.Channels.AcquireModelChannel(execCtx, store, current.routeCtx.channel.ID, channelsvc.KeySelectOptions{
+				ExcludeKeyIDs: excludeList,
+			})
+			if keyErr == nil && found && nextKeyChannel.Enabled && strings.TrimSpace(nextKeyChannel.SelectedKeyID) != "" {
+				if connRef, refErr := protocolConnectionRef(&nextKeyChannel); refErr == nil {
+					current.routeCtx.binding.ConnectionRef = connRef
+				}
+				current.routeCtx.channel = nextKeyChannel
+				tracker.resetForNextRoute()
+				continue
+			}
 		}
 		nextRoute, switched, switchErr := svc.trySwitchDirectTextRoute(execCtx, store, actor, req, resolvedInput, operation, orderID, current, excludedRoutes)
 		if switchErr != nil {
@@ -266,6 +294,17 @@ func (svc Service) ExecuteDirectTextStep(
 
 	// 成功：单事务结算真实 Token 用量并交付结果（业务性结算失败在事务内置 uncertain，绝不回滚已生成文本）。
 	if runErr == nil {
+		if current != nil {
+			affinityKey := channelsvc.ResolveAffinityKey(resolvedInput.PromptCacheKey, generationsvc.MetadataString(resolvedInput.Metadata, "conversationId"))
+			if affinityKey != "" {
+				if strings.TrimSpace(current.logicalModelID) != "" && strings.TrimSpace(current.routeID) != "" {
+					svc.recordLogicalRouteSuccess(execCtx, current.logicalModelID, affinityKey, current.routeID, routeRun > 1)
+				}
+				if svc.deps.Channels.RecordChannelKeySuccess != nil && strings.TrimSpace(current.routeCtx.channel.SelectedKeyID) != "" {
+					svc.deps.Channels.RecordChannelKeySuccess(execCtx, current.routeCtx.channel.ID, affinityKey, current.routeCtx.channel.SelectedKeyID, routeRun > 1)
+				}
+			}
+		}
 		if settleErr := svc.settleDirectTextSuccess(store, orderID, current, finalUsageBody); settleErr != nil {
 			result := svc.buildDirectTextSuccessResult(store, req, current, effectiveThinking, orderID, finalOut)
 			return result, settleErr
@@ -309,6 +348,7 @@ func (svc Service) ExecuteDirectTextStep(
 
 // selectInitialDirectTextRoute 完成首次渠道选路、能力准入与协议发行包结构化绑定（单次加载并透传 resolvedRouteContext）。
 func (svc Service) selectInitialDirectTextRoute(
+	ctx context.Context,
 	store *gorm.DB,
 	actor Actor,
 	resolvedInput *directTextResolvedInput,
@@ -324,13 +364,14 @@ func (svc Service) selectInitialDirectTextRoute(
 	if routedSelection != nil {
 		routed = routedSelection.Routed
 	}
-	return svc.finalizeDirectTextRouteSelection(store, actor, resolvedMap, routed, logicalModelID)
+	return svc.finalizeDirectTextRouteSelection(ctx, store, actor, resolvedMap, routed, logicalModelID)
 }
 
 // finalizeDirectTextRouteSelection 汇总选路后的单次加载上下文：
-// 逻辑模型路由直接复用 routed.ChannelModel（不二次查 ChannelModel / PriceTiers），仅查 1 次 ChannelRuntime，
+// 逻辑模型路由直接复用 routed.ChannelModel（不二次查 ChannelModel / PriceTiers），仅查 1 次 AcquireModelChannel，
 // 并直接生成结构化 TaskProtocolBinding 与能力合同供执行复用。
 func (svc Service) finalizeDirectTextRouteSelection(
+	ctx context.Context,
 	store *gorm.DB,
 	actor Actor,
 	resolvedMap map[string]any,
@@ -347,7 +388,7 @@ func (svc Service) finalizeDirectTextRouteSelection(
 	var row ChannelModel
 	var err error
 	if routed != nil && strings.TrimSpace(routed.ChannelModel.ChannelID) != "" {
-		channel, row, err = svc.loadRoutedDirectTextChannel(store, routed.ChannelModel)
+		channel, row, err = svc.loadRoutedDirectTextChannel(ctx, store, routed.ChannelModel, routed.Intent.AffinityKey)
 	} else {
 		channel, row, err = svc.resolveCreateTaskChannelModel(store, actor, resolvedMap, "text")
 		if err == nil && svc.deps.Channels.AttachChannelModelPriceTiers != nil {
@@ -401,8 +442,8 @@ func (svc Service) finalizeDirectTextRouteSelection(
 	return sel, nil
 }
 
-// loadRoutedDirectTextChannel 直接复用路由已加载的 ChannelModel，仅查 1 次 GetModelChannel 获取运行时凭据与可用态。
-func (svc Service) loadRoutedDirectTextChannel(store *gorm.DB, dtoRow channelsdto.ChannelModel) (channelsdto.ChannelRuntime, ChannelModel, error) {
+// loadRoutedDirectTextChannel 直接复用路由已加载的 ChannelModel，仅查 1 次 AcquireModelChannel 获取运行时凭据与可用态。
+func (svc Service) loadRoutedDirectTextChannel(ctx context.Context, store *gorm.DB, dtoRow channelsdto.ChannelModel, affinityKey string) (channelsdto.ChannelRuntime, ChannelModel, error) {
 	row := ChannelModelFromChannelsDTO(dtoRow)
 	if !row.Enabled {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, kernel.BadRequest("渠道模型未启用").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
@@ -410,10 +451,12 @@ func (svc Service) loadRoutedDirectTextChannel(store *gorm.DB, dtoRow channelsdt
 	if strings.ToLower(strings.TrimSpace(row.Capability)) != "text" {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, kernel.BadRequest("模型能力与任务类型不匹配").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 	}
-	if svc.deps.Channels.GetModelChannel == nil {
+	if svc.deps.Channels.AcquireModelChannel == nil {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, kernel.BadRequest("渠道查询能力未配置").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 	}
-	channel, found, err := svc.deps.Channels.GetModelChannel(store, row.ChannelID)
+	channel, found, err := svc.deps.Channels.AcquireModelChannel(kernel.EnsureContext(ctx), store, row.ChannelID, channelsvc.KeySelectOptions{
+		AffinityKey: strings.TrimSpace(affinityKey),
+	})
 	if err != nil {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, err
 	}

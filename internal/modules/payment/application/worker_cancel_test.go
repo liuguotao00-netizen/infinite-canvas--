@@ -9,8 +9,8 @@ import (
 	"time"
 
 	paymentdto "mfncanvas/internal/modules/payment/dto"
-	paymentrepository "mfncanvas/internal/modules/payment/repository"
 	payment "mfncanvas/internal/modules/payment/service/gateway"
+	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/observability"
 )
 
@@ -69,18 +69,19 @@ func TestPaymentWorkerLoopRecoversFromPanicAndRestartsUntilCancel(t *testing.T) 
 	}
 }
 
-// MED-19：验证多实例下 PG 非阻塞咨询锁严格互斥，且释放后下个周期可重新获取。
+// MED-19：验证多实例下统一复用 platform/database.TryWithAdvisoryLock 严格互斥，且释放后下个周期可重新获取。
 func TestPaymentWorkerAdvisoryLockPreventsConcurrentRun(t *testing.T) {
 	store := openPaymentTestStore(t)
-	repo := paymentrepository.NewStore(store)
+	lockKey := "payment-worker:" + paymentWorkerLockReconcile
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	firstDone := make(chan error, 1)
 	go func() {
-		acquired, err := repo.TryWithAdvisoryLock(context.Background(), paymentWorkerLockReconcile, func(context.Context) {
+		acquired, err := database.TryWithAdvisoryLock(context.Background(), store, lockKey, func(context.Context) error {
 			close(entered)
 			<-release
+			return nil
 		})
 		if err != nil {
 			firstDone <- err
@@ -95,8 +96,9 @@ func TestPaymentWorkerAdvisoryLockPreventsConcurrentRun(t *testing.T) {
 
 	<-entered
 	var secondRan atomic.Bool
-	acquiredSecond, err := repo.TryWithAdvisoryLock(context.Background(), paymentWorkerLockReconcile, func(context.Context) {
+	acquiredSecond, err := database.TryWithAdvisoryLock(context.Background(), store, lockKey, func(context.Context) error {
 		secondRan.Store(true)
+		return nil
 	})
 	if err != nil {
 		close(release)
@@ -113,8 +115,9 @@ func TestPaymentWorkerAdvisoryLockPreventsConcurrentRun(t *testing.T) {
 	}
 
 	var thirdRan atomic.Bool
-	acquiredThird, err := repo.TryWithAdvisoryLock(context.Background(), paymentWorkerLockReconcile, func(context.Context) {
+	acquiredThird, err := database.TryWithAdvisoryLock(context.Background(), store, lockKey, func(context.Context) error {
 		thirdRan.Store(true)
+		return nil
 	})
 	if err != nil || !acquiredThird || !thirdRan.Load() {
 		t.Fatalf("third worker should acquire released lock: acquired=%v ran=%v err=%v", acquiredThird, thirdRan.Load(), err)

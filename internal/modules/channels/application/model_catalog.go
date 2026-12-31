@@ -279,6 +279,20 @@ func (svc Service) sanitizePublicChannelModel(userID string, cm *channelsdto.Cha
 		displayPrice = &value
 		priceLabel = "积分"
 	}
+	// 前台模型目录脱敏：克隆 Workflow 并剥离底层 ComfyUI 节点图拓扑（workflowJson / workflowGraph），
+	// 仅保留 kind 与 enabled != false 的表单字段契约，防止拓扑泄露并节省目录传输带宽。
+	if parsedProfile != nil && parsedProfile.Workflow != nil {
+		sanitizedWorkflow := cloneSanitizedPublicWorkflow(parsedProfile.Workflow)
+		clonedProfile := *parsedProfile
+		clonedProfile.Workflow = sanitizedWorkflow
+		parsedProfile = &clonedProfile
+		capabilityConfig = applySanitizedPublicWorkflowToConfigMap(capabilityConfig, sanitizedWorkflow)
+	} else if capabilityConfig != nil {
+		if rawWf, ok := capabilityConfig["workflow"].(map[string]any); ok && rawWf != nil {
+			delete(rawWf, "workflowJson")
+			delete(rawWf, "workflowGraph")
+		}
+	}
 	return channelssvc.PublicChannelModel{
 		ID: cm.ID, ModelKey: cm.ModelKey,
 		ChannelLabel: channelssvc.AdminFirstNonEmpty(cm.ChannelLabel, cm.ModelKey),
@@ -385,4 +399,31 @@ func publicCatalogTierPriceComplete(capability, billingMode string, tier channel
 	default:
 		return tier.UnitPriceMicrocredits > 0
 	}
+}
+
+// cloneSanitizedPublicWorkflow 委托 channels/service 单一权威脱敏实现，消除重复投影逻辑。
+func cloneSanitizedPublicWorkflow(src *channelssvc.WorkflowCapabilityConfig) *channelssvc.WorkflowCapabilityConfig {
+	return channelssvc.CloneSanitizedPublicWorkflow(src)
+}
+
+// applySanitizedPublicWorkflowToConfigMap 将脱敏后的 Workflow 对象回写到前台返回的 capabilityConfig map 中。
+func applySanitizedPublicWorkflowToConfigMap(configMap map[string]any, sanitized *channelssvc.WorkflowCapabilityConfig) map[string]any {
+	if sanitized == nil {
+		return configMap
+	}
+	if configMap == nil {
+		configMap = map[string]any{}
+	}
+	raw, err := json.Marshal(sanitized)
+	if err != nil {
+		return configMap
+	}
+	var wfMap map[string]any
+	if err := json.Unmarshal(raw, &wfMap); err != nil {
+		return configMap
+	}
+	delete(wfMap, "workflowJson")
+	delete(wfMap, "workflowGraph")
+	configMap["workflow"] = wfMap
+	return configMap
 }

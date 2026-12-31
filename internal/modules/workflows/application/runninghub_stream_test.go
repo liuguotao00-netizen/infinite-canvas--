@@ -47,7 +47,7 @@ func TestStreamRunningHubReferenceUploadAndOversizeCleanup(t *testing.T) {
 		case "/oversize.mp4":
 			w.Header().Set("Content-Type", "video/mp4")
 			chunk := bytes.Repeat([]byte("X"), 1<<20)
-			for i := 0; i < 32; i++ {
+			for i := 0; i < 33; i++ {
 				if _, err := w.Write(chunk); err != nil {
 					return
 				}
@@ -115,9 +115,9 @@ func TestStreamRunningHubReferenceUploadAndOversizeCleanup(t *testing.T) {
 	}
 	assertClean()
 
-	// 3. 超过 30MB 的 HTTPS 视频流在下载阶段立即拦截，且零临时文件残留。
-	if _, err := svc.uploadRunningHubReference(context.Background(), httpsServer.URL, "rh-upload-key", httpsServer.URL+"/oversize.mp4", nil); err == nil || !strings.Contains(err.Error(), "30MB") {
-		t.Fatalf("expected 30MB limit error, got %v", err)
+	// 3. 超过 32MB 的 HTTPS 视频流在下载阶段立即拦截，且零临时文件残留。
+	if _, err := svc.uploadRunningHubReference(context.Background(), httpsServer.URL, "rh-upload-key", httpsServer.URL+"/oversize.mp4", nil); err == nil || !strings.Contains(err.Error(), "32MB") {
+		t.Fatalf("expected 32MB limit error, got %v", err)
 	}
 	assertClean()
 }

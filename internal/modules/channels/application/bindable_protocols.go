@@ -89,8 +89,8 @@ func (svc Service) AdminListChannelModelBindableProtocols(actor Actor, capabilit
 // ListChannelModelBindableProtocols 投影插件协议目录并按能力筛选，再补充工作流协议。
 func (svc Service) ListChannelModelBindableProtocols(capability string) ([]channelssvc.ChannelModelBindableProtocol, error) {
 	byID := map[string]channelssvc.ChannelModelBindableProtocol{}
-	if svc.deps.PluginProtocolCatalog != nil {
-		items, err := svc.deps.PluginProtocolCatalog(capability)
+	if svc.deps.PluginCenter != nil || svc.deps.PluginProtocolCatalog != nil {
+		items, err := svc.pluginProtocolCatalog(capability)
 		if err != nil {
 			return nil, err
 		}

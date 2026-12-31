@@ -55,7 +55,7 @@ func TestResolveLogicalModelTaskSelectionReusesTxWithoutPoolDeadlock(t *testing.
 	}
 
 	var receivedStores []*gorm.DB
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 		ResolveUserGroupAccess: func(store *gorm.DB, userID string) (UserGroupAccess, error) {
 			receivedStores = append(receivedStores, store)

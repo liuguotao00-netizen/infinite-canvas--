@@ -297,6 +297,10 @@ func newDirectTextTestHarness(
 				ch, ok := h.channels[id]
 				return ch, ok, nil
 			},
+			AcquireModelChannel: func(_ context.Context, _ *gorm.DB, id string, _ channelsvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error) {
+				ch, ok := h.channels[id]
+				return ch, ok, nil
+			},
 			GetChannelModel: func(_ *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error) {
 				row, ok := h.models[channelID+"\x00"+modelKey]
 				return row, ok, nil
@@ -953,12 +957,12 @@ func TestDirectTextStepTypedRequestAvoidsRepeatedDBLookups(t *testing.T) {
 	}
 
 	var channelLookups, channelModelLookups, tierLookups int
-	origGetChannel := h.svc.deps.Channels.GetModelChannel
+	origAcquireChannel := h.svc.deps.Channels.AcquireModelChannel
 	origGetModel := h.svc.deps.Channels.GetChannelModel
 	origAttachTiers := h.svc.deps.Channels.AttachChannelModelPriceTiers
-	h.svc.deps.Channels.GetModelChannel = func(store *gorm.DB, id string) (channelsdto.ChannelRuntime, bool, error) {
+	h.svc.deps.Channels.AcquireModelChannel = func(ctx context.Context, store *gorm.DB, id string, opts channelsvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error) {
 		channelLookups++
-		return origGetChannel(store, id)
+		return origAcquireChannel(ctx, store, id, opts)
 	}
 	h.svc.deps.Channels.GetChannelModel = func(store *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error) {
 		channelModelLookups++
@@ -969,7 +973,7 @@ func TestDirectTextStepTypedRequestAvoidsRepeatedDBLookups(t *testing.T) {
 		return origAttachTiers(store, row)
 	}
 
-	// 强类型字段请求，验证零 JSON 往返、GetModelChannel 仅 1 次、不重复查 ChannelModel/PriceTiers。
+	// 强类型字段请求，验证零 JSON 往返、AcquireModelChannel 仅 1 次、不重复查 ChannelModel/PriceTiers。
 	res, err := h.svc.ExecuteDirectTextStep(context.Background(), Actor{ID: "u-typed"}, generationdto.DirectTextStepRequest{
 		IdempotencyKey: "idem-typed-1",
 		LogicalModelID: "lm-typed",

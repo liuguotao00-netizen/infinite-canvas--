@@ -2,7 +2,6 @@ package service
 
 import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
-	"net/http"
 	"strings"
 )
 
@@ -16,8 +15,4 @@ func BuildGeminiChannelURL(channel channelsdto.ModelChannel, path string) string
 		baseURL = baseURL[:len(baseURL)-len("/v1beta")]
 	}
 	return baseURL + path
-}
-
-func SetModelChannelAuthHeader(request *http.Request, channel channelsdto.ModelChannel) {
-	ApplyChannelCatalogAuth(request, channel)
 }

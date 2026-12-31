@@ -15,6 +15,7 @@ import (
 )
 
 func MatchCapability(spec channelsservice.CapabilitySpec, intent channelsservice.ModelRequestIntent) channelsservice.CapabilityMatch {
+	intent = channelsservice.NormalizeImageSizeIntent(spec, intent)
 	reasons := make([]string, 0)
 	issues := make([]channelsservice.CapabilityIssue, 0)
 	addIssue := func(kind, name, reason string, allowed ...any) {
@@ -35,7 +36,7 @@ func MatchCapability(spec channelsservice.CapabilitySpec, intent channelsservice
 		for index := range parameters {
 			parameters[index].Required = false
 		}
-		if value, ok := values["size"]; ok && capabilityImageSizePresetMatches(spec, value, values) {
+		if value, ok := values["size"]; ok && channelsservice.CapabilityImageSizePresetMatches(spec, value, values) {
 			delete(values, "size")
 			parameters = make([]protocol.ImageParameter, 0, len(spec.ImageParameters))
 			for _, p := range spec.ImageParameters {

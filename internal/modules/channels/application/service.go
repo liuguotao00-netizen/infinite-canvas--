@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"time"
 
 	"gorm.io/gorm"
@@ -11,7 +10,9 @@ import (
 	channelsmod "mfncanvas/internal/modules/channels"
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
+	"mfncanvas/internal/platform/observability"
 	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/shared/pluginruntime"
 	"mfncanvas/internal/shared/protocol"
 	userprincipal "mfncanvas/internal/shared/userprincipal"
 )
@@ -89,14 +90,20 @@ type Deps struct {
 	Pool           *outbound.Pool
 	Health         *channelsmod.Health
 	Catalog        *channelsmod.Catalog[channelssvc.RouteSnapshot]
+	PolicyHolder   *channelssvc.RoutePolicyHolder
 	CircuitBreaker *channelssvc.RouteCircuitBreaker
+	RouteAffinity  *channelssvc.RouteAffinityTracker
+	// Metrics 进程级 Prometheus 指标注册表（用于上报渠道熔断、密钥池枯竭与自动巡检指标）。
+	Metrics *observability.Metrics
 
 	// ProviderDiscovery 用于模型目录插件扩展；nil 表示不启用厂商扩展。
 	ProviderDiscovery func(baseURL, apiFormat string, headers map[string]string) []PluginCatalogModel
 
+	// PluginCenter 提供只读插件运行时快照与协议目录，取代对顶层 adminapp.Plugins 的反向依赖。
+	PluginCenter *pluginruntime.Center
 	// ProtocolRegistry 返回当前生效的协议注册表。
 	ProtocolRegistry func() (*protocol.Registry, error)
-	// PluginProtocolCatalog 返回 admin 视角已安装协议目录。
+	// PluginProtocolCatalog 仅作单测桩兼容；生产统一走 PluginCenter。
 	PluginProtocolCatalog func(capability string) ([]PluginProtocolItem, error)
 	// WorkflowPluginStatuses 返回工作流插件状态（runninghub-workflow-provider 等）。
 	WorkflowPluginStatuses func(store *gorm.DB) map[string]string
@@ -120,16 +127,19 @@ type Deps struct {
 	CreditAmount           func(unit int64, qty int64, multiplierBPS int64) (int64, error)
 	// QuoteModelPrice 调用计费域统一定价（入参/结果均为窄 DTO）。
 	QuoteModelPrice func(store *gorm.DB, req ModelPriceQuoteRequest) (*ModelPriceQuoteResult, error)
-	// ApplyProtocolAuth 对声明式协议鉴权（Bearer/Header/Query/SigV4/TC3）进行请求签名。
-	ApplyProtocolAuth func(req *http.Request, config channelssvc.ProtocolChannelConfig, auth protocol.ManifestAuth) error
 	// RequestProtocolRecords 返回插件运行时中的声明式协议快照（由 pluginruntime/admin 适配）。
 	RequestProtocolRecords func() []RequestProtocolRecord
 	// PublishDeclarativeProtocol 发布声明式请求协议新版本。
 	PublishDeclarativeProtocol func(actorID, id, expectedSHA256 string, build func(nextVersion string) ([]byte, error)) (PublishedRequestProtocol, error)
-	// ActiveChannelModelTasks 统计仍被排队/运行中任务占用的渠道模型数（可选注入；为空时仓储层兜底查询 tasks 表）。
+	// ActiveChannelModelTasks 统计仍被排队/运行中任务占用的渠道模型数（由 bootstrap 注入，channels 仓储严禁直接查询 tasks 表）。
 	ActiveChannelModelTasks func(tx *gorm.DB, ids []string) (int64, error)
+	// CountActiveTasksUsingChannelKey 统计仍被在途任务（queued/running）绑定的指定渠道 API Key 数量，
+	// 删除密钥前用于返回 409 Conflict 阻断，防止破坏已提交异步任务的轮询/取消凭据。
+	CountActiveTasksUsingChannelKey func(store *gorm.DB, keyID string) (int64, error)
 	// VideoModelPresets 返回官方视频能力预设目录（bootstrap 构造一次并注入，查询返回深拷贝）。
 	VideoModelPresets *channelssvc.PresetCatalog
+	// ReferencePricing 官方参考基准价目录（models.dev 缓存 + 内置多模态 SKU 目录）。
+	ReferencePricing *channelssvc.ReferencePricingCatalog
 }
 
 // PluginCatalogModel 是厂商模型目录扩展条目投影。
@@ -141,12 +151,12 @@ type PluginCatalogModel struct {
 }
 
 // Service 承载渠道、渠道模型、模型目录、逻辑模型与能力合同的全部用例。
+// 运行期共享句柄唯一保存在 deps 中，避免 Service 与 Deps 双份重复字段。
 type Service struct {
 	store                     *gorm.DB
+	ctx                       context.Context
 	deps                      Deps
-	catalog                   *channelsmod.Catalog[channelssvc.RouteSnapshot]
-	breaker                   *channelssvc.RouteCircuitBreaker
-	presets                   *channelssvc.PresetCatalog
+	keySelector               *channelssvc.KeySelector
 	useDirectStore            bool
 	suppressCatalogInvalidate bool
 }
@@ -165,47 +175,98 @@ func (svc Service) withStore(tx *gorm.DB) Service {
 	return svc
 }
 
-// WithContext 返回绑定请求上下文的服务副本，确保客户端断连或超时后及时取消在途 SQL。
+// WithContext 返回绑定请求上下文的服务副本，确保客户端断连或超时后及时取消在途 SQL 与 Redis 查找。
 func (svc Service) WithContext(ctx context.Context) Service {
-	if svc.store == nil || ctx == nil {
+	if ctx == nil {
 		return svc
 	}
-	svc.store = svc.store.WithContext(ctx)
+	svc.ctx = ctx
+	if svc.store != nil {
+		svc.store = svc.store.WithContext(ctx)
+	}
 	return svc
 }
 
-func New(store *gorm.DB, deps Deps) Service {
-	catalog := deps.Catalog
-	if catalog == nil {
-		catalog = &channelsmod.Catalog[channelssvc.RouteSnapshot]{}
+func (svc Service) requestContext() context.Context {
+	if svc.ctx != nil {
+		return svc.ctx
 	}
-	health := deps.Health
-	if health == nil {
-		health = &channelsmod.Health{}
+	return context.Background()
+}
+
+// New 构造 channels 应用服务并初始化默认组件；任何目录初始化错误显式返回而非 panic。
+func New(store *gorm.DB, deps Deps) (Service, error) {
+	if deps.Catalog == nil {
+		deps.Catalog = &channelsmod.Catalog[channelssvc.RouteSnapshot]{}
 	}
-	deps.Health = health
-	breaker := deps.CircuitBreaker
-	if breaker == nil {
-		breaker = channelssvc.NewRouteCircuitBreaker(nil)
+	if deps.Health == nil {
+		deps.Health = &channelsmod.Health{}
 	}
-	deps.CircuitBreaker = breaker
-	presets := deps.VideoModelPresets
-	if presets == nil {
+	if deps.PolicyHolder == nil {
+		if deps.CircuitBreaker != nil && deps.CircuitBreaker.PolicyHolder() != nil {
+			deps.PolicyHolder = deps.CircuitBreaker.PolicyHolder()
+		} else {
+			deps.PolicyHolder = channelssvc.NewRoutePolicyHolder(nil)
+		}
+	}
+	if deps.CircuitBreaker == nil {
+		deps.CircuitBreaker = channelssvc.NewRouteCircuitBreakerWithPolicy(nil, deps.PolicyHolder)
+	}
+	if deps.RouteAffinity == nil {
+		deps.RouteAffinity = channelssvc.NewRouteAffinityTracker(nil)
+	}
+	if deps.VideoModelPresets == nil {
 		parsed, err := channelssvc.NewPresetCatalog()
 		if err != nil {
-			panic(err)
+			return Service{}, err
 		}
-		presets = parsed
+		deps.VideoModelPresets = parsed
 	}
-	return Service{store: store, deps: deps, catalog: catalog, breaker: breaker, presets: presets}
+	if deps.ReferencePricing == nil {
+		parsed, err := channelssvc.NewReferencePricingCatalog(deps.Pool)
+		if err != nil {
+			return Service{}, err
+		}
+		deps.ReferencePricing = parsed
+	}
+	if deps.Metrics != nil {
+		deps.CircuitBreaker.SetMetrics(deps.Metrics)
+	}
+	selector := channelssvc.NewKeySelector()
+	if deps.Metrics != nil {
+		selector.SetMetrics(deps.Metrics)
+	}
+	return Service{
+		store:       store,
+		deps:        deps,
+		keySelector: selector,
+	}, nil
+}
+
+// RunCircuitClearSync 订阅 Redis Pub/Sub 通道实时同步集群其他副本的渠道/密钥熔断解封事件，供 bootstrap.Lifecycle 托管。
+func (svc Service) RunCircuitClearSync(ctx context.Context) error {
+	if svc.deps.CircuitBreaker == nil {
+		return nil
+	}
+	return svc.deps.CircuitBreaker.StartCircuitClearSubscriber(ctx)
+}
+
+func (svc Service) metrics() *observability.Metrics {
+	if svc.deps.Metrics != nil {
+		return svc.deps.Metrics
+	}
+	if svc.deps.CircuitBreaker != nil {
+		return svc.deps.CircuitBreaker.Metrics()
+	}
+	return nil
 }
 
 func (svc Service) defaultCapabilityConfigForProtocol(protocol, capability, modelKey string) *channelssvc.ModelCapabilityConfig {
-	return channelssvc.DefaultModelCapabilityConfigForProtocolWithCatalog(svc.presets, protocol, capability, modelKey)
+	return channelssvc.DefaultModelCapabilityConfigForProtocolWithCatalog(svc.deps.VideoModelPresets, protocol, capability, modelKey)
 }
 
 func (svc Service) prepareCapabilityConfigForSave(capability, protocol, modelKey string, input json.RawMessage) (json.RawMessage, error) {
-	return channelssvc.PrepareCapabilityConfigForSaveWithCatalog(svc.presets, capability, protocol, modelKey, input)
+	return channelssvc.PrepareCapabilityConfigForSaveWithCatalog(svc.deps.VideoModelPresets, capability, protocol, modelKey, input)
 }
 
 // ChannelModel 重新导出渠道模型以便测试与装配层构造输入。
@@ -213,7 +274,7 @@ type ChannelModel = channelsdto.ChannelModel
 
 // InvalidateCatalog 清理逻辑模型路由快照缓存。
 func (svc Service) InvalidateCatalog() {
-	if svc.catalog != nil {
-		svc.catalog.Invalidate()
+	if svc.deps.Catalog != nil {
+		svc.deps.Catalog.Invalidate()
 	}
 }

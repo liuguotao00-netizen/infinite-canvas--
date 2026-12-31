@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"net"
 	"strings"
 
 	"gorm.io/gorm"
@@ -9,6 +11,7 @@ import (
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	"mfncanvas/internal/modules/billing/repository"
 	"mfncanvas/internal/platform/observability"
+	"mfncanvas/internal/shared/taskstate"
 )
 
 // SettlementSources 的查询必须沿用账单锁所在的事务。
@@ -122,21 +125,51 @@ func (s SettlementSources) settle(tx *gorm.DB, orderID, requestID string, durati
 	return err
 }
 
-func (s SettlementSources) BillingFailureRequiresReview(tx *gorm.DB, orderID, _ string, cause error) bool {
+// BillingFailureRequiresReview 结合任务显式派发态（taskstate.Dispatch*）与错误类型判定失败账单是否须转入 uncertain 人工核对：
+//   - dispatchState 为 sending / unknown / accepted 时无条件转人工核对，严禁静默退款；
+//   - dispatchState 为 pending 时，只要非取消/超时且非不确定上游 HTTP 状态码，且无成功建单记录，明确返回 false 允许安全退款；
+//   - dispatchState 为空时回退类型化错误与日志建单核对。
+func (s SettlementSources) BillingFailureRequiresReview(tx *gorm.DB, orderID, dispatchState string, cause error) bool {
 	if strings.TrimSpace(orderID) == "" {
 		return false
-	}
-	if BillingFailureUncertain(cause) {
-		return true
 	}
 	order, err := repository.NewStore(tx).GetBillingOrder(orderID)
 	if err != nil || order == nil || order.Status == billingdto.BillingStatusUncertain {
 		return true
 	}
-	if order.BillingMode == billingdto.BillingModeImageUsage && s.IsUpstreamStatus(cause) {
+	state := strings.TrimSpace(dispatchState)
+	switch state {
+	case taskstate.DispatchSending, taskstate.DispatchUnknown, taskstate.DispatchAccepted:
 		return true
+	case taskstate.DispatchPending:
+		if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+			return true
+		}
+		var netErr net.Error
+		if errors.As(cause, &netErr) && netErr.Timeout() {
+			return true
+		}
+		var upstreamErr taskstate.UpstreamHTTPStatusError
+		if errors.As(cause, &upstreamErr) && upstreamErr != nil && !taskstate.IsDefinitiveRejectionStatus(upstreamErr.UpstreamHTTPStatus()) {
+			return true
+		}
+		if s.SuccessfulCreate == nil {
+			return false
+		}
+		created, err := s.SuccessfulCreate(tx, orderID)
+		return err != nil || created
+	default:
+		if BillingFailureUncertain(cause) {
+			return true
+		}
+		if order.BillingMode == billingdto.BillingModeImageUsage && !taskstate.IsDefinitiveUnsubmittedError(cause) && s.IsUpstreamStatus != nil && s.IsUpstreamStatus(cause) {
+			return true
+		}
+		if s.SuccessfulCreate == nil {
+			return false
+		}
+		// 证据查询失败不能认定上游未创建任务。
+		created, err := s.SuccessfulCreate(tx, orderID)
+		return err != nil || created
 	}
-	// 证据查询失败不能认定上游未创建任务。
-	created, err := s.SuccessfulCreate(tx, orderID)
-	return err != nil || created
 }

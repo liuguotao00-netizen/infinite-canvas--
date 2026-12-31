@@ -70,6 +70,7 @@ func (svc Service) PrepareChannelModelWorkflow(store *gorm.DB, ctx context.Conte
 		Protocol: row.Protocol, ProtocolRelease: row.ProtocolRelease,
 		ModelKey: resolved.modelKey, ModelName: resolved.modelName,
 		ChannelID: channel.ID, ChannelName: channel.Name,
+		ChannelKeyID: strings.TrimSpace(channel.SelectedKeyID), ChannelKeyMasked: strings.TrimSpace(channel.SelectedKeyMasked),
 		ChannelBaseURL: channel.BaseURL, ChannelAPIFormat: channel.APIFormat,
 		BridgeID: channel.BridgeID, Kind: entry.Kind, Capability: entry.Capability,
 		Entry: entry, Input: input, Overrides: resolved.overrides,
@@ -159,6 +160,23 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 	if strings.TrimSpace(plan.ChannelAPIFormat) != "" {
 		channel.APIFormat = plan.ChannelAPIFormat
 	}
+	pinnedKeyID := kernel.FirstNonBlankRaw(strings.TrimSpace(snapshot.channelKeyID), strings.TrimSpace(plan.ChannelKeyID), strings.TrimSpace(channel.SelectedKeyID))
+	if plan.Provider == "runninghub" && strings.TrimSpace(channel.APIKey) == "" && svc.deps.AcquireChannelRuntime != nil {
+		if acquired, ok, acqErr := svc.deps.AcquireChannelRuntime(ctx, store, plan.ChannelID, channelssvc.KeySelectOptions{PinnedKeyID: pinnedKeyID}); acqErr == nil && ok {
+			channel.APIKey = acquired.APIKey
+			channel.SelectedKeyID = acquired.SelectedKeyID
+			channel.SelectedKeyMasked = acquired.SelectedKeyMasked
+			if strings.TrimSpace(channel.UploadAPIKey) == "" {
+				channel.UploadAPIKey = acquired.UploadAPIKey
+			}
+		}
+	}
+	if strings.TrimSpace(channel.SelectedKeyID) == "" {
+		channel.SelectedKeyID = pinnedKeyID
+	}
+	if strings.TrimSpace(channel.SelectedKeyMasked) == "" {
+		channel.SelectedKeyMasked = kernel.FirstNonBlankRaw(strings.TrimSpace(snapshot.channelKeyMasked), strings.TrimSpace(plan.ChannelKeyMasked))
+	}
 	if billingOrderID == "" {
 		billingOrderID = snapshot.billingOrderID
 	}
@@ -171,8 +189,10 @@ func (svc Service) SubmitPreparedChannelModelWorkflow(store *gorm.DB, ctx contex
 	logInput := LogEntry{
 		UserID: actor.ID, UserDisplayName: actor.Username, TaskID: taskID, TraceID: traceID, RequestID: requestID,
 		RouteRun: routeRun, BillingOrderID: billingOrderID, Source: "workflow", Path: "/api/v1/tasks", Method: "POST",
-		Model: plan.ModelKey, ChannelID: plan.ChannelID, ChannelName: plan.ChannelName, Capability: plan.Capability,
-		Billable: false, ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
+		Model: plan.ModelKey, ChannelID: plan.ChannelID, ChannelName: plan.ChannelName,
+		ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
+		Capability: plan.Capability,
+		Billable:   false, ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
 		ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 	}
 	defer func() {
@@ -481,13 +501,15 @@ func (svc Service) runningHubTaskMaxDuration() time.Duration {
 }
 
 type workflowSnapshot struct {
-	result         workflowssvc.WorkflowTaskResult
-	upstreamID     string
-	dispatchState  string
-	billingOrderID string
-	createdAt      string
-	planJSON       string
-	log            LogEntry
+	result           workflowssvc.WorkflowTaskResult
+	upstreamID       string
+	dispatchState    string
+	billingOrderID   string
+	channelKeyID     string
+	channelKeyMasked string
+	createdAt        string
+	planJSON         string
+	log              LogEntry
 }
 
 func (svc Service) refreshRunningHubWorkflowTask(store *gorm.DB, ctx context.Context, taskID string, snapshot workflowSnapshot) error {
@@ -498,21 +520,33 @@ func (svc Service) refreshRunningHubWorkflowTask(store *gorm.DB, ctx context.Con
 	if channelID == "" {
 		return nil
 	}
-	if svc.deps.LoadSystemChannels == nil {
-		return nil
-	}
-	channels, err := svc.deps.LoadSystemChannels(store)
-	if err != nil {
-		return err
-	}
-	var channel channelsdto.ChannelRuntime
-	found := false
-	for _, item := range channels {
-		if item.ID == channelID {
-			channel = item
-			found = true
-			break
+	var (
+		channel channelsdto.ChannelRuntime
+		found   bool
+		err     error
+	)
+	if svc.deps.AcquireChannelRuntime != nil {
+		// 严格按任务建单时绑定的 channel_key_id（PinnedKeyID）单把解密轮询，防止多 Key 轮询查不到原账号任务。
+		channel, found, err = svc.deps.AcquireChannelRuntime(ctx, store, channelID, channelssvc.KeySelectOptions{
+			PinnedKeyID: strings.TrimSpace(snapshot.channelKeyID),
+		})
+		if err != nil {
+			return err
 		}
+	} else if svc.deps.LoadSystemChannels != nil {
+		channels, loadErr := svc.deps.LoadSystemChannels(store)
+		if loadErr != nil {
+			return loadErr
+		}
+		for _, item := range channels {
+			if item.ID == channelID {
+				channel = item
+				found = true
+				break
+			}
+		}
+	} else {
+		return nil
 	}
 	if !found || strings.TrimSpace(channel.APIKey) == "" {
 		return nil
@@ -542,6 +576,17 @@ func (svc Service) workflowTaskSnapshot(store *gorm.DB, userID, taskID string) (
 	if !found || record == nil {
 		return workflowSnapshot{}, false, nil
 	}
+	channelKeyID := ""
+	channelKeyMasked := ""
+	if fullTask, ok, taskErr := generationsvc.GetTaskForUser(store, userID, taskID); taskErr == nil && ok && fullTask != nil {
+		channelKeyID = strings.TrimSpace(fullTask.ChannelKeyID)
+	}
+	if decodedPlan, planErr := decodeWorkflowPlan(record.WorkflowPlanJSON); planErr == nil {
+		if channelKeyID == "" {
+			channelKeyID = strings.TrimSpace(decodedPlan.ChannelKeyID)
+		}
+		channelKeyMasked = strings.TrimSpace(decodedPlan.ChannelKeyMasked)
+	}
 	exec := generationsvc.ParseTaskExecEnvelope(record.InputJSON)
 	urls := workflowURLsFromResultJSON(record.ResultJSON)
 	createdAt := ""
@@ -556,21 +601,25 @@ func (svc Service) workflowTaskSnapshot(store *gorm.DB, userID, taskID string) (
 			URLs:     urls,
 			Error:    record.Error,
 		},
-		upstreamID:     record.ProviderRequestID,
-		dispatchState:  strings.TrimSpace(record.ProviderDispatchState),
-		billingOrderID: record.BillingOrderID,
-		createdAt:      createdAt,
-		planJSON:       record.WorkflowPlanJSON,
+		upstreamID:       record.ProviderRequestID,
+		dispatchState:    strings.TrimSpace(record.ProviderDispatchState),
+		billingOrderID:   record.BillingOrderID,
+		channelKeyID:     channelKeyID,
+		channelKeyMasked: channelKeyMasked,
+		createdAt:        createdAt,
+		planJSON:         record.WorkflowPlanJSON,
 		log: LogEntry{
-			UserID:         record.UserID,
-			TraceID:        record.TraceID,
-			RequestID:      record.RequestID,
-			RouteRun:       record.RouteRun,
-			BillingOrderID: record.BillingOrderID,
-			Model:          record.Model,
-			ChannelID:      strings.TrimSpace(exec.ChannelID),
-			ChannelName:    exec.ChannelName,
-			Capability:     channelssvc.CapabilityFromTaskType(record.Type),
+			UserID:           record.UserID,
+			TraceID:          record.TraceID,
+			RequestID:        record.RequestID,
+			RouteRun:         record.RouteRun,
+			BillingOrderID:   record.BillingOrderID,
+			Model:            record.Model,
+			ChannelID:        strings.TrimSpace(exec.ChannelID),
+			ChannelName:      exec.ChannelName,
+			ChannelKeyID:     channelKeyID,
+			ChannelKeyMasked: channelKeyMasked,
+			Capability:       channelssvc.CapabilityFromTaskType(record.Type),
 		},
 	}, true, nil
 }

@@ -20,17 +20,20 @@ import (
 const MaxProtocolResponseBytes = 32 << 20
 
 type ProtocolTransportConfig struct {
-	BaseURL   string
-	APIKey    string
-	SecretKey string
-	Headers   []outbound.OutboundHeader
+	BaseURL string
+	APIKey  string
+	Headers []outbound.OutboundHeader
 }
 
-// protocolHTTPStatusError 保留上游状态码，供回执查询判断这次失败能否补查。
+// ProtocolHTTPStatusError 保留上游真实 HTTP 状态码，实现 taskstate.UpstreamHTTPStatusError 供回执补查、切线与计费终态判定。
 type ProtocolHTTPStatusError struct {
 	StatusCode int
 	Body       string
 	RetryAfter time.Duration
+}
+
+func (e ProtocolHTTPStatusError) UpstreamHTTPStatus() int {
+	return e.StatusCode
 }
 
 func (e ProtocolHTTPStatusError) Error() string {

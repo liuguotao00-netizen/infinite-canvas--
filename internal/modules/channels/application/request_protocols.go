@@ -178,11 +178,11 @@ func (svc Service) AdminRequestProtocols(actor Actor) ([]channelssvc.RequestProt
 	if err := requireAdminChannelActor(actor); err != nil {
 		return nil, err
 	}
-	if svc.deps.RequestProtocolRecords == nil {
+	if svc.deps.PluginCenter == nil && svc.deps.RequestProtocolRecords == nil {
 		return []channelssvc.RequestProtocolView{}, nil
 	}
 	items := []channelssvc.RequestProtocolView{}
-	for _, record := range svc.deps.RequestProtocolRecords() {
+	for _, record := range svc.requestProtocolRecords() {
 		var manifest protocol.Manifest
 		if err := json.Unmarshal(record.Raw, &manifest); err != nil {
 			continue

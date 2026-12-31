@@ -52,16 +52,12 @@ func checkChannelModelsInUseTx(tx *gorm.DB, ids []string, usage func(*gorm.DB, [
 		return err
 	}
 	var taskRefs int64
-	var err error
 	if usage != nil {
+		var err error
 		taskRefs, err = usage(tx, ids)
-	} else {
-		err = tx.Table("tasks").
-			Where("channel_model_id IN ? AND status IN ?", ids, []string{"queued", "running"}).
-			Count(&taskRefs).Error
-	}
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
 	}
 	if len(blocking) > 0 || taskRefs > 0 {
 		return &ChannelModelInUseError{

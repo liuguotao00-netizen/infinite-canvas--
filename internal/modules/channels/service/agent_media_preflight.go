@@ -200,9 +200,45 @@ func PreflightMediaCandidates(
 	if strings.EqualFold(preflightString(input["action"]), "edit") && mode == "image" && !hasPreflightImageSource(preflightStringSlice(input["sourceTypes"])) {
 		issues = append(issues, map[string]any{"code": "image_source_required", "message": "edit_image 至少需要一个真实图片节点作为来源"})
 	}
-	if selected != nil && matchCapability != nil {
-		if spec, ok := selected.CapabilitySpec(mode); ok {
-			if match := matchCapability(spec, PreflightIntentFromInput(mode, input)); !match.Matched {
+	resolvedSize := preflightString(input["size"])
+	if selected != nil {
+		spec, hasSpec := selected.CapabilitySpec(mode)
+		intent := PreflightIntentFromInput(mode, input)
+		if mode == "image" {
+			usedDefaultSize := false
+			if resolvedSize == "" {
+				if defSize := candidateDefaultImageSize(selected, spec, hasSpec); defSize != "" {
+					resolvedSize = defSize
+					usedDefaultSize = true
+					if intent.Options == nil {
+						intent.Options = map[string]any{}
+					}
+					intent.Options["size"] = defSize
+				}
+			}
+			if hasSpec {
+				intent = NormalizeImageSizeIntent(spec, intent)
+				if normalizedSize, ok := intent.Options["size"].(string); ok && strings.TrimSpace(normalizedSize) != "" {
+					resolvedSize = strings.TrimSpace(normalizedSize)
+				}
+				if usedDefaultSize {
+					if sizeConstraint, declared := spec.Options["size"]; declared && resolvedSize != "" && !MatchOptionConstraint("size", sizeConstraint, resolvedSize) {
+						fallback := firstAllowedOptionString(sizeConstraint)
+						resolvedSize = fallback
+						if fallback == "" {
+							delete(intent.Options, "size")
+						} else {
+							intent.Options["size"] = fallback
+						}
+					} else if _, declared := spec.Options["size"]; !declared && resolvedSize != "" {
+						resolvedSize = ""
+						delete(intent.Options, "size")
+					}
+				}
+			}
+		}
+		if matchCapability != nil && hasSpec {
+			if match := matchCapability(spec, intent); !match.Matched {
 				for _, issue := range match.Issues {
 					item := map[string]any{"code": "capability_mismatch", "kind": issue.Kind, "field": issue.Name, "message": issue.Reason}
 					if issue.Allowed != nil {
@@ -225,14 +261,26 @@ func PreflightMediaCandidates(
 	selectionMap := selected.Selection.ToMap()
 	normalized := map[string]any{
 		"model": selected.Model, "channelId": selected.ChannelID, "selection": selectionMap,
-		"size": preflightString(input["size"]), "quality": preflightString(input["quality"]),
+		"size": resolvedSize, "quality": preflightString(input["quality"]),
 		"vquality": preflightString(input["vquality"]), "count": 1,
 	}
 	if count, ok := preflightNumber(input["count"]); ok {
 		normalized["count"] = int(count)
 	}
-	for _, key := range []string{"generateAudio", "watermark", "imageParameters", "voice", "instructions", "audioFormat", "audioSpeed"} {
+	for _, key := range []string{"generateAudio", "watermark", "promptExtend", "outputFormat", "cameraFixed", "returnLastFrame", "imageParameters", "voice", "instructions", "audioFormat", "audioSpeed"} {
 		if v, ok := input[key]; ok {
+			if key == "imageParameters" {
+				if paramMap, isMap := v.(map[string]any); isMap && resolvedSize != "" {
+					if _, hasSize := paramMap["size"]; hasSize {
+						copied := make(map[string]any, len(paramMap))
+						for k, val := range paramMap {
+							copied[k] = val
+						}
+						copied["size"] = resolvedSize
+						v = copied
+					}
+				}
+			}
 			normalized[key] = v
 		}
 	}
@@ -261,6 +309,18 @@ func PreflightIntentFromInput(mode string, input map[string]any) ModelRequestInt
 	}
 	if genAudio, ok := input["generateAudio"].(bool); ok {
 		options["videoGenerateAudio"] = genAudio
+	}
+	if promptExtend, ok := input["promptExtend"].(bool); ok {
+		options["videoPromptExtend"] = promptExtend
+	}
+	if outFmt := preflightString(input["outputFormat"]); outFmt != "" {
+		options["videoOutputFormat"] = strings.ToLower(outFmt)
+	}
+	if cameraFixed, ok := input["cameraFixed"].(bool); ok {
+		options["videoCameraFixed"] = cameraFixed
+	}
+	if returnLastFrame, ok := input["returnLastFrame"].(bool); ok {
+		options["videoReturnLastFrame"] = returnLastFrame
 	}
 	if params, ok := input["imageParameters"].(map[string]any); ok {
 		for k, v := range params {
@@ -396,4 +456,50 @@ func preflightNumber(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func candidateDefaultImageSize(candidate *AgentMediaCandidate, spec CapabilitySpec, hasSpec bool) string {
+	if candidate == nil {
+		return ""
+	}
+	if defaults, ok := candidate.Defaults.(map[string]any); ok {
+		if size := preflightString(defaults["size"]); size != "" {
+			return size
+		}
+	}
+	if hasSpec {
+		for _, p := range spec.ImageParameters {
+			if p.Name == "size" && p.IsEnabled() && p.Default != nil {
+				if text := strings.TrimSpace(fmt.Sprint(p.Default)); text != "" && text != "<nil>" {
+					return text
+				}
+			}
+		}
+	}
+	if candidate.ChannelConfig != nil && candidate.ChannelConfig.Image != nil {
+		img := candidate.ChannelConfig.Image
+		for _, p := range img.Parameters {
+			if p.Name == "size" && imageParameterEnabled(p) && p.Default != nil {
+				if text := strings.TrimSpace(fmt.Sprint(p.Default)); text != "" && text != "<nil>" {
+					return text
+				}
+			}
+		}
+		if size := strings.TrimSpace(img.Size.Default); size != "" {
+			return size
+		}
+	}
+	return ""
+}
+
+func firstAllowedOptionString(constraint OptionConstraint) string {
+	for _, value := range constraint.Values {
+		if text, ok := value.(string); ok {
+			trimmed := strings.TrimSpace(text)
+			if trimmed != "" && trimmed != "*" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }

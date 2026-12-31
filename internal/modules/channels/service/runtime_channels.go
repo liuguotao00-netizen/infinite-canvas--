@@ -41,9 +41,9 @@ func ModelChannelFromRuntime(channel channelsdto.ChannelRuntime) channelsdto.Mod
 	})
 }
 
-// RuntimeChannel 读取单个渠道的完整运行时投影；不存在返回 found=false。
+// RuntimeChannel 读取单个渠道的运行时元数据投影（零全池密钥解密，实际出站凭据统一经 AcquireChannelRuntime 按需单把解密）；不存在返回 found=false。
 func RuntimeChannel(store *gorm.DB, id string) (channelsdto.ChannelRuntime, bool, error) {
-	channel, found, err := channelsrepository.NewStore(store).GetModelChannel(strings.TrimSpace(id))
+	channel, found, err := channelsrepository.NewStore(store).GetModelChannelMeta(strings.TrimSpace(id))
 	if err != nil || !found {
 		return channelsdto.ChannelRuntime{}, found, err
 	}
@@ -136,5 +136,5 @@ func IsRuntimeGeminiChannel(channel channelsdto.ChannelRuntime) bool {
 
 // SetRuntimeChannelAuthHeader 写入运行时渠道鉴权头。
 func SetRuntimeChannelAuthHeader(req *http.Request, channel channelsdto.ChannelRuntime) {
-	SetModelChannelAuthHeader(req, ModelChannelFromRuntime(channel))
+	ApplyChannelCatalogAuth(req, ModelChannelFromRuntime(channel))
 }

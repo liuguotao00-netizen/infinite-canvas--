@@ -2,6 +2,7 @@
 package channels
 
 import (
+	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 )
 
@@ -23,4 +24,8 @@ type modelQuoteResponse struct {
 
 type adminLogicalModelResponse struct {
 	Model *channelssvc.AdminLogicalModel `json:"model"`
+}
+
+type adminRoutePolicyResponse struct {
+	Policy channelsdto.RoutePolicy `json:"policy"`
 }

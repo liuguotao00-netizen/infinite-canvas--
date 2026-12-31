@@ -8,12 +8,13 @@ import (
 )
 
 // ModelChannel 系统渠道持久化表模型（表 model_channels）。
+// API Key 已单轨硬切至 channel_api_keys 唯一权威子表，本表不再持有 api_key 列。
 type ModelChannel struct {
 	ID                  string                               `json:"id" gorm:"primaryKey;size:64"`
 	APIFormat           string                               `json:"apiFormat,omitempty" gorm:"size:24"`
 	Name                string                               `json:"name" gorm:"size:160"`
 	BaseURL             string                               `json:"baseUrl" gorm:"size:512"`
-	APIKey              string                               `json:"apiKey" gorm:"type:text"`
+	KeySelectionMode    string                               `json:"keySelectionMode" gorm:"size:24;not null;default:'round_robin'"`
 	Models              []string                             `json:"models" gorm:"serializer:json;type:text"`
 	InventoryModelCount int                                  `json:"inventoryModelCount,omitempty" gorm:"-"`
 	EnabledModelCount   int                                  `json:"enabledModelCount,omitempty" gorm:"-"`

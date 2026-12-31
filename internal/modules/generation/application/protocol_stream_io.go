@@ -20,7 +20,6 @@ import (
 
 	"gorm.io/gorm"
 
-	channelsservice "mfncanvas/internal/modules/channels/service"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/outbound"
@@ -256,8 +255,7 @@ func (svc Service) protocolMediaToTempFile(ctx context.Context, cfg generationsv
 	}
 	if generationsvc.SameProtocolOrigin(cfg.BaseURL, resolved) {
 		outbound.ApplyOutboundHeaders(req, cfg.Headers)
-		pcfg := channelsservice.ProtocolChannelConfig{APIKey: cfg.APIKey, SecretKey: cfg.SecretKey}
-		if err := ApplyProtocolAuth(req, pcfg, protocol.ManifestAuth{}); err != nil {
+		if err := protocol.ApplyManifestAuth(req, cfg.APIKey, protocol.ManifestAuth{}, time.Now().UTC()); err != nil {
 			return nil, "", err
 		}
 	}
@@ -341,7 +339,7 @@ func (svc Service) executeProtocolResultStream(store *gorm.DB, ctx context.Conte
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))
 	requestURL := ""
 	emit := func(statusCode int, responseBody []byte, err error) {
-		svc.emitProtocolCallLog(ctx, spec, method, requestURL, startedAt, statusCode, responseBody, err)
+		svc.emitProtocolCallLog(ctx, spec, method, requestURL, startedAt, 0, statusCode, responseBody, err)
 	}
 	if err := spec.Validate(); err != nil {
 		emit(0, nil, err)
@@ -377,8 +375,7 @@ func (svc Service) executeProtocolResultStream(store *gorm.DB, ctx context.Conte
 		req.Header.Set(name, value)
 	}
 	outbound.ApplyOutboundHeaders(req, cfg.Headers)
-	pcfg := channelsservice.ProtocolChannelConfig{APIKey: cfg.APIKey, SecretKey: cfg.SecretKey}
-	if err := ApplyProtocolAuth(req, pcfg, spec.Auth); err != nil {
+	if err := protocol.ApplyManifestAuth(req, cfg.APIKey, spec.Auth, time.Now().UTC()); err != nil {
 		emit(0, nil, err)
 		return nil, err
 	}

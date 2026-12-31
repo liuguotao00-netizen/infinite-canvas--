@@ -257,8 +257,8 @@ func TestPrepareVideoDraftTaskAndRequireSameBinding(t *testing.T) {
 		"config": map[string]any{},
 	}
 	createReq := generationsvc.CreateTaskRequest{Type: "canvas_video", SourceID: projectID}
-	if binding, err := prepareVideoDraftTask(store, Actor{ID: userID}, &createReq, createInput); err != nil || binding != nil {
-		t.Fatalf("create draft prepareVideoDraftTask = (%+v, %v)", binding, err)
+	if binding, keyID, err := prepareVideoDraftTask(store, Actor{ID: userID}, &createReq, createInput); err != nil || binding != nil || keyID != "" {
+		t.Fatalf("create draft prepareVideoDraftTask = (%+v, %q, %v)", binding, keyID, err)
 	}
 	if got, _ := createInput["metadata"].(map[string]any)["videoDraftReferenceOnly"].(bool); !got {
 		t.Fatal("create draft must preserve videoDraftReferenceOnly=true")
@@ -275,7 +275,7 @@ func TestPrepareVideoDraftTaskAndRequireSameBinding(t *testing.T) {
 		"metadata": map[string]any{"videoDraftSourceTaskId": sourceTaskID},
 		"config":   map[string]any{"vquality": "1080p"},
 	}
-	_, err = prepareVideoDraftTask(store, Actor{ID: userID}, &wrongModelReq, wrongModelInput)
+	_, _, err = prepareVideoDraftTask(store, Actor{ID: userID}, &wrongModelReq, wrongModelInput)
 	var appErr *kernel.AppError
 	if !errors.As(err, &appErr) || appErr.Status != 400 {
 		t.Fatalf("mismatched logical model err = %v, want 400 AppError", err)
@@ -295,7 +295,7 @@ func TestPrepareVideoDraftTaskAndRequireSameBinding(t *testing.T) {
 		},
 		"config": map[string]any{"vquality": "1080p"},
 	}
-	gotBinding, err := prepareVideoDraftTask(store, Actor{ID: userID}, &okReq, okInput)
+	gotBinding, _, err := prepareVideoDraftTask(store, Actor{ID: userID}, &okReq, okInput)
 	if err != nil || gotBinding == nil {
 		t.Fatalf("prepareVideoDraftTask() = (%+v, %v)", gotBinding, err)
 	}
@@ -550,7 +550,7 @@ func TestPrepareVideoDraftTaskRejectsNonBoolVideoDraftAndProviderOptionsBypass(t
 			"metadata": map[string]any{"videoDraft": bad},
 			"config":   map[string]any{"vquality": "1080p"},
 		}
-		_, err := prepareVideoDraftTask(store, actor, &req, input)
+		_, _, err := prepareVideoDraftTask(store, actor, &req, input)
 		var appErr *kernel.AppError
 		if !errors.As(err, &appErr) || appErr.Status != 400 {
 			t.Fatalf("prepareVideoDraftTask(videoDraft=%#v) err = %v, want 400 AppError", bad, err)
@@ -571,7 +571,7 @@ func TestPrepareVideoDraftTaskRejectsNonBoolVideoDraftAndProviderOptionsBypass(t
 			},
 			"config": map[string]any{"vquality": "720p"},
 		}
-		_, err := prepareVideoDraftTask(store, actor, &req, input)
+		_, _, err := prepareVideoDraftTask(store, actor, &req, input)
 		var appErr *kernel.AppError
 		if !errors.As(err, &appErr) || appErr.Status != 400 {
 			t.Fatalf("prepareVideoDraftTask(providerOptions=%#v) err = %v, want 400 AppError", injected, err)
@@ -623,7 +623,7 @@ func TestPrepareVideoDraftTaskRejectsNonBoolVideoDraftAndProviderOptionsBypass(t
 		"config":            map[string]any{"vquality": "480p"},
 		"capabilityOptions": map[string]any{"vquality": "1080p", "size": "16:9", "videoSeconds": 5},
 	}
-	if _, err := prepareVideoDraftTask(store, actor, &req, draftCreateInput); err != nil {
+	if _, _, err := prepareVideoDraftTask(store, actor, &req, draftCreateInput); err != nil {
 		t.Fatalf("prepareVideoDraftTask(create draft) err = %v", err)
 	}
 	if _, exists := draftCreateInput["capabilityOptions"]; exists {

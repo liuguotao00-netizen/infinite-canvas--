@@ -17,6 +17,8 @@ type ModelRequestIntent struct {
 	VideoDraft *protocol.VideoDraftRequest `json:"videoDraft,omitempty"`
 	// ReferenceVideoDurationsMs 仅用于报价；真实任务按后端实测时长计费。
 	ReferenceVideoDurationsMs []int64 `json:"referenceVideoDurationsMs,omitempty"`
+	// AffinityKey 标记会话级渠道亲和键（优先取 promptCacheKey，其次 conversationId），用于粘性选路提升 Prompt Cache 命中率。
+	AffinityKey string `json:"affinityKey,omitempty"`
 }
 
 // ImageQuote 图片用量计费的预估构成。

@@ -26,8 +26,8 @@ const (
 	DirectTextStepStaleUncertainReason = "Agent 同步思考步超时未收口，待人工核对"
 )
 
-// ReconcileStaleDirectTextOrders 兜底扫描超时未收口的 Agent 同步思考步直连账单
-// （task_id=” AND scene='agent_direct_text' AND status IN ('reserved','running')），
+// ReconcileStaleDirectTextOrders 兜底扫描超时未收口的全部无任务同步直连账单
+// （task_id=” AND status IN ('reserved','running')，覆盖 agent_direct_text、voice_design、voice_clone 等），
 // 按统一锁序（算力账户 → 账单）加锁复核后经唯一 CAS 状态机收敛为 uncertain，
 // 绝不自动退款、也不让冻结算力永久滞留。now 为零时取当前 UTC 时间；staleAfter <= 0 时取默认 20 分钟。
 func ReconcileStaleDirectTextOrders(store *gorm.DB, now time.Time, staleAfter time.Duration, limit int) (int, error) {
@@ -62,7 +62,7 @@ func ReconcileStaleDirectTextOrders(store *gorm.DB, now time.Time, staleAfter ti
 			if lockErr != nil {
 				return lockErr
 			}
-			if strings.TrimSpace(order.TaskID) != "" || strings.TrimSpace(order.Scene) != billingdto.SceneAgentDirectText {
+			if strings.TrimSpace(order.TaskID) != "" {
 				return nil
 			}
 			if order.Status != billingdto.BillingStatusReserved && order.Status != billingdto.BillingStatusRunning {
@@ -71,7 +71,7 @@ func ReconcileStaleDirectTextOrders(store *gorm.DB, now time.Time, staleAfter ti
 			if !directTextOrderStaleAt(order, cutoff) {
 				return nil
 			}
-			if markErr := markLockedOrderUncertain(tx, order, DirectTextStepStaleUncertainReason); markErr != nil {
+			if markErr := markLockedOrderUncertain(tx, order, staleDirectOrderUncertainReason(order.Scene)); markErr != nil {
 				if errors.Is(markErr, billingrepository.ErrBillingStateConflict) {
 					return nil
 				}
@@ -88,6 +88,20 @@ func ReconcileStaleDirectTextOrders(store *gorm.DB, now time.Time, staleAfter ti
 		}
 	}
 	return reconciled, nil
+}
+
+// staleDirectOrderUncertainReason 按直连账单场景生成清晰的中文人工核对说明。
+func staleDirectOrderUncertainReason(scene string) string {
+	switch strings.TrimSpace(scene) {
+	case billingdto.SceneAgentDirectText:
+		return DirectTextStepStaleUncertainReason
+	case "voice_design":
+		return "音色设计同步调用超时未收口，待人工核对"
+	case "voice_clone":
+		return "音色克隆同步调用超时未收口，待人工核对"
+	default:
+		return "同步直连调用超时未收口，待人工核对"
+	}
 }
 
 // directTextOrderStaleAt 校验订单最后活跃时间（优先 updated_at，缺省回退 created_at）是否已早于或等于 cutoff。

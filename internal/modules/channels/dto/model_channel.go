@@ -7,13 +7,15 @@ import (
 )
 
 // ModelChannel 系统渠道 DTO（对外接口与服务契约，不含持久化标签）。
-// 模型渠道用 APIFormat 拉上游目录。执行协议只写在 channel_models.protocol（注册表 providerId 或工作流协议，如 runninghub-workflow-image）。
+// API Key 唯一存储在 channel_api_keys，加载时预加载到 Keys 并将首把可用 Key 投影到 APIKey 供向后只读消费。
 type ModelChannel struct {
-	ID        string `json:"id"`
-	APIFormat string `json:"apiFormat,omitempty"`
-	Name      string `json:"name"`
-	BaseURL   string `json:"baseUrl"`
-	APIKey    string `json:"apiKey"`
+	ID               string          `json:"id"`
+	APIFormat        string          `json:"apiFormat,omitempty"`
+	Name             string          `json:"name"`
+	BaseURL          string          `json:"baseUrl"`
+	APIKey           string          `json:"apiKey"`
+	KeySelectionMode string          `json:"keySelectionMode,omitempty"`
+	Keys             []ChannelAPIKey `json:"-"`
 	// Models 是 channel_models 启用行的反规范化缓存，不作为库存写权威。
 	Models []string `json:"models"`
 	// 以下仅供管理端展示 channel_models 库存统计。

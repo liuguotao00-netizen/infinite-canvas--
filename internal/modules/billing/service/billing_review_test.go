@@ -165,6 +165,13 @@ func TestRestoreWaiveKeepsRefundedAndAudits(t *testing.T) {
 	}
 }
 
+type stubUpstreamHTTPStatusErr struct {
+	code int
+}
+
+func (e stubUpstreamHTTPStatusErr) Error() string           { return fmt.Sprintf("upstream http %d", e.code) }
+func (e stubUpstreamHTTPStatusErr) UpstreamHTTPStatus() int { return e.code }
+
 func TestBillingFailureUncertainUsesTypedErrors(t *testing.T) {
 	if BillingFailureUncertain(nil) {
 		t.Fatal("nil must be certain")
@@ -172,8 +179,52 @@ func TestBillingFailureUncertainUsesTypedErrors(t *testing.T) {
 	if BillingFailureUncertain(kernel.BadRequest("提示词不能为空")) {
 		t.Fatal("business validation must not be treated as uncertain")
 	}
-	if BillingFailureUncertain(kernel.Conflict("状态冲突")) {
-		t.Fatal("conflict should not default uncertain")
+	rateLimitedAppErr := &kernel.AppError{Status: 429, Reason: kernel.ReasonRateLimited, Message: "请求过于频繁", Retryable: true}
+	if BillingFailureUncertain(rateLimitedAppErr) {
+		t.Fatal("429 definitive rejection must not be uncertain even when Retryable=true")
+	}
+	for _, code := range []int{400, 401, 403, 404, 422, 429} {
+		if BillingFailureUncertain(stubUpstreamHTTPStatusErr{code: code}) {
+			t.Fatalf("definitive upstream %d must not be uncertain", code)
+		}
+		if BillingFailureUncertain(fmt.Errorf("wrapped: %w", stubUpstreamHTTPStatusErr{code: code})) {
+			t.Fatalf("wrapped definitive upstream %d must not be uncertain", code)
+		}
+	}
+	if !BillingFailureUncertain(kernel.Conflict("重复提交冲突")) {
+		t.Fatal("409 conflict may already be in-flight and must be treated as uncertain")
+	}
+	for _, code := range []int{408, 409, 425, 500, 502, 504} {
+		if !BillingFailureUncertain(stubUpstreamHTTPStatusErr{code: code}) {
+			t.Fatalf("ambiguous/5xx upstream %d must be uncertain", code)
+		}
+		// 即使外层被包装进 400 AppError，底层携带 5xx/408/409/425 上游状态码时依然必须判定为 uncertain。
+		wrapped := kernel.BadRequest("bad")
+		wrapped.Cause = stubUpstreamHTTPStatusErr{code: code}
+		if !BillingFailureUncertain(wrapped) {
+			t.Fatalf("400 AppError wrapping upstream %d must still be uncertain", code)
+		}
+	}
+}
+
+func TestBillingFailureRequiresReviewImageUsage429Vs502(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	order := seedBillingOrder(t, store, billingdto.BillingOrder{
+		UserID: "u-img-429", IdempotencyKey: "k-img-429", BillingMode: billingdto.BillingModeImageUsage,
+		Capability: "image", ReservedAmountMicrocredits: 2_000_000, RequestHash: "h-img-429",
+	}, 2_000_000)
+	sources := SettlementSources{
+		SuccessfulCreate: func(*gorm.DB, string) (bool, error) { return false, nil },
+		IsUpstreamStatus: func(err error) bool {
+			var s stubUpstreamHTTPStatusErr
+			return s.code != 0 || err != nil // 即使外部注入宽泛返回 true，settlement 内部也必须豁免明确 4xx/429 未建单错误
+		},
+	}
+	if sources.BillingFailureRequiresReview(store, order.ID, "task-img-429", stubUpstreamHTTPStatusErr{code: 429}) {
+		t.Fatal("image_usage order with upstream 429 unsubmitted error must NOT require review (must auto-refund)")
+	}
+	if !sources.BillingFailureRequiresReview(store, order.ID, "task-img-502", stubUpstreamHTTPStatusErr{code: 502}) {
+		t.Fatal("image_usage order with upstream 502 must require review (uncertain)")
 	}
 }
 

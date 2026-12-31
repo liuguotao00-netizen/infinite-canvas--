@@ -3,17 +3,30 @@ package service
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"mfncanvas/internal/shared/protocol"
 )
 
-// capabilitySpecWithRoutePresets 合并多线路能力画像；图片走 imageParameters 专用合并。
+// CapabilitySpecWithRoutePresets 合并多线路能力画像：
+//   - 图片线路含 ImageParameters 时走结构化 imageParameters 合并并按裁剪后的 options 过滤 ImageSize.Presets；
+//   - 传统图片线路（无 ImageParameters 但线路含 ImageSize.Presets）同样动态合并 ImageSize 并按 options.size / options.imageResolution 过滤预设。
 func CapabilitySpecWithRoutePresets(spec CapabilitySpec, routes []CapabilitySpec) CapabilitySpec {
 	if NormalizeCapability(spec.Capability) == "image" {
 		for _, route := range routes {
 			if len(route.ImageParameters) > 0 {
 				return EffectiveImageParameterSpec(spec, routes)
 			}
+		}
+		merged := mergeCapabilityImageSize(routes)
+		if merged != nil {
+			result := spec
+			if _, hasSize := result.Options["size"]; len(result.Options) > 0 && !hasSize {
+				result.ImageSize = nil
+			} else {
+				result.ImageSize = filterCapabilityImageSizeByOptions(merged, result.Options)
+			}
+			return result
 		}
 	}
 	return spec
@@ -138,9 +151,157 @@ func EffectiveImageParameterSpec(spec CapabilitySpec, routes []CapabilitySpec) C
 		result.ImageParameters = append(result.ImageParameters, p)
 	}
 	result.Options = imageParameterConstraints(result.ImageParameters)
-	result.ImageSize = mergeCapabilityImageSize(routes)
 	if _, ok := result.Options["size"]; !ok {
 		result.ImageSize = nil
+	} else {
+		result.ImageSize = filterCapabilityImageSizeByOptions(mergeCapabilityImageSize(routes), result.Options)
+	}
+	return result
+}
+
+func imageSizePresetKey(preset CapabilityImageSizePreset) string {
+	return strings.ToLower(strings.TrimSpace(preset.Tier)) + ":" +
+		strings.ToLower(strings.TrimSpace(preset.Ratio)) + ":" +
+		strings.ToLower(strings.TrimSpace(preset.Size))
+}
+
+// filterCapabilityImageSizeByOptions 按逻辑模型裁剪后的 options.size 与 options.imageResolution 过滤 ImageSize.Presets，
+// 避免裁剪掉的尺寸/清晰度档位仍残留在预设矩阵里展示给创作端。
+func filterCapabilityImageSizeByOptions(imageSize *CapabilityImageSize, options map[string]OptionConstraint) *CapabilityImageSize {
+	if imageSize == nil {
+		return nil
+	}
+	copied := *imageSize
+	copied.Presets = append([]CapabilityImageSizePreset(nil), imageSize.Presets...)
+	if len(copied.Presets) == 0 || len(options) == 0 {
+		return &copied
+	}
+	sizeConstraint, hasSize := options["size"]
+	filterBySize := hasSize && !isWildcardOptionConstraint(sizeConstraint) && len(sizeConstraint.Values) > 0
+	resConstraint, hasRes := options["imageResolution"]
+	filterByRes := hasRes && !isWildcardOptionConstraint(resConstraint) && len(resConstraint.Values) > 0
+	if !filterBySize && !filterByRes {
+		return &copied
+	}
+	filtered := make([]CapabilityImageSizePreset, 0, len(copied.Presets))
+	for _, preset := range copied.Presets {
+		if filterBySize {
+			sizeMatched := false
+			if strings.TrimSpace(preset.Size) != "" && MatchOptionConstraint("size", sizeConstraint, preset.Size) {
+				sizeMatched = true
+			}
+			if !sizeMatched && strings.TrimSpace(preset.Ratio) != "" && MatchOptionConstraint("size", sizeConstraint, preset.Ratio) {
+				sizeMatched = true
+			}
+			if !sizeMatched {
+				continue
+			}
+		}
+		if filterByRes && strings.TrimSpace(preset.Tier) != "" {
+			if !MatchOptionConstraint("imageResolution", resConstraint, preset.Tier) {
+				continue
+			}
+		}
+		filtered = append(filtered, preset)
+	}
+	if len(filtered) == 0 && !copied.AllowCustom {
+		return nil
+	}
+	copied.Presets = filtered
+	if strings.TrimSpace(copied.DefaultTier) != "" && len(filtered) > 0 {
+		tierExists := false
+		firstTier := ""
+		for _, preset := range filtered {
+			if t := strings.TrimSpace(preset.Tier); t != "" {
+				if firstTier == "" {
+					firstTier = t
+				}
+				if strings.EqualFold(t, strings.TrimSpace(copied.DefaultTier)) {
+					tierExists = true
+					break
+				}
+			}
+		}
+		if !tierExists {
+			copied.DefaultTier = firstTier
+		}
+	}
+	return &copied
+}
+
+// intersectCapabilityImageSize 计算多条图片供应线路的 ImageSize 交集，供逻辑模型交集边界预览与校验使用。
+func intersectCapabilityImageSize(specs []CapabilitySpec) *CapabilityImageSize {
+	if len(specs) == 0 {
+		return nil
+	}
+	for _, spec := range specs {
+		if spec.ImageSize == nil {
+			return nil
+		}
+	}
+	first := specs[0].ImageSize
+	result := &CapabilityImageSize{
+		Parameter:   first.Parameter,
+		AllowCustom: first.AllowCustom,
+		DefaultTier: first.DefaultTier,
+	}
+	presetSets := make([]map[string]bool, 0, len(specs)-1)
+	for _, spec := range specs[1:] {
+		part := spec.ImageSize
+		result.AllowCustom = result.AllowCustom && part.AllowCustom
+		if result.Parameter == "" {
+			result.Parameter = part.Parameter
+		} else if part.Parameter != "" && result.Parameter != part.Parameter {
+			result.Parameter = ""
+		}
+		set := make(map[string]bool, len(part.Presets))
+		for _, preset := range part.Presets {
+			if key := imageSizePresetKey(preset); key != "::" {
+				set[key] = true
+			}
+		}
+		presetSets = append(presetSets, set)
+	}
+	seen := make(map[string]bool, len(first.Presets))
+	common := make([]CapabilityImageSizePreset, 0, len(first.Presets))
+	for _, preset := range first.Presets {
+		key := imageSizePresetKey(preset)
+		if key == "::" || seen[key] {
+			continue
+		}
+		inAll := true
+		for _, set := range presetSets {
+			if !set[key] {
+				inAll = false
+				break
+			}
+		}
+		if inAll {
+			seen[key] = true
+			common = append(common, preset)
+		}
+	}
+	if len(common) == 0 && !result.AllowCustom {
+		return nil
+	}
+	result.Presets = common
+	if strings.TrimSpace(result.DefaultTier) != "" && len(common) > 0 {
+		tierExists := false
+		firstTier := ""
+		for _, preset := range common {
+			if t := strings.TrimSpace(preset.Tier); t != "" {
+				if firstTier == "" {
+					firstTier = t
+				}
+				if strings.EqualFold(t, strings.TrimSpace(result.DefaultTier)) {
+					tierExists = true
+					break
+				}
+			}
+		}
+		if !tierExists {
+			result.DefaultTier = firstTier
+		}
 	}
 	return result
 }
@@ -155,10 +316,10 @@ func mergeCapabilityImageSize(specs []CapabilitySpec) *CapabilityImageSize {
 		}
 		if result == nil {
 			copied := *part
+			copied.Presets = append([]CapabilityImageSizePreset(nil), part.Presets...)
 			result = &copied
 			for _, preset := range part.Presets {
-				key := preset.Tier + ":" + preset.Ratio + ":" + preset.Size
-				seen[key] = true
+				seen[imageSizePresetKey(preset)] = true
 			}
 			continue
 		}
@@ -167,9 +328,12 @@ func mergeCapabilityImageSize(specs []CapabilitySpec) *CapabilityImageSize {
 		} else if result.Parameter == "" {
 			result.Parameter = part.Parameter
 		}
+		if result.DefaultTier == "" && part.DefaultTier != "" {
+			result.DefaultTier = part.DefaultTier
+		}
 		result.AllowCustom = result.AllowCustom || part.AllowCustom
 		for _, preset := range part.Presets {
-			key := preset.Tier + ":" + preset.Ratio + ":" + preset.Size
+			key := imageSizePresetKey(preset)
 			if key == "::" || seen[key] {
 				continue
 			}

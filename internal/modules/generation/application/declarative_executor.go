@@ -429,7 +429,8 @@ func (svc Service) executeDeclarativeProtocolCreate(store *gorm.DB, ctx context.
 		return protocol.GenerationRequest{}, protocol.CreateResult{}, errors.New("声明式适配器无效")
 	}
 	ctx = withAdapterProtocolAnalytics(ctx, adapter)
-	request := protocolRequestFromInput(input)
+	meta := adapter.Metadata()
+	request := protocolRequestFromInputWithMeta(input, &meta)
 	transport := generationsvc.ProtocolTransportFromInput(input)
 	lookup, hasLookup := generationsvc.ProtocolReceiptAdapter(adapter)
 	createCtx := generationsvc.WithProviderRequestKind(ctx, requestKindCreate)

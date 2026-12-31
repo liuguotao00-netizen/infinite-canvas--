@@ -18,7 +18,7 @@ import (
 // 3) 非视频能力模型不投影 videoDraft。
 func TestPreviewLogicalModelCapabilityProjectsVideoDraft(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{})
+	svc := mustNewTestService(t, db, Deps{})
 	admin := testAdmin()
 
 	ch, err := svc.AdminCreateChannel(admin, channelssvc.AdminChannelCreateInput{

@@ -219,6 +219,32 @@ func ValidateVideoCapabilityConfig(value *VideoCapabilityConfig) error {
 	if len(value.Operations) == 0 || strings.TrimSpace(value.DefaultOperation) == "" || !containsCapabilityString(value.Operations, value.DefaultOperation) {
 		return fmt.Errorf("请至少配置一个生成模式，并选择默认模式")
 	}
+	if value.OutputFormat != nil {
+		if value.OutputFormat.Supported {
+			values := make([]string, 0, len(value.OutputFormat.Values))
+			seen := make(map[string]bool, len(value.OutputFormat.Values))
+			for _, raw := range value.OutputFormat.Values {
+				trimmed := strings.ToLower(strings.TrimSpace(raw))
+				if trimmed == "" || seen[trimmed] {
+					continue
+				}
+				seen[trimmed] = true
+				values = append(values, trimmed)
+			}
+			if len(values) == 0 {
+				return fmt.Errorf("开启视频输出格式时必须至少配置一个格式选项")
+			}
+			value.OutputFormat.Values = values
+			def := strings.ToLower(strings.TrimSpace(value.OutputFormat.Default))
+			if def == "" || !containsCapabilityString(values, def) {
+				return fmt.Errorf("默认视频输出格式必须属于支持值")
+			}
+			value.OutputFormat.Default = def
+		} else {
+			value.OutputFormat.Values = nil
+			value.OutputFormat.Default = ""
+		}
+	}
 	if err := validateVideoProcessingConfig(value.Processing, value.Operations); err != nil {
 		return err
 	}

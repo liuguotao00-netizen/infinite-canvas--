@@ -42,6 +42,15 @@ type MediaRecoveryInput struct {
 	TaskID string
 }
 
+// VideoProxyTarget 是视频内容代理转发上游所需的最小任务目标投影，
+// 携带原任务绑定的渠道 ID、单 Key 粘性 ID、模型键与上游任务号，供代理端按原 Key 鉴权拉流。
+type VideoProxyTarget struct {
+	ChannelID         string
+	ChannelKeyID      string
+	ModelKey          string
+	ProviderRequestID string
+}
+
 // BillingOrderView 是 generation 任务生命周期需要的账单窄投影。
 // 由 bootstrap 使用 billing 模块公开查询/写入能力转换，不跨模块引用 billing model。
 type BillingOrderView struct {
@@ -90,9 +99,12 @@ type TaskLogEntry struct {
 	Model                 string
 	ChannelID             string
 	ChannelName           string
+	ChannelKeyID          string
+	ChannelKeyMasked      string
 	Capability            string
 	StatusCode            int
 	DurationMs            int64
+	FirstTokenMs          int64
 	RequestBody           string
 	ResponseBody          string
 	Error                 string
@@ -113,6 +125,8 @@ type ProviderLogMeta struct {
 	BillingOrderID        string
 	ChannelID             string
 	ChannelName           string
+	ChannelKeyID          string
+	ChannelKeyMasked      string
 	Model                 string
 	Capability            string
 	Operation             string
@@ -249,6 +263,7 @@ type Task struct {
 	LogicalModelRevisionID string               `json:"logicalModelRevisionId,omitempty"`
 	RouteID                string               `json:"routeId,omitempty"`
 	ChannelModelID         string               `json:"channelModelId,omitempty"`
+	ChannelKeyID           string               `json:"channelKeyId,omitempty"`
 	ProtocolBindingJSON    string               `json:"-"`
 	// WorkflowPlanJSON 持久化 Prepare 阶段生成的不可变工作流执行计划，Submit 只读取不重算。
 	WorkflowPlanJSON string `json:"-"`

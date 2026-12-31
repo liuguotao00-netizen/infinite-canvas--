@@ -458,7 +458,7 @@ func TestRecordTaskRouteUpstreamFailureReportsCircuitBreaker(t *testing.T) {
 	var calls []call
 	svc := New(nil, Deps{
 		Channels: ChannelDeps{
-			RecordRouteUpstreamFailure: func(_ context.Context, chID, cmID string, status int, retryAfter time.Duration) {
+			RecordRouteUpstreamFailure: func(_ context.Context, chID, cmID string, status int, _ string, retryAfter time.Duration) {
 				calls = append(calls, call{channelID: chID, channelModelID: cmID, statusCode: status, retryAfter: retryAfter})
 			},
 		},
@@ -471,12 +471,14 @@ func TestRecordTaskRouteUpstreamFailureReportsCircuitBreaker(t *testing.T) {
 	svc.recordTaskRouteUpstreamFailure(context.Background(), task, generationsvc.ProtocolHTTPStatusError{StatusCode: 404})
 	svc.recordTaskRouteUpstreamFailure(context.Background(), task, generationsvc.ProtocolHTTPStatusError{StatusCode: 429, RetryAfter: 45 * time.Second})
 	svc.recordTaskRouteUpstreamFailure(context.Background(), task, generationsvc.ProtocolHTTPStatusError{StatusCode: 500})
-	if len(calls) != 3 {
-		t.Fatalf("expected 3 circuit breaker reports (401/404/429), got %+v", calls)
+	// 动态策略熔断下所有上游 HTTP 状态码均上报给熔断策略引擎裁决（含 429 Retry-After 透传）。
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 circuit breaker reports (401/404/429/500), got %+v", calls)
 	}
 	if calls[0].channelID != "ch-1" || calls[0].statusCode != 401 ||
 		calls[1].channelModelID != "cm-1" || calls[1].statusCode != 404 ||
-		calls[2].statusCode != 429 || calls[2].retryAfter != 45*time.Second {
+		calls[2].statusCode != 429 || calls[2].retryAfter != 45*time.Second ||
+		calls[3].statusCode != 500 {
 		t.Fatalf("unexpected circuit breaker calls: %+v", calls)
 	}
 }
@@ -657,7 +659,7 @@ func TestS3RateLimit429SyncRouteSwitchAndBusinessQuantity(t *testing.T) {
 		Channels: ChannelDeps{
 			GetModelChannel: getCh,
 			GetChannelModel: getModel,
-			RecordRouteUpstreamFailure: func(_ context.Context, _, _ string, statusCode int, _ time.Duration) {
+			RecordRouteUpstreamFailure: func(_ context.Context, _, _ string, statusCode int, _ string, _ time.Duration) {
 				recordedStatus = statusCode
 			},
 			ResolveLogicalModelSelectionExcluding: func(_ *gorm.DB, _ Actor, _ string, input map[string]any, _, _ string, exclude []string) (map[string]any, *channelsvc.RoutedModel, error) {

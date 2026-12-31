@@ -12,11 +12,13 @@ import (
 )
 
 const (
-	AdminChannelExportFormat  = "mfncanvas.system-channels"
-	AdminChannelExportVersion = 1
+	AdminChannelExportFormat       = "mfncanvas.system-channels"
+	AdminChannelExportVersion      = 1
+	ChannelAPIKeyUpdateModeAppend  = "append"
+	ChannelAPIKeyUpdateModeReplace = "replace"
 )
 
-// AdminChannelView 管理端脱敏渠道视图：永远不输出明文 apiKey / uploadApiKey，仅通过布尔标记回显已保存状态。
+// AdminChannelView 管理端脱敏渠道视图：永远不输出明文 apiKey / uploadApiKey，仅通过布尔标记与密钥池摘要回显状态。
 type AdminChannelView struct {
 	ID                  string                               `json:"id"`
 	APIFormat           string                               `json:"apiFormat"`
@@ -24,6 +26,8 @@ type AdminChannelView struct {
 	BaseURL             string                               `json:"baseUrl"`
 	APIKey              string                               `json:"apiKey"`
 	HasAPIKey           bool                                 `json:"hasApiKey"`
+	KeySelectionMode    string                               `json:"keySelectionMode"`
+	KeyPool             *channelsdto.ChannelKeyPoolSummary   `json:"keyPool,omitempty"`
 	UploadAPIKey        string                               `json:"uploadApiKey,omitempty"`
 	HasUploadAPIKey     bool                                 `json:"hasUploadApiKey"`
 	Models              []string                             `json:"models"`
@@ -39,19 +43,21 @@ type AdminChannelView struct {
 	UpdatedAt           time.Time                            `json:"updatedAt"`
 }
 
-// AdminChannelCreateInput 单条新建系统渠道入参。
+// AdminChannelCreateInput 单条新建系统渠道入参（apiKey 支持多行粘贴批量创建多把 Key）。
 type AdminChannelCreateInput struct {
-	Name           string                               `json:"name"`
-	APIFormat      string                               `json:"apiFormat"`
-	BaseURL        string                               `json:"baseUrl"`
-	APIKey         string                               `json:"apiKey"`
-	UploadAPIKey   string                               `json:"uploadApiKey,omitempty"`
-	Timeout        int                                  `json:"timeout"`
-	Enabled        *bool                                `json:"enabled,omitempty"`
-	Remark         string                               `json:"remark"`
-	BridgeID       string                               `json:"bridgeId,omitempty"`
-	MediaTransport *mediaconfig.ReferenceMediaTransport `json:"mediaTransport,omitempty"`
-	SortOrder      *int                                 `json:"sortOrder,omitempty"`
+	Name             string                               `json:"name"`
+	APIFormat        string                               `json:"apiFormat"`
+	BaseURL          string                               `json:"baseUrl"`
+	APIKey           string                               `json:"apiKey"`
+	APIKeys          []string                             `json:"apiKeys,omitempty"`
+	KeySelectionMode string                               `json:"keySelectionMode,omitempty"`
+	UploadAPIKey     string                               `json:"uploadApiKey,omitempty"`
+	Timeout          int                                  `json:"timeout"`
+	Enabled          *bool                                `json:"enabled,omitempty"`
+	Remark           string                               `json:"remark"`
+	BridgeID         string                               `json:"bridgeId,omitempty"`
+	MediaTransport   *mediaconfig.ReferenceMediaTransport `json:"mediaTransport,omitempty"`
+	SortOrder        *int                                 `json:"sortOrder,omitempty"`
 }
 
 // AdminChannelUpdateInput 单条更新系统渠道入参，强制要求携带 expectedUpdatedAt 乐观锁版本。
@@ -61,7 +67,10 @@ type AdminChannelUpdateInput struct {
 	APIFormat         *string                              `json:"apiFormat,omitempty"`
 	BaseURL           *string                              `json:"baseUrl,omitempty"`
 	APIKey            *string                              `json:"apiKey,omitempty"`
+	APIKeys           []string                             `json:"apiKeys,omitempty"`
+	APIKeyUpdateMode  string                               `json:"apiKeyUpdateMode,omitempty"`
 	ClearAPIKey       bool                                 `json:"clearApiKey,omitempty"`
+	KeySelectionMode  *string                              `json:"keySelectionMode,omitempty"`
 	UploadAPIKey      *string                              `json:"uploadApiKey,omitempty"`
 	ClearUploadAPIKey bool                                 `json:"clearUploadApiKey,omitempty"`
 	Timeout           *int                                 `json:"timeout,omitempty"`
@@ -116,7 +125,8 @@ func ToAdminChannelView(ch channelsdto.ModelChannel) AdminChannelView {
 		Name:                normalized.Name,
 		BaseURL:             normalized.BaseURL,
 		APIKey:              "",
-		HasAPIKey:           strings.TrimSpace(ch.APIKey) != "",
+		HasAPIKey:           strings.TrimSpace(ch.APIKey) != "" || len(ch.Keys) > 0,
+		KeySelectionMode:    NormalizeKeySelectionMode(normalized.KeySelectionMode),
 		UploadAPIKey:        "",
 		HasUploadAPIKey:     strings.TrimSpace(ch.UploadAPIKey) != "",
 		Models:              models,

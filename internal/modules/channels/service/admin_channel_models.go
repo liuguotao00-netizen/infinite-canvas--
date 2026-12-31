@@ -2,9 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	settingsdto "mfncanvas/internal/modules/settings/dto"
 	"mfncanvas/internal/platform/kernel"
 	pricevalue "mfncanvas/internal/shared/pricing"
 )
@@ -181,6 +185,9 @@ func PrepareWorkflowCapabilityConfigForSave(modelName string, raw json.RawMessag
 		return nil, kernel.BadRequest("工作流类型须为 workflow 或 app")
 	}
 	profile.Workflow.Kind = kind
+	if err := ValidateWorkflowFieldMappings(profile.Workflow.Fields); err != nil {
+		return nil, err
+	}
 	if profile.Version <= 0 {
 		profile.Version = 1
 	}
@@ -196,6 +203,170 @@ func PrepareWorkflowCapabilityConfigForSave(modelName string, raw json.RawMessag
 		return nil, kernel.BadRequest("capabilityConfig 无法解析")
 	}
 	return out, nil
+}
+
+// isAllowedWorkflowFieldSource 与 workflows/service.WorkflowFieldValue 的支持来源白名单严格对齐。
+func isAllowedWorkflowFieldSource(source string) bool {
+	switch source {
+	case "",
+		"prompt",
+		"systemPrompt",
+		"referenceImage",
+		"referenceVideo",
+		"referenceAudio",
+		"mask",
+		"size",
+		"aspectRatio",
+		"width",
+		"height",
+		"count",
+		"quality",
+		"transparentBackground",
+		"videoSeconds",
+		"vquality",
+		"videoGenerateAudio",
+		"videoWatermark",
+		"audioVoice",
+		"audioFormat",
+		"audioSpeed",
+		"audioInstructions":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateWorkflowFieldMappings 在工作流模型保存期强校验每个暴露字段映射：
+//   - nodeId 与 fieldName 均非空且不含 "::"，使规范 key（nodeId::fieldName）合法且表内唯一；
+//   - 若显式提供含 "::" 的 id，须与 nodeId::fieldName 保持一致；
+//   - source 必须为空或属于合法画布槽位来源枚举；
+//   - 若声明了 min/max/step（含 options[].range），强制合法数值且满足 min <= max、step > 0。
+func ValidateWorkflowFieldMappings(fields []settingsdto.WorkflowFieldMapping) error {
+	seen := make(map[string]bool, len(fields))
+	for i := range fields {
+		f := &fields[i]
+		nodeID := strings.TrimSpace(f.NodeID)
+		fieldName := strings.TrimSpace(f.FieldName)
+		if nodeID == "" || fieldName == "" || strings.Contains(nodeID, "::") || strings.Contains(fieldName, "::") {
+			return kernel.BadRequest(fmt.Sprintf("第 %d 个工作流字段缺少有效的 nodeId::fieldName 标识", i+1))
+		}
+		identity := nodeID + "::" + fieldName
+		if rawID := strings.TrimSpace(f.ID); rawID != "" && strings.Contains(rawID, "::") && rawID != identity {
+			return kernel.BadRequest(fmt.Sprintf("工作流字段标识 %q 与 %q 不一致", rawID, identity))
+		}
+		if seen[identity] {
+			return kernel.BadRequest(fmt.Sprintf("工作流字段标识重复：%s", identity))
+		}
+		seen[identity] = true
+
+		source := strings.TrimSpace(f.Source)
+		if !isAllowedWorkflowFieldSource(source) {
+			return kernel.BadRequest(fmt.Sprintf("工作流字段 %s 的映射来源无效：%s", identity, source))
+		}
+		f.NodeID = nodeID
+		f.FieldName = fieldName
+		f.Source = source
+
+		minVal, hasMin, err := parseOptionalWorkflowBound(f.Min, "min", identity)
+		if err != nil {
+			return err
+		}
+		maxVal, hasMax, err := parseOptionalWorkflowBound(f.Max, "max", identity)
+		if err != nil {
+			return err
+		}
+		stepVal, hasStep, err := parseOptionalWorkflowBound(f.Step, "step", identity)
+		if err != nil {
+			return err
+		}
+		if hasMin && hasMax && minVal > maxVal {
+			return kernel.BadRequest(fmt.Sprintf("工作流字段 %s 的最小值（%g）不能大于最大值（%g）", identity, minVal, maxVal))
+		}
+		if hasStep && stepVal <= 0 {
+			return kernel.BadRequest(fmt.Sprintf("工作流字段 %s 的步长必须大于 0", identity))
+		}
+		if err := validateWorkflowOptionRangeBounds(f.Options, identity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseOptionalWorkflowBound(raw any, label, identity string) (float64, bool, error) {
+	if raw == nil {
+		return 0, false, nil
+	}
+	if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+		return 0, false, nil
+	}
+	var (
+		val float64
+		err error
+	)
+	switch typed := raw.(type) {
+	case float64:
+		val = typed
+	case float32:
+		val = float64(typed)
+	case int:
+		val = float64(typed)
+	case int64:
+		val = float64(typed)
+	case json.Number:
+		val, err = typed.Float64()
+	default:
+		val, err = strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(raw)), 64)
+	}
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+		return 0, false, kernel.BadRequest(fmt.Sprintf("工作流字段 %s 的 %s 不是有效数字", identity, label))
+	}
+	return val, true, nil
+}
+
+func validateWorkflowOptionRangeBounds(options []any, identity string) error {
+	for _, opt := range options {
+		item, ok := opt.(map[string]any)
+		if !ok {
+			continue
+		}
+		sources := []map[string]any{item}
+		if r, ok := item["range"].(map[string]any); ok {
+			sources = append(sources, r)
+		}
+		for _, src := range sources {
+			minRaw := firstNonNilMapKey(src, "min", "minValue", "min_value")
+			maxRaw := firstNonNilMapKey(src, "max", "maxValue", "max_value")
+			stepRaw := firstNonNilMapKey(src, "step", "stepValue", "step_value")
+			minVal, hasMin, err := parseOptionalWorkflowBound(minRaw, "min", identity)
+			if err != nil {
+				return err
+			}
+			maxVal, hasMax, err := parseOptionalWorkflowBound(maxRaw, "max", identity)
+			if err != nil {
+				return err
+			}
+			stepVal, hasStep, err := parseOptionalWorkflowBound(stepRaw, "step", identity)
+			if err != nil {
+				return err
+			}
+			if hasMin && hasMax && minVal > maxVal {
+				return kernel.BadRequest(fmt.Sprintf("工作流字段 %s 的最小值（%g）不能大于最大值（%g）", identity, minVal, maxVal))
+			}
+			if hasStep && stepVal <= 0 {
+				return kernel.BadRequest(fmt.Sprintf("工作流字段 %s 的步长必须大于 0", identity))
+			}
+		}
+	}
+	return nil
+}
+
+func firstNonNilMapKey(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			return v
+		}
+	}
+	return nil
 }
 
 func AdminFirstNonEmpty(values ...string) string {

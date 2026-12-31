@@ -131,6 +131,7 @@ func (store *Store) SwitchTaskRouteInTx(tx *gorm.DB, taskID string, update TaskR
 		"next_poll_at":            nil,
 		"route_id":                strings.TrimSpace(update.RouteID),
 		"channel_model_id":        strings.TrimSpace(update.ChannelModelID),
+		"channel_key_id":          "",
 		"input_json":              update.InputJSON,
 		"protocol_binding_json":   strings.TrimSpace(update.ProtocolBindingJSON),
 		"provider_submit_key":     strings.TrimSpace(update.SubmitKey),

@@ -51,3 +51,106 @@ func TestPreflightMediaCandidatesSelectionAndEditImageRule(t *testing.T) {
 		t.Fatalf("conflicting model selection must fail: %#v", conflictRes)
 	}
 }
+
+func TestPreflightMediaCandidatesPixelEncodingDisabledResolutionMultiTierPresets(t *testing.T) {
+	enabled := true
+	disabled := false
+	values := []string{
+		"auto",
+		"1024x1024", "1824x1024", "1024x1824", "1360x1024", "1024x1360",
+		"2048x2048", "2752x1536", "1536x2752",
+		"2880x2880", "3840x2160", "2160x3840",
+	}
+	anyVals := make([]any, len(values))
+	for i, v := range values {
+		anyVals[i] = v
+	}
+	profile := &ModelCapabilityConfig{
+		Version: 1,
+		Image: &ImageCapabilityConfig{
+			MaxOutputs: 4,
+			Size: ImageSizeConfig{
+				Parameter: "size",
+				Values:    values,
+				Default:   "auto",
+				Presets:   openAIImageDefaultSizePresets(),
+			},
+			Parameters: []ImageProtocolParameter{
+				{
+					Name:     "size",
+					Label:    "画面尺寸",
+					Type:     "string",
+					Encoding: "pixels",
+					Values:   anyVals,
+					Default:  "auto",
+					Enabled:  &enabled,
+				},
+				{
+					Name:    "imageResolution",
+					Label:   "图片分辨率",
+					Type:    "string",
+					Values:  []any{"auto", "1k", "2k", "4k"},
+					Default: "auto",
+					Enabled: &disabled,
+				},
+			},
+		},
+	}
+
+	spec, err := CapabilitySpecFromModelCapabilityConfig(profile, "image")
+	if err != nil {
+		t.Fatalf("CapabilitySpecFromModelCapabilityConfig: %v", err)
+	}
+	if spec.ImageSize == nil || len(spec.ImageSize.Presets) == 0 {
+		t.Fatalf("disabled imageResolution with multi-tier presets must NOT clear spec.ImageSize.Presets: %#v", spec.ImageSize)
+	}
+	if _, hasRes := spec.Options["imageResolution"]; hasRes {
+		t.Fatalf("disabled imageResolution must not appear in spec.Options: %#v", spec.Options)
+	}
+
+	candidates := []AgentMediaCandidate{
+		{
+			Selection:     AgentMediaModelSelection{Kind: "channel", ChannelID: "ch-px", ModelKey: "gpt-image-px"},
+			Model:         "gpt-image-px",
+			ChannelID:     "ch-px",
+			Capability:    "image",
+			Available:     true,
+			ChannelConfig: profile,
+		},
+	}
+	strictMatch := func(s CapabilitySpec, intent ModelRequestIntent) CapabilityMatch {
+		intent = NormalizeImageSizeIntent(s, intent)
+		for name, val := range intent.Options {
+			if InactiveCapabilityOptionValue(name, val) {
+				continue
+			}
+			c, ok := s.Options[name]
+			if !ok || !MatchOptionConstraint(name, c, val) {
+				return CapabilityMatch{Matched: false, Reasons: []string{"参数 " + CapabilityOptionLabel(name) + "超出支持范围"}}
+			}
+		}
+		return CapabilityMatch{Matched: true}
+	}
+
+	for _, tc := range []struct {
+		inputSize string
+		wantSize  string
+	}{
+		{inputSize: "1:1", wantSize: "1024x1024"},
+		{inputSize: "9:16", wantSize: "1024x1824"},
+		{inputSize: "", wantSize: "auto"},
+	} {
+		in := map[string]any{"mode": "image"}
+		if tc.inputSize != "" {
+			in["size"] = tc.inputSize
+		}
+		res, selected := PreflightMediaCandidates("image", in, candidates, strictMatch)
+		if res["ok"] != true || selected == nil {
+			t.Fatalf("PreflightMediaCandidates(size=%q) failed: %#v", tc.inputSize, res)
+		}
+		norm, _ := res["normalized"].(map[string]any)
+		if got := norm["size"]; got != tc.wantSize {
+			t.Fatalf("PreflightMediaCandidates(size=%q) normalized.size = %#v, want %q", tc.inputSize, got, tc.wantSize)
+		}
+	}
+}

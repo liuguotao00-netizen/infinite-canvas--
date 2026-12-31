@@ -26,7 +26,7 @@ func GenerationInputFromTaskMap(task map[string]any) (Input, error) {
 	return input, nil
 }
 
-func AdmitImageTaskInput(task map[string]any, protocolID string, profile *ModelCapabilityConfig) error {
+func AdmitImageTaskInputWithOptions(task map[string]any, protocolID string, profile *ModelCapabilityConfig, opts CapabilityValidationOptions) error {
 	if task == nil || profile == nil || profile.Image == nil {
 		return nil
 	}
@@ -40,13 +40,17 @@ func AdmitImageTaskInput(task map[string]any, protocolID string, profile *ModelC
 	if err := ImageSizePresetReadyError(profile.Image, gen.Config.InterfaceType); err != nil {
 		return kernel.BadRequest(err.Error())
 	}
-	if err := ValidateImageTaskWithResolvedSize(task, &gen, profile.Image); err != nil {
+	if err := ValidateImageTaskWithResolvedSizeWithOptions(task, &gen, profile.Image, opts); err != nil {
 		return kernel.BadRequest(err.Error())
 	}
 	return nil
 }
 
 func AdmitVideoTaskInput(task map[string]any, protocolID string, profile *ModelCapabilityConfig) error {
+	return AdmitVideoTaskInputWithOptions(task, protocolID, profile, CapabilityValidationOptions{})
+}
+
+func AdmitVideoTaskInputWithOptions(task map[string]any, protocolID string, profile *ModelCapabilityConfig, opts CapabilityValidationOptions) error {
 	if task == nil || profile == nil || profile.Video == nil {
 		return nil
 	}
@@ -65,7 +69,7 @@ func AdmitVideoTaskInput(task map[string]any, protocolID string, profile *ModelC
 		config["size"] = gen.Config.Size
 		config["vquality"] = gen.Config.VQuality
 	}
-	if err := ValidateVideoTask(profile.Video, &gen); err != nil {
+	if err := ValidateVideoTaskWithOptions(profile.Video, &gen, opts); err != nil {
 		return kernel.BadRequest(err.Error())
 	}
 	writeAdmittedVideoConfig(task, gen)

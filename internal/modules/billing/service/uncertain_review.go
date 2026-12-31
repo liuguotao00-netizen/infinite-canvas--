@@ -66,7 +66,10 @@ func manualSettlementAmount(order *billingdto.BillingOrder, req AdminSettlementE
 	}
 	hasTokens := req.InputTokens > 0 || req.OutputTokens > 0 || req.CachedTokens > 0 || req.CacheWriteTokens > 0
 	if req.AmountMicrocredits == 0 && req.DurationMs == 0 && !hasTokens {
-		if order.BillingMode == billingdto.BillingModeImageUsage && strings.TrimSpace(order.ImageUsageJSON) != "" {
+		if !HasDirectSettlementEvidence(order) {
+			return 0, kernel.BadRequest("必须提供核定金额、实测时长或 Token 使用量证据")
+		}
+		if order.BillingMode == billingdto.BillingModeImageUsage {
 			if order.ActualAmountMicrocredits > 0 {
 				return resolve(order.ActualAmountMicrocredits)
 			}
@@ -82,13 +85,35 @@ func manualSettlementAmount(order *billingdto.BillingOrder, req AdminSettlementE
 			order.UncappedAmountMicrocredits = resolvedOrder.UncappedAmountMicrocredits
 			return amount, nil
 		}
-		if order.UsageAvailable || (order.BillingMode == billingdto.BillingModeFixedRequest && order.ReservedAmountMicrocredits > 0) {
-			if order.ActualAmountMicrocredits > 0 {
-				return resolve(order.ActualAmountMicrocredits)
+		if order.ActualAmountMicrocredits > 0 {
+			return resolve(order.ActualAmountMicrocredits)
+		}
+		if order.BillingMode == billingdto.BillingModeFixedRequest {
+			return resolve(order.ReservedAmountMicrocredits)
+		}
+		if order.BillingMode == billingdto.BillingModeToken {
+			evidence := billingdto.SettlementEvidence{
+				Capability: order.Capability,
+				TokenUsage: &billingdto.SettlementTokenUsage{
+					InputTokens:      order.InputTokens,
+					OutputTokens:     order.OutputTokens,
+					CachedTokens:     order.CachedTokens,
+					CacheWriteTokens: order.CacheWriteTokens,
+					Available:        true,
+				},
 			}
-			if order.BillingMode == billingdto.BillingModeFixedRequest {
-				return resolve(order.ReservedAmountMicrocredits)
+			patch, resolvedOrder, err := computeSettlementPatchForOrder(order, evidence, 0)
+			if err != nil {
+				return 0, kernel.BadRequest("结算金额无法核定：" + err.Error())
 			}
+			amount, err := resolve(patch.ActualMicro)
+			if err != nil {
+				return 0, err
+			}
+			order.Quantity = resolvedOrder.Quantity
+			order.TokenPriceRule = resolvedOrder.TokenPriceRule
+			order.UncappedAmountMicrocredits = resolvedOrder.UncappedAmountMicrocredits
+			return amount, nil
 		}
 		return 0, kernel.BadRequest("必须提供核定金额、实测时长或 Token 使用量证据")
 	}

@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
+	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/observability"
 )
 
@@ -66,13 +67,18 @@ func runPaymentWorkerLoop(ctx context.Context, backoff time.Duration, loop func(
 	}
 }
 
-// runWithPaymentWorkerLock 通过 PG 会话级非阻塞咨询锁保证多实例下同一支付后台周期互斥执行；
+// runWithPaymentWorkerLock 统一复用 platform/database.TryWithAdvisoryLock 保证多实例下同一支付后台周期互斥执行；
 // 若已被其他实例持有则静默跳过本轮，若 ctx 已取消则立即退出。
 func runWithPaymentWorkerLock(store *gorm.DB, ctx context.Context, lockName string, fn func(context.Context)) {
 	if ctx.Err() != nil {
 		return
 	}
-	_, err := paymentrepository.NewStore(store).TryWithAdvisoryLock(ctx, lockName, fn)
+	_, err := database.TryWithAdvisoryLock(ctx, store, "payment-worker:"+lockName, func(lockCtx context.Context) error {
+		if fn != nil {
+			fn(lockCtx)
+		}
+		return nil
+	})
 	if err != nil && ctx.Err() == nil {
 		slog.Warn(fmt.Sprintf("payment worker advisory lock failed: lock=%s err=%v", lockName, err))
 	}

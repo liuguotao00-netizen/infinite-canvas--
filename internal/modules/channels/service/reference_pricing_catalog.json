@@ -1,0 +1,251 @@
+[
+  {
+    "id": "gpt-image-1",
+    "aliases": ["gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini"],
+    "providerName": "OpenAI",
+    "capability": "image",
+    "currency": "USD",
+    "billingMode": "per_call",
+    "note": "参考 OpenAI 官方图像按画质与画幅阶梯成本价（USD/张）",
+    "tiers": [
+      { "name": "低质量 · 1024x1024", "selector": { "quality": "low", "size": "1024x1024" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.011 },
+      { "name": "中质量 · 1024x1024", "selector": { "quality": "medium", "size": "1024x1024" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.042 },
+      { "name": "高质量 · 1024x1024", "selector": { "quality": "high", "size": "1024x1024" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.167 },
+      { "name": "高质量 · 1536x1024", "selector": { "quality": "high", "size": "1536x1024" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.25 }
+    ]
+  },
+  {
+    "id": "gemini-image",
+    "aliases": ["gemini-2.5-flash-image", "gemini-3-pro-image", "gemini-3.1-flash-image", "nano-banana", "nano-banana-pro"],
+    "providerName": "Google Gemini",
+    "capability": "image",
+    "currency": "USD",
+    "billingMode": "per_call",
+    "note": "参考 Google Gemini / Nano Banana 图像按分辨率档位官方成本（USD/张）",
+    "tiers": [
+      { "name": "1K 分辨率", "selector": { "imageResolution": "1k" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.039 },
+      { "name": "2K 分辨率", "selector": { "imageResolution": "2k" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.134 },
+      { "name": "4K 分辨率", "selector": { "imageResolution": "4k" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.24 }
+    ]
+  },
+  {
+    "id": "imagen-4",
+    "aliases": ["imagen-3", "imagen-4", "imagen-4.0-generate", "imagen-4.0-ultra", "imagen-4.0-fast"],
+    "providerName": "Google Imagen",
+    "capability": "image",
+    "currency": "USD",
+    "billingMode": "per_call",
+    "note": "参考 Google Imagen 官方单张生成成本（USD/张）",
+    "tiers": [
+      { "name": "默认规格", "selector": {}, "billingMode": "per_call", "currency": "USD", "unitCost": 0.04 }
+    ]
+  },
+  {
+    "id": "doubao-seedream",
+    "aliases": ["doubao-seedream-3-0", "doubao-seedream-4-0", "doubao-seedream-4-5", "doubao-seedream-5-0", "doubao-seedream-5-5", "seedream"],
+    "providerName": "火山方舟 Seedream",
+    "capability": "image",
+    "currency": "CNY",
+    "billingMode": "per_call",
+    "note": "参考火山方舟 Seedream 官方按张公开价（CNY/张）",
+    "tiers": [
+      { "name": "1K / 默认规格", "selector": { "imageResolution": "1k" }, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.20 },
+      { "name": "2K 分辨率", "selector": { "imageResolution": "2k" }, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.25 },
+      { "name": "4K 分辨率", "selector": { "imageResolution": "4k" }, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.35 }
+    ]
+  },
+  {
+    "id": "qwen-image",
+    "aliases": ["qwen-image", "qwen-image-2.0", "qwen-image-3.0", "qwen-image-edit", "wanx-v2", "wan2.1-t2i"],
+    "providerName": "阿里百炼 Qwen / Wanx",
+    "capability": "image",
+    "currency": "CNY",
+    "billingMode": "per_call",
+    "note": "参考阿里百炼通义千问图像 / 万相官方按张公开价（CNY/张）",
+    "tiers": [
+      { "name": "默认规格", "selector": {}, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.25 }
+    ]
+  },
+  {
+    "id": "flux-pro",
+    "aliases": ["flux-pro-1.1", "flux-pro-1.1-ultra", "flux-kontext-pro", "flux-kontext-max", "flux-dev"],
+    "providerName": "Black Forest Labs",
+    "capability": "image",
+    "currency": "USD",
+    "billingMode": "per_call",
+    "note": "参考 BFL FLUX 官方 API 基准成本（USD/张）",
+    "tiers": [
+      { "name": "标准规格", "selector": {}, "billingMode": "per_call", "currency": "USD", "unitCost": 0.04 }
+    ]
+  },
+  {
+    "id": "kling-image",
+    "aliases": ["kling-v1-5", "kling-v2-image", "kling-image"],
+    "providerName": "快手可灵 Kling",
+    "capability": "image",
+    "currency": "CNY",
+    "billingMode": "per_call",
+    "note": "参考可灵开放平台图像基准成本（CNY/张）",
+    "tiers": [
+      { "name": "默认规格", "selector": {}, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.14 }
+    ]
+  },
+  {
+    "id": "doubao-seedance-2.5",
+    "aliases": ["doubao-seedance-1-0", "doubao-seedance-1-5", "doubao-seedance-2-0", "doubao-seedance-2-5", "seedance"],
+    "providerName": "火山方舟 Seedance",
+    "capability": "video",
+    "currency": "CNY",
+    "billingMode": "per_second",
+    "note": "参考火山方舟 Seedance 按分辨率与有声开关折算每秒公开价（CNY/秒）",
+    "tiers": [
+      { "name": "480p · 无声", "selector": { "resolution": "480p", "generateAudio": "false" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.24 },
+      { "name": "720p · 无声", "selector": { "resolution": "720p", "generateAudio": "false" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.45 },
+      { "name": "720p · 有声", "selector": { "resolution": "720p", "generateAudio": "true" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.72 },
+      { "name": "1080p · 无声", "selector": { "resolution": "1080p", "generateAudio": "false" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.96 },
+      { "name": "1080p · 有声", "selector": { "resolution": "1080p", "generateAudio": "true" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 1.44 }
+    ]
+  },
+  {
+    "id": "wan-video",
+    "aliases": ["wan2.1-t2v", "wan2.1-i2v", "wan2.5", "wan2.6", "wan3.0", "wan-3.0", "wanx2.1"],
+    "providerName": "阿里百炼通义万相 Wan",
+    "capability": "video",
+    "currency": "CNY",
+    "billingMode": "per_second",
+    "note": "参考阿里百炼通义万相视频按分辨率公开价（CNY/秒）",
+    "tiers": [
+      { "name": "480p", "selector": { "resolution": "480p" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.30 },
+      { "name": "720p", "selector": { "resolution": "720p" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.60 },
+      { "name": "1080p", "selector": { "resolution": "1080p" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 1.00 }
+    ]
+  },
+  {
+    "id": "kling-video",
+    "aliases": ["kling-v1-6", "kling-v2", "kling-v2-1", "kling-v2-5", "kling-v3", "kling-v4", "kling-video"],
+    "providerName": "快手可灵 Kling Video",
+    "capability": "video",
+    "currency": "CNY",
+    "billingMode": "per_second",
+    "note": "参考可灵视频开放平台按画质与有声档位公开价（CNY/秒）",
+    "tiers": [
+      { "name": "720p 标准 · 无声", "selector": { "resolution": "720p", "generateAudio": "false" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.40 },
+      { "name": "1080p 高品质 · 无声", "selector": { "resolution": "1080p", "generateAudio": "false" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.70 },
+      { "name": "1080p 高品质 · 有声", "selector": { "resolution": "1080p", "generateAudio": "true" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 1.00 }
+    ]
+  },
+  {
+    "id": "veo-3",
+    "aliases": ["veo-2", "veo-2.0", "veo-3", "veo-3.0", "veo-3.1", "veo-3-fast"],
+    "providerName": "Google Veo",
+    "capability": "video",
+    "currency": "USD",
+    "billingMode": "per_second",
+    "note": "参考 Google Veo 官方按秒定价（USD/秒）",
+    "tiers": [
+      { "name": "720p · 无声", "selector": { "resolution": "720p", "generateAudio": "false" }, "billingMode": "per_second", "currency": "USD", "unitCost": 0.20 },
+      { "name": "720p · 有声", "selector": { "resolution": "720p", "generateAudio": "true" }, "billingMode": "per_second", "currency": "USD", "unitCost": 0.40 },
+      { "name": "1080p · 有声", "selector": { "resolution": "1080p", "generateAudio": "true" }, "billingMode": "per_second", "currency": "USD", "unitCost": 0.75 }
+    ]
+  },
+  {
+    "id": "sora-2",
+    "aliases": ["sora-2", "sora-2-pro"],
+    "providerName": "OpenAI Sora",
+    "capability": "video",
+    "currency": "USD",
+    "billingMode": "per_second",
+    "note": "参考 OpenAI Sora 2 官方按分辨率每秒基准价（USD/秒）",
+    "tiers": [
+      { "name": "720p", "selector": { "resolution": "720p" }, "billingMode": "per_second", "currency": "USD", "unitCost": 0.10 },
+      { "name": "1080p", "selector": { "resolution": "1080p" }, "billingMode": "per_second", "currency": "USD", "unitCost": 0.30 }
+    ]
+  },
+  {
+    "id": "minimax-hailuo",
+    "aliases": ["minimax-hailuo", "hailuo-02", "hailuo-2.3", "video-01", "minimax-h3-video"],
+    "providerName": "MiniMax 海螺视频",
+    "capability": "video",
+    "currency": "CNY",
+    "billingMode": "per_second",
+    "note": "参考 MiniMax 海螺视频官方公开价（CNY/秒）",
+    "tiers": [
+      { "name": "768p / 720p", "selector": { "resolution": "720p" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.35 },
+      { "name": "1080p", "selector": { "resolution": "1080p" }, "billingMode": "per_second", "currency": "CNY", "unitCost": 0.65 }
+    ]
+  },
+  {
+    "id": "openai-tts",
+    "aliases": ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"],
+    "providerName": "OpenAI Audio",
+    "capability": "audio",
+    "currency": "USD",
+    "billingMode": "per_call",
+    "note": "参考 OpenAI TTS 按次估算基准（默认千字短句，USD）",
+    "tiers": [
+      { "name": "语音合成", "selector": { "operation": "text_to_speech" }, "billingMode": "per_call", "currency": "USD", "unitCost": 0.015 }
+    ]
+  },
+  {
+    "id": "minimax-speech",
+    "aliases": ["speech-02-hd", "speech-02-turbo", "speech-2.5", "minimax-speech"],
+    "providerName": "MiniMax Speech",
+    "capability": "audio",
+    "currency": "CNY",
+    "billingMode": "per_call",
+    "note": "参考 MiniMax 语音合成/设计/克隆公开基准（CNY）",
+    "tiers": [
+      { "name": "语音合成", "selector": { "operation": "text_to_speech" }, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.12 },
+      { "name": "音色设计", "selector": { "operation": "voice_design" }, "billingMode": "per_call", "currency": "CNY", "unitCost": 0.50 },
+      { "name": "音色克隆", "selector": { "operation": "voice_clone" }, "billingMode": "per_call", "currency": "CNY", "unitCost": 1.00 }
+    ]
+  },
+  {
+    "id": "claude-sonnet-4",
+    "aliases": ["claude-sonnet-4", "claude-4-sonnet", "claude-3-7-sonnet", "claude-3-5-sonnet"],
+    "providerName": "Anthropic",
+    "capability": "text",
+    "currency": "USD",
+    "billingMode": "per_token",
+    "note": "离线兜底参考价（USD / 1M Tokens）；联网时优先拉取 models.dev 实时价格",
+    "tiers": [
+      { "name": "Token 计费", "selector": {}, "billingMode": "per_token", "currency": "USD", "inputTokenCost": 3.0, "outputTokenCost": 15.0, "cachedTokenCost": 0.3, "cacheWriteTokenCost": 3.75 }
+    ]
+  },
+  {
+    "id": "gemini-2.5-pro",
+    "aliases": ["gemini-2.5-pro", "gemini-2.5-pro-preview"],
+    "providerName": "Google Gemini",
+    "capability": "text",
+    "currency": "USD",
+    "billingMode": "per_token",
+    "note": "离线兜底参考价（USD / 1M Tokens）；联网时优先拉取 models.dev 实时价格",
+    "tiers": [
+      { "name": "Token 计费", "selector": {}, "billingMode": "per_token", "currency": "USD", "inputTokenCost": 1.25, "outputTokenCost": 10.0, "cachedTokenCost": 0.3125 }
+    ]
+  },
+  {
+    "id": "gemini-2.5-flash",
+    "aliases": ["gemini-2.5-flash", "gemini-2.5-flash-preview"],
+    "providerName": "Google Gemini",
+    "capability": "text",
+    "currency": "USD",
+    "billingMode": "per_token",
+    "note": "离线兜底参考价（USD / 1M Tokens）；联网时优先拉取 models.dev 实时价格",
+    "tiers": [
+      { "name": "Token 计费", "selector": {}, "billingMode": "per_token", "currency": "USD", "inputTokenCost": 0.15, "outputTokenCost": 0.60, "cachedTokenCost": 0.0375 }
+    ]
+  },
+  {
+    "id": "deepseek-chat",
+    "aliases": ["deepseek-chat", "deepseek-v3", "deepseek-reasoner", "deepseek-r1"],
+    "providerName": "DeepSeek",
+    "capability": "text",
+    "currency": "USD",
+    "billingMode": "per_token",
+    "note": "离线兜底参考价（USD / 1M Tokens）；联网时优先拉取 models.dev 实时价格",
+    "tiers": [
+      { "name": "Token 计费", "selector": {}, "billingMode": "per_token", "currency": "USD", "inputTokenCost": 0.27, "outputTokenCost": 1.10, "cachedTokenCost": 0.07 }
+    ]
+  }
+]

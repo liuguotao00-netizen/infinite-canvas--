@@ -24,7 +24,7 @@ func TestFetchChannelModelCatalogLimitsResponseSize(t *testing.T) {
 	defer server.Close()
 	pool := outbound.NewPool()
 	t.Cleanup(pool.Close)
-	svc := New(nil, Deps{Pool: pool})
+	svc := mustNewTestService(t, nil, Deps{Pool: pool})
 	if _, err := svc.FetchChannelModelCatalog(channelssvc.ChannelModelsRequest{BaseURL: server.URL, APIKey: "k", APIFormat: "openai"}); err == nil {
 		t.Fatal("oversized model catalog must be rejected")
 	} else if !strings.Contains(err.Error(), "大小限制") {
@@ -43,7 +43,7 @@ func TestFetchChannelModelCatalogSuccess(t *testing.T) {
 	defer server.Close()
 	pool := outbound.NewPool()
 	t.Cleanup(pool.Close)
-	svc := New(nil, Deps{Pool: pool})
+	svc := mustNewTestService(t, nil, Deps{Pool: pool})
 	items, err := svc.FetchChannelModelCatalog(channelssvc.ChannelModelsRequest{BaseURL: server.URL, APIKey: "k", APIFormat: "openai"})
 	if err != nil || len(items) != 2 {
 		t.Fatalf("catalog items = %#v err=%v", items, err)

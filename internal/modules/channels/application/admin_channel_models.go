@@ -400,6 +400,12 @@ func validatePriceTierSelector(capability string, raw json.RawMessage, selector 
 				if !ok {
 					continue
 				}
+				if key == "operation" {
+					if text != "text_to_image" && text != "image_to_image" {
+						return kernel.BadRequest("图片价格档 operation 仅支持 text_to_image 或 image_to_image")
+					}
+					continue
+				}
 				param, allowed := byName[key]
 				if !allowed || !param.Pricing {
 					return kernel.BadRequest("价格档条件 " + key + " 不受当前图片参数支持")

@@ -73,7 +73,7 @@ func (svc Service) QuoteChannelModel(userID string, req channelssvc.ChannelModel
 	if operation := strings.TrimSpace(req.Intent.Operation); operation != "" {
 		input["operation"] = operation
 	}
-	if err := svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionQuote); err != nil {
+	if err := svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionQuote, false); err != nil {
 		return nil, err
 	}
 	admittedConfig, _ := input["config"].(map[string]any)
@@ -139,7 +139,7 @@ func (svc Service) QuoteLogicalModel(userID string, logicalModelID string, inten
 	if operation := strings.TrimSpace(routed.Intent.Operation); operation != "" {
 		input["operation"] = operation
 	}
-	if err := svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionQuote); err != nil {
+	if err := svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionQuote, false); err != nil {
 		return nil, err
 	}
 	config, _ := input["config"].(map[string]any)

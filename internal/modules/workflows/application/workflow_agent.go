@@ -47,6 +47,13 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 		return svc.draftResponseFromTask(existing, requestHash, false)
 	}
 
+	// 前置内容合规审核：在建单、扣费与调用上游模型前校验提示词与参考图。
+	if svc.deps.ModerateInput != nil {
+		if modErr := svc.deps.ModerateInput(ctx, []string{prompt}, request.References); modErr != nil {
+			return workflowssvc.WorkflowAgentDraftResponse{}, modErr
+		}
+	}
+
 	modelName, err := svc.workflowDraftModel(store, request.Model)
 	if err != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, err
@@ -54,7 +61,7 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 	if svc.deps.UserCanUseRemoteChannel == nil || !svc.deps.UserCanUseRemoteChannel(user) {
 		return workflowssvc.WorkflowAgentDraftResponse{}, kernel.Unauthorized(kernel.MsgLoginRequired)
 	}
-	channel, err := svc.workflowDraftChannel(store, user.ID, request, modelName)
+	channel, err := svc.workflowDraftChannel(ctx, store, user.ID, request, modelName)
 	if err != nil {
 		return workflowssvc.WorkflowAgentDraftResponse{}, err
 	}
@@ -78,7 +85,8 @@ func (svc Service) DraftCreativeWorkflow(ctx context.Context, request workflowss
 		ProviderSubmitKey: uuid.NewString(), ProviderDispatchState: generationdto.ProviderDispatchPending,
 		Source: "workflow", Type: "canvas_text", Status: taskstate.TaskStatusQueued,
 		Prompt: prompt, Provider: strings.TrimSpace(channel.APIFormat), Model: modelName,
-		InputJSON: string(inputJSON), RouteRun: 1,
+		ChannelKeyID: strings.TrimSpace(channel.SelectedKeyID),
+		InputJSON:    string(inputJSON), RouteRun: 1,
 	}
 	var billingOrder *BillingOrder
 	txErr := store.Transaction(func(tx *gorm.DB) error {
@@ -216,6 +224,7 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 		svc.logAgentCall(traceCtx, LogEntry{
 			UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
 			Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+			ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
 			Capability: "text", RequestKind: "create", StatusCode: 0, DurationMs: time.Since(startedAt).Milliseconds(),
 			RequestBody: requestLogBody, Error: err.Error(), Billable: false,
 			ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
@@ -233,6 +242,7 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 		svc.logAgentCall(traceCtx, LogEntry{
 			UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
 			Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+			ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
 			Capability: "text", RequestKind: "create", StatusCode: response.StatusCode,
 			DurationMs: time.Since(startedAt).Milliseconds(), RequestBody: requestLogBody,
 			ResponseBody: string(responseBody), Error: string(responseBody), Billable: false,
@@ -255,6 +265,7 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 		svc.logAgentCall(traceCtx, LogEntry{
 			UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
 			Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+			ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
 			Capability: "text", RequestKind: "create", StatusCode: response.StatusCode,
 			DurationMs: time.Since(startedAt).Milliseconds(), RequestBody: requestLogBody,
 			ResponseBody: string(responseBody), Error: parseErr.Error(), Billable: false,
@@ -276,6 +287,7 @@ func (svc Service) executeAgentDraft(ctx context.Context, user Actor, channel ch
 	svc.logAgentCall(traceCtx, LogEntry{
 		UserID: user.ID, UserDisplayName: user.Username, TaskID: task.ID, Source: "workflow", Path: "/workflows/agent-draft",
 		Method: http.MethodPost, UpstreamURL: upstreamURL, Model: modelName, ChannelID: channel.ID, ChannelName: channel.Name,
+		ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
 		Capability: "text", RequestKind: "create", StatusCode: response.StatusCode,
 		DurationMs: time.Since(startedAt).Milliseconds(), RequestBody: requestLogBody,
 		ResponseBody: "[redacted draft]", Billable: creditsEnabled,
@@ -477,7 +489,9 @@ func (svc Service) withWorkflowAgentLogMeta(ctx context.Context, user Actor, cha
 	}
 	meta := ProviderLogMeta{
 		UserID: user.ID, UserDisplayName: user.Username,
-		ChannelID: channel.ID, ChannelName: channel.Name, Model: modelName, Capability: "text",
+		ChannelID: channel.ID, ChannelName: channel.Name,
+		ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
+		Model: modelName, Capability: "text",
 		ProtocolPluginID: protocolPluginID, ProtocolPluginName: protocolPluginName,
 		ProtocolPluginVersion: protocolPluginVersion, ProtocolProviderID: protocolProviderID,
 	}
@@ -585,11 +599,26 @@ func (svc Service) workflowDraftModel(store *gorm.DB, modelName string) (string,
 	return "", kernel.BadRequest("请先配置文本模型")
 }
 
-func (svc Service) workflowDraftChannel(store *gorm.DB, userID string, request workflowssvc.WorkflowAgentDraftRequest, modelName string) (channelsdto.ChannelRuntime, error) {
+func (svc Service) workflowDraftChannel(ctx context.Context, store *gorm.DB, userID string, request workflowssvc.WorkflowAgentDraftRequest, modelName string) (channelsdto.ChannelRuntime, error) {
 	if svc.deps.SelectModelChannel == nil {
 		return channelsdto.ChannelRuntime{}, errors.New("模型渠道选择未初始化")
 	}
-	return svc.deps.SelectModelChannel(store, modelName)
+	channel, err := svc.deps.SelectModelChannel(store, modelName)
+	if err != nil {
+		return channelsdto.ChannelRuntime{}, err
+	}
+	if svc.deps.AcquireChannelRuntime != nil && strings.TrimSpace(channel.ID) != "" {
+		rt, found, acqErr := svc.deps.AcquireChannelRuntime(ctx, store, channel.ID, channelssvc.KeySelectOptions{})
+		if acqErr != nil {
+			return channelsdto.ChannelRuntime{}, acqErr
+		}
+		if found {
+			channel.APIKey = rt.APIKey
+			channel.SelectedKeyID = rt.SelectedKeyID
+			channel.SelectedKeyMasked = rt.SelectedKeyMasked
+		}
+	}
+	return channel, nil
 }
 
 func (svc Service) workflowAgentMessages(store *gorm.DB, prompt string, references []string) []map[string]any {

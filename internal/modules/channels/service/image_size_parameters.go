@@ -118,7 +118,10 @@ func activeImageSizePresets(image *ImageCapabilityConfig) []ImageSizePreset {
 	}
 	declaresResolution := false
 	for _, field := range image.Parameters {
-		declaresResolution = declaresResolution || field.Name == "imageResolution"
+		if field.Name == "imageResolution" && imageParameterEnabled(field) {
+			declaresResolution = true
+			break
+		}
 	}
 	if !declaresResolution && image.Size.Parameter == "size" {
 		return image.Size.Presets
@@ -127,9 +130,12 @@ func activeImageSizePresets(image *ImageCapabilityConfig) []ImageSizePreset {
 	if !ok {
 		return nil
 	}
+	if tier == "" {
+		return image.Size.Presets
+	}
 	result := make([]ImageSizePreset, 0, len(image.Size.Presets))
 	for _, preset := range image.Size.Presets {
-		if preset.Tier == tier {
+		if strings.EqualFold(strings.TrimSpace(preset.Tier), tier) {
 			result = append(result, preset)
 		}
 	}
@@ -140,29 +146,56 @@ func singleImageSizeTier(image *ImageCapabilityConfig) (string, bool) {
 	if image == nil {
 		return "", false
 	}
-	if strings.TrimSpace(image.Size.DefaultTier) != "" {
-		return strings.TrimSpace(image.Size.DefaultTier), true
+	if defaultTier := strings.TrimSpace(image.Size.DefaultTier); defaultTier != "" && !strings.EqualFold(defaultTier, "auto") && !strings.EqualFold(defaultTier, "any") {
+		return defaultTier, true
 	}
 	for _, field := range image.Parameters {
-		if field.Name == "imageResolution" && field.Default != nil && field.Default != "auto" {
-			return fmt.Sprint(field.Default), true
+		if field.Name == "imageResolution" && imageParameterEnabled(field) && field.Default != nil {
+			text := strings.TrimSpace(fmt.Sprint(field.Default))
+			if text != "" && !strings.EqualFold(text, "auto") && !strings.EqualFold(text, "any") {
+				return text, true
+			}
 		}
 	}
-	for _, preset := range image.Size.Presets {
-		if preset.Size == image.Size.Default {
-			return preset.Tier, true
+	defaultSize := strings.TrimSpace(image.Size.Default)
+	if defaultSize != "" && !strings.EqualFold(defaultSize, "auto") {
+		for _, preset := range image.Size.Presets {
+			if strings.EqualFold(strings.TrimSpace(preset.Size), defaultSize) && strings.TrimSpace(preset.Tier) != "" {
+				return strings.TrimSpace(preset.Tier), true
+			}
 		}
 	}
 	if len(image.Size.Presets) == 0 {
 		return "", true
 	}
-	tier := image.Size.Presets[0].Tier
+	tier := strings.TrimSpace(image.Size.Presets[0].Tier)
+	allSame := true
+	has1K := false
+	firstNonEmpty := ""
 	for _, preset := range image.Size.Presets {
-		if preset.Tier != tier {
-			return "", false
+		pt := strings.TrimSpace(preset.Tier)
+		if firstNonEmpty == "" && pt != "" {
+			firstNonEmpty = pt
+		}
+		if strings.EqualFold(pt, "1k") {
+			has1K = true
+		}
+		if !strings.EqualFold(pt, tier) {
+			allSame = false
 		}
 	}
-	return tier, true
+	if allSame {
+		return tier, true
+	}
+	// 模型未启用独立 imageResolution 参数但预设含多档位（如 1k/2k/4k）且 Default 为 auto 或比例时，
+	// 优先激活 1k 默认档位（若无 1k 则回退首个非空档位），绝不将合法 Presets 清空为 nil。
+	if has1K {
+		return "1k", true
+	}
+	if firstNonEmpty != "" {
+		return firstNonEmpty, true
+	}
+	return "", false
 }
 
 func singlePresetTier(presets []ImageSizePreset) string {

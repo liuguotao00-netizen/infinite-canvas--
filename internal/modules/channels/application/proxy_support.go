@@ -8,6 +8,7 @@ import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/protocol"
 )
 
 // CanUseRemoteModelChannel 登录用户默认可使用云端渠道。
@@ -107,7 +108,7 @@ func (svc Service) ApplyChannelModelOutboundAuth(req *http.Request, channel chan
 	protocolID, release := channelssvc.BuildChannelModelProtocolBinding(svc.store, channel, modelKey)
 	protocolID = strings.TrimSpace(protocolID)
 	if protocolID == "" {
-		channelssvc.SetModelChannelAuthHeader(req, channel)
+		channelssvc.ApplyChannelCatalogAuth(req, channel)
 		return nil
 	}
 	registry, err := svc.protocolRegistry()
@@ -124,11 +125,8 @@ func (svc Service) ApplyChannelModelOutboundAuth(req *http.Request, channel chan
 	}
 	metadata := adapter.Metadata()
 	if metadata.Execution == "declarative" && strings.TrimSpace(metadata.Auth.Type) != "" {
-		if svc.deps.ApplyProtocolAuth != nil {
-			return svc.deps.ApplyProtocolAuth(req, channelssvc.ProtocolChannelConfig{APIKey: channel.APIKey}, metadata.Auth)
-		}
-		return kernel.BadRequest("协议鉴权端口尚未接入")
+		return protocol.ApplyManifestAuth(req, channel.APIKey, metadata.Auth, time.Now().UTC())
 	}
-	channelssvc.ApplySystemProxyBuiltinAuth(req, channel.APIKey, channelsdto.ChannelInterfaceType(protocolID))
+	protocol.ApplyBuiltinFormatAuth(req, protocolID, channel.APIKey)
 	return nil
 }

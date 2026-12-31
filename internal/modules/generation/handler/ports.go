@@ -10,12 +10,14 @@ import (
 
 // 按用例显式绑定依赖，处理请求时不再查找服务。
 type Endpoints struct {
-	UserFromContext        func(ctx context.Context) (AuthUser, bool)
-	RequireWritable        func(userID string) error
-	ShutdownCh             <-chan struct{}
-	TaskTextEventsUseCases TaskTextEventsUseCases
-	TasksUseCases          TasksUseCases
-	VoiceStudioUseCases    VoiceStudioUseCases
+	UserFromContext           func(ctx context.Context) (AuthUser, bool)
+	RequireWritable           func(userID string) error
+	ShutdownCh                <-chan struct{}
+	TaskTextEventsUseCases    TaskTextEventsUseCases
+	TasksUseCases             TasksUseCases
+	VoiceStudioUseCases       VoiceStudioUseCases
+	ProductCardVisionUseCases ProductCardVisionUseCases
+	GenerationPolicyUseCases  GenerationPolicyUseCases
 }
 
 type TaskTextEventsUseCases struct {
@@ -39,4 +41,13 @@ type TasksUseCases struct {
 type VoiceStudioUseCases struct {
 	ExecuteDirectVoiceDesign func(ctx context.Context, actor userprincipal.Actor, req generationdto.DirectVoiceDesignRequest) (*generationdto.DirectVoiceStudioResult, error)
 	ExecuteDirectVoiceClone  func(ctx context.Context, actor userprincipal.Actor, req generationdto.DirectVoiceCloneRequest) (*generationdto.DirectVoiceStudioResult, error)
+}
+
+type ProductCardVisionUseCases struct {
+	AnalyzeProductCard func(ctx context.Context, actor userprincipal.Actor, req generationdto.AnalyzeProductCardRequest) (generationdto.AnalyzeProductCardResponse, error)
+}
+
+type GenerationPolicyUseCases struct {
+	AdminGetGenerationPolicy  func(ctx context.Context, actor userprincipal.Actor) (generationdto.GenerationPolicySetting, error)
+	AdminSaveGenerationPolicy func(ctx context.Context, actor userprincipal.Actor, input generationdto.GenerationPolicySetting) (generationdto.GenerationPolicySetting, error)
 }

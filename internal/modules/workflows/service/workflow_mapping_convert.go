@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -366,11 +367,16 @@ func ValidateWorkflowFieldValue(field settingsdto.WorkflowFieldMapping, value an
 	switch kind {
 	case "TEXT", "STRING", "COMBO":
 		if _, ok := value.(string); !ok {
-			value = fmt.Sprint(value)
+			value = formatWorkflowScalar(value)
+		}
+	case "SELECT", "LIST":
+		// 枚举类型同时兼容字符串与 JSON float64 数值选项，先保留原值类型供下方选项精确对齐。
+		if num, ok := normalizeWorkflowExactInt(value); ok {
+			value = num
 		}
 	case "BOOLEAN", "BOOL":
 		if _, ok := value.(bool); !ok {
-			switch strings.ToLower(strings.TrimSpace(fmt.Sprint(value))) {
+			switch strings.ToLower(strings.TrimSpace(formatWorkflowScalar(value))) {
 			case "true":
 				value = true
 			case "false":
@@ -380,25 +386,20 @@ func ValidateWorkflowFieldValue(field settingsdto.WorkflowFieldMapping, value an
 			}
 		}
 	case "INTEGER", "INT":
-		text := strings.TrimSpace(fmt.Sprint(value))
-		integer, parseErr := strconv.ParseInt(text, 10, 64)
-		if parseErr != nil {
-			number, floatErr := strconv.ParseFloat(text, 64)
-			if floatErr != nil || math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number || number < float64(math.MinInt64) || number >= float64(math.MaxInt64) {
-				return nil, errors.New("需要整数")
-			}
-			integer = int64(number)
+		integer, ok := parseWorkflowExactInt(value)
+		if !ok {
+			return nil, errors.New("需要整数")
 		}
 		value = integer
 	case "NUMBER", "FLOAT", "SLIDER":
-		number, parseErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(value)), 64)
-		if parseErr != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+		number, ok := parseWorkflowFiniteFloat(value)
+		if !ok {
 			return nil, errors.New("需要有效数字")
 		}
 		value = number
 	}
 	if kind == "NUMBER" || kind == "FLOAT" || kind == "INTEGER" || kind == "INT" || kind == "SLIDER" {
-		number, _ := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(value)), 64)
+		number, _ := parseWorkflowFiniteFloat(value)
 		minimum, hasMinimum := workflowFieldBound(field.Min, field.Options, "min", "minValue", "min_value")
 		maximum, hasMaximum := workflowFieldBound(field.Max, field.Options, "max", "maxValue", "max_value")
 		step, hasStep := workflowFieldBound(field.Step, field.Options, "step", "stepValue", "step_value")
@@ -422,51 +423,187 @@ func ValidateWorkflowFieldValue(field settingsdto.WorkflowFieldMapping, value an
 			}
 		}
 	}
-	choices := make([]string, 0, len(workflowFieldAllowedOptions(field)))
-	for _, option := range workflowFieldAllowedOptions(field) {
-		if candidate, ok := workflowOptionScalar(option); ok {
-			choices = append(choices, candidate)
+	type workflowChoice struct {
+		label  string
+		rawVal any
+	}
+	rawOptions := workflowFieldAllowedOptions(field)
+	choices := make([]workflowChoice, 0, len(rawOptions))
+	choiceLabels := make([]string, 0, len(rawOptions))
+	for _, option := range rawOptions {
+		if candidate, rawVal, ok := workflowOptionEntry(option); ok {
+			choices = append(choices, workflowChoice{label: candidate, rawVal: rawVal})
+			choiceLabels = append(choiceLabels, candidate)
 		}
 	}
 	if len(choices) > 0 {
+		valueText := formatWorkflowScalar(value)
+		valueNum, valueIsNum := parseWorkflowFiniteFloat(value)
+		isNumericKind := kind == "NUMBER" || kind == "FLOAT" || kind == "INTEGER" || kind == "INT" || kind == "SLIDER"
+		isEnumKind := kind == "SELECT" || kind == "LIST" || kind == "COMBO"
 		allowed := false
-		for _, option := range choices {
-			matches := option == fmt.Sprint(value)
-			if kind == "NUMBER" || kind == "FLOAT" || kind == "INTEGER" || kind == "INT" || kind == "SLIDER" {
-				optionNumber, optionErr := strconv.ParseFloat(strings.TrimSpace(option), 64)
-				valueNumber, valueErr := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(value)), 64)
-				matches = optionErr == nil && valueErr == nil && optionNumber == valueNumber
+		for _, choice := range choices {
+			matches := choice.label == valueText
+			if !matches && (isNumericKind || isEnumKind) {
+				optionNum, optionIsNum := parseWorkflowFiniteFloat(choice.rawVal)
+				if !optionIsNum {
+					optionNum, optionIsNum = parseWorkflowFiniteFloat(choice.label)
+				}
+				if optionIsNum && valueIsNum && optionNum == valueNum {
+					matches = true
+				}
 			}
 			if matches {
 				allowed = true
+				if isEnumKind {
+					// 按枚举选项声明的规范形态回填（例如字符串枚举 "20" 对齐 float64(20.0)，整数枚举 20 对齐 int64(20)）。
+					switch typed := choice.rawVal.(type) {
+					case string:
+						value = typed
+					default:
+						if exactInt, ok := normalizeWorkflowExactInt(choice.rawVal); ok {
+							value = exactInt
+						} else if choice.rawVal != nil {
+							value = choice.rawVal
+						}
+					}
+				}
 				break
 			}
 		}
 		if !allowed {
-			return nil, fmt.Errorf("值不在允许选项内：%v", choices)
+			return nil, fmt.Errorf("值不在允许选项内：%v", choiceLabels)
 		}
 	}
 	return value, nil
 }
 
-func workflowOptionScalar(option any) (string, bool) {
+func formatWorkflowScalar(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return typed
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case int32:
+		return strconv.FormatInt(int64(typed), 10)
+	case uint:
+		return strconv.FormatUint(uint64(typed), 10)
+	case uint64:
+		return strconv.FormatUint(typed, 10)
+	case float64:
+		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && math.Trunc(typed) == typed && typed >= float64(math.MinInt64) && typed < float64(math.MaxInt64) {
+			return strconv.FormatInt(int64(typed), 10)
+		}
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case float32:
+		return formatWorkflowScalar(float64(typed))
+	case json.Number:
+		if i, err := typed.Int64(); err == nil {
+			return strconv.FormatInt(i, 10)
+		}
+		if f, err := typed.Float64(); err == nil {
+			return formatWorkflowScalar(f)
+		}
+		return typed.String()
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+func normalizeWorkflowExactInt(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed), true
+	case int32:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	case float64:
+		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && math.Trunc(typed) == typed && typed >= float64(math.MinInt64) && typed < float64(math.MaxInt64) {
+			return int64(typed), true
+		}
+		return 0, false
+	case float32:
+		return normalizeWorkflowExactInt(float64(typed))
+	case json.Number:
+		if i, err := typed.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := typed.Float64(); err == nil {
+			return normalizeWorkflowExactInt(f)
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func parseWorkflowExactInt(value any) (int64, bool) {
+	if i, ok := normalizeWorkflowExactInt(value); ok {
+		return i, true
+	}
+	text := strings.TrimSpace(formatWorkflowScalar(value))
+	if text == "" {
+		return 0, false
+	}
+	if integer, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return integer, true
+	}
+	number, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number || number < float64(math.MinInt64) || number >= float64(math.MaxInt64) {
+		return 0, false
+	}
+	return int64(number), true
+}
+
+func parseWorkflowFiniteFloat(value any) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, !math.IsNaN(typed) && !math.IsInf(typed, 0)
+	case float32:
+		f := float64(typed)
+		return f, !math.IsNaN(f) && !math.IsInf(f, 0)
+	case int:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case json.Number:
+		f, err := typed.Float64()
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	default:
+		text := strings.TrimSpace(formatWorkflowScalar(value))
+		if text == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(text, 64)
+		return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	}
+}
+
+func workflowOptionEntry(option any) (string, any, bool) {
 	if item, ok := option.(map[string]any); ok {
 		for _, key := range []string{"min", "max", "step", "minValue", "maxValue", "stepValue", "range"} {
 			if _, exists := item[key]; exists {
-				return "", false
+				return "", nil, false
 			}
 		}
 		for _, key := range []string{"value", "id", "key", "name", "label"} {
 			if value, exists := item[key]; exists && value != nil {
-				return fmt.Sprint(value), true
+				return formatWorkflowScalar(value), value, true
 			}
 		}
-		return "", false
+		return "", nil, false
 	}
 	if option == nil {
-		return "", false
+		return "", nil, false
 	}
-	return fmt.Sprint(option), true
+	return formatWorkflowScalar(option), option, true
 }
 
 func workflowFieldBound(direct any, options []any, keys ...string) (float64, bool) {

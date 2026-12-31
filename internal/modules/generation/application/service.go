@@ -200,20 +200,27 @@ type SettingsDeps struct {
 // ChannelDeps 承载 Channels 领域的窄能力端口。
 type ChannelDeps struct {
 	GetModelChannel                       func(store *gorm.DB, id string) (channelsdto.ChannelRuntime, bool, error)
+	AcquireModelChannel                   func(ctx context.Context, store *gorm.DB, id string, opts channelsservice.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error)
 	GetChannelModel                       func(store *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error)
 	GetChannelModelByID                   func(store *gorm.DB, id string) (ChannelModel, bool, error)
 	AttachChannelModelPriceTiers          func(store *gorm.DB, row *ChannelModel) error
 	ResolveStoredChannelModelCapability   func(store *gorm.DB, row ChannelModel) (*channelsservice.ModelCapabilityConfig, error)
 	ResolveLogicalModelSelection          func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation, requiredRouteID string) (map[string]any, *channelsservice.RoutedModel, error)
 	ResolveLogicalModelSelectionExcluding func(store *gorm.DB, actor Actor, logicalModelID string, input map[string]any, taskType, operation string, excludeRouteIDs []string) (map[string]any, *channelsservice.RoutedModel, error)
-	RecordRouteUpstreamFailure            func(ctx context.Context, channelID, channelModelID string, statusCode int, retryAfter time.Duration)
-	SelectModelChannel                    func(modelKey, channelID string) (channelsdto.ChannelRuntime, error)
+	RecordRouteUpstreamFailure            func(ctx context.Context, channelID, channelModelID string, statusCode int, errorText string, retryAfter time.Duration)
+	RecordRouteUpstreamFailureWithKey     func(ctx context.Context, channelID, channelModelID, channelKeyID string, statusCode int, errorText string, retryAfter time.Duration)
+	RecordRouteSuccess                    func(ctx context.Context, logicalModelID, affinityKey, routeID string, switched bool)
+	RecordChannelKeySuccess               func(ctx context.Context, channelID, affinityKey, keyID string, switched bool)
+	MaxFailoverAttempts                   func() int
 	BuildChannelModelProtocolBinding      func(store *gorm.DB, channel channelsdto.ChannelRuntime, modelKey string) (protocolID, release string)
 	IsDeclarativeProtocol                 func(protocolID string) (bool, error)
 	ResolveSystemChannelModelSelection    func(store *gorm.DB, check func(string) (bool, error), actor Actor, input map[string]any, taskType, operation string) (map[string]any, error)
 	ValidateTaskCapability                func(store *gorm.DB, input map[string]any) error
+	ValidateTaskCapabilityWithOptions     func(store *gorm.DB, input map[string]any, compressEnabled bool) error
 	ChannelMediaTransport                 func(store *gorm.DB, channelID string) (*channelsservice.ReferenceMediaTransport, error)
 	ApplyChannelModelOutboundAuth         func(req *http.Request, channel channelsdto.ChannelRuntime, modelKey string) error
+	ListAgentTextModels                   func(ctx context.Context, userID string) ([]channelsservice.AgentTextModelInfo, error)
+	ResolveAgentTextModel                 func(ctx context.Context, userID, model, channelID, providerModelKey string, excludeRouteIDs []string) (channelsservice.AgentTextModelInfo, error)
 }
 
 // WorkflowDeps 承载 Workflows 领域的窄能力端口。
@@ -235,7 +242,7 @@ type BillingDeps struct {
 	GetBillingOrder              func(store *gorm.DB, orderID string) (*generationdto.BillingOrderView, error)
 	UpdateBillingOrderTaskID     func(store *gorm.DB, orderID, taskID string) error
 	MarkBillingRunning           func(store *gorm.DB, orderID, providerRequestID string) error
-	BillingFailureRequiresReview func(store *gorm.DB, orderID, taskID string, cause error) bool
+	BillingFailureRequiresReview func(store *gorm.DB, orderID, dispatchState string, cause error) bool
 	RecordBillingTokenUsage      func(store *gorm.DB, orderID string, usageBody []byte) error
 	// FinalizeTaskOutcomeInTx 是任务终态与账单终态同事务收敛的唯一入口（由 billing 模块实现注入）。
 	FinalizeTaskOutcomeInTx func(tx *gorm.DB, orderID string, outcome billingdto.TaskSettlementOutcome) error
@@ -284,6 +291,8 @@ type MediaDeps struct {
 	OpenGenerationMedia func(ctx context.Context, object generationsvc.GenerationMediaObject) (io.ReadCloser, error)
 	MediaByteLimit      func(store *gorm.DB) (int64, error)
 	ProviderResourceURL func(store *gorm.DB, object generationsvc.GenerationMediaObject) (string, error)
+	// PublishEphemeralMedia 可选端口：按内容 SHA256 将内存衍生图（压缩/EXIF 扶正后）发布到对象存储并返回短效签名 URL。
+	PublishEphemeralMedia func(ctx context.Context, contentSHA256, mimeType string, data []byte, ttl time.Duration) (string, error)
 }
 
 // RuntimeDeps 承载 Runtime 领域的窄能力端口。
@@ -298,6 +307,7 @@ type RuntimeDeps struct {
 	RunWorker        func(ctx context.Context, claim func() func()) error
 	ProtocolRegistry func() (*protocol.Registry, error)
 	Pool             OutboundPool
+	PolicyHolder     *generationsvc.GenerationPolicyHolder
 }
 
 // AdminDeps 承载 Admin 领域的窄能力端口。
@@ -316,11 +326,12 @@ type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
-// Service 承载生成任务查询、取消、恢复、创建、执行与协议编排用例。
+// Service 承载生成任务查询、取消、恢复、创建、执行、策略自治与协议编排用例。
 type Service struct {
-	store   *gorm.DB
-	deps    Deps
-	metrics *observability.Metrics
+	store        *gorm.DB
+	deps         Deps
+	metrics      *observability.Metrics
+	policyHolder *generationsvc.GenerationPolicyHolder
 }
 
 func (svc Service) recordTaskTransition(taskType string, from, to taskstate.TaskStatus) {
@@ -334,7 +345,11 @@ func (svc Service) recordTaskTransition(taskType string, from, to taskstate.Task
 }
 
 func New(store *gorm.DB, deps Deps) Service {
-	return Service{store: store, deps: deps, metrics: deps.Metrics}
+	holder := deps.Runtime.PolicyHolder
+	if holder == nil {
+		holder = generationsvc.NewGenerationPolicyHolder(nil)
+	}
+	return Service{store: store, deps: deps, metrics: deps.Metrics, policyHolder: holder}
 }
 
 // WithContext 返回绑定指定请求上下文的浅拷贝 Service，确保下游数据库读写响应调用方取消。

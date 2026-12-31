@@ -12,6 +12,7 @@ import (
 	"time"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelssvc "mfncanvas/internal/modules/channels/service"
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	workflowsservice "mfncanvas/internal/modules/workflows/service"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -24,7 +25,7 @@ func (svc Service) InspectAdminRunningHub(ctx context.Context, index *int, chann
 	if strings.TrimSpace(channel.BaseURL) == "" && strings.TrimSpace(input.BaseURL) != "" {
 		channel.BaseURL = strings.TrimSpace(input.BaseURL)
 	}
-	resolved, err := svc.resolveAdminChannel(channel, index)
+	resolved, err := svc.resolveAdminChannel(ctx, channel, index)
 	if err != nil {
 		return WorkflowEntry{}, err
 	}
@@ -111,7 +112,7 @@ func (svc Service) inspectRunningHub(ctx context.Context, input workflowsservice
 // resolveAdminChannel 解析管理员渠道探查目标；
 // 当调用方留空 APIKey 时仅允许在目标 BaseURL 与已存渠道一致（或未指定 BaseURL 时沿用已存 BaseURL）下回填旧密钥，
 // 若提交了与已存渠道不同的 BaseURL 则严禁回填旧 APIKey，防止将隐藏密钥发送到第三方地址。
-func (svc Service) resolveAdminChannel(channel channelsdto.ChannelRuntime, index *int) (channelsdto.ChannelRuntime, error) {
+func (svc Service) resolveAdminChannel(ctx context.Context, channel channelsdto.ChannelRuntime, index *int) (channelsdto.ChannelRuntime, error) {
 	resolved := channel
 	submittedBaseURL := strings.TrimSpace(resolved.BaseURL)
 	if strings.TrimSpace(resolved.APIKey) == "" && svc.deps.LoadSystemChannels != nil {
@@ -121,16 +122,23 @@ func (svc Service) resolveAdminChannel(channel channelsdto.ChannelRuntime, index
 		}
 		matched, ok := matchSavedRunningHubChannel(resolved, saved, index)
 		if ok {
-			if submittedBaseURL == "" {
-				resolved.BaseURL = matched.BaseURL
-				resolved.APIKey = matched.APIKey
+			sameOrigin := submittedBaseURL == "" || workflowsservice.SameRunningHubBaseURL(submittedBaseURL, matched.BaseURL)
+			if sameOrigin {
+				if submittedBaseURL == "" {
+					resolved.BaseURL = matched.BaseURL
+				}
 				if strings.TrimSpace(resolved.Name) == "" {
 					resolved.Name = matched.Name
 				}
-			} else if workflowsservice.SameRunningHubBaseURL(submittedBaseURL, matched.BaseURL) {
 				resolved.APIKey = matched.APIKey
-				if strings.TrimSpace(resolved.Name) == "" {
-					resolved.Name = matched.Name
+				if strings.TrimSpace(resolved.APIKey) == "" && svc.deps.AcquireChannelRuntime != nil && strings.TrimSpace(matched.ID) != "" {
+					if rt, found, acqErr := svc.deps.AcquireChannelRuntime(ctx, svc.store, matched.ID, channelssvc.KeySelectOptions{}); acqErr != nil {
+						return channelsdto.ChannelRuntime{}, acqErr
+					} else if found {
+						resolved.APIKey = rt.APIKey
+						resolved.SelectedKeyID = rt.SelectedKeyID
+						resolved.SelectedKeyMasked = rt.SelectedKeyMasked
+					}
 				}
 			}
 		}

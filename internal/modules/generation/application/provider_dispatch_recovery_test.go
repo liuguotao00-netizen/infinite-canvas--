@@ -495,6 +495,9 @@ func TestWorkerProcessSendingTaskWithoutProviderIDDoesNotResubmit(t *testing.T) 
 			GetModelChannel: func(_ *gorm.DB, id string) (channelsdto.ChannelRuntime, bool, error) {
 				return channel, id == channelID, nil
 			},
+			AcquireModelChannel: func(_ context.Context, _ *gorm.DB, id string, _ channelsvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error) {
+				return channel, id == channelID, nil
+			},
 			GetChannelModel: func(_ *gorm.DB, cid, mk string) (ChannelModel, bool, error) {
 				return row, cid == channelID && mk == row.ModelKey, nil
 			},

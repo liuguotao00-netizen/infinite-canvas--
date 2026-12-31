@@ -8,6 +8,7 @@ import (
 	"time"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	workflowsrepository "mfncanvas/internal/modules/workflows/repository"
@@ -85,7 +86,7 @@ func (svc Service) queryWorkflowBillingTask(ctx context.Context, record *generat
 	if providerID == "" {
 		return generationsvc.TaskQueryResult{Kind: generationsvc.TaskQueryPending, Message: "工作流任务尚未绑定真实上游请求号"}, nil
 	}
-	channel, found, loadErr := svc.workflowQueryChannel(record)
+	channel, found, loadErr := svc.workflowQueryChannel(ctx, record)
 	if loadErr != nil {
 		return generationsvc.TaskQueryResult{Kind: generationsvc.TaskQueryFailed, ProviderRequestID: providerID, Message: "读取渠道失败"}, nil
 	}
@@ -208,19 +209,35 @@ func queryComfyBridgeBillingTask(record *generationsvc.WorkflowTaskRecord, provi
 	}
 }
 
-func (svc Service) workflowQueryChannel(record *generationsvc.WorkflowTaskRecord) (channelsdto.ChannelRuntime, bool, error) {
-	if record == nil || svc.deps.LoadSystemChannels == nil {
+func (svc Service) workflowQueryChannel(ctx context.Context, record *generationsvc.WorkflowTaskRecord) (channelsdto.ChannelRuntime, bool, error) {
+	if record == nil {
 		return channelsdto.ChannelRuntime{}, false, nil
 	}
 	channelID := ""
+	channelKeyID := ""
 	if plan, err := decodeWorkflowPlan(record.WorkflowPlanJSON); err == nil {
 		channelID = strings.TrimSpace(plan.ChannelID)
+		channelKeyID = strings.TrimSpace(plan.ChannelKeyID)
 	}
 	if channelID == "" {
 		exec := generationsvc.ParseTaskExecEnvelope(record.InputJSON)
 		channelID = strings.TrimSpace(exec.ChannelID)
 	}
+	if svc.store != nil && strings.TrimSpace(record.UserID) != "" && strings.TrimSpace(record.ID) != "" {
+		if fullTask, ok, err := generationsvc.GetTaskForUser(svc.store, record.UserID, record.ID); err == nil && ok && fullTask != nil && strings.TrimSpace(fullTask.ChannelKeyID) != "" {
+			channelKeyID = strings.TrimSpace(fullTask.ChannelKeyID)
+		}
+	}
 	if channelID == "" {
+		return channelsdto.ChannelRuntime{}, false, nil
+	}
+	if svc.deps.AcquireChannelRuntime != nil {
+		// 后台核查严格按任务绑定的 channel_key_id（PinnedKeyID）单把解密查单，确保多 Key 渠道下命中原始提交账号。
+		return svc.deps.AcquireChannelRuntime(ctx, svc.store, channelID, channelssvc.KeySelectOptions{
+			PinnedKeyID: channelKeyID,
+		})
+	}
+	if svc.deps.LoadSystemChannels == nil {
 		return channelsdto.ChannelRuntime{}, false, nil
 	}
 	channels, err := svc.deps.LoadSystemChannels(svc.store)

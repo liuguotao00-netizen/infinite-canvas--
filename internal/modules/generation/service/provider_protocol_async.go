@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"mfncanvas/internal/shared/protocol"
+	"mfncanvas/internal/shared/taskstate"
 	"net"
 	"net/http"
 	"net/url"
@@ -66,9 +67,15 @@ func RetryableReceiptLookup(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	if taskstate.IsDefinitiveUnsubmittedError(err) {
+		return false
+	}
 	var httpErr ProtocolHTTPStatusError
 	if errors.As(err, &httpErr) {
-		return httpErr.StatusCode == http.StatusTooManyRequests || httpErr.StatusCode >= http.StatusInternalServerError
+		return httpErr.StatusCode >= http.StatusInternalServerError ||
+			httpErr.StatusCode == http.StatusRequestTimeout ||
+			httpErr.StatusCode == http.StatusConflict ||
+			httpErr.StatusCode == http.StatusTooEarly
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true

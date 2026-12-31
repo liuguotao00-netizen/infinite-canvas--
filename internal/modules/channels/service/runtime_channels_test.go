@@ -29,8 +29,8 @@ func TestRuntimeChannelProjectsAllRuntimeFieldsIncludingBridgeID(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
-	if runtime.ID != "ch-runtime" || runtime.BridgeID != "bridge-runtime-1" || runtime.APIKey != "secret-key" || runtime.UploadAPIKey != "upload-key" {
-		t.Fatalf("runtime projection incomplete: %+v", runtime)
+	if runtime.ID != "ch-runtime" || runtime.BridgeID != "bridge-runtime-1" || runtime.APIKey != "" || runtime.UploadAPIKey != "upload-key" {
+		t.Fatalf("runtime metadata projection mismatch (APIKey must stay empty until AcquireChannelRuntime): %+v", runtime)
 	}
 	if len(runtime.Models) != 2 {
 		t.Fatalf("models projection: %+v", runtime)

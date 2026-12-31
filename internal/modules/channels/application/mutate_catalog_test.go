@@ -20,7 +20,7 @@ func TestMutateCatalogAuditsInTxAndInvalidatesOnlyOnSuccess(t *testing.T) {
 	catalog := &channelsmod.Catalog[channelssvc.RouteSnapshot]{}
 	var audits []auditCall
 	auditErr := error(nil)
-	svc := New(db, Deps{Catalog: catalog, AppendAudit: func(tx *gorm.DB, actorID, action, targetType, targetID, summary string, metadata map[string]any) error {
+	svc := mustNewTestService(t, db, Deps{Catalog: catalog, AppendAudit: func(tx *gorm.DB, actorID, action, targetType, targetID, summary string, metadata map[string]any) error {
 		audits = append(audits, auditCall{actorID, action, targetType, targetID})
 		return auditErr
 	}})

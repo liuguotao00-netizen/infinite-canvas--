@@ -84,6 +84,8 @@ func (store *Store) ChannelModelsByIDs(ids []string) ([]channelsdto.ChannelModel
 	return items, nil
 }
 
+// SystemChannelsByIDs 批量读取系统渠道并附带未解密密钥池元数据（单次额外 SQL，零明文解密），
+// 供管理端逻辑模型诊断准确识别“密钥已全部停用/自动停用的枯竭渠道”。
 func (store *Store) SystemChannelsByIDs(ids []string, includeDisabled bool) ([]channelsdto.ModelChannel, error) {
 	db := store.DB()
 	var rows []channelsmodel.ModelChannel
@@ -94,8 +96,25 @@ func (store *Store) SystemChannelsByIDs(ids []string, includeDisabled bool) ([]c
 	if !includeDisabled {
 		query = query.Where("enabled = ?", true)
 	}
-	err := query.Limit(1000).Find(&rows).Error
-	return toModelChannelDTOs(rows), err
+	if err := query.Limit(1000).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	items := toModelChannelDTOs(rows)
+	if len(items) == 0 {
+		return items, nil
+	}
+	foundIDs := make([]string, len(items))
+	for i := range items {
+		foundIDs[i] = items[i].ID
+	}
+	keysByChannel, err := store.ListChannelAPIKeysByChannelIDs(foundIDs, false)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		AttachChannelKeyMetaToDTO(&items[i], keysByChannel[items[i].ID])
+	}
+	return items, nil
 }
 
 func (store *Store) LoadLogicalModelGraph(id string, includeDisabled bool) (*LogicalModelGraph, error) {

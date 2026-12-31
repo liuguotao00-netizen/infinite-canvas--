@@ -11,6 +11,11 @@ import (
 )
 
 func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest {
+	return protocolRequestFromInputWithMeta(input, nil)
+}
+
+// protocolRequestFromInputWithMeta 将规范输入构造成声明式协议请求，并按协议 Metadata 声明式绑定扩展参数。
+func protocolRequestFromInputWithMeta(input channelsvc.Input, meta *protocol.Metadata) protocol.GenerationRequest {
 	resolution := strings.TrimSpace(input.Config.VQuality)
 	if input.Mode == "image" {
 		resolution = strings.TrimSpace(input.Config.ImageResolution)
@@ -136,39 +141,36 @@ func protocolRequestFromInput(input channelsvc.Input) protocol.GenerationRequest
 			}
 		}
 	}
-	if input.Mode == "image" && input.Config.InterfaceType == "grok-image" {
-		options := make(map[string]any)
-		for name, value := range request.ProviderOptions[input.Config.InterfaceType] {
-			options[name] = value
+	if meta != nil {
+		if input.Mode == "video" {
+			protocol.BindDeclaredVideoExtensions(&request, *meta, protocolVideoExtensionValues(input.Config))
 		}
-		if responseFormat := generationsvc.GrokImageResponseFormat(input.ImageCapability); responseFormat != "" {
-			options["response_format"] = responseFormat
-		} else {
-			delete(options, "response_format")
-		}
-		if len(options) > 0 {
-			request.ProviderOptions[input.Config.InterfaceType] = options
-		} else {
-			delete(request.ProviderOptions, input.Config.InterfaceType)
-		}
-	}
-	if input.Mode == "image" && input.Config.InterfaceType == "openai-image" {
-		options := make(map[string]any)
-		for name, value := range request.ProviderOptions[input.Config.InterfaceType] {
-			options[name] = value
-		}
-		if responseFormat := generationsvc.ConfiguredImageResponseFormat(input.ImageCapability); responseFormat != "" {
-			options["response_format"] = responseFormat
-		} else {
-			delete(options, "response_format")
-		}
-		if len(options) > 0 {
-			request.ProviderOptions[input.Config.InterfaceType] = options
-		} else {
-			delete(request.ProviderOptions, input.Config.InterfaceType)
+		if input.Mode == "image" {
+			protocol.BindDeclaredImageResponseFormat(&request, *meta, generationsvc.ConfiguredImageResponseFormat(input.ImageCapability))
 		}
 	}
 	return request
+}
+
+func protocolVideoExtensionValues(cfg channelsvc.Config) protocol.VideoExtensionValues {
+	parseOptionalBool := func(raw string) *bool {
+		switch strings.TrimSpace(raw) {
+		case "true":
+			v := true
+			return &v
+		case "false":
+			v := false
+			return &v
+		default:
+			return nil
+		}
+	}
+	return protocol.VideoExtensionValues{
+		PromptExtend:    parseOptionalBool(cfg.VideoPromptExtend),
+		OutputFormat:    strings.TrimSpace(cfg.VideoOutputFormat),
+		CameraFixed:     parseOptionalBool(cfg.VideoCameraFixed),
+		ReturnLastFrame: parseOptionalBool(cfg.VideoReturnLastFrame),
+	}
 }
 
 // cloneSanitizedProviderOptions 深拷贝单协议 namespace 选项，避免原地变异元数据，

@@ -16,8 +16,9 @@ func OpenReconcileBillingOrderIDs(db *gorm.DB) *gorm.DB {
 		Where("status IN ?", []string{billingdto.BillingStatusReserved, billingdto.BillingStatusRunning})
 }
 
-// ListStaleDirectTextBillingOrderIDs 扫描超时未收口的 Agent 同步流式直连预占单 ID：
-// 仅命中 task_id=”、scene='agent_direct_text'、status IN ('reserved','running') 且 updated_at <= cutoff 的记录，
+// ListStaleDirectTextBillingOrderIDs 扫描超时未收口的全部无任务同步直连预占单 ID
+// （覆盖 agent_direct_text、voice_design、voice_clone 等所有 task_id=” 的直连调用）：
+// 仅命中 task_id=”、status IN ('reserved','running') 且 updated_at <= cutoff 的记录，
 // 由调用方逐条按统一锁序复核并经 CAS 收敛为 uncertain，绝不自动退款。
 func ListStaleDirectTextBillingOrderIDs(db *gorm.DB, cutoff time.Time, limit int) ([]string, error) {
 	if limit <= 0 || limit > 200 {
@@ -26,8 +27,8 @@ func ListStaleDirectTextBillingOrderIDs(db *gorm.DB, cutoff time.Time, limit int
 	cutoffText := cutoff.UTC().Format(time.RFC3339)
 	var ids []string
 	err := db.Model(&billingmodel.BillingOrder{}).
-		Where("task_id = ? AND scene = ? AND status IN ? AND updated_at <= ?",
-			"", billingdto.SceneAgentDirectText,
+		Where("task_id = ? AND status IN ? AND updated_at <= ?",
+			"",
 			[]string{billingdto.BillingStatusReserved, billingdto.BillingStatusRunning},
 			cutoffText,
 		).

@@ -32,6 +32,11 @@ func BindDeclaredImageFields(input *Input, profile *ModelCapabilityConfig) {
 // ValidateImageTaskWithResolvedSize 是图片任务准入入口：先按声明换算尺寸并写回任务，再校验。
 // 比例型线路在校验通过后才写回像素，避免未声明的比例被提前改写。
 func ValidateImageTaskWithResolvedSize(input map[string]any, taskInput *Input, profile *ImageCapabilityConfig) error {
+	return ValidateImageTaskWithResolvedSizeWithOptions(input, taskInput, profile, CapabilityValidationOptions{})
+}
+
+// ValidateImageTaskWithResolvedSizeWithOptions 按图片能力合同与压缩开关执行图片准入校验。
+func ValidateImageTaskWithResolvedSizeWithOptions(input map[string]any, taskInput *Input, profile *ImageCapabilityConfig, opts CapabilityValidationOptions) error {
 	if taskInput == nil || profile == nil {
 		return nil
 	}
@@ -44,20 +49,20 @@ func ValidateImageTaskWithResolvedSize(input map[string]any, taskInput *Input, p
 			config["size"], config["quality"], config["imageResolution"] = taskInput.Config.Size, taskInput.Config.Quality, taskInput.Config.ImageResolution
 			config["count"], config["transparentBackground"] = taskInput.Config.Count, taskInput.Config.TransparentBackground
 		}
-		return validateImageTask(profile, *taskInput)
+		return validateImageTaskWithCompress(profile, *taskInput, opts.ImageCompressEnabled)
 	}
 	if imageSizeResolutionAfterValidation(profile, taskInput.Config.InterfaceType) {
-		if err := validateImageTask(profile, *taskInput); err != nil {
+		if err := validateImageTaskWithCompress(profile, *taskInput, opts.ImageCompressEnabled); err != nil {
 			return err
 		}
 		applyImageSizeResolution(input, taskInput, profile)
 		return nil
 	}
 	applyImageSizeResolution(input, taskInput, profile)
-	return validateImageTask(profile, *taskInput)
+	return validateImageTaskWithCompress(profile, *taskInput, opts.ImageCompressEnabled)
 }
 
-func validateImageTask(profile *ImageCapabilityConfig, input Input) error {
+func validateImageTaskWithCompress(profile *ImageCapabilityConfig, input Input, compressEnabled bool) error {
 	if profile == nil {
 		return nil
 	}
@@ -84,7 +89,7 @@ func validateImageTask(profile *ImageCapabilityConfig, input Input) error {
 		return fmt.Errorf("当前图片模型最多支持 %d 张参考图", profile.References.MaxImages)
 	}
 	for _, media := range input.ReferenceImages {
-		if profile.References.MaxImageBytes > 0 && media.Bytes > profile.References.MaxImageBytes {
+		if !imageReferenceWithinSizeLimit(media, profile.References.MaxImageBytes, compressEnabled) {
 			return fmt.Errorf("参考图片文件超过当前模型大小限制")
 		}
 	}
@@ -246,9 +251,13 @@ func imagePresetSelectionTier(profile *ImageCapabilityConfig, value string) stri
 	if profile == nil {
 		return ""
 	}
+	trimmed := strings.TrimSpace(value)
+	if strings.EqualFold(trimmed, "auto") || strings.EqualFold(trimmed, "any") {
+		trimmed = ""
+	}
 	if profile.Parameters != nil {
-		if profile.Resolution.Supported && containsCapabilityString(profile.Resolution.Values, value) {
-			return value
+		if trimmed != "" && profile.Resolution.Supported && containsCapabilityString(profile.Resolution.Values, trimmed) {
+			return trimmed
 		}
 		if !profile.Resolution.Supported {
 			if tier, ok := singleImageSizeTier(profile); ok {
@@ -257,17 +266,25 @@ func imagePresetSelectionTier(profile *ImageCapabilityConfig, value string) stri
 		}
 		return ""
 	}
-	return declaredImageResolutionTier(value)
+	return declaredImageResolutionTier(trimmed)
 }
 
 func imagePresetDefaultTier(profile *ImageCapabilityConfig) string {
 	if profile == nil {
 		return ""
 	}
+	var tier string
 	if profile.Resolution.Supported {
-		return imagePresetSelectionTier(profile, profile.Resolution.Default)
+		tier = imagePresetSelectionTier(profile, profile.Resolution.Default)
+	} else {
+		tier = imagePresetSelectionTier(profile, profile.Quality.Default)
 	}
-	return imagePresetSelectionTier(profile, profile.Quality.Default)
+	if tier == "" && profile.Size.Parameter == "size" {
+		if fallback, ok := singleImageSizeTier(profile); ok {
+			return fallback
+		}
+	}
+	return tier
 }
 
 // resolveImageTaskSize 把画布按比例保存的 size（如 16:9）换算成图片模型声明的 preset 像素尺寸。

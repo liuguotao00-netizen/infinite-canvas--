@@ -36,26 +36,42 @@ func ChannelModelDefaultOptions(channelModel channelsdto.ChannelModel, spec Capa
 	}
 	switch spec.Capability {
 	case "image":
-		image := config.Image
-		defaults["size"] = image.Size.Default
-		if image.Quality.Supported {
-			defaults["quality"] = image.Quality.Default
-		}
-		if image.TransparentBackground.Supported {
-			defaults["transparentBackground"] = image.TransparentBackground.Default
+		if config != nil && config.Image != nil {
+			image := config.Image
+			defaults["size"] = image.Size.Default
+			if image.Quality.Supported {
+				defaults["quality"] = image.Quality.Default
+			}
+			if image.TransparentBackground.Supported {
+				defaults["transparentBackground"] = image.TransparentBackground.Default
+			}
 		}
 	case "video":
-		video := config.Video
-		defaults["videoSeconds"] = video.Duration.Default
-		defaults["vquality"] = normalizeChannelModelTierResolution(video.DefaultResolution)
-		if len(video.Ratios) > 0 {
-			defaults["size"] = video.DefaultRatio
-		}
-		if video.GenerateAudio.Supported {
-			defaults["videoGenerateAudio"] = video.GenerateAudio.Default
-		}
-		if video.Watermark.Supported {
-			defaults["videoWatermark"] = video.Watermark.Default
+		if config != nil && config.Video != nil {
+			video := config.Video
+			defaults["videoSeconds"] = video.Duration.Default
+			defaults["vquality"] = normalizeChannelModelTierResolution(video.DefaultResolution)
+			if len(video.Ratios) > 0 {
+				defaults["size"] = video.DefaultRatio
+			}
+			if video.GenerateAudio.Supported {
+				defaults["videoGenerateAudio"] = video.GenerateAudio.Default
+			}
+			if video.Watermark.Supported {
+				defaults["videoWatermark"] = video.Watermark.Default
+			}
+			if video.PromptExtend.Supported {
+				defaults["videoPromptExtend"] = video.PromptExtend.Default
+			}
+			if video.CameraFixed.Supported {
+				defaults["videoCameraFixed"] = video.CameraFixed.Default
+			}
+			if video.ReturnLastFrame.Supported {
+				defaults["videoReturnLastFrame"] = video.ReturnLastFrame.Default
+			}
+			if video.OutputFormat != nil && video.OutputFormat.Supported && video.OutputFormat.Default != "" {
+				defaults["videoOutputFormat"] = video.OutputFormat.Default
+			}
 		}
 	}
 	// 当渠道默认规格没有价格档时，优先选择第一个可结算档，确保初始选择可直接生成。

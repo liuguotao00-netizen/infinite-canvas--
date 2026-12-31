@@ -58,6 +58,9 @@ func (svc Service) requestProviderCancellation(store *gorm.DB, ctx context.Conte
 		}
 		return err
 	}
+	if strings.TrimSpace(task.ExecutionKind) == generationdto.ExecutionKindWorkflow {
+		return svc.markProviderCancellationUncertain(store, task, "当前工作流上游不支持取消接口，费用待终态核对")
+	}
 	if strings.TrimSpace(task.ProviderRequestID) == "" {
 		return svc.markProviderCancellationUncertain(store, task, "上游未返回任务 ID，无法发送取消请求，费用待核对")
 	}
@@ -93,6 +96,9 @@ func (svc Service) reconcileProviderCancellation(ctx context.Context, task *gene
 		return nil
 	}
 	store := svc.store
+	if strings.TrimSpace(task.ExecutionKind) == generationdto.ExecutionKindWorkflow {
+		return svc.markProviderCancellationUncertain(store, task, "当前工作流上游不支持取消接口，费用待终态核对")
+	}
 	if task.ProviderCancelAttempts >= generationsvc.ProviderCancellationMaxAttempts {
 		return svc.markProviderCancellationUncertain(store, task, "上游取消状态长时间未确认，费用待核对")
 	}

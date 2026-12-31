@@ -23,7 +23,7 @@ import (
 func TestS6DeleteChannelBlockedByActiveLogicalModelReturns409AndSoftDeletesTiers(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	repo := channelsrepository.NewStore(db)
-	svc := New(db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
+	svc := mustNewTestService(t, db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
 	admin := testAdmin()
 
 	ch, err := svc.AdminCreateChannel(admin, channelssvc.AdminChannelCreateInput{
@@ -94,7 +94,7 @@ func TestS6DeleteChannelBlockedByActiveLogicalModelReturns409AndSoftDeletesTiers
 
 func TestS6UpdateChannelBaseURLUploadAPIKeyBlockedAndDefaultPortNormalized(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
+	svc := mustNewTestService(t, db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
 	admin := testAdmin()
 
 	// 验证默认端口归一化
@@ -153,7 +153,7 @@ func TestS6ImportChannelsCrossEnvReleaseFallbackWarningsRemarkPreservedAndSingle
 	registry := testRegistry(t)
 	protoID := audioProtocolID(t, registry)
 	catalog := &channelsmod.Catalog[channelssvc.RouteSnapshot]{}
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		Catalog:          catalog,
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 		AppendAudit:      func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil },
@@ -284,7 +284,7 @@ func TestS6BuildAdminLogicalModelBrokenRoutePreservesHealthyBackups(t *testing.T
 func TestS6Video720pTierPreviewAndValidationConsistentAndTextThinkingOffImplicit(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	repo := channelsrepository.NewStore(db)
-	svc := New(db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
+	svc := mustNewTestService(t, db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
 	admin := testAdmin()
 
 	ch, err := svc.AdminCreateChannel(admin, channelssvc.AdminChannelCreateInput{
@@ -382,7 +382,7 @@ func TestS6Video720pTierPreviewAndValidationConsistentAndTextThinkingOffImplicit
 func TestS6DisableBrokenLogicalModelAllowedAndImageParameterDisabledRoundTrip(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	repo := channelsrepository.NewStore(db)
-	svc := New(db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
+	svc := mustNewTestService(t, db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
 	admin := testAdmin()
 
 	ch, err := svc.AdminCreateChannel(admin, channelssvc.AdminChannelCreateInput{

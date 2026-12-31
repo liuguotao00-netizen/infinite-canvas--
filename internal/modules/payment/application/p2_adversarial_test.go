@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	billingsvc "mfncanvas/internal/modules/billing/service"
 	paymentdto "mfncanvas/internal/modules/payment/dto"
 	paymentmodel "mfncanvas/internal/modules/payment/model"
 	paymentrepository "mfncanvas/internal/modules/payment/repository"
@@ -341,6 +342,7 @@ func TestDeleteUserGroupBlockedByDisabledCardAndNonCreditedOrExpiredOrders(t *te
 		t.Fatal(err)
 	}
 	uSvc := usersapp.New(store, usersapp.Deps{
+		CountMembershipProductsByGroup:            billingsvc.CountMembershipProductsByGroup,
 		CountActiveMembershipPaymentOrdersByGroup: paymentsvc.CountActiveMembershipPaymentOrdersByGroup,
 	})
 	group, err := uSvc.CreateUserGroup(admin, userssvc.UserGroupRequest{

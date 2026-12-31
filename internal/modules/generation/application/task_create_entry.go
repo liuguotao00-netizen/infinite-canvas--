@@ -88,6 +88,12 @@ func (svc Service) createTask(ctx context.Context, actor Actor, req generationsv
 	if err := svc.ensureActiveUser(ctx, store, actor.ID); err != nil {
 		return nil, false, err
 	}
+	// 仅在真实建单（非纯报价预览）时执行事务外前置内容合规审核，违规直接拒单不占额度。
+	if preview == nil {
+		if err := svc.enforceTaskInputModeration(ctx, actor.ID, req.Prompt, input); err != nil {
+			return nil, false, err
+		}
+	}
 	taskType := strings.TrimSpace(req.Type)
 	mode, err := generationsvc.CreateTaskMode(taskType)
 	if err != nil {
@@ -95,7 +101,7 @@ func (svc Service) createTask(ctx context.Context, actor Actor, req generationsv
 	}
 	generationsvc.EnsureTaskInputConfig(&input)
 	req.Input = input
-	draftBinding, err := prepareVideoDraftTask(store, actor, &req, input)
+	draftBinding, draftChannelKeyID, err := prepareVideoDraftTask(store, actor, &req, input)
 	if err != nil {
 		return nil, false, err
 	}
@@ -333,7 +339,7 @@ func (svc Service) createTask(ctx context.Context, actor Actor, req generationsv
 				orderID := reserved.OrderID
 				created, enqueueErr := svc.enqueueUnifiedGenerationTaskWithStore(tx, enqueueTaskInput{
 					Ctx: ctx, Actor: actor, Req: req, TaskType: taskType, Mode: mode, ModelKey: modelKey, OrderID: orderID,
-					Channel: channel, Row: row, Input: input, Routed: routedSelection, DraftBinding: draftBinding, RequestHash: requestHash,
+					Channel: channel, Row: row, Input: input, Routed: routedSelection, DraftBinding: draftBinding, ChannelKeyID: draftChannelKeyID, RequestHash: requestHash,
 					AgentTurnID: trustedTurn.TurnID, VideoSeconds: videoSeconds,
 				})
 				if enqueueErr != nil {
@@ -505,6 +511,7 @@ type enqueueTaskInput struct {
 	Input        map[string]any
 	Routed       *generationsvc.RoutedTaskSelection
 	DraftBinding *generationsvc.TaskProtocolBinding
+	ChannelKeyID string
 	RequestHash  string
 	AgentTurnID  string
 	VideoSeconds int
@@ -622,6 +629,7 @@ func (svc Service) enqueueUnifiedGenerationTaskWithStore(store *gorm.DB, in enqu
 		Model:                 modelName,
 		BillingOrderID:        in.OrderID,
 		ChannelModelID:        in.Row.ID,
+		ChannelKeyID:          strings.TrimSpace(in.ChannelKeyID),
 		ProtocolBindingJSON:   binding,
 		InputJSON:             inputJSON,
 		RouteRun:              1,

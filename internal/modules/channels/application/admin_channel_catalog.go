@@ -56,7 +56,16 @@ func (svc Service) ReadAdminChannelCatalog(actor Actor, channelID string) (*chan
 		return nil, err
 	}
 	started := time.Now().UTC()
-	catalog, err := svc.fetchAdminChannelModelCatalog(channel, nil)
+	fetchChannel := channel
+	// 优先通过 AcquireChannelRuntime 选取健康单 Key 发起上游目录拉取，避免使用已停用/熔断密钥或全池解密。
+	rt, found, rtErr := svc.AcquireChannelRuntime(svc.requestContext(), store, channel.ID, channelssvc.KeySelectOptions{})
+	if rtErr != nil {
+		return nil, rtErr
+	}
+	if found && strings.TrimSpace(rt.APIKey) != "" {
+		fetchChannel.APIKey = rt.APIKey
+	}
+	catalog, err := svc.fetchAdminChannelModelCatalog(svc.requestContext(), fetchChannel, nil)
 	if err != nil {
 		return nil, err
 	}

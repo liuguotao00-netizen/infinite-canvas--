@@ -129,9 +129,25 @@ func (svc Service) processCanvasGenerationTask(ctx context.Context, task *genera
 	default:
 		return svc.failUnifiedTask(ctx, task, owner, kernel.BadRequest("不支持的任务类型"))
 	}
-	for attempt := 0; attempt < maxRouteSwitchAttempts; attempt++ {
+	maxAttempts := svc.maxFailoverAttempts()
+	excludedKeys := map[string]bool{}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		done, attemptErr := svc.executeCanvasGenerationAttempt(ctx, task, owner)
 		if done || attemptErr == nil {
+			if attemptErr == nil {
+				execEnv := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
+				affinityKey := channelsvc.ExtractTaskAffinityKey(execEnv.InputMap)
+				if affinityKey != "" {
+					if strings.TrimSpace(task.LogicalModelID) != "" && strings.TrimSpace(task.RouteID) != "" {
+						svc.recordLogicalRouteSuccess(ctx, task.LogicalModelID, affinityKey, task.RouteID, attempt > 0)
+					}
+					if svc.deps.Channels.RecordChannelKeySuccess != nil && strings.TrimSpace(task.ChannelKeyID) != "" {
+						if chID := strings.TrimSpace(execEnv.ChannelID); chID != "" {
+							svc.deps.Channels.RecordChannelKeySuccess(ctx, chID, affinityKey, task.ChannelKeyID, attempt > 0)
+						}
+					}
+				}
+			}
 			return attemptErr
 		}
 		if errors.Is(attemptErr, generationrepository.ErrTaskStateConflict) {
@@ -141,18 +157,29 @@ func (svc Service) processCanvasGenerationTask(ctx context.Context, task *genera
 		if errors.As(attemptErr, &recovery) || errors.Is(attemptErr, context.Canceled) {
 			return svc.failUnifiedTask(ctx, task, owner, attemptErr)
 		}
+		if usedKeyID := strings.TrimSpace(task.ChannelKeyID); usedKeyID != "" {
+			excludedKeys[usedKeyID] = true
+		}
 		svc.recordTaskRouteUpstreamFailure(ctx, task, attemptErr)
-		if attempt+1 < maxRouteSwitchAttempts && canAttemptTaskRouteSwitch(task) {
-			switched, switchErr := svc.trySwitchFailedTaskRoute(ctx, task, owner, attemptErr)
-			if switched {
-				slog.Warn("logical route switched synchronously", "taskId", task.ID, "routeId", task.RouteID, "attempt", attempt+1)
+		if attempt+1 < maxAttempts && canAttemptTaskChannelKeySwitch(task) {
+			// 无论直连系统渠道还是逻辑模型任务，优先尝试同渠道内无感换下一把健康 API Key（零差价、零账单事务变更）。
+			if svc.trySwitchTaskChannelKey(ctx, task, owner, excludedKeys) {
+				slog.Warn("channel api key switched synchronously", "taskId", task.ID, "channelKeyId", task.ChannelKeyID, "attempt", attempt+1)
 				continue
 			}
-			if switchErr != nil {
-				if isFatalRouteSwitchError(switchErr) {
-					attemptErr = switchErr
-				} else {
-					slog.Warn("logical route fallback unavailable, keeping original failure", "taskId", task.ID, "cause", attemptErr, "switchErr", switchErr)
+			// 同渠道密钥池耗尽后，仅逻辑模型任务继续跨渠道切备用线路。
+			if canAttemptTaskRouteSwitch(task) {
+				switched, switchErr := svc.trySwitchFailedTaskRoute(ctx, task, owner, attemptErr)
+				if switched {
+					slog.Warn("logical route switched synchronously", "taskId", task.ID, "routeId", task.RouteID, "attempt", attempt+1)
+					continue
+				}
+				if switchErr != nil {
+					if isFatalRouteSwitchError(switchErr) {
+						attemptErr = switchErr
+					} else {
+						slog.Warn("logical route fallback unavailable, keeping original failure", "taskId", task.ID, "cause", attemptErr, "switchErr", switchErr)
+					}
 				}
 			}
 		}
@@ -177,9 +204,18 @@ func (svc Service) executeCanvasGenerationAttempt(ctx context.Context, task *gen
 			return false, modeErr
 		}
 	}
-	channel, row, err := svc.resolveUnifiedTaskChannel(task.UserID, generationsvc.ParseTaskInputMap(task.InputJSON), exec)
+	inputMap := exec.InputMap
+	if inputMap == nil {
+		inputMap = map[string]any{}
+	}
+	pinnedKeyID := svc.resolveTaskPinnedChannelKeyID(task, inputMap)
+	channel, row, err := svc.resolveUnifiedTaskChannel(ctx, task.UserID, inputMap, exec, pinnedKeyID)
 	if err != nil {
 		return false, err
+	}
+	if strings.TrimSpace(channel.SelectedKeyID) != "" && strings.TrimSpace(task.ChannelKeyID) == "" {
+		_ = generationrepository.NewStore(svc.store).UpdateTaskChannelKeyIDForLease(task.ID, owner, channel.SelectedKeyID, "")
+		task.ChannelKeyID = channel.SelectedKeyID
 	}
 	ctx = svc.withTaskAnalytics(ctx, task, channel, row, exec.ModelKey, kernel.FirstNonBlankRaw(exec.Mode, exec.Capability), mode, positiveVideoSeconds(exec.VideoSeconds))
 	ctx = generationsvc.WithCanvasPromptPrecreate(ctx)
@@ -243,11 +279,14 @@ func (svc Service) withTaskAnalytics(ctx context.Context, task *generationdto.Ta
 	capabilityName := kernel.FirstNonBlankRaw(mode, capability)
 	if svc.deps.Logs.TaskAnalyticsMeta != nil {
 		meta := svc.deps.Logs.TaskAnalyticsMeta(svc.store, svc.logTaskSnapshot(task), channel.ID, channelName, modelName, capabilityName, videoSeconds)
+		meta.ChannelKeyID = channel.SelectedKeyID
+		meta.ChannelKeyMasked = channel.SelectedKeyMasked
 		return context.WithValue(ctx, logssvc.ProviderAnalyticsKey{}, meta)
 	}
 	meta := logssvc.ProviderAnalyticsContext{
 		UserID: task.UserID, TaskID: task.ID, TraceID: task.TraceID, RequestID: task.RequestID,
 		BillingOrderID: task.BillingOrderID, ChannelID: channel.ID, ChannelName: channelName,
+		ChannelKeyID: channel.SelectedKeyID, ChannelKeyMasked: channel.SelectedKeyMasked,
 		Model: modelName, Capability: capabilityName,
 		Operation: task.Operation, ProviderRequestID: task.ProviderRequestID, RouteRun: task.RouteRun,
 		VideoSeconds: videoSeconds,
@@ -255,26 +294,74 @@ func (svc Service) withTaskAnalytics(ctx context.Context, task *generationdto.Ta
 	return context.WithValue(ctx, logssvc.ProviderAnalyticsKey{}, meta)
 }
 
-func (svc Service) resolveUnifiedTaskChannel(userID string, input map[string]any, exec generationsvc.TaskExecEnvelope) (channelsdto.ChannelRuntime, ChannelModel, error) {
+func (svc Service) resolveTaskPinnedChannelKeyID(task *generationdto.Task, input map[string]any) string {
+	if task != nil && strings.TrimSpace(task.ChannelKeyID) != "" {
+		return strings.TrimSpace(task.ChannelKeyID)
+	}
+	// 视频样片升成片任务必须严格继承创建样片时的同一把 API Key。
+	if input != nil && svc.store != nil {
+		metadata, _ := input["metadata"].(map[string]any)
+		if sourceID := generationsvc.MetadataString(metadata, "videoDraftSourceTaskId"); sourceID != "" {
+			if srcTask, err := generationrepository.NewStore(svc.store).GetTask(sourceID); err == nil && srcTask != nil {
+				return strings.TrimSpace(srcTask.ChannelKeyID)
+			}
+		}
+	}
+	return ""
+}
+
+// trySwitchTaskChannelKey 在任务确认未提交上游前，优先尝试同渠道内的下一把健康 Key 并原子落库，避免无谓跨渠道切线。
+func (svc Service) trySwitchTaskChannelKey(ctx context.Context, task *generationdto.Task, owner string, excludedKeys map[string]bool) bool {
+	if task == nil || svc.deps.Channels.AcquireModelChannel == nil || strings.TrimSpace(task.ChannelKeyID) == "" {
+		return false
+	}
+	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
+	channelID := strings.TrimSpace(exec.ChannelID)
+	if channelID == "" {
+		return false
+	}
+	excludeList := make([]string, 0, len(excludedKeys))
+	for id := range excludedKeys {
+		if id != "" {
+			excludeList = append(excludeList, id)
+		}
+	}
+	nextCh, found, err := svc.deps.Channels.AcquireModelChannel(ctx, svc.store, channelID, channelsvc.KeySelectOptions{
+		ExcludeKeyIDs: excludeList,
+	})
+	if err != nil || !found || !nextCh.Enabled || strings.TrimSpace(nextCh.SelectedKeyID) == "" {
+		return false
+	}
+	// ConnectionRef 仅编码渠道身份（channel.ID + BaseURL），同渠道换 Key 不改变连接指纹，无需重写 protocol_binding_json。
+	if err := generationrepository.NewStore(svc.store).UpdateTaskChannelKeyIDForLease(task.ID, owner, nextCh.SelectedKeyID, ""); err != nil {
+		return false
+	}
+	task.ChannelKeyID = nextCh.SelectedKeyID
+	return true
+}
+
+func (svc Service) resolveUnifiedTaskChannel(ctx context.Context, userID string, input map[string]any, exec generationsvc.TaskExecEnvelope, pinnedKeyID string) (channelsdto.ChannelRuntime, ChannelModel, error) {
 	_ = userID
 	if strings.EqualFold(strings.TrimSpace(exec.ChannelID), "custom") || taskInputHasChannelCredentials(input) {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, errors.New("仅支持系统渠道任务，请重新提交")
 	}
-	var channel channelsdto.ChannelRuntime
-	var err error
-	if svc.deps.Channels.SelectModelChannel != nil {
-		channel, err = svc.deps.Channels.SelectModelChannel(exec.ModelKey, exec.ChannelID)
-	} else if svc.deps.Channels.GetModelChannel != nil {
-		var found bool
-		channel, found, err = svc.deps.Channels.GetModelChannel(svc.store, exec.ChannelID)
-		if err == nil && !found {
-			err = kernel.BadRequest("指定的渠道不可用").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
-		}
-	} else {
-		err = errors.New("渠道查询能力未配置")
+	channelID := strings.TrimSpace(exec.ChannelID)
+	if channelID == "" {
+		return channelsdto.ChannelRuntime{}, ChannelModel{}, kernel.BadRequest("缺少系统渠道 ID").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 	}
+	if svc.deps.Channels.AcquireModelChannel == nil {
+		return channelsdto.ChannelRuntime{}, ChannelModel{}, errors.New("渠道查询能力未配置")
+	}
+	affinityKey := channelsvc.ExtractTaskAffinityKey(input)
+	channel, found, err := svc.deps.Channels.AcquireModelChannel(ctx, svc.store, channelID, channelsvc.KeySelectOptions{
+		PinnedKeyID: strings.TrimSpace(pinnedKeyID),
+		AffinityKey: affinityKey,
+	})
 	if err != nil {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, err
+	}
+	if !found {
+		return channelsdto.ChannelRuntime{}, ChannelModel{}, kernel.BadRequest("指定的渠道不可用").WithPublicMessage("当前模型暂不可用，请联系管理员处理")
 	}
 	if svc.deps.Channels.GetChannelModel == nil {
 		return channelsdto.ChannelRuntime{}, ChannelModel{}, errors.New("渠道模型查询能力未配置")
@@ -555,8 +642,11 @@ func (svc Service) rebuildTaskProtocolExecution(ctx context.Context, task *gener
 		return ctx, channelsvc.Input{}, nil, "", errors.New("缺少任务")
 	}
 	exec := generationsvc.ParseTaskExecEnvelope(task.InputJSON)
-	inputMap := generationsvc.ParseTaskInputMap(task.InputJSON)
-	channel, row, err := svc.resolveUnifiedTaskChannel(task.UserID, inputMap, exec)
+	inputMap := exec.InputMap
+	if inputMap == nil {
+		inputMap = map[string]any{}
+	}
+	channel, row, err := svc.resolveUnifiedTaskChannel(ctx, task.UserID, inputMap, exec, svc.resolveTaskPinnedChannelKeyID(task, inputMap))
 	mode := strings.TrimSpace(exec.Mode)
 	if mode == "" {
 		mode, _ = generationsvc.CreateTaskMode(task.Type)

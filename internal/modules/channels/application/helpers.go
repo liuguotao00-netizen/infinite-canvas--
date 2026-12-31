@@ -70,13 +70,13 @@ func capabilityModeLabel(capability protocol.Capability) string {
 	}
 }
 
-// loadAdminSystemChannel 读取并归一化系统渠道，用于管理渠道模型操作。
+// loadAdminSystemChannel 读取并归一化系统渠道元数据（不触发全池解密），用于管理渠道模型操作。
 func (svc Service) loadAdminSystemChannel(channelID string) (channelsdto.ModelChannel, error) {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
 		return channelsdto.ModelChannel{}, kernel.BadRequest("渠道不存在")
 	}
-	channel, found, err := channelsrepository.NewStore(svc.store).GetModelChannel(channelID)
+	channel, found, err := channelsrepository.NewStore(svc.store).GetModelChannelMeta(channelID)
 	if err != nil {
 		return channelsdto.ModelChannel{}, err
 	}

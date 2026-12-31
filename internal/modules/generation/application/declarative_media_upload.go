@@ -283,8 +283,7 @@ func (svc Service) declarativeMediaItem(store *gorm.DB, ctx context.Context, tra
 	// 严禁向第三方 S3/OSS/COS/CDN 预签名 URL 泄漏 APIKey 或破坏签名。
 	if generationsvc.SameProtocolOrigin(rawURL, transport.BaseURL) {
 		outbound.ApplyOutboundHeaders(req, transport.Headers)
-		pcfg := channelsvc.ProtocolChannelConfig{APIKey: transport.APIKey, SecretKey: transport.SecretKey}
-		if err := ApplyProtocolAuth(req, pcfg, protocol.ManifestAuth{}); err != nil {
+		if err := protocol.ApplyManifestAuth(req, transport.APIKey, protocol.ManifestAuth{}, time.Now().UTC()); err != nil {
 			return nil, err
 		}
 	}

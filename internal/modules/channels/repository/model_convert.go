@@ -2,6 +2,7 @@ package repository
 
 import (
 	"database/sql"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -164,12 +165,16 @@ func toModelCapabilityTemplateDTO(row channelsmodel.ModelCapabilityTemplate) cha
 }
 
 func toModelChannelDTO(row channelsmodel.ModelChannel) channelsdto.ModelChannel {
+	keyMode := strings.TrimSpace(row.KeySelectionMode)
+	if keyMode == "" {
+		keyMode = channelsdto.KeySelectionModeRoundRobin
+	}
 	return channelsdto.ModelChannel{
 		ID:                  row.ID,
 		APIFormat:           row.APIFormat,
 		Name:                row.Name,
 		BaseURL:             row.BaseURL,
-		APIKey:              row.APIKey,
+		KeySelectionMode:    keyMode,
 		Models:              row.Models,
 		InventoryModelCount: row.InventoryModelCount,
 		EnabledModelCount:   row.EnabledModelCount,
@@ -189,12 +194,16 @@ func toModelChannelDTO(row channelsmodel.ModelChannel) channelsdto.ModelChannel 
 }
 
 func toModelChannelModel(item channelsdto.ModelChannel) channelsmodel.ModelChannel {
+	keyMode := strings.TrimSpace(item.KeySelectionMode)
+	if keyMode == "" {
+		keyMode = channelsdto.KeySelectionModeRoundRobin
+	}
 	return channelsmodel.ModelChannel{
 		ID:                  item.ID,
 		APIFormat:           item.APIFormat,
 		Name:                item.Name,
 		BaseURL:             item.BaseURL,
-		APIKey:              item.APIKey,
+		KeySelectionMode:    keyMode,
 		Models:              item.Models,
 		InventoryModelCount: item.InventoryModelCount,
 		EnabledModelCount:   item.EnabledModelCount,

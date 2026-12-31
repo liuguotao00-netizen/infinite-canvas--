@@ -82,6 +82,10 @@ type PublicLogicalModel struct {
 	SupportsThinking bool     `json:"supportsThinking"`
 	// VideoDraft 暴露视频逻辑模型当前可用供应线路聚合后的样片预览/成片能力（不暴露渠道/路由细节）。
 	VideoDraft *VideoDraftCapability `json:"videoDraft,omitempty"`
+	// Protocol 当逻辑模型主活跃路线为工作流协议时投影统一协议标识（如 "workflow"），不暴露底层供应渠道细节。
+	Protocol string `json:"protocol,omitempty"`
+	// Workflow 暴露工作流逻辑模型主活跃路线的脱敏工作流能力契约（仅含 kind 与启用字段，严禁携带 workflowJson）。
+	Workflow *PublicWorkflowCapability `json:"workflow,omitempty"`
 }
 
 // PublicLogicalModelPriceTier 是创作端用于约束规格选择和展示当前报价的安全投影，
@@ -149,9 +153,22 @@ type RouteSimulationResult struct {
 	Candidates   []RouteSimulationCandidate `json:"candidates"`
 }
 
-// LogicalModelRouteChannelReady 统一判定单条供应线路在结构上是否可用（线路启用且权重>0、渠道模型启用、所属系统渠道启用）。
+// ChannelAllKeysExhausted 判断已配置密钥池的渠道是否所有 Key 均已停用或自动停用（免密渠道 len(Keys)==0 不算枯竭）。
+func ChannelAllKeysExhausted(channel channelsdto.ModelChannel) bool {
+	if len(channel.Keys) == 0 {
+		return false
+	}
+	for _, key := range channel.Keys {
+		if key.Status == channelsdto.ChannelKeyStatusActive {
+			return false
+		}
+	}
+	return true
+}
+
+// LogicalModelRouteChannelReady 统一判定单条供应线路在结构上是否可用（线路启用且权重>0、渠道模型启用、所属系统渠道启用且密钥池未枯竭）。
 func LogicalModelRouteChannelReady(route channelsdto.LogicalModelRoute, channelModel channelsdto.ChannelModel, channel channelsdto.ModelChannel, channelExists bool) bool {
-	return route.Enabled && route.Weight > 0 && channelModel.Enabled && channelExists && channel.Enabled
+	return route.Enabled && route.Weight > 0 && channelModel.Enabled && channelExists && channel.Enabled && !ChannelAllKeysExhausted(channel)
 }
 
 // LogicalModelRouteBillingReady 统一判定渠道模型是否满足逻辑模型的计费策略与 Token 计费协议约束。
@@ -192,7 +209,7 @@ func BuildAdminLogicalModel(item channelsdto.LogicalModel, graph *channelsreposi
 			})
 			continue
 		}
-		capabilitySpec, specErr := ChannelModelCapabilitySpec(channelModel)
+		capabilitySpec, specErr := ChannelModelCapabilitySpecForPolicy(channelModel, item.PricePolicy)
 		if specErr != nil {
 			brokenRouteCount++
 			admin.Routes = append(admin.Routes, AdminLogicalRoute{
@@ -215,7 +232,13 @@ func BuildAdminLogicalModel(item channelsdto.LogicalModel, graph *channelsreposi
 		billingAvailable := LogicalModelRouteBillingReady(item, channelModel)
 		available := structurallyAvailable && billingAvailable
 		if structurallyAvailable {
-			projectionRoutes = append(projectionRoutes, CachedLogicalRoute{Route: route, CapabilitySpec: capabilitySpec, ChannelModel: channelModel, VideoDraft: RouteVideoDraft(channelModel)})
+			projectionRoutes = append(projectionRoutes, CachedLogicalRoute{
+				Route:            route,
+				CapabilitySpec:   capabilitySpec,
+				ChannelModel:     channelModel,
+				VideoDraft:       RouteVideoDraft(channelModel),
+				WorkflowContract: ExtractRouteWorkflowContract(channelModel),
+			})
 		}
 		admin.Routes = append(admin.Routes, AdminLogicalRoute{ID: route.ID, ChannelModelID: channelModel.ID, ChannelID: channelModel.ChannelID, ChannelModelKey: channelModel.ModelKey, ChannelModelName: channelModel.DisplayName, Enabled: route.Enabled, Priority: route.Priority, Weight: route.Weight, Available: available, structurallyAvailable: structurallyAvailable, CapabilitySpec: capabilitySpec})
 	}

@@ -109,8 +109,56 @@ func ValidateAudioTask(input *Input) error {
 	return ValidateAudioModeAdmission(input.Config.AudioMode, len(input.ReferenceAudios))
 }
 
+// MaxCompressibleImageSourceBytes 是开启服务端参考图自动压缩时，准入阶段允许放行待压缩的可压缩图片最大源字节（32 MiB）。
+// 派发前经水合压缩后仍会严格校验是否满足模型 MaxImageBytes 上限。
+const MaxCompressibleImageSourceBytes int64 = 32 << 20
+
+// CapabilityValidationOptions 控制任务能力校验的可选运行策略。
+type CapabilityValidationOptions struct {
+	ImageCompressEnabled bool
+}
+
+func isCompressibleImageMIME(mimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+// imageReferenceWithinSizeLimit 校验参考图体积是否在准入上限内：
+// 开启自动压缩且为可压缩格式（JPEG/PNG/WebP/GIF）时，放宽至 max(modelMaxBytes, 32 MiB) 待派发阶段压缩；
+// 否则严格按模型 MaxImageBytes 拦截。
+func imageReferenceWithinSizeLimit(media Media, modelMaxBytes int64, compressEnabled bool) bool {
+	if modelMaxBytes <= 0 || media.Bytes <= modelMaxBytes {
+		return true
+	}
+	if compressEnabled {
+		mime := strings.TrimSpace(media.MimeType)
+		if mime == "" {
+			mime = strings.TrimSpace(media.Type)
+		}
+		// 仅对明确可压缩的常见位图格式或未声明 MIME 的站内图片放宽至 32 MiB 源图准入上限；
+		// 非可压缩格式（如 image/svg+xml、image/tiff）仍严格拦截。
+		if mime == "" || isCompressibleImageMIME(mime) {
+			effectiveLimit := MaxCompressibleImageSourceBytes
+			if modelMaxBytes > effectiveLimit {
+				effectiveLimit = modelMaxBytes
+			}
+			return media.Bytes <= effectiveLimit
+		}
+	}
+	return false
+}
+
 // ValidateTaskAgainstCapability 按已挂上的能力合同拒绝不合规的生成请求。
 func ValidateTaskAgainstCapability(input *Input) error {
+	return ValidateTaskAgainstCapabilityWithOptions(input, CapabilityValidationOptions{})
+}
+
+// ValidateTaskAgainstCapabilityWithOptions 按能力合同与压缩开关执行准入校验。
+func ValidateTaskAgainstCapabilityWithOptions(input *Input, opts CapabilityValidationOptions) error {
 	if input == nil {
 		return nil
 	}
@@ -122,18 +170,18 @@ func ValidateTaskAgainstCapability(input *Input) error {
 	}
 	switch strings.ToLower(strings.TrimSpace(input.Mode)) {
 	case "text":
-		return validateTextTask(input)
+		return validateTextTask(input, opts.ImageCompressEnabled)
 	case "image":
 		if input.Config.CapabilityConfig.Image == nil {
 			return fmt.Errorf("当前图片模型能力参数无效")
 		}
-		return validateImageTask(input.Config.CapabilityConfig.Image, *input)
+		return validateImageTaskWithCompress(input.Config.CapabilityConfig.Image, *input, opts.ImageCompressEnabled)
 	case "video":
 		var video *VideoCapabilityConfig
 		if input.Config.CapabilityConfig != nil {
 			video = input.Config.CapabilityConfig.Video
 		}
-		return ValidateVideoTask(video, input)
+		return ValidateVideoTaskWithOptions(video, input, opts)
 	default:
 		return nil
 	}
@@ -171,7 +219,7 @@ func textMessageMediaCount(messages []TextMessage, kind string) int {
 	return count
 }
 
-func validateTextTask(input *Input) error {
+func validateTextTask(input *Input, compressEnabled bool) error {
 	text := input.Config.CapabilityConfig.Text
 	if text == nil {
 		return fmt.Errorf("当前文字模型能力参数无效")
@@ -196,7 +244,7 @@ func validateTextTask(input *Input) error {
 		return fmt.Errorf("当前文字模型最多发送 %d 张图片", text.References.MaxImages)
 	}
 	for _, media := range input.ReferenceImages {
-		if text.References.MaxImageBytes > 0 && media.Bytes > text.References.MaxImageBytes {
+		if !imageReferenceWithinSizeLimit(media, text.References.MaxImageBytes, compressEnabled) {
 			return fmt.Errorf("参考图片文件超过当前文字模型大小限制")
 		}
 	}
@@ -281,6 +329,11 @@ func ValidateVideoProviderOptions(metadata map[string]any) error {
 
 // ValidateVideoTask 按视频能力合同拒绝不合规请求。不改时长，也不把未声明的分辨率就近改写。
 func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
+	return ValidateVideoTaskWithOptions(profile, input, CapabilityValidationOptions{})
+}
+
+// ValidateVideoTaskWithOptions 按视频能力合同与图片压缩策略校验视频任务输入。
+func ValidateVideoTaskWithOptions(profile *VideoCapabilityConfig, input *Input, opts CapabilityValidationOptions) error {
 	if profile == nil {
 		return fmt.Errorf("当前视频模型能力参数无效")
 	}
@@ -295,12 +348,12 @@ func ValidateVideoTask(profile *VideoCapabilityConfig, input *Input) error {
 		return err
 	}
 	if draft != nil {
-		return validateVideoDraftTask(profile, input, draft)
+		return validateVideoDraftTask(profile, input, draft, opts.ImageCompressEnabled)
 	}
-	return validateRegularVideoTask(profile, input)
+	return validateRegularVideoTask(profile, input, opts.ImageCompressEnabled)
 }
 
-func validateRegularVideoTask(video *VideoCapabilityConfig, input *Input) error {
+func validateRegularVideoTask(video *VideoCapabilityConfig, input *Input, compressEnabled bool) error {
 	if limit := video.References.PromptMaxChars; limit > 0 && utf8.RuneCountInString(input.Prompt) > limit {
 		return fmt.Errorf("提示词超过当前视频模型 %d 字符上限", limit)
 	}
@@ -322,17 +375,14 @@ func validateRegularVideoTask(video *VideoCapabilityConfig, input *Input) error 
 	if len(input.ReferenceAudios) > video.References.MaxAudios {
 		return fmt.Errorf("参考音频最多支持 %d 段", video.References.MaxAudios)
 	}
-	protocolID := strings.TrimSpace(input.Config.InterfaceType)
-	if protocolID == "volcengine-ark-video" || protocolID == "volcengine-ark-agent-plan-video" {
-		if len(input.ReferenceAudios) > 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
-			return fmt.Errorf("火山方舟全模态参考不支持纯音频或文本+音频，请同时添加参考图片或参考视频")
-		}
+	if video.References.DisallowsAudioWithoutVisual && len(input.ReferenceAudios) > 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
+		return fmt.Errorf("当前视频模型不支持纯音频或文本+音频参考，请同时添加参考图片或参考视频")
 	}
 	if len(input.ReferenceImages) < video.References.MinImages {
 		return fmt.Errorf("当前视频模型至少需要 %d 张参考图", video.References.MinImages)
 	}
 	for _, media := range input.ReferenceImages {
-		if video.References.MaxImageBytes > 0 && media.Bytes > video.References.MaxImageBytes {
+		if !imageReferenceWithinSizeLimit(media, video.References.MaxImageBytes, compressEnabled) {
 			return fmt.Errorf("参考图片文件超过当前模型大小限制")
 		}
 	}
@@ -364,6 +414,23 @@ func validateRegularVideoTask(video *VideoCapabilityConfig, input *Input) error 
 	quality := strings.TrimSpace(input.Config.VQuality)
 	if len(video.Resolutions) > 0 && quality != "" && !isAutomaticVideoResolution(quality) && matchVideoResolution(video, quality) == "" {
 		return fmt.Errorf("输出分辨率不在当前模型支持范围内")
+	}
+	if strings.EqualFold(strings.TrimSpace(input.Config.VideoPromptExtend), "true") && !video.PromptExtend.Supported {
+		return fmt.Errorf("当前视频模型不支持智能改写提示词")
+	}
+	if strings.EqualFold(strings.TrimSpace(input.Config.VideoCameraFixed), "true") && !video.CameraFixed.Supported {
+		return fmt.Errorf("当前视频模型不支持固定机位")
+	}
+	if strings.EqualFold(strings.TrimSpace(input.Config.VideoReturnLastFrame), "true") && !video.ReturnLastFrame.Supported {
+		return fmt.Errorf("当前视频模型不支持返回尾帧")
+	}
+	if outFmt := strings.ToLower(strings.TrimSpace(input.Config.VideoOutputFormat)); outFmt != "" {
+		if video.OutputFormat == nil || !video.OutputFormat.Supported {
+			return fmt.Errorf("当前视频模型不支持自定义输出格式")
+		}
+		if len(video.OutputFormat.Values) > 0 && !ContainsNormalized(video.OutputFormat.Values, outFmt) {
+			return fmt.Errorf("输出格式 %s 不在当前视频模型支持范围内", outFmt)
+		}
 	}
 	if len(video.Operations) > 0 && !containsCapabilityString(video.Operations, operation) {
 		return fmt.Errorf("当前视频模型不支持该生成模式")
@@ -412,7 +479,7 @@ func ResolveVideoDraftResolution(video *VideoCapabilityConfig, draft *protocol.V
 	return strings.TrimSpace(currentVQuality), nil
 }
 
-func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *protocol.VideoDraftRequest) error {
+func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *protocol.VideoDraftRequest, compressEnabled bool) error {
 	resolvedQuality, err := ResolveVideoDraftResolution(video, draft, input.Config.VQuality)
 	if err != nil {
 		return err
@@ -424,7 +491,7 @@ func validateVideoDraftTask(video *VideoCapabilityConfig, input *Input, draft *p
 				return fmt.Errorf("当前样片需要填写提示词，或提供协议支持的参考素材")
 			}
 		}
-		return validateRegularVideoTask(video, input)
+		return validateRegularVideoTask(video, input, compressEnabled)
 	}
 	return nil
 }

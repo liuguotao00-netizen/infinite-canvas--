@@ -222,27 +222,37 @@ func applyExactVideoProtocolDefault(video *VideoCapabilityConfig, protocol strin
 		video.DefaultResolution = "768p"
 		video.GenerateAudio = VideoBooleanConfig{}
 		video.Watermark = VideoBooleanConfig{}
-	case "volcengine-ark-video":
+	case "volcengine-ark-video", "volcengine-ark-agent-plan-video":
 		video.Operations = append(video.Operations, "reference_to_video")
 		video.References.MaxVideos, video.References.MaxAudios = 3, 3
 		video.References.MaxVideoBytes, video.References.MaxAudioBytes = 200*1024*1024, 15*1024*1024
 		video.References.MaxTotalVideoDuration, video.References.MaxTotalAudioDuration = intPtr(15), intPtr(15)
+		video.References.DisallowsAudioWithoutVisual = true
 		video.Duration = VideoDurationConfig{Selection: "range", Min: 1, Max: 15, Step: 1, Default: 5}
 		video.Ratios = []string{"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 		video.GenerateAudio = VideoBooleanConfig{Supported: true, Default: true}
 		video.Watermark = VideoBooleanConfig{Supported: true, Default: false}
+		video.CameraFixed = VideoBooleanConfig{Supported: true, Default: false}
+		video.ReturnLastFrame = VideoBooleanConfig{Supported: true, Default: false}
 		video.Resolutions = []string{"480p", "720p", "1080p"}
+	case "volcengine-ark-seedance-25", "haryai-video", "dashscope-happywan-video":
+		video.GenerateAudio = VideoBooleanConfig{Supported: true, Default: true}
+		video.Watermark = VideoBooleanConfig{Supported: true, Default: false}
+		video.ReturnLastFrame = VideoBooleanConfig{Supported: true, Default: false}
+		video.OutputFormat = &VideoOutputFormatConfig{Supported: true, Values: []string{"mp4", "mov"}, Default: "mp4"}
 	case "newapi-channel-1", "newapi-channel-2":
 		video.References.MaxVideos, video.References.MaxAudios = 3, 3
 		video.References.MaxVideoBytes, video.References.MaxAudioBytes = 200*1024*1024, 15*1024*1024
 		video.GenerateAudio = VideoBooleanConfig{Supported: true, Default: true}
 		if protocol == "newapi-channel-1" {
 			video.Resolutions = []string{"480p", "720p", "1080p"}
+			video.PromptExtend = VideoBooleanConfig{Supported: true, Default: false}
 		}
 	case "newapi":
 		video.References.MaxImages = 1
-	case "dashscope-wan3-video":
+	case "dashscope-wan3-video", "dashscope-wan-video", "coolhs-wan3-relay":
 		video.GenerateAudio = VideoBooleanConfig{Supported: true, Default: true}
+		video.PromptExtend = VideoBooleanConfig{Supported: true, Default: true}
 	case "novita-video":
 		video.References.MaxImages, video.References.MaxImageBytes = 1, 10*1024*1024
 		video.Duration = VideoDurationConfig{Selection: "enum", Values: []int{5, 10}, Default: 5}
@@ -251,6 +261,7 @@ func applyExactVideoProtocolDefault(video *VideoCapabilityConfig, protocol strin
 		video.DefaultResolution = "1080p"
 	case "minimax-video", "metaso-h3":
 		video.Operations = append(video.Operations, "reference_to_video")
+		video.PromptExtend = VideoBooleanConfig{Supported: true, Default: true}
 		video.References.MaxImages = 9
 		video.References.MaxImageBytes = 30 * 1024 * 1024
 		video.References.MaxVideos = 3

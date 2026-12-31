@@ -92,7 +92,7 @@ func (svc Service) logicalTextContextBudget(userID, logicalID string, excludeRou
 			excluded[trimmed] = true
 		}
 	}
-	intent := ResolveModelRequestIntent(cached.ProductSpec, channelssvc.ModelRequestIntent{Capability: "text"}, cached.Defaults)
+	intent := channelssvc.ResolveModelRequestIntent(cached.ProductSpec, channelssvc.ModelRequestIntent{Capability: "text"}, cached.Defaults)
 	eligible := svc.eligibleLogicalRoutes(access, cached.Routes, intent, cached.Model.PricePolicy, excluded)
 	if len(eligible) == 0 {
 		return channelssvc.LogicalTextContextBudget{}, false
@@ -146,7 +146,7 @@ func (svc Service) ListAgentTextModels(userID string) ([]channelssvc.AgentTextMo
 		if !visible || channelssvc.NormalizeCapability(cached.Model.Capability) != "text" {
 			continue
 		}
-		intent := ResolveModelRequestIntent(cached.ProductSpec, textIntent, cached.Defaults)
+		intent := channelssvc.ResolveModelRequestIntent(cached.ProductSpec, textIntent, cached.Defaults)
 		if !MatchCapability(cached.ProductSpec, intent).Matched {
 			continue
 		}

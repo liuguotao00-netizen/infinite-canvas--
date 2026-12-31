@@ -22,24 +22,24 @@ import (
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
-func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.CreateTaskRequest, input map[string]any) (*generationsvc.TaskProtocolBinding, error) {
+func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.CreateTaskRequest, input map[string]any) (*generationsvc.TaskProtocolBinding, string, error) {
 	metadata, _ := input["metadata"].(map[string]any)
 	if metadata == nil {
 		metadata = map[string]any{}
 		input["metadata"] = metadata
 	}
 	if err := channelsvc.ValidateVideoProviderOptions(metadata); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	delete(metadata, "videoDraftProviderTaskId")
 	delete(metadata, "videoDraftRouteId")
 	draft, err := channelsvc.ParseVideoDraftMetadata(metadata)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if draft == nil {
 		delete(metadata, "videoDraftReferenceOnly")
-		return nil, nil
+		return nil, "", nil
 	}
 	creating := draft.Create
 	sourceID := strings.TrimSpace(draft.TaskID)
@@ -47,7 +47,7 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 	taskType := strings.TrimSpace(req.Type)
 	mode := strings.TrimSpace(fmt.Sprint(input["mode"]))
 	if (taskType != "canvas_video" && taskType != "video") || mode != "video" || projectID == "" || (creating && sourceID != "") || taskInputUsesWorkflowProvider(input) {
-		return nil, kernel.BadRequest("视频样片请求无效")
+		return nil, "", kernel.BadRequest("视频样片请求无效")
 	}
 	if creating {
 		// 创建样片清理旧 capabilityOptions 中残留的 UI 分辨率（如 1080p），避免污染选路与价档绑定；
@@ -74,41 +74,41 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 		} else {
 			delete(metadata, "videoDraftReferenceOnly")
 		}
-		return nil, nil
+		return nil, "", nil
 	}
 	delete(metadata, "videoDraft")
 	delete(metadata, "videoDraftReferenceOnly")
 	source, found, err := generationrepository.NewStore(store).GetTaskForUser(actor.ID, sourceID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !found || (source.Type != "canvas_video" && source.Type != "video") || source.Status != taskstate.TaskStatusSucceeded || source.ProjectID != projectID || strings.TrimSpace(source.ProviderRequestID) == "" {
-		return nil, kernel.BadRequest("找不到当前画布中已完成的样片任务")
+		return nil, "", kernel.BadRequest("找不到当前画布中已完成的样片任务")
 	}
 	var originalFields map[string]any
 	if json.Unmarshal([]byte(source.InputJSON), &originalFields) != nil || strings.TrimSpace(fmt.Sprint(originalFields["mode"])) != "video" {
-		return nil, kernel.BadRequest("原样片任务数据无效")
+		return nil, "", kernel.BadRequest("原样片任务数据无效")
 	}
 	originalMetadata, _ := originalFields["metadata"].(map[string]any)
 	if draft, _ := originalMetadata["videoDraft"].(bool); !draft {
-		return nil, kernel.BadRequest("原任务没有使用当前协议创建样片，请重新生成样片")
+		return nil, "", kernel.BadRequest("原任务没有使用当前协议创建样片，请重新生成样片")
 	}
 	binding, err := generationsvc.DecodeTaskProtocolBinding(source.ProtocolBindingJSON)
 	if err != nil {
-		return nil, kernel.BadRequest("原样片缺少渠道和协议版本记录")
+		return nil, "", kernel.BadRequest("原样片缺少渠道和协议版本记录")
 	}
 	sourceLogicalID := strings.TrimSpace(source.LogicalModelID)
 	if sourceLogicalID != strings.TrimSpace(req.LogicalModelID) {
-		return nil, kernel.BadRequest("生成成片必须使用原样片的模型")
+		return nil, "", kernel.BadRequest("生成成片必须使用原样片的模型")
 	}
 	sourceRouteID := strings.TrimSpace(source.RouteID)
 	if sourceLogicalID != "" && sourceRouteID == "" {
-		return nil, kernel.BadRequest("原样片缺少路由记录，请重新生成样片")
+		return nil, "", kernel.BadRequest("原样片缺少路由记录，请重新生成样片")
 	}
 	config, _ := input["config"].(map[string]any)
 	originalConfig, _ := originalFields["config"].(map[string]any)
 	if config == nil || originalConfig == nil {
-		return nil, channelsvc.InvalidModelSelection("缺少模型配置")
+		return nil, "", channelsvc.InvalidModelSelection("缺少模型配置")
 	}
 	for _, key := range []string{"size", "videoSeconds", "videoGenerateAudio", "videoWatermark"} {
 		delete(config, key)
@@ -129,7 +129,7 @@ func prepareVideoDraftTask(store *gorm.DB, actor Actor, req *generationsvc.Creat
 	metadata["videoEditOperation"] = source.Operation
 	metadata["videoDraftProviderTaskId"] = strings.TrimSpace(source.ProviderRequestID)
 	metadata["videoDraftRouteId"] = sourceRouteID
-	return &binding, nil
+	return &binding, strings.TrimSpace(source.ChannelKeyID), nil
 }
 
 // requireSameVideoDraftBinding 强校验升成片任务与原样片任务的渠道、渠道模型、协议摘要、连接凭据及上游模型完全一致，
@@ -241,19 +241,18 @@ func (svc Service) captureTaskProtocolBindingStruct(store *gorm.DB, input map[st
 	return binding, release.Registry, true, nil
 }
 
+// protocolConnectionRef 仅编码渠道连接身份（channel.ID + 规范化 BaseURL），不纳入单把 APIKey：
+// 多 Key 池场景下建单阶段尚未选出单 Key，单 Key 粘性由 tasks.channel_key_id 权威承载，
+// 避免建单快照与 Worker 选出不同池内 Key 导致误报“原任务的渠道地址或凭据已更换”。
 func protocolConnectionRef(channel *channelsdto.ChannelRuntime) (string, error) {
 	if channel == nil {
 		return "", errors.New("缺少渠道")
 	}
-	secretKey, headersJSON := "", ""
 	var payload bytes.Buffer
 	if err := json.NewEncoder(&payload).Encode([]string{
 		"model-protocol-connection",
 		channel.ID,
 		strings.TrimRight(strings.TrimSpace(channel.BaseURL), "/"),
-		channel.APIKey,
-		secretKey,
-		headersJSON,
 	}); err != nil {
 		return "", err
 	}

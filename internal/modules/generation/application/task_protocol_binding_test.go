@@ -110,9 +110,15 @@ func TestEnqueueCapturesProtocolBinding(t *testing.T) {
 	if !ok || adapter.Metadata().Version != "1.0.0" || adapter.Metadata().ID != providerID {
 		t.Fatalf("pinned release = %+v ok=%v", adapter, ok)
 	}
+	// 多 Key 池场景下，切换同渠道另一把 API Key 不得破坏 ConnectionRef 绑定（单 Key 粘性由 tasks.channel_key_id 独立保证）。
 	loaded.APIKey = "replaced-secret"
+	if _, _, err := svc.boundChannelModel(binding, &loaded, &item, &channelssvc.Input{}); err != nil {
+		t.Fatalf("same-channel key rotation should keep binding valid: %v", err)
+	}
+	// 但更换渠道 BaseURL 属于连接目标变更，必须拒绝继续绑定原任务。
+	loaded.BaseURL = "https://other-provider.example.com"
 	if _, _, err := svc.boundChannelModel(binding, &loaded, &item, &channelssvc.Input{}); err == nil || !strings.Contains(err.Error(), "原任务") {
-		t.Fatalf("changed credential still bound: %v", err)
+		t.Fatalf("changed baseURL still bound: %v", err)
 	}
 }
 

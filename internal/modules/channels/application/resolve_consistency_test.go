@@ -36,7 +36,7 @@ func TestMatchCapabilityAlignedWithIntentOptions(t *testing.T) {
 
 func TestCircuitBreakerReflectedInSimulationAndEligibleRoutes(t *testing.T) {
 	breaker := channelssvc.NewRouteCircuitBreaker(nil)
-	svc := New(nil, Deps{CircuitBreaker: breaker})
+	svc := mustNewTestService(t, nil, Deps{CircuitBreaker: breaker})
 	spec := channelssvc.CapabilitySpec{Version: 1, Capability: "text"}
 	tier := channelsdto.ChannelModelPriceTier{
 		ID: "tier-1", BillingMode: "fixed_request", UnitPriceMicrocredits: 1_000_000,
@@ -71,7 +71,7 @@ func TestCircuitBreakerReflectedInSimulationAndEligibleRoutes(t *testing.T) {
 	}
 
 	// 401 熔断 ch-1 后：路由模拟必须返回 Blocked=true & InPool=false，备线升级进入候选池，eligible 跳过 ch-1。
-	svc.RecordLogicalRouteUpstreamFailure(context.Background(), "ch-1", "cm-1", 401, 0)
+	svc.RecordLogicalRouteUpstreamFailure(context.Background(), "ch-1", "cm-1", 401, "", 0)
 	diagAfter := svc.sortedRouteDiagnostics(cached, intent, "")
 	if !diagAfter[0].Blocked || diagAfter[0].InPool {
 		t.Fatalf("primary route should be blocked and out of pool: %+v", diagAfter[0])
@@ -88,7 +88,7 @@ func TestCircuitBreakerReflectedInSimulationAndEligibleRoutes(t *testing.T) {
 	}
 
 	// 404 熔断 cm-2 后：全部线路熔断，模型不可用。
-	svc.RecordLogicalRouteUpstreamFailure(context.Background(), "ch-2", "cm-2", 404, 0)
+	svc.RecordLogicalRouteUpstreamFailure(context.Background(), "ch-2", "cm-2", 404, "", 0)
 	if channelssvc.HasHealthyCachedRoute(routes, svc.isLogicalRouteBlocked) {
 		t.Fatal("all routes blocked should mark model unavailable")
 	}

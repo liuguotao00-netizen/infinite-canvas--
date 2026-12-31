@@ -1,10 +1,10 @@
 package service
 
 import (
-	"fmt"
 	"mfncanvas/internal/platform/kernel"
 
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	settingsdto "mfncanvas/internal/modules/settings/dto"
 
 	"mfncanvas/internal/shared/protocol"
 	"strconv"
@@ -42,6 +42,10 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		}
 	case "image":
 		if config.Image == nil {
+			if config.Workflow != nil {
+				applyWorkflowFieldInputConstraints(spec.Inputs, config.Workflow.Fields)
+				return spec, nil
+			}
 			return spec, kernel.BadRequest("渠道图片模型尚未配置能力参数")
 		}
 		image := config.Image
@@ -51,12 +55,16 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		}
 		if image.Size.Parameter != "none" {
 			spec.Options["size"] = imageSizeOptionConstraint(image.Size)
-			spec.ImageSize = capabilityImageSizeFromConfig(image.Size)
+			size := image.Size
 			if image.Parameters != nil && !image.Resolution.Supported {
-				size := image.Size
-				size.Presets = capabilityActiveImageSizePresets(image)
-				spec.ImageSize = capabilityImageSizeFromConfig(size)
+				size.Presets = activeImageSizePresets(image)
+				if strings.TrimSpace(size.DefaultTier) == "" {
+					if tier, ok := singleImageSizeTier(image); ok && tier != "" {
+						size.DefaultTier = tier
+					}
+				}
 			}
+			spec.ImageSize = capabilityImageSizeFromConfig(size)
 		}
 		if image.Resolution.Supported {
 			spec.Options["imageResolution"] = anyValues(image.Resolution.Values)
@@ -81,6 +89,10 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		}
 	case "video":
 		if config.Video == nil {
+			if config.Workflow != nil {
+				applyWorkflowFieldInputConstraints(spec.Inputs, config.Workflow.Fields)
+				return spec, nil
+			}
 			return spec, kernel.BadRequest("渠道视频模型尚未配置能力参数")
 		}
 		video := config.Video
@@ -121,15 +133,63 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 		} else {
 			spec.Options["videoWatermark"] = boolValues(false)
 		}
+		if video.PromptExtend.Supported {
+			spec.Options["videoPromptExtend"] = boolValues(true)
+		} else {
+			spec.Options["videoPromptExtend"] = boolValues(false)
+		}
+		if video.CameraFixed.Supported {
+			spec.Options["videoCameraFixed"] = boolValues(true)
+		} else {
+			spec.Options["videoCameraFixed"] = boolValues(false)
+		}
+		if video.ReturnLastFrame.Supported {
+			spec.Options["videoReturnLastFrame"] = boolValues(true)
+		} else {
+			spec.Options["videoReturnLastFrame"] = boolValues(false)
+		}
+		if video.OutputFormat != nil && video.OutputFormat.Supported && len(video.OutputFormat.Values) > 0 {
+			spec.Options["videoOutputFormat"] = anyValues(video.OutputFormat.Values)
+		}
 		if video.Processing != nil {
 			spec.Options["fpsBand"] = anyValues([]string{"le30", "le60", "le120"})
 		}
 	case "workflow":
+		if config.Workflow != nil {
+			applyWorkflowFieldInputConstraints(spec.Inputs, config.Workflow.Fields)
+		}
 		return spec, nil
 	default:
 		return spec, kernel.BadRequest("未知模型能力类型")
 	}
 	return spec, nil
+}
+
+// applyWorkflowFieldInputConstraints 从工作流启用字段的参考素材槽位推导基础输入上限，
+// 使绑定工作流协议的 image/video 渠道模型能无阻进入逻辑模型路由与能力投影。
+func applyWorkflowFieldInputConstraints(inputs map[string]InputConstraint, fields []settingsdto.WorkflowFieldMapping) {
+	var imageCount, videoCount, audioCount, maskCount int
+	for _, field := range fields {
+		if field.Enabled != nil && !*field.Enabled {
+			continue
+		}
+		switch strings.TrimSpace(field.Source) {
+		case "referenceImage":
+			imageCount++
+		case "referenceVideo":
+			videoCount++
+		case "referenceAudio":
+			audioCount++
+		case "mask":
+			maskCount++
+		}
+	}
+	addInputConstraint(inputs, "image", 0, imageCount)
+	addInputConstraint(inputs, "video", 0, videoCount)
+	addInputConstraint(inputs, "audio", 0, audioCount)
+	if maskCount > 0 {
+		addInputConstraint(inputs, "mask", 0, 1)
+	}
 }
 
 func imageSizeOptionConstraint(size ImageSizeConfig) OptionConstraint {
@@ -156,7 +216,11 @@ func capabilityImageSizeFromConfig(size ImageSizeConfig) *CapabilityImageSize {
 	if size.Parameter == "" || size.Parameter == "none" {
 		return nil
 	}
-	result := &CapabilityImageSize{Parameter: size.Parameter, AllowCustom: size.AllowCustom}
+	result := &CapabilityImageSize{
+		Parameter:   size.Parameter,
+		AllowCustom: size.AllowCustom,
+		DefaultTier: strings.ToLower(strings.TrimSpace(size.DefaultTier)),
+	}
 	for _, preset := range size.Presets {
 		tier := strings.ToLower(strings.TrimSpace(preset.Tier))
 		ratio := strings.TrimSpace(preset.Ratio)
@@ -176,59 +240,6 @@ func addInputConstraint(inputs map[string]InputConstraint, name string, min int,
 		return
 	}
 	inputs[name] = InputConstraint{Min: min, Max: max}
-}
-
-func capabilityActiveImageSizePresets(image *ImageCapabilityConfig) []ImageSizePreset {
-	if image == nil {
-		return nil
-	}
-	if image.Parameters == nil || image.Resolution.Supported {
-		return image.Size.Presets
-	}
-	declaresResolution := false
-	for _, field := range image.Parameters {
-		declaresResolution = declaresResolution || field.Name == "imageResolution"
-	}
-	if !declaresResolution && image.Size.Parameter == "size" {
-		return image.Size.Presets
-	}
-	tier, ok := capabilitySingleImageSizeTier(image)
-	if !ok {
-		return nil
-	}
-	result := make([]ImageSizePreset, 0, len(image.Size.Presets))
-	for _, preset := range image.Size.Presets {
-		if preset.Tier == tier {
-			result = append(result, preset)
-		}
-	}
-	return result
-}
-
-func capabilitySingleImageSizeTier(image *ImageCapabilityConfig) (string, bool) {
-	if image == nil {
-		return "", false
-	}
-	for _, field := range image.Parameters {
-		if field.Name == "imageResolution" && field.Default != nil && fmt.Sprint(field.Default) != "" && fmt.Sprint(field.Default) != "auto" {
-			return fmt.Sprint(field.Default), true
-		}
-	}
-	for _, preset := range image.Size.Presets {
-		if preset.Size == image.Size.Default {
-			return preset.Tier, true
-		}
-	}
-	if len(image.Size.Presets) == 0 {
-		return "", true
-	}
-	tier := image.Size.Presets[0].Tier
-	for _, preset := range image.Size.Presets {
-		if preset.Tier != tier {
-			return "", false
-		}
-	}
-	return tier, true
 }
 
 func publicImageParameters(parameters []protocol.ImageParameter) []protocol.ImageParameter {
@@ -263,11 +274,6 @@ func imageParameterConstraints(parameters []protocol.ImageParameter) map[string]
 		result[p.Name] = constraint
 	}
 	return result
-}
-
-func ChannelModelCapabilitySpec(channelModel channelsdto.ChannelModel, registries ...*protocol.Registry) (CapabilitySpec, error) {
-	_ = registries
-	return ChannelModelCapabilitySpecForPolicy(channelModel, "")
 }
 
 // ChannelModelCapabilitySpecForPolicy 按逻辑模型价格策略生成渠道模型能力规格：

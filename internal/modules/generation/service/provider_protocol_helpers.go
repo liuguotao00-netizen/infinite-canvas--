@@ -46,16 +46,6 @@ func ConfiguredImageResponseFormat(profile *channelsservice.ImageCapabilityConfi
 	}
 }
 
-func GrokImageResponseFormat(profile *channelsservice.ImageCapabilityConfig) string {
-	if profile == nil {
-		return "b64_json"
-	}
-	if !profile.ResponseFormat.Supported {
-		return "url"
-	}
-	return ConfiguredImageResponseFormat(profile)
-}
-
 func NormalizePixelSize(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" || value == "auto" {

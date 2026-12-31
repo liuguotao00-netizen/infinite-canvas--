@@ -83,12 +83,12 @@ func (svc Service) lookupProtocolSubmission(store *gorm.DB, ctx context.Context,
 		key, _ = request.Extra["idempotencyKey"].(string)
 	}
 	if rejected {
-		return "", fmt.Errorf("原订单 %s 的提交回执尚未确认，请使用原订单键核对：%v", strings.TrimSpace(key), errors.New("原订单未受理"))
+		return "", fmt.Errorf("原订单 %s 的提交回执尚未确认，请使用原订单键核对：%w", strings.TrimSpace(key), errors.New("原订单未受理"))
 	}
 	if err == nil {
 		err = errors.New("上游已受理的回执缺少任务 ID")
 	}
-	return "", fmt.Errorf("原订单 %s 的提交回执尚未确认，请使用原订单键核对：%v", strings.TrimSpace(key), err)
+	return "", fmt.Errorf("原订单 %s 的提交回执尚未确认，请使用原订单键核对：%w", strings.TrimSpace(key), err)
 }
 
 // queryProtocolSubmissionReceipt 用原提交幂等键查询上游回执：

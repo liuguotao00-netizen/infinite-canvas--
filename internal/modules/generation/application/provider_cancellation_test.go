@@ -93,6 +93,12 @@ func setupProviderCancellationFixture(t *testing.T, pollStatus string) (Service,
 		}
 		return channel, true, nil
 	}
+	svc.deps.Channels.AcquireModelChannel = func(_ context.Context, _ *gorm.DB, id string, _ channelsvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error) {
+		if id != channel.ID {
+			return channelsdto.ChannelRuntime{}, false, nil
+		}
+		return channel, true, nil
+	}
 	svc.deps.Channels.GetChannelModel = func(_ *gorm.DB, channelID, modelKey string) (ChannelModel, bool, error) {
 		return ChannelModel{
 			ID: "cm-cancel-1", ChannelID: channelID, ModelKey: modelKey, Protocol: "test-cancel-proto",

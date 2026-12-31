@@ -22,7 +22,7 @@ import (
 	taskstate "mfncanvas/internal/shared/taskstate"
 )
 
-const runningHubMaxUploadBytes int64 = 30 << 20
+const runningHubMaxUploadBytes int64 = 32 << 20
 
 // SubmitRunningHubTask 提交 RunningHub 工作流/应用任务并返回上游任务 ID。
 func (svc Service) SubmitRunningHubTask(ctx context.Context, channel channelsdto.ChannelRuntime, entry WorkflowEntry, input workflowsservice.WorkflowRunInput, overrides []workflowsservice.WorkflowOverride, capture *LogEntry) (string, error) {
@@ -270,9 +270,9 @@ func (svc Service) readWorkflowMediaToTempFile(ctx context.Context, raw string, 
 		streamFile, err := storagesvc.StreamToTempFile(decoder, maxBytes, "runninghub-ref")
 		if err != nil {
 			if errors.Is(err, storagesvc.ErrMediaStreamLimitExceeded) {
-				return nil, "", errors.New("RunningHub 上传素材不能超过 30MB")
+				return nil, "", errors.New("RunningHub 上传素材不能超过 32MB")
 			}
-			return nil, "", errors.New("素材编码无效或超过 30MB")
+			return nil, "", errors.New("素材编码无效或超过 32MB")
 		}
 		if mimeType == "" {
 			mimeType = strings.TrimSpace(strings.Split(http.DetectContentType(streamFile.Head), ";")[0])
@@ -301,7 +301,7 @@ func (svc Service) readWorkflowMediaToTempFile(ctx context.Context, raw string, 
 	streamFile, err := storagesvc.StreamToTempFile(response.Body, maxBytes, "runninghub-ref")
 	if err != nil {
 		if errors.Is(err, storagesvc.ErrMediaStreamLimitExceeded) {
-			return nil, "", errors.New("RunningHub 上传素材不能超过 30MB")
+			return nil, "", errors.New("RunningHub 上传素材不能超过 32MB")
 		}
 		return nil, "", errors.New("参考素材下载失败")
 	}

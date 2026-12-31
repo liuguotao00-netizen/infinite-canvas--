@@ -322,6 +322,9 @@ func seedStandardQueryFixture(t *testing.T, baseURL, providerID string, status t
 			GetModelChannel: func(*gorm.DB, string) (channelsdto.ChannelRuntime, bool, error) {
 				return channel, true, nil
 			},
+			AcquireModelChannel: func(context.Context, *gorm.DB, string, channelsvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error) {
+				return channel, true, nil
+			},
 			GetChannelModel: func(*gorm.DB, string, string) (ChannelModel, bool, error) {
 				return ChannelModel{ID: "cm-1", ChannelID: channel.ID, ModelKey: "demo", Protocol: "fake-image", Capability: "image", Enabled: true, CapabilityConfigJSON: capJSON}, true, nil
 			},

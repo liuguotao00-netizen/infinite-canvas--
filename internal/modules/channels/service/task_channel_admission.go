@@ -49,6 +49,18 @@ func ApplyChannelCapabilityDefaults(config map[string]any, capability string, pr
 		setDefault("vquality", profile.Video.DefaultResolution)
 		setDefault("videoGenerateAudio", profile.Video.GenerateAudio.Default)
 		setDefault("videoWatermark", profile.Video.Watermark.Default)
+		if profile.Video.PromptExtend.Supported {
+			setDefault("videoPromptExtend", profile.Video.PromptExtend.Default)
+		}
+		if profile.Video.CameraFixed.Supported {
+			setDefault("videoCameraFixed", profile.Video.CameraFixed.Default)
+		}
+		if profile.Video.ReturnLastFrame.Supported {
+			setDefault("videoReturnLastFrame", profile.Video.ReturnLastFrame.Default)
+		}
+		if profile.Video.OutputFormat != nil && profile.Video.OutputFormat.Supported && strings.TrimSpace(profile.Video.OutputFormat.Default) != "" {
+			setDefault("videoOutputFormat", strings.TrimSpace(profile.Video.OutputFormat.Default))
+		}
 	}
 }
 

@@ -115,12 +115,41 @@ func CatalogDefaultOptions(capability string, capabilityConfig map[string]any) m
 		if audio, ok := video["generateAudio"].(map[string]any); ok {
 			if supported, _ := audio["supported"].(bool); supported {
 				if def, ok := audio["default"].(bool); ok {
-					if def {
-						out["videoGenerateAudio"] = "true"
-					} else {
-						out["videoGenerateAudio"] = "false"
-					}
+					put("videoGenerateAudio", def)
 				}
+			}
+		}
+		if watermark, ok := video["watermark"].(map[string]any); ok {
+			if supported, _ := watermark["supported"].(bool); supported {
+				if def, ok := watermark["default"].(bool); ok {
+					put("videoWatermark", def)
+				}
+			}
+		}
+		if promptExtend, ok := video["promptExtend"].(map[string]any); ok {
+			if supported, _ := promptExtend["supported"].(bool); supported {
+				if def, ok := promptExtend["default"].(bool); ok {
+					put("videoPromptExtend", def)
+				}
+			}
+		}
+		if cameraFixed, ok := video["cameraFixed"].(map[string]any); ok {
+			if supported, _ := cameraFixed["supported"].(bool); supported {
+				if def, ok := cameraFixed["default"].(bool); ok {
+					put("videoCameraFixed", def)
+				}
+			}
+		}
+		if returnLastFrame, ok := video["returnLastFrame"].(map[string]any); ok {
+			if supported, _ := returnLastFrame["supported"].(bool); supported {
+				if def, ok := returnLastFrame["default"].(bool); ok {
+					put("videoReturnLastFrame", def)
+				}
+			}
+		}
+		if outputFormat, ok := video["outputFormat"].(map[string]any); ok {
+			if supported, _ := outputFormat["supported"].(bool); supported {
+				put("videoOutputFormat", outputFormat["default"])
 			}
 		}
 	case "image":

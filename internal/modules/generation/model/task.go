@@ -53,6 +53,7 @@ type Task struct {
 	LogicalModelRevisionID string               `json:"logicalModelRevisionId,omitempty" gorm:"size:64;index"`
 	RouteID                string               `json:"routeId,omitempty" gorm:"size:64;index"`
 	ChannelModelID         string               `json:"channelModelId,omitempty" gorm:"size:64;index"`
+	ChannelKeyID           string               `json:"channelKeyId,omitempty" gorm:"size:64;not null;default:''"`
 	ProtocolBindingJSON    string               `json:"-" gorm:"type:text"`
 	// WorkflowPlanJSON 持久化 Prepare 阶段生成的不可变工作流执行计划，Submit 只读取不重算。
 	WorkflowPlanJSON string `json:"-" gorm:"type:text"`
@@ -105,6 +106,7 @@ type RouteAttempt struct {
 	RouteID             string     `json:"routeId" gorm:"size:64;index"`
 	ChannelModelID      string     `json:"channelModelId" gorm:"size:64;index"`
 	ChannelID           string     `json:"channelId" gorm:"size:64;index"`
+	ChannelKeyID        string     `json:"channelKeyId,omitempty" gorm:"size:64;not null;default:''"`
 	Status              string     `json:"status" gorm:"size:32;index"`
 	DispatchState       string     `json:"dispatchState" gorm:"size:32;index"`
 	ProviderRequestID   string     `json:"providerRequestId" gorm:"size:160;index"`

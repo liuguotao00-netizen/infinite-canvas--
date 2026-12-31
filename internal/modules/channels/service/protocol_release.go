@@ -7,11 +7,6 @@ import (
 	"mfncanvas/internal/shared/protocol"
 )
 
-type ProtocolChannelConfig struct {
-	APIKey    string
-	SecretKey string
-}
-
 func modelProtocolReleases(registry *protocol.Registry, id string) []protocol.ProviderRelease {
 	if adapter, installed := registry.Resolve(id); installed {
 		id = adapter.Metadata().ID

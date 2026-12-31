@@ -75,7 +75,8 @@ func (svc Service) resolveSystemChannelModelSelection(store *gorm.DB, check func
 		return input, channelssvc.InvalidModelSelection("必须指定系统渠道和模型")
 	}
 	repo := channelsrepository.NewStore(store)
-	channel, found, err := repo.GetModelChannel(channelID)
+	// 选模与报价热路径仅校验渠道存在与启用态，严禁全池 AES-GCM 解密明文 APIKey；凭据由实际出站前的 AcquireChannelRuntime 单把按需解密。
+	channel, found, err := repo.GetModelChannelMeta(channelID)
 	if err != nil {
 		return input, err
 	}
@@ -168,7 +169,7 @@ func (svc Service) resolveSystemChannelModelSelection(store *gorm.DB, check func
 	input["capabilityOptions"] = channelssvc.CapabilityOptionsFromConfig(channelModel.Capability, nextConfig, declaredOptions)
 	intent := channelssvc.ModelRequestIntentFromTaskInput(input, taskType, operation)
 	if capabilitySpec != nil && channelssvc.NormalizeCapability(intent.Capability) == "image" {
-		intent = NormalizeImageSizeIntent(*capabilitySpec, intent)
+		intent = channelssvc.NormalizeImageSizeIntent(*capabilitySpec, intent)
 		input["capabilityOptions"] = maps.Clone(intent.Options)
 		for key, value := range intent.Options {
 			if channelssvc.IsProviderCapabilityOption(key) {

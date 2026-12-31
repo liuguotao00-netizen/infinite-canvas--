@@ -35,12 +35,25 @@ type AdminChannelModelImportResult struct {
 	Added  int64    `json:"added"`
 }
 
+// ChannelCatalogDigest 基于渠道地址、协议格式与当前启用密钥池标识生成稳定摘要（零明文解密），
+// 确保 AdminChannelCatalogStatus 与 ReadAdminChannelCatalog 在多 Key 轮询场景下摘要完全一致。
 func ChannelCatalogDigest(channel channelsdto.ModelChannel) string {
-	data, _ := json.Marshal([]string{
+	parts := []string{
 		strings.TrimSpace(channel.BaseURL),
 		NormalizeChannelAPIFormat(channel.APIFormat),
-		strings.TrimSpace(channel.APIKey),
-	})
+	}
+	if len(channel.Keys) > 0 {
+		keyIDs := make([]string, 0, len(channel.Keys))
+		for _, k := range channel.Keys {
+			if k.Status == channelsdto.ChannelKeyStatusActive && strings.TrimSpace(k.ID) != "" {
+				keyIDs = append(keyIDs, strings.TrimSpace(k.ID))
+			}
+		}
+		parts = append(parts, UniqueNonEmptySorted(keyIDs)...)
+	} else {
+		parts = append(parts, strings.TrimSpace(channel.APIKey))
+	}
+	data, _ := json.Marshal(parts)
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
 }

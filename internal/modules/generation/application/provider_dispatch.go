@@ -41,7 +41,7 @@ func (svc Service) ensureProviderDispatchSending(store *gorm.DB, ctx context.Con
 	return nil
 }
 
-// markProviderDispatchRejected 在收到上游明确未受理（4xx 业务拒绝）时把 sending 回退为 pending，
+// markProviderDispatchRejected 在收到上游明确未受理（4xx 业务拒绝，含 429，排除 408/409/425）时把 sending 回退为 pending，
 // 使后续只针对“确认未受理”的场景允许切线或退款；失租返回 ErrTaskStateConflict 由旧代次直接退出。
 func (svc Service) markProviderDispatchRejected(store *gorm.DB, ctx context.Context) error {
 	if ctx == nil {
@@ -74,7 +74,7 @@ func (svc Service) markProviderDispatchRejected(store *gorm.DB, ctx context.Cont
 }
 
 // isDefinitiveProviderRejection 判断上游是否明确未受理创建请求：唯一规则来自 taskstate.IsDefinitiveRejectionStatus，
-// 仅 4xx 业务拒绝；排除 408/409/425/429；5xx、网络错误、超时与解析失败一律保持未知，禁止据此退款或切线。
+// 仅明确 4xx 业务拒绝（含 429 限流拒绝，排除 408/409/425）；5xx、网络错误、超时与解析失败一律保持未知，禁止据此退款或切线。
 func isDefinitiveProviderRejection(err error) bool {
 	var statusErr generationsvc.ProtocolHTTPStatusError
 	if !errors.As(err, &statusErr) {

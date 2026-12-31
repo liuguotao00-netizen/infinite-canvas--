@@ -55,7 +55,7 @@ func TestAdminChannelModelLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	activeTasks := int64(0)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 	})
 	admin := testAdmin()
@@ -175,7 +175,7 @@ func TestAdminCapabilityTemplatesAndDefaults(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
 	protoID := audioProtocolID(t, registry)
-	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
+	svc := mustNewTestService(t, db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
 	admin := testAdmin()
 	if _, err := svc.AdminListCapabilityTemplates(Actor{ID: "u", Role: "user"}, ""); err == nil {
 		t.Fatal("non-admin must be rejected")
@@ -240,7 +240,7 @@ func TestFetchChannelCatalogAndAdminCatalogImport(t *testing.T) {
 
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		Pool:             pool,
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 	})
@@ -307,7 +307,7 @@ func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	multiplier := int64(20_000)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 		ResolveUserGroupAccess: func(store *gorm.DB, userID string) (UserGroupAccess, error) {
 			return UserGroupAccess{UserID: userID, GroupCode: "vip", AllChannels: true, MultiplierBPS: multiplier}, nil
@@ -414,7 +414,7 @@ func TestModelCatalogAndLogicalModelRouting(t *testing.T) {
 
 func TestRequestProtocolAdminBasics(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{})
+	svc := mustNewTestService(t, db, Deps{})
 	admin := testAdmin()
 	if _, err := svc.AdminCheckRequestProtocol(context.Background(), Actor{ID: "u", Role: "user"}, channelssvc.RequestProtocolCheck{}); err == nil {
 		t.Fatal("non-admin request protocol check must fail")
@@ -433,7 +433,7 @@ func TestRequestProtocolAdminBasics(t *testing.T) {
 
 func TestBindableProtocolsIncludeWorkflows(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		PluginProtocolCatalog: func(capability string) ([]PluginProtocolItem, error) {
 			return []PluginProtocolItem{{ID: "openai-image", PluginID: "openai-image", Name: "OpenAI 图片", Enabled: true, Categories: []string{"image"}}}, nil
 		},
@@ -460,7 +460,7 @@ func TestBindableProtocolsIncludeWorkflows(t *testing.T) {
 
 func TestBindableProtocolsProjectsVideoDrafts(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		PluginProtocolCatalog: func(capability string) ([]PluginProtocolItem, error) {
 			return []PluginProtocolItem{
 				{
@@ -569,7 +569,7 @@ func TestBindableProtocolsProjectsVideoDrafts(t *testing.T) {
 func TestCapabilityConfigNormalizeAndWorkflowProtocol(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
-	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
+	svc := mustNewTestService(t, db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
 	adapter, ok := registry.Resolve("openai-image")
 	if !ok {
 		t.Fatalf("openai-image protocol not installed")
@@ -616,7 +616,7 @@ func TestCapabilityConfigNormalizeAndWorkflowProtocol(t *testing.T) {
 
 func TestChannelModelCatalogAuthAndMediaTransport(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "https://upstream.invalid/v1/models", nil)
-	channelssvc.SetModelChannelAuthHeader(request, channelsdto.ModelChannel{APIKey: "test-key"})
+	channelssvc.ApplyChannelCatalogAuth(request, channelsdto.ModelChannel{APIKey: "test-key"})
 	if got := request.Header.Get("Authorization"); got != "Bearer test-key" {
 		t.Fatalf("openai auth = %q", got)
 	}
@@ -640,7 +640,7 @@ func TestChannelModelCatalogAuthAndMediaTransport(t *testing.T) {
 func TestAdminCapabilityNormalizationAndReadyGate(t *testing.T) {
 	db := testdb.OpenTestDB(t)
 	registry := testRegistry(t)
-	svc := New(db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
+	svc := mustNewTestService(t, db, Deps{ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil }})
 
 	videoRaw, err := json.Marshal(channelssvc.DefaultModelCapabilityConfigForProtocol("gemini-veo", "video", "veo-3"))
 	if err != nil {
@@ -750,7 +750,7 @@ func TestAdminCapabilityNormalizationAndReadyGate(t *testing.T) {
 
 func TestSanitizePublicChannelModelContracts(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	svc := New(db, Deps{})
+	svc := mustNewTestService(t, db, Deps{})
 	if _, err := svc.sanitizePublicChannelModel("", &channelsdto.ChannelModel{
 		ModelKey: "img-1", Capability: "image", Protocol: "openai-images",
 		PriceTiers: []channelsdto.ChannelModelPriceTier{{ID: "t1", Enabled: true, PriceConfigured: true, UnitPriceMicrocredits: 1000}},
@@ -813,7 +813,7 @@ func TestSaveAdminLogicalModelUnifiedReadbackAndPricePolicyValidation(t *testing
 	if err := repo.SaveChannelModelWithPriceTiers(&model); err != nil {
 		t.Fatal(err)
 	}
-	svc := New(db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
+	svc := mustNewTestService(t, db, Deps{AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error { return nil }})
 	admin := testAdmin()
 	created, err := svc.SaveAdminLogicalModel(admin, "", channelssvc.LogicalModelRequest{
 		Code: "tts-unified", Name: "语音统一价", Capability: "audio", Enabled: true,
@@ -858,5 +858,15 @@ func TestSaveAdminLogicalModelUnifiedReadbackAndPricePolicyValidation(t *testing
 	}
 	if channelSaved.PricePolicy != "channel" || channelSaved.BillingMode != "fixed_request" || channelSaved.UnitPriceMicrocredits != 0 || channelSaved.ImagePricing != nil {
 		t.Fatalf("channel residual fields not cleared: %#v", channelSaved.PublicLogicalModel)
+	}
+}
+
+func TestNormalizeImageParameterPriceTierOperationSelector(t *testing.T) {
+	raw := json.RawMessage(`{"version":1,"image":{"parameters":[{"name":"imageResolution","label":"分辨率","type":"string","values":["1k","2k"],"pricing":true,"enabled":true}]}}`)
+	if _, _, err := normalizePriceTierSelectorJSON("image", raw, `{"imageResolution":"1k","operation":"image_to_image"}`); err != nil {
+		t.Fatalf("expected operation selector on parameter-declared image model to pass: %v", err)
+	}
+	if _, _, err := normalizePriceTierSelectorJSON("image", raw, `{"operation":"invalid_op"}`); err == nil {
+		t.Fatal("expected invalid image operation to be rejected")
 	}
 }

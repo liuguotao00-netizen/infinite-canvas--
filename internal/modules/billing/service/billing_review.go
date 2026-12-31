@@ -123,11 +123,41 @@ func billingUnitForMode(mode string) string {
 	}
 }
 
+// HasDirectSettlementEvidence 是判断订单自身是否具备可直接无参核定结算证据的唯一权威函数：
+//   - fixed_request：存在正数预授权或实收金额；
+//   - image_usage：已落库非空 ImageUsageJSON；
+//   - token / per_second / 其他按量模式：仅当 UsageAvailable=true 且已有正数实收金额或正数 Token 用量时返回 true。
+//
+// 同时驱动 decideBillingReview.EvidenceAvailable 与 manualSettlementAmount 无参直结分支，杜绝前后端口径分裂导致 400 死锁。
+func HasDirectSettlementEvidence(order *billingdto.BillingOrder) bool {
+	if order == nil {
+		return false
+	}
+	switch order.BillingMode {
+	case billingdto.BillingModeFixedRequest:
+		return order.ReservedAmountMicrocredits > 0 || order.ActualAmountMicrocredits > 0
+	case billingdto.BillingModeImageUsage:
+		return strings.TrimSpace(order.ImageUsageJSON) != ""
+	default:
+		if !order.UsageAvailable {
+			return false
+		}
+		if order.ActualAmountMicrocredits > 0 {
+			return true
+		}
+		if order.BillingMode == billingdto.BillingModeToken {
+			return order.InputTokens > 0 || order.OutputTokens > 0 || order.CachedTokens > 0 || order.CacheWriteTokens > 0
+		}
+		return false
+	}
+}
+
 func decideBillingReview(order *billingdto.BillingOrder, task *taskreview.Snapshot) BillingReviewDecision {
 	decision := BillingReviewDecision{
-		AllowedActions: []string{},
-		BillingUnit:    billingUnitForMode(order.BillingMode),
-		ReviewReason:   strings.TrimSpace(order.ErrorText),
+		AllowedActions:    []string{},
+		BillingUnit:       billingUnitForMode(order.BillingMode),
+		ReviewReason:      strings.TrimSpace(order.ErrorText),
+		EvidenceAvailable: HasDirectSettlementEvidence(order),
 	}
 	if task != nil {
 		decision.TaskStatus = task.Status
@@ -135,13 +165,11 @@ func decideBillingReview(order *billingdto.BillingOrder, task *taskreview.Snapsh
 		decision.ProviderSubmitted = strings.TrimSpace(task.ProviderRequestID) != "" || strings.TrimSpace(order.ProviderRequestID) != ""
 		evidence := billingdto.DecodeSettlementEvidence(task.SettlementEvidenceJSON)
 		decision.Delivered = evidence.Delivered
-		decision.EvidenceAvailable = strings.TrimSpace(task.SettlementEvidenceJSON) != "" || order.UsageAvailable || order.Quantity > 0
 		if decision.ReviewReason == "" {
 			decision.ReviewReason = strings.TrimSpace(evidence.Summary)
 		}
 	} else {
 		decision.ProviderSubmitted = strings.TrimSpace(order.ProviderRequestID) != ""
-		decision.EvidenceAvailable = order.UsageAvailable || order.Quantity > 0 || order.ActualAmountMicrocredits > 0
 	}
 	decision.ReviewVersion = billingReviewVersion(order, task)
 	switch order.Status {

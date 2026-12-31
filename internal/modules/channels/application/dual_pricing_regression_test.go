@@ -17,7 +17,7 @@ import (
 func dualPricingService(t *testing.T, db *gorm.DB) (Service, *protocol.Registry, Actor) {
 	t.Helper()
 	registry := testRegistry(t)
-	svc := New(db, Deps{
+	svc := mustNewTestService(t, db, Deps{
 		ProtocolRegistry: func() (*protocol.Registry, error) { return registry, nil },
 		AppendAudit: func(*gorm.DB, string, string, string, string, string, map[string]any) error {
 			return nil

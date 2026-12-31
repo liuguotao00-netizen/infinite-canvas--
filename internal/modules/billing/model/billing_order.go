@@ -7,8 +7,8 @@ type BillingOrder struct {
 	RequestHash                      string `json:"-" gorm:"size:64"`
 	BillingAccountID                 string `json:"billingAccountId" gorm:"size:80;index:idx_billing_orders_account_created,priority:1"`
 	IdempotencyKey                   string `json:"idempotencyKey" gorm:"size:190;not null;uniqueIndex:ux_billing_user_idempotency,priority:2"`
-	ModelKey                         string `json:"modelKey" gorm:"index;size:160"`
-	ChannelID                        string `json:"channelId" gorm:"size:64;index"`
+	ModelKey                         string `json:"modelKey" gorm:"index;size:160;index:idx_billing_orders_settled_perf,priority:3,where:status = 'settled'"`
+	ChannelID                        string `json:"channelId" gorm:"size:64;index;index:idx_billing_orders_settled_perf,priority:2,where:status = 'settled'"`
 	TierID                           string `json:"tierId" gorm:"size:64"`
 	PriceVersion                     int64  `json:"priceVersion"`
 	GroupCode                        string `json:"groupCode" gorm:"size:40"`
@@ -66,7 +66,7 @@ type BillingOrder struct {
 	RefundedAt                       string `json:"refundedAt,omitempty" gorm:"size:64"`
 	CreatedAt                        string `json:"createdAt" gorm:"size:64;index:idx_billing_orders_created_at;index:idx_billing_orders_account_created,priority:2"`
 	UpdatedAt                        string `json:"updatedAt" gorm:"size:64;index:idx_billing_orders_status_updated,priority:2"`
-	SettledAt                        string `json:"settledAt,omitempty" gorm:"size:64"`
+	SettledAt                        string `json:"settledAt,omitempty" gorm:"size:64;index:idx_billing_orders_settled_perf,priority:1,where:status = 'settled'"`
 
 	BillingCostSnapshot
 }

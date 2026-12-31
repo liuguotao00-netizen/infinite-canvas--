@@ -41,10 +41,15 @@ func taskInputHasChannelCredentialsForValidation(input map[string]any) bool {
 
 // ValidateTaskCapability 是创建任务与切线的统一能力准入入口（严格执行态，视频处理 user_select 必传具体 fps）。
 func (svc Service) ValidateTaskCapability(store *gorm.DB, input map[string]any) error {
-	return svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionExecute)
+	return svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionExecute, false)
 }
 
-func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, processingMode channelssvc.VideoProcessingAdmissionMode) error {
+// ValidateTaskCapabilityWithOptions 允许调用方显式透传服务端参考图压缩开关，使可压缩图片按 32 MiB 源图准入上限进入派发水合压缩。
+func (svc Service) ValidateTaskCapabilityWithOptions(store *gorm.DB, input map[string]any, compressEnabled bool) error {
+	return svc.validateTaskCapability(store, input, channelssvc.VideoProcessingAdmissionExecute, compressEnabled)
+}
+
+func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, processingMode channelssvc.VideoProcessingAdmissionMode, compressEnabled bool) error {
 	if input == nil {
 		return kernel.BadRequest("任务输入不能为空")
 	}
@@ -96,7 +101,7 @@ func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, 
 	operation, _ := input["operation"].(string)
 	intent := channelssvc.ModelRequestIntentFromTaskInput(input, taskType, operation)
 	if channelssvc.NormalizeCapability(intent.Capability) == "image" {
-		intent = NormalizeImageSizeIntent(spec, intent)
+		intent = channelssvc.NormalizeImageSizeIntent(spec, intent)
 	}
 	if channelssvc.NormalizeCapability(intent.Capability) != "" && channelssvc.NormalizeCapability(intent.Capability) != capability {
 		return channelssvc.ModelCapabilityNotSupported("所选模型与任务能力不匹配")
@@ -107,9 +112,10 @@ func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, 
 			return channelssvc.CapabilityMismatchError(match)
 		}
 	}
+	valOpts := channelssvc.CapabilityValidationOptions{ImageCompressEnabled: compressEnabled}
 	switch capability {
 	case "image":
-		return channelssvc.AdmitImageTaskInput(input, protocolID, capabilityConfig)
+		return channelssvc.AdmitImageTaskInputWithOptions(input, protocolID, capabilityConfig, valOpts)
 	case "video":
 		if cfg, ok := input["config"].(map[string]any); ok {
 			if strings.TrimSpace(taskConfigStringValue(cfg, "interfaceType")) == "" && protocolID != "" {
@@ -119,7 +125,7 @@ func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, 
 				return err
 			}
 		}
-		if err := channelssvc.AdmitVideoTaskInput(input, protocolID, capabilityConfig); err != nil {
+		if err := channelssvc.AdmitVideoTaskInputWithOptions(input, protocolID, capabilityConfig, valOpts); err != nil {
 			return err
 		}
 		if cfg, ok := input["config"].(map[string]any); ok {
@@ -138,7 +144,7 @@ func (svc Service) validateTaskCapability(store *gorm.DB, input map[string]any, 
 		gen.Mode = "text"
 		channelssvc.AttachCapabilityToInput(&gen, capabilityConfig)
 		gen.Config.InterfaceType = protocolID
-		if err := channelssvc.ValidateTaskAgainstCapability(&gen); err != nil {
+		if err := channelssvc.ValidateTaskAgainstCapabilityWithOptions(&gen, valOpts); err != nil {
 			return kernel.BadRequest(err.Error())
 		}
 		return nil

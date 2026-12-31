@@ -11,6 +11,7 @@ import (
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingrepository "mfncanvas/internal/modules/billing/repository"
 	kernel "mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/taskstate"
 )
 
 // MarkBillingRunning 把预授权账单从 reserved CAS 迁移到 running 并记录上游任务 ID。
@@ -56,7 +57,7 @@ func MarkBillingRunning(store *gorm.DB, orderID, providerRequestID string) error
 }
 
 // BillingFailureUncertain 仅根据类型化错误与提交阶段判断是否必须核查。
-// 超时、取消、网络中断视为结果未知；明确的业务校验失败不进入资金核查。未知错误默认核查，不从文案推导退款或结算。
+// 超时、取消、网络中断、5xx 及 408/409/425 视为结果未知；明确的上游 4xx/429 同步拒单或业务校验失败不进入资金核查。
 func BillingFailureUncertain(err error) bool {
 	if err == nil {
 		return false
@@ -68,12 +69,22 @@ func BillingFailureUncertain(err error) bool {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
+	if taskstate.IsDefinitiveUnsubmittedError(err) {
+		return false
+	}
+	var upstreamErr taskstate.UpstreamHTTPStatusError
+	if errors.As(err, &upstreamErr) && upstreamErr != nil {
+		return true
+	}
 	var appErr *kernel.AppError
-	if errors.As(err, &appErr) {
-		if appErr.Status >= 500 || appErr.Retryable {
+	if errors.As(err, &appErr) && appErr != nil {
+		if taskstate.IsDefinitiveRejectionStatus(appErr.Status) {
+			return false
+		}
+		if appErr.Status >= 500 || appErr.Status == 408 || appErr.Status == 409 || appErr.Status == 425 {
 			return true
 		}
-		return false
+		return appErr.Retryable
 	}
 	return true
 }

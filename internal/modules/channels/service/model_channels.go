@@ -145,12 +145,12 @@ func SelectModelChannel(store *gorm.DB, modelName string) (channelsdto.ModelChan
 	return SelectModelChannelForModel(store, modelName, "")
 }
 
-// SelectModelChannelForModel 选择指定渠道或按模型名查找到的启用渠道。
+// SelectModelChannelForModel 选择指定渠道或按模型名查找到的启用渠道（仅读未解密元数据，凭据由出站前 AcquireChannelRuntime 单把按需解密）。
 func SelectModelChannelForModel(store *gorm.DB, modelName string, channelID string) (channelsdto.ModelChannel, error) {
 	modelName = strings.TrimSpace(modelName)
 	channelID = strings.TrimSpace(channelID)
 	if channelID != "" {
-		channel, found, err := channelsrepository.NewStore(store).GetModelChannel(channelID)
+		channel, found, err := channelsrepository.NewStore(store).GetModelChannelMeta(channelID)
 		if err != nil {
 			return channelsdto.ModelChannel{}, err
 		}
@@ -180,7 +180,7 @@ func SelectModelChannelForModel(store *gorm.DB, modelName string, channelID stri
 		if strings.TrimSpace(row.ModelKey) != modelName {
 			continue
 		}
-		channel, found, err := channelsrepository.NewStore(store).GetModelChannel(row.ChannelID)
+		channel, found, err := channelsrepository.NewStore(store).GetModelChannelMeta(row.ChannelID)
 		if err != nil {
 			return channelsdto.ModelChannel{}, err
 		}

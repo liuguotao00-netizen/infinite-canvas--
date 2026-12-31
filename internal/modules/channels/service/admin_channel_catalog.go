@@ -2,6 +2,7 @@ package service
 
 import (
 	channelsdto "mfncanvas/internal/modules/channels/dto"
+	"mfncanvas/internal/shared/protocol"
 	"net/http"
 	"strings"
 )
@@ -20,14 +21,7 @@ func NormalizeChannelAPIFormat(value string) string {
 	}
 }
 
+// ApplyChannelCatalogAuth 统一委托 protocol.ApplyBuiltinFormatAuth 写入渠道目录出站鉴权头。
 func ApplyChannelCatalogAuth(request *http.Request, channel channelsdto.ModelChannel) {
-	apiKey := strings.TrimSpace(channel.APIKey)
-	if apiKey == "" {
-		return
-	}
-	if NormalizeChannelAPIFormat(channel.APIFormat) == ChannelAPIFormatGemini {
-		request.Header.Set("x-goog-api-key", apiKey)
-		return
-	}
-	request.Header.Set("Authorization", "Bearer "+apiKey)
+	protocol.ApplyBuiltinFormatAuth(request, NormalizeChannelAPIFormat(channel.APIFormat), channel.APIKey)
 }
