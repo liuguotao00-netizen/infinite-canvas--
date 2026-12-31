@@ -98,3 +98,18 @@ func RuleAdminExport() Rule {
 func RuleClientDiagnosticReport() Rule {
 	return Rule{Name: "client_diagnostic_report", Dimension: DimensionUser, Limit: redis_rate.PerMinute(5)}
 }
+
+// RuleBridgePairingCreate 本地桥接设备发起配对会话：按 IP 每分钟 10 次，防配对表刷爆。
+func RuleBridgePairingCreate() Rule {
+	return Rule{Name: "bridge_pairing_create", Dimension: DimensionIP, Limit: redis_rate.PerMinute(10)}
+}
+
+// RuleBridgePairingPollRefresh 本地桥接设备配对轮询与刷新令牌：按 IP 每分钟 30 次。
+func RuleBridgePairingPollRefresh() Rule {
+	return Rule{Name: "bridge_pairing_poll_refresh", Dimension: DimensionIP, Limit: redis_rate.PerMinute(30)}
+}
+
+// RuleBridgePairingCode 8 位配对码预览（preview）与确认授权（approve）共桶限流：按 User+IP 每分钟 10 次，防暴力枚举。
+func RuleBridgePairingCode() Rule {
+	return Rule{Name: "bridge_pairing_code", Dimension: DimensionUserIP, Limit: redis_rate.PerMinute(10)}
+}

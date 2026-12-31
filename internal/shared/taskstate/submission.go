@@ -1,6 +1,29 @@
 package taskstate
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
+
+// UpstreamHTTPStatusError 是跨模块（generation → billing）识别上游明确 HTTP 响应状态码的零依赖契约：
+// 任何封装了上游真实 HTTP 状态码的错误实现该接口后，下游计费模块即可在不反向依赖 generation 的前提下，
+// 精确区分“明确 4xx/429 同步拒单未受理（允许直接自动退款与重试）”与“5xx/超时/断连未知状态（必须转 uncertain 待核对）”。
+type UpstreamHTTPStatusError interface {
+	error
+	UpstreamHTTPStatus() int
+}
+
+// IsDefinitiveUnsubmittedError 判断给定错误是否属于“上游已返回明确未受理创建请求的 HTTP 状态码”（如 400/401/403/404/422/429）。
+func IsDefinitiveUnsubmittedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr UpstreamHTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr == nil {
+		return false
+	}
+	return IsDefinitiveRejectionStatus(statusErr.UpstreamHTTPStatus())
+}
 
 // 上游发送阶段（tasks.provider_dispatch_state）。generation dto 的同名常量引用这里，保证唯一来源。
 const (
@@ -41,14 +64,15 @@ func ClassifySubmission(previousStatus TaskStatus, dispatchState, providerReques
 
 // IsDefinitiveRejectionStatus 是“上游 HTTP 响应明确未受理创建请求”的唯一状态判定：
 //   - 仅 4xx 业务拒绝（含 401/403/404/429 限流拒绝）可确认未受理，允许按失败退款或当次无感切线；
-//   - 408（请求超时）、409（冲突/重复提交）、425（过早）可能已被上游处理或在途，
-//     与 5xx、网络断连/超时、响应不可解析等未知状态一样视为结果未知，禁止自动退款或换键重发。
+//   - 408（请求超时）、409（冲突/重复提交）、423（锁冲突/资源被占用）、425（过早）、499（网关超时断连）
+//     均可能已被上游受理或在途处理，与 5xx、网络断连/超时、响应不可解析等未知状态一样属于不确定态，
+//     禁止自动退款或换键重发。
 func IsDefinitiveRejectionStatus(statusCode int) bool {
 	if statusCode < 400 || statusCode >= 500 {
 		return false
 	}
 	switch statusCode {
-	case 408, 409, 425:
+	case 408, 409, 423, 425, 499:
 		return false
 	default:
 		return true

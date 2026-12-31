@@ -32,6 +32,7 @@ const (
 	DomainBillingRedeemCodes         = "billing-redeem-codes"
 	DomainChannelAPIKey              = "channel-api-key"
 	DomainChannelUploadAPIKey        = "channel-upload-api-key"
+	DomainGenerationModerationAPIKey = "generation-moderation-api-key"
 )
 
 const domainAADPrefix = "mfncanvas:v1:"

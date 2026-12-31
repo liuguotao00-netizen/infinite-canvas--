@@ -10,18 +10,11 @@ import (
 	"strings"
 )
 
-// Registry 维护不可变的画布节点能力描述器集合（基础类型与语义变体分离索引）。
+// Registry 维护不可变的画布基础节点能力描述器集合。
 type Registry struct {
-	baseByType   map[string]Descriptor
-	baseTypes    []string
-	variants     map[variantKey]Descriptor
-	variantOrder []variantKey
-	hash         string
-}
-
-type variantKey struct {
-	baseType     string
-	workflowKind string
+	baseByType map[string]Descriptor
+	baseTypes  []string
+	hash       string
 }
 
 // NewRegistry 构造并校验不可变节点能力注册表。
@@ -30,19 +23,13 @@ func NewRegistry(descriptors ...Descriptor) (*Registry, error) {
 		return nil, errors.New("节点能力描述器列表不能为空")
 	}
 	reg := &Registry{
-		baseByType: make(map[string]Descriptor),
-		variants:   make(map[variantKey]Descriptor),
+		baseByType: make(map[string]Descriptor, len(descriptors)),
 	}
-	pendingVariants := make([]Descriptor, 0)
 	for _, desc := range descriptors {
 		if err := validateDescriptor(desc); err != nil {
 			return nil, err
 		}
 		cloned := cloneDescriptor(desc)
-		if cloned.Variant != nil {
-			pendingVariants = append(pendingVariants, cloned)
-			continue
-		}
 		if _, dup := reg.baseByType[cloned.Type]; dup {
 			return nil, fmt.Errorf("重复的节点类型 %q", cloned.Type)
 		}
@@ -50,26 +37,6 @@ func NewRegistry(descriptors ...Descriptor) (*Registry, error) {
 		reg.baseTypes = append(reg.baseTypes, cloned.Type)
 	}
 	sort.Strings(reg.baseTypes)
-	for _, v := range pendingVariants {
-		if _, ok := reg.baseByType[v.Variant.BaseType]; !ok {
-			return nil, fmt.Errorf("变体 %q 引用的基础类型 %q 不存在", v.Type, v.Variant.BaseType)
-		}
-		if _, dupBase := reg.baseByType[v.Type]; dupBase {
-			return nil, fmt.Errorf("变体名称 %q 与基础类型冲突", v.Type)
-		}
-		key := variantKey{baseType: v.Variant.BaseType, workflowKind: v.Variant.WorkflowKind}
-		if _, dup := reg.variants[key]; dup {
-			return nil, fmt.Errorf("重复的节点变体 (%s, %s)", key.baseType, key.workflowKind)
-		}
-		reg.variants[key] = v
-		reg.variantOrder = append(reg.variantOrder, key)
-	}
-	sort.Slice(reg.variantOrder, func(i, j int) bool {
-		if reg.variantOrder[i].baseType != reg.variantOrder[j].baseType {
-			return reg.variantOrder[i].baseType < reg.variantOrder[j].baseType
-		}
-		return reg.variantOrder[i].workflowKind < reg.variantOrder[j].workflowKind
-	})
 	hash, err := computeRegistryHash(reg)
 	if err != nil {
 		return nil, err
@@ -91,11 +58,6 @@ func validateDescriptor(desc Descriptor) error {
 	if err := ValidateFiniteLimit(desc.DefaultHeight, MaxNodeCoordLimit, true); err != nil {
 		return fmt.Errorf("节点 %q 默认高度无效: %w", desc.Type, err)
 	}
-	if desc.Variant != nil {
-		if strings.TrimSpace(desc.Variant.BaseType) == "" || strings.TrimSpace(desc.Variant.WorkflowKind) == "" {
-			return fmt.Errorf("变体 %q 必须声明非空 baseType 与 workflowKind", desc.Type)
-		}
-	}
 	for path, field := range desc.PatchFields {
 		if path != field.Path {
 			return fmt.Errorf("节点 %q 的补丁字段键 %q 与 Path %q 不一致", desc.Type, path, field.Path)
@@ -115,10 +77,6 @@ func cloneDescriptor(src Descriptor) Descriptor {
 	dst.Actions = append([]string(nil), src.Actions...)
 	dst.Connection.AcceptedInputKinds = append([]string(nil), src.Connection.AcceptedInputKinds...)
 	dst.Connection.RejectedInputKinds = append([]string(nil), src.Connection.RejectedInputKinds...)
-	if src.Variant != nil {
-		v := *src.Variant
-		dst.Variant = &v
-	}
 	if len(src.PatchFields) > 0 {
 		dst.PatchFields = make(map[string]PatchField, len(src.PatchFields))
 		for k, f := range src.PatchFields {
@@ -146,7 +104,7 @@ func (r *Registry) HasType(nodeType string) bool {
 	return ok
 }
 
-// Resolve 按基础节点类型查询描述器；永不暴露变体描述器。
+// Resolve 按基础节点类型查询描述器。
 func (r *Registry) Resolve(nodeType string) (Descriptor, bool) {
 	if r == nil {
 		return Descriptor{}, false
@@ -156,34 +114,6 @@ func (r *Registry) Resolve(nodeType string) (Descriptor, bool) {
 		return Descriptor{}, false
 	}
 	return cloneDescriptor(desc), true
-}
-
-// ResolveNode 按节点类型与 workflowKind 查询描述器；存在匹配变体时优先命中变体，否则回退基础类型。
-func (r *Registry) ResolveNode(nodeType, workflowKind string) (Descriptor, bool) {
-	if r == nil {
-		return Descriptor{}, false
-	}
-	baseType := strings.TrimSpace(nodeType)
-	wf := strings.TrimSpace(workflowKind)
-	if wf != "" {
-		if desc, ok := r.variants[variantKey{baseType: baseType, workflowKind: wf}]; ok {
-			return cloneDescriptor(desc), true
-		}
-	}
-	return r.Resolve(baseType)
-}
-
-// ResolveMapNode 从弱类型画布节点对象中解析对应能力描述器（自动读取 type 与 metadata.workflowKind）。
-func (r *Registry) ResolveMapNode(node map[string]any) (Descriptor, bool) {
-	if r == nil || node == nil {
-		return Descriptor{}, false
-	}
-	nodeType, _ := node["type"].(string)
-	workflowKind := ""
-	if meta, ok := node["metadata"].(map[string]any); ok && meta != nil {
-		workflowKind, _ = meta["workflowKind"].(string)
-	}
-	return r.ResolveNode(nodeType, workflowKind)
 }
 
 // DefaultSize 返回指定基础节点类型的权威默认宽高。
@@ -209,15 +139,15 @@ func (r *Registry) ValidateConnection(fromNode, toNode map[string]any) error {
 	if strings.TrimSpace(fromID) != "" && strings.TrimSpace(fromID) == strings.TrimSpace(toID) {
 		return errors.New("不能连接节点自身")
 	}
-	fromDesc, ok := r.ResolveMapNode(fromNode)
+	fromType, _ := fromNode["type"].(string)
+	fromDesc, ok := r.Resolve(fromType)
 	if !ok {
-		rawType, _ := fromNode["type"].(string)
-		return fmt.Errorf("不支持的来源节点类型 %q", rawType)
+		return fmt.Errorf("不支持的来源节点类型 %q", fromType)
 	}
-	toDesc, ok := r.ResolveMapNode(toNode)
+	toType, _ := toNode["type"].(string)
+	toDesc, ok := r.Resolve(toType)
 	if !ok {
-		rawType, _ := toNode["type"].(string)
-		return fmt.Errorf("不支持的目标节点类型 %q", rawType)
+		return fmt.Errorf("不支持的目标节点类型 %q", toType)
 	}
 	if !fromDesc.Connection.CanSource {
 		if fromDesc.Type == "group" {
@@ -262,13 +192,6 @@ func (r *Registry) PromptSummary() string {
 		}
 		b.WriteByte('\n')
 	}
-	if len(r.variantOrder) > 0 {
-		b.WriteString("受保护语义变体（禁止直接以变体名新建，需遵循变体字段约束）：\n")
-		for _, k := range r.variantOrder {
-			d := r.variants[k]
-			fmt.Fprintf(&b, "- %s（%s，baseType=%s，workflowKind=%s）：%s\n", d.Type, d.Label, d.Variant.BaseType, d.Variant.WorkflowKind, d.Purpose)
-		}
-	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -300,7 +223,6 @@ type canonicalDescriptor struct {
 	Connection     ConnectionPolicy      `json:"connection"`
 	CanUpdate      bool                  `json:"canUpdate"`
 	PatchFields    []canonicalPatchField `json:"patchFields,omitempty"`
-	Variant        *NodeVariant          `json:"variant,omitempty"`
 }
 
 func toCanonicalDescriptor(d Descriptor) canonicalDescriptor {
@@ -335,7 +257,6 @@ func toCanonicalDescriptor(d Descriptor) canonicalDescriptor {
 		Connection:     d.Connection,
 		CanUpdate:      d.CanUpdate,
 		PatchFields:    fields,
-		Variant:        d.Variant,
 	}
 }
 
@@ -344,18 +265,13 @@ func computeRegistryHash(r *Registry) (string, error) {
 		SetVersion string                `json:"setVersion"`
 		CoordLimit float64               `json:"coordLimit"`
 		Base       []canonicalDescriptor `json:"base"`
-		Variants   []canonicalDescriptor `json:"variants"`
 	}{
 		SetVersion: SetVersion,
 		CoordLimit: MaxNodeCoordLimit,
 		Base:       make([]canonicalDescriptor, 0, len(r.baseTypes)),
-		Variants:   make([]canonicalDescriptor, 0, len(r.variantOrder)),
 	}
 	for _, t := range r.baseTypes {
 		payload.Base = append(payload.Base, toCanonicalDescriptor(r.baseByType[t]))
-	}
-	for _, k := range r.variantOrder {
-		payload.Variants = append(payload.Variants, toCanonicalDescriptor(r.variants[k]))
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

@@ -36,13 +36,7 @@ type PatchField struct {
 	EnumValues  []string `json:"enumValues,omitempty"`
 }
 
-// NodeVariant 描述基于基础节点类型、由 metadata.workflowKind 区分的专用语义变体。
-type NodeVariant struct {
-	BaseType     string `json:"baseType"`
-	WorkflowKind string `json:"workflowKind"`
-}
-
-// Descriptor 是画布节点类型（或变体）的权威能力描述器，由后端、Agent 与跨端契约门禁共用。
+// Descriptor 是画布基础节点类型的权威能力描述器，由后端、Agent 与跨端契约门禁共用。
 type Descriptor struct {
 	Type           string                `json:"type"`
 	Version        string                `json:"version"`
@@ -59,7 +53,6 @@ type Descriptor struct {
 	Connection     ConnectionPolicy      `json:"connection"`
 	CanUpdate      bool                  `json:"canUpdate"`
 	PatchFields    map[string]PatchField `json:"patchFields,omitempty"`
-	Variant        *NodeVariant          `json:"variant,omitempty"`
 }
 
 // ValidatePath 校验点分隔字段路径，禁止空段、".." 与原型污染段（__proto__/constructor/prototype）。
@@ -122,6 +115,9 @@ func (d Descriptor) ValidateConnection(fromType, fromInputKind string) error {
 	if fromType == "group" || fromKind == "group" {
 		return errors.New("分组节点不能连接")
 	}
+	if fromType == "note" || fromKind == "note" {
+		return errors.New("便笺节点不能连接")
+	}
 	if (fromType == "config" || fromKind == "config") && (d.Type == "config" || d.InputKind == "config") {
 		return errors.New("配置节点之间不能连接")
 	}
@@ -131,7 +127,7 @@ func (d Descriptor) ValidateConnection(fromType, fromInputKind string) error {
 	if len(d.Connection.AcceptedInputKinds) > 0 {
 		if !containsString(d.Connection.AcceptedInputKinds, fromKind) {
 			if d.Type == "director" || d.InputKind == "director" {
-				return errors.New("导演台只接受图片节点连接")
+				return errors.New("导演台仅接受图片、角色卡或商品卡节点连接")
 			}
 			return fmt.Errorf("%s节点不支持接入 %s 类型输入", d.Label, fromKind)
 		}

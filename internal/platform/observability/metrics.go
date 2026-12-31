@@ -45,6 +45,11 @@ type Metrics struct {
 	TaskCleanupResults   *prometheus.CounterVec
 	WorkerPendingItems   *prometheus.GaugeVec
 
+	ChannelCircuitTrips  *prometheus.CounterVec
+	ChannelKeyEvents     *prometheus.CounterVec
+	ChannelMonitorRuns   *prometheus.CounterVec
+	GenerationModeration *prometheus.CounterVec
+
 	AgentRuns             *prometheus.CounterVec
 	AgentRunsActive       *prometheus.GaugeVec
 	AgentRunTransitions   *prometheus.CounterVec
@@ -180,6 +185,22 @@ func NewMetrics() *Metrics {
 			Name: "worker_pending_items",
 			Help: "worker 本轮已查询到的待处理候选数量。",
 		}, []string{"queue"}),
+		ChannelCircuitTrips: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mfncanvas_channel_circuit_trips_total",
+			Help: "渠道与密钥熔断触发计数（按作用域与原因低基数统计）。",
+		}, []string{"scope", "reason"}),
+		ChannelKeyEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mfncanvas_channel_key_events_total",
+			Help: "渠道多 Key 池生命周期与切线事件计数（按低基数事件类型统计）。",
+		}, []string{"event"}),
+		ChannelMonitorRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mfncanvas_channel_monitor_runs_total",
+			Help: "渠道自动巡检与被动探活执行计数（按模式与结果统计）。",
+		}, []string{"mode", "result"}),
+		GenerationModeration: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mfncanvas_generation_moderation_total",
+			Help: "生成前置内容合规审核执行计数（按审核层级与结论统计）。",
+		}, []string{"layer", "outcome"}),
 		AgentRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "agent_runs_total",
 			Help: "Agent Run 进入各生命周期状态计数。",
@@ -295,6 +316,10 @@ func NewMetrics() *Metrics {
 		metrics.BillingReviewActions,
 		metrics.TaskCleanupResults,
 		metrics.WorkerPendingItems,
+		metrics.ChannelCircuitTrips,
+		metrics.ChannelKeyEvents,
+		metrics.ChannelMonitorRuns,
+		metrics.GenerationModeration,
 		metrics.AgentRuns,
 		metrics.AgentRunsActive,
 		metrics.AgentRunTransitions,
@@ -404,6 +429,46 @@ func (m *Metrics) ObserveWSConnectionDelta(delta int) {
 		return
 	}
 	m.WSActiveConnections.Add(float64(delta))
+}
+
+func normalizeMetricLabel(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "unknown"
+	}
+	return v
+}
+
+// IncChannelCircuitTrip 记录一次渠道或密钥熔断触发事件（scope/reason 低基数）；metrics 为空时忽略。
+func (m *Metrics) IncChannelCircuitTrip(scope, reason string) {
+	if m == nil || m.ChannelCircuitTrips == nil {
+		return
+	}
+	m.ChannelCircuitTrips.WithLabelValues(normalizeMetricLabel(scope), normalizeMetricLabel(reason)).Inc()
+}
+
+// IncChannelKeyEvent 记录一次渠道多 Key 池事件（如 failover/auto_disabled/recovered 等）；metrics 为空时忽略。
+func (m *Metrics) IncChannelKeyEvent(event string) {
+	if m == nil || m.ChannelKeyEvents == nil {
+		return
+	}
+	m.ChannelKeyEvents.WithLabelValues(normalizeMetricLabel(event)).Inc()
+}
+
+// IncChannelMonitorRun 记录一次渠道自动巡检或被动探活执行结果；metrics 为空时忽略。
+func (m *Metrics) IncChannelMonitorRun(mode, result string) {
+	if m == nil || m.ChannelMonitorRuns == nil {
+		return
+	}
+	m.ChannelMonitorRuns.WithLabelValues(normalizeMetricLabel(mode), normalizeMetricLabel(result)).Inc()
+}
+
+// IncGenerationModeration 记录一次生成前置内容合规审核执行结果；metrics 为空时忽略。
+func (m *Metrics) IncGenerationModeration(layer, outcome string) {
+	if m == nil || m.GenerationModeration == nil {
+		return
+	}
+	m.GenerationModeration.WithLabelValues(normalizeMetricLabel(layer), normalizeMetricLabel(outcome)).Inc()
 }
 
 // SampleValue 读取指定指标的样本值（counter/gauge），供测试与诊断断言真实采集结果。

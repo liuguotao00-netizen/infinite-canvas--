@@ -13,8 +13,8 @@ import (
 // 运行期只读不改，测试可通过独立的 Metrics 实例 + RecoverGoroutineWith 隔离断言。
 var defaultMetrics atomic.Pointer[Metrics]
 
-// normalizePanicComponent 将组件名归一至固定低基数白名单，防止动态字符串污染 Prometheus 指标基数。
-func normalizePanicComponent(component string) string {
+// NormalizePanicComponent 将组件名归一至固定低基数白名单，防止动态字符串污染 Prometheus 指标基数。
+func NormalizePanicComponent(component string) string {
 	switch strings.ToLower(strings.TrimSpace(component)) {
 	case "health_readyz":
 		return "health_readyz"
@@ -28,6 +28,8 @@ func normalizePanicComponent(component string) string {
 		return "generation_text_stream"
 	case "canvas_realtime":
 		return "canvas_realtime"
+	case "canvas_realtime_reader":
+		return "canvas_realtime_reader"
 	case "payment_worker":
 		return "payment_worker"
 	case "sms_worker":
@@ -36,13 +38,35 @@ func normalizePanicComponent(component string) string {
 		return "agent_coordinator"
 	case "agent_bridge":
 		return "agent_bridge"
+	case "agent_lease_heartbeat", "agent-lease-heartbeat":
+		return "agent_lease_heartbeat"
+	case "agent_event_pubsub":
+		return "agent_event_pubsub"
+	case "agent_media_waiter":
+		return "agent_media_waiter"
+	case "agent_mediabatch_runner":
+		return "agent_mediabatch_runner"
+	case "agent_runtime_drain":
+		return "agent_runtime_drain"
+	case "bridge_wss_reader":
+		return "bridge_wss_reader"
+	case "logs_cleanup":
+		return "logs_cleanup"
 	case "storage_worker":
 		return "storage_worker"
 	case "workflow_worker":
 		return "workflow_worker"
+	case "channel_monitor":
+		return "channel_monitor"
+	case "channel_key_probe":
+		return "channel_key_probe"
 	default:
 		return "other"
 	}
+}
+
+func normalizePanicComponent(component string) string {
+	return NormalizePanicComponent(component)
 }
 
 // RecoverGoroutine 捕获后台协程未处理 panic，记录脱敏堆栈到 slog.Error、递增 Prometheus 指标并调用可选回调。

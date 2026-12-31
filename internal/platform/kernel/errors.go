@@ -122,3 +122,8 @@ func Unauthorized(message string) *AppError {
 func Forbidden(message string) *AppError {
 	return NewAppError(403, message)
 }
+
+// InternalError 返回 500 internal 错误。
+func InternalError(message string) *AppError {
+	return NewAppError(500, message)
+}

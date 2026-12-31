@@ -196,6 +196,34 @@ func layoutGraphBlock(nodes []Node, edges []Edge) layoutBlock {
 	}
 }
 
+// projectCrossGroupEdges 在顶层或选区流式排版前保留跨组依赖拓扑：
+// 当候选节点的连线端点指向某个 group 内部的子节点（其父组在当前候选集中）时，
+// 将该端点提升映射为对应父 group ID，使派生分镜/套图紧贴源商品卡/角色卡所在组右侧排版，避免被剥离为孤立节点。
+func projectCrossGroupEdges(byID map[string]Node, candidateSet map[string]bool, connections []Edge) []Edge {
+	if len(connections) == 0 {
+		return nil
+	}
+	resolveEndpoint := func(id string) string {
+		if candidateSet[id] {
+			return id
+		}
+		if node, ok := byID[id]; ok && node.GroupID != "" && candidateSet[node.GroupID] {
+			return node.GroupID
+		}
+		return id
+	}
+	projected := make([]Edge, 0, len(connections))
+	for _, conn := range connections {
+		from := resolveEndpoint(conn.From)
+		to := resolveEndpoint(conn.To)
+		if from == to || !candidateSet[from] || !candidateSet[to] {
+			continue
+		}
+		projected = append(projected, Edge{From: from, To: to})
+	}
+	return projected
+}
+
 // layoutCanvasGraph 拆分连通分量：节点数 >= 2 的分量走流式分层，孤立节点合并走媒体泳道，最后统一装箱避让障碍物。
 func layoutCanvasGraph(nodes []Node, connections []Edge, obstacles []layoutRect) map[string]Position {
 	if len(nodes) == 0 {

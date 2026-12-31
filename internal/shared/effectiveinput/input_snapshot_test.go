@@ -119,3 +119,67 @@ func TestBuildNodeInputSnapshotLogicalModelAndNestedJSONParams(t *testing.T) {
 		t.Fatalf("prompt = %q", snap.Prompt)
 	}
 }
+
+func TestBuildNodeInputSnapshotSupportsAnchorCards(t *testing.T) {
+	charNode := map[string]any{
+		"id":    "char-1",
+		"type":  "character",
+		"title": "林晚",
+		"metadata": map[string]any{
+			"characterCard": map[string]any{
+				"name":             "林晚",
+				"selectedOutfitId": "outfit-1",
+				"outfits": []any{
+					map[string]any{
+						"id":         "outfit-1",
+						"label":      "默认造型",
+						"storageKey": "resource:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+					},
+				},
+			},
+		},
+	}
+	prodNode := map[string]any{
+		"id":    "prod-1",
+		"type":  "product",
+		"title": "保温杯",
+		"metadata": map[string]any{
+			"productCard": map[string]any{
+				"name":           "保温杯",
+				"activeImageIds": []any{"img-1"},
+				"images": []any{
+					map[string]any{
+						"id":         "img-1",
+						"angle":      "cutout",
+						"storageKey": "resource:11111111-2222-3333-4444-555555555555",
+					},
+				},
+			},
+		},
+	}
+	targetNode := map[string]any{
+		"id":   "img-out",
+		"type": "image",
+		"metadata": map[string]any{
+			"prompt": "林晚手持保温杯在咖啡馆",
+		},
+	}
+	conns := []map[string]any{
+		{"id": "c1", "fromNodeId": "char-1", "toNodeId": "img-out"},
+		{"id": "c2", "fromNodeId": "prod-1", "toNodeId": "img-out"},
+	}
+
+	snap := BuildNodeInputSnapshot([]map[string]any{charNode, prodNode, targetNode}, conns, targetNode)
+	if snap == nil {
+		t.Fatal("snapshot is nil")
+	}
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 anchor card snapshot entries, got %d: %+v", len(snap.Entries), snap.Entries)
+	}
+	if snap.Entries[0].NodeID != "char-1" || snap.Entries[0].Kind != "image" || snap.Entries[0].ResourceID != "resource:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" {
+		t.Fatalf("unexpected char entry: %+v", snap.Entries[0])
+	}
+	if snap.Entries[1].NodeID != "prod-1" || snap.Entries[1].Kind != "image" || snap.Entries[1].ResourceID != "resource:11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("unexpected prod entry: %+v", snap.Entries[1])
+	}
+}

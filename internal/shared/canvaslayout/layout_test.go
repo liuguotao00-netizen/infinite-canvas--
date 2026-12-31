@@ -222,3 +222,45 @@ func TestArrangeSanitizesNaNInfAndExtremeCoordinates(t *testing.T) {
 		})
 	}
 }
+
+func TestArrangeProjectsCrossGroupSourceEdgesToParentGroup(t *testing.T) {
+	// 顶层 group "grp-assets" 内含商品卡 "prod-1"，顶层新建分镜 "shot-1" 与 "shot-2" 连线自 "prod-1"，
+	// 另有一个无连线的孤立节点 "loose-note"。顶层 Arrange 必须将 "prod-1 -> shot-*" 映射为 "grp-assets -> shot-*"，
+	// 使分镜紧贴源商品卡所在组右侧列排布，而不是脱落为孤立节点掉到下方泳道。
+	nodes := []layout.Node{
+		{ID: "grp-assets", Type: "group", X: 100, Y: 100, Width: 380, Height: 460},
+		{ID: "prod-1", Type: "product", X: 148, Y: 148, Width: 280, Height: 360, GroupID: "grp-assets"},
+		{ID: "shot-1", Type: "image", X: 50, Y: 900, Width: 340, Height: 340},
+		{ID: "shot-2", Type: "image", X: 50, Y: 1300, Width: 340, Height: 340},
+		{ID: "loose-note", Type: "text", X: 900, Y: 1200, Width: 340, Height: 240},
+	}
+	edges := []layout.Edge{
+		{From: "prod-1", To: "shot-1"},
+		{From: "prod-1", To: "shot-2"},
+	}
+
+	changes := layout.Arrange(nodes, edges, nil, layout.ModeAuto)
+	pos := make(map[string]layout.Position, len(changes))
+	for _, c := range changes {
+		pos[c.NodeID] = layout.Position{X: c.X, Y: c.Y}
+	}
+
+	grpPos, ok := pos["grp-assets"]
+	if !ok {
+		t.Fatalf("expected grp-assets in layout changes, got %+v", pos)
+	}
+	shot1Pos, ok1 := pos["shot-1"]
+	shot2Pos, ok2 := pos["shot-2"]
+	if !ok1 || !ok2 {
+		t.Fatalf("expected shot-1 and shot-2 in layout changes, got %+v", pos)
+	}
+
+	wantShotX := grpPos.X + 380 + layout.FlowColumnGap
+	if math.Abs(shot1Pos.X-wantShotX) > 0.01 || math.Abs(shot2Pos.X-wantShotX) > 0.01 {
+		t.Fatalf("新建分镜未紧贴源商品卡所在组右侧排版: grpX=%.1f wantShotX=%.1f got shot1=%+v shot2=%+v",
+			grpPos.X, wantShotX, shot1Pos, shot2Pos)
+	}
+	if math.Abs((shot2Pos.Y)-(shot1Pos.Y+340+layout.FlowRowGap)) > 0.01 {
+		t.Fatalf("同列分镜纵向间距不符合 FlowRowGap: shot1=%+v shot2=%+v", shot1Pos, shot2Pos)
+	}
+}

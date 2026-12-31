@@ -394,9 +394,9 @@ func Arrange(nodes []Node, edges []Edge, requestedIDs []string, mode Mode) []Cha
 		block := layoutMediaLaneBlock(candidates)
 		positions = packLayoutBlocks([]layoutBlock{block}, layoutOrigin(candidates), obstacles)
 	case ModeFlow:
-		positions = layoutCanvasGraph(candidates, edges, obstacles)
+		positions = layoutCanvasGraph(candidates, projectCrossGroupEdges(byID, candidateSet, edges), obstacles)
 	default: // ModeAuto
-		positions = layoutCanvasGraph(candidates, edges, obstacles)
+		positions = layoutCanvasGraph(candidates, projectCrossGroupEdges(byID, candidateSet, edges), obstacles)
 	}
 
 	// 组节点发生位移时，其未锁定且未显式参与排布的子节点同步跟随平移。

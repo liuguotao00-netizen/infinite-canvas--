@@ -217,10 +217,18 @@ func TestListAdminAuditEventsMultiDimensionalFilters(t *testing.T) {
 
 	t.Run("权威TargetType枚举完备性校验", func(t *testing.T) {
 		all := AllTargetTypes()
-		if len(all) != 27 {
-			t.Fatalf("unexpected AllTargetTypes count: %d, want 27", len(all))
+		if len(all) != 28 {
+			t.Fatalf("unexpected AllTargetTypes count: %d, want 28", len(all))
 		}
+		seen := make(map[TargetType]bool, len(all))
 		for _, tt := range all {
+			if strings.TrimSpace(string(tt)) == "" {
+				t.Fatal("AllTargetTypes contains empty target type")
+			}
+			if seen[tt] {
+				t.Fatalf("AllTargetTypes contains duplicate target type %q", tt)
+			}
+			seen[tt] = true
 			if !ValidTargetType(string(tt)) {
 				t.Fatalf("ValidTargetType(%q) should be true", tt)
 			}

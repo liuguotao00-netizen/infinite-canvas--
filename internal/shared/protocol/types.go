@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Capability is the kind of model operation handled by a protocol adapter.
@@ -218,6 +219,8 @@ type Metadata struct {
 	Installable             bool                            `json:"installable"`
 	Execution               string                          `json:"-"`
 	RequiresPublicMediaURLs bool                            `json:"-"`
+	// PrefersPublicMediaURLs 表示协议优先使用可访问媒体 URL（由 manifest 显式声明或创建请求结构自动推导）。
+	PrefersPublicMediaURLs bool `json:"-"`
 	// DetachedPolling 表示上游可能排队数小时：提交后释放 worker，由任务调度按间隔回查原任务。
 	DetachedPolling bool `json:"-"`
 	// IdempotentCreate 表示 create 以宿主幂等键作为上游任务 ID，同一键重复提交不会重复扣费，可安全重试。
@@ -231,6 +234,25 @@ type Metadata struct {
 	AgentWire string `json:"-"`
 	// Auth 是插件声明的鉴权方式，只包含字段名和请求头写法，不含任何密钥值。
 	Auth ManifestAuth `json:"-"`
+	// DeclaredProviderOptionKeys 记录当前协议在 Create / RequestBindings / Parameters / ImageParameters 中
+	// 实际声明消费的 providerOptions.<id>.<key> 键集合（已去重排序），供宿主数据驱动绑定扩展参数。
+	DeclaredProviderOptionKeys []string `json:"-"`
+	// DisallowsAudioWithoutVisual 表示该视频协议不支持纯音频或仅文本+音频（必须同时包含参考图片或参考视频）。
+	DisallowsAudioWithoutVisual bool `json:"-"`
+}
+
+// HasDeclaredProviderOption 判断当前协议是否声明消费了指定的 providerOptions 键名。
+func (m Metadata) HasDeclaredProviderOption(key string) bool {
+	target := strings.TrimSpace(key)
+	if target == "" {
+		return false
+	}
+	for _, declared := range m.DeclaredProviderOptionKeys {
+		if declared == target {
+			return true
+		}
+	}
+	return false
 }
 
 // ProviderKind 描述 provider 的业务形态。空值等同 generation。

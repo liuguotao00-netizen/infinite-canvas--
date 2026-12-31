@@ -26,6 +26,7 @@ const (
 	TargetTypeCapabilityTemplate       TargetType = "capability_template"
 	TargetTypeChannelModel             TargetType = "channel_model"
 	TargetTypeClientDiagnosticReport   TargetType = "client_diagnostic_report"
+	TargetTypeGatewayPolicy            TargetType = "gateway_policy"
 	TargetTypeKnowledgeEntry           TargetType = "knowledge_entry"
 	TargetTypeKnowledgeSource          TargetType = "knowledge_source"
 	TargetTypeLogicalModel             TargetType = "logical_model"
@@ -58,6 +59,7 @@ func AllTargetTypes() []TargetType {
 		TargetTypeCapabilityTemplate,
 		TargetTypeChannelModel,
 		TargetTypeClientDiagnosticReport,
+		TargetTypeGatewayPolicy,
 		TargetTypeKnowledgeEntry,
 		TargetTypeKnowledgeSource,
 		TargetTypeLogicalModel,
@@ -261,7 +263,7 @@ func applyAuditListFilters(q *gorm.DB, query ListQuery, includeTargetType bool) 
 }
 
 // AppendAdminAudit 写入一条管理员操作审计事件；summary 超过 500 字符会按 rune 截断；
-// 若 targetType 为空或不在权威 23 项枚举内，记录告警日志以暴露调用方漂移。
+// 若 targetType 为空或不在权威 28 项枚举内，记录告警日志以暴露调用方漂移。
 func AppendAdminAudit(db *gorm.DB, actorUserID, action, targetType, targetID, summary string, metadata map[string]any) error {
 	if !ValidTargetType(targetType) {
 		slog.Warn("audit event with invalid target_type", "actor_user_id", actorUserID, "action", action, "target_type", targetType, "target_id", targetID)

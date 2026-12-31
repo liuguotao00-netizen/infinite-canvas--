@@ -10,21 +10,20 @@ import (
 
 func TestBuiltinRegistryTypesSizesAndVariants(t *testing.T) {
 	reg := BuiltinRegistry()
-	wantTypes := []string{"audio", "colorgrade", "config", "director", "group", "image", "media-conversion", "panorama", "text", "video"}
+	wantTypes := []string{"audio", "character", "colorgrade", "config", "director", "group", "image", "media-conversion", "note", "panorama", "product", "text", "video"}
 	if got := reg.Types(); !reflect.DeepEqual(got, wantTypes) {
 		t.Fatalf("Types() = %v, want %v", got, wantTypes)
 	}
-	if reg.HasType("character") || reg.HasType("file") || reg.HasType("script") {
-		t.Fatalf("variant or unsupported type must not be exposed as base type")
-	}
-	if _, ok := reg.Resolve("character"); ok {
-		t.Fatal("Resolve(character) must not expose variant")
+	if reg.HasType("file") || reg.HasType("script") {
+		t.Fatalf("unsupported type must not be exposed as base type")
 	}
 
 	wantSizes := map[string][2]float64{
 		"image":            {420, 236},
 		"panorama":         {340, 170},
 		"text":             {340, 240},
+		"character":        {280, 360},
+		"product":          {280, 360},
 		"config":           {440, 240},
 		"video":            {420, 236},
 		"audio":            {340, 160},
@@ -32,6 +31,7 @@ func TestBuiltinRegistryTypesSizesAndVariants(t *testing.T) {
 		"media-conversion": {340, 320},
 		"director":         {360, 320},
 		"group":            {760, 480},
+		"note":             {260, 220},
 	}
 	for typ, want := range wantSizes {
 		w, h, ok := reg.DefaultSize(typ)
@@ -40,22 +40,23 @@ func TestBuiltinRegistryTypesSizesAndVariants(t *testing.T) {
 		}
 	}
 
-	// ResolveNode 优先命中变体，普通 text 回退基础类型。
-	charDesc, ok := reg.ResolveNode("text", "character")
-	if !ok || charDesc.Type != "character" || charDesc.Variant == nil || charDesc.Variant.BaseType != "text" || charDesc.Variant.WorkflowKind != "character" {
-		t.Fatalf("ResolveNode(text, character) = %+v ok=%v", charDesc, ok)
-	}
-	// character 变体禁止修改 metadata.content，但允许修改 title 与坐标。
-	if err := charDesc.ValidatePatch(map[string]any{"metadata.content": "overwrite"}); err == nil {
-		t.Fatal("character variant must reject metadata.content patch")
-	}
-	if err := charDesc.ValidatePatch(map[string]any{"title": "角色A", "position.x": 120.0}); err != nil {
-		t.Fatalf("character variant should allow title/position patch: %v", err)
+	// character 与 product 为一等基础节点：仅允许修改标题与几何布局，禁止低级 patch 覆盖 metadata.content。
+	for _, cardType := range []string{"character", "product"} {
+		cardDesc, ok := reg.Resolve(cardType)
+		if !ok || cardDesc.Type != cardType {
+			t.Fatalf("Resolve(%s) = %+v ok=%v", cardType, cardDesc, ok)
+		}
+		if err := cardDesc.ValidatePatch(map[string]any{"metadata.content": "overwrite"}); err == nil {
+			t.Fatalf("%s node must reject metadata.content patch", cardType)
+		}
+		if err := cardDesc.ValidatePatch(map[string]any{"title": "卡片A", "position.x": 120.0}); err != nil {
+			t.Fatalf("%s node should allow title/position patch: %v", cardType, err)
+		}
 	}
 
-	textDesc, ok := reg.ResolveNode("text", "")
-	if !ok || textDesc.Type != "text" || textDesc.Variant != nil {
-		t.Fatalf("ResolveNode(text, '') = %+v ok=%v", textDesc, ok)
+	textDesc, ok := reg.Resolve("text")
+	if !ok || textDesc.Type != "text" {
+		t.Fatalf("Resolve(text) = %+v ok=%v", textDesc, ok)
 	}
 	node := map[string]any{"id": "n1", "type": "text", "metadata": map[string]any{"content": "old"}}
 	if err := textDesc.ApplyPatch(node, map[string]any{"metadata.content": "new", "position.x": 50, "width": 360.0}); err != nil {
@@ -63,6 +64,30 @@ func TestBuiltinRegistryTypesSizesAndVariants(t *testing.T) {
 	}
 	if node["metadata"].(map[string]any)["content"] != "new" || node["position"].(map[string]any)["x"] != float64(50) {
 		t.Fatalf("ApplyPatch mutated node unexpectedly: %#v", node)
+	}
+
+	// 便笺节点支持正文/7色主题色/字号补丁，且完全禁止连线。
+	noteDesc, ok := reg.Resolve("note")
+	if !ok || noteDesc.Type != "note" || noteDesc.Connection.CanSource || noteDesc.Connection.CanTarget {
+		t.Fatalf("Resolve(note) = %+v ok=%v", noteDesc, ok)
+	}
+	if err := noteDesc.ValidatePatch(map[string]any{"metadata.content": "批注内容", "metadata.accentColor": "amber", "metadata.fontSize": 15.0}); err != nil {
+		t.Fatalf("note patch should be accepted: %v", err)
+	}
+	if err := noteDesc.ValidatePatch(map[string]any{"metadata.accentColor": "neon"}); err == nil {
+		t.Fatal("note patch must reject invalid accentColor")
+	}
+
+	// group 描述器支持 metadata.groupKind = frame | stack。
+	groupDesc, ok := reg.Resolve("group")
+	if !ok {
+		t.Fatal("missing group descriptor")
+	}
+	if err := groupDesc.ValidatePatch(map[string]any{"metadata.groupKind": "stack"}); err != nil {
+		t.Fatalf("group metadata.groupKind=stack should be accepted: %v", err)
+	}
+	if err := groupDesc.ValidatePatch(map[string]any{"metadata.groupKind": "unknown"}); err == nil {
+		t.Fatal("group metadata.groupKind must reject invalid enum")
 	}
 }
 
@@ -108,6 +133,24 @@ func TestRegistryConnectionMatrix(t *testing.T) {
 		{"image", "audio"},
 		{"audio", "audio"},
 		{"config", "audio"},
+		// 角色卡 / 商品卡作为纯源锚点输出到下游视觉、视频、文本、配置、导演台、调色、预处理（角色卡还可输出至音频）
+		{"character", "image"},
+		{"character", "panorama"},
+		{"character", "video"},
+		{"character", "text"},
+		{"character", "config"},
+		{"character", "director"},
+		{"character", "colorgrade"},
+		{"character", "media-conversion"},
+		{"character", "audio"},
+		{"product", "image"},
+		{"product", "panorama"},
+		{"product", "video"},
+		{"product", "text"},
+		{"product", "config"},
+		{"product", "director"},
+		{"product", "colorgrade"},
+		{"product", "media-conversion"},
 	}
 	for _, pair := range allowed {
 		if err := reg.ValidateConnection(mk("from", pair[0]), mk("to", pair[1])); err != nil {
@@ -129,9 +172,19 @@ func TestRegistryConnectionMatrix(t *testing.T) {
 		{"audio", "panorama"},
 		// text 拒绝 audio
 		{"audio", "text"},
-		// audio 拒绝 video
+		// audio 拒绝 video 与 product
 		{"video", "audio"},
-		// director 作为源仅连 image/panorama/video；作为目标仅接收 image/panorama
+		{"product", "audio"},
+		// character 与 product 为纯源节点，禁止任何入边
+		{"image", "character"},
+		{"text", "character"},
+		{"product", "character"},
+		{"image", "product"},
+		{"text", "product"},
+		{"character", "product"},
+		{"director", "character"},
+		{"director", "product"},
+		// director 作为源仅连 image/panorama/video/colorgrade/media-conversion；作为目标仅接收视觉源与资产卡
 		{"director", "text"},
 		{"director", "audio"},
 		{"director", "config"},
@@ -149,8 +202,8 @@ func TestRegistryConnectionMatrix(t *testing.T) {
 	if err := reg.ValidateConnection(mk("from", "director"), mk("to", "text")); err == nil || err.Error() != "导演台仅支持连接到图片或视频节点" {
 		t.Fatalf("director -> text err = %v, want 导演台仅支持连接到图片或视频节点", err)
 	}
-	if err := reg.ValidateConnection(mk("from", "video"), mk("to", "director")); err == nil || err.Error() != "导演台只接受图片节点连接" {
-		t.Fatalf("video -> director err = %v, want 导演台只接受图片节点连接", err)
+	if err := reg.ValidateConnection(mk("from", "video"), mk("to", "director")); err == nil || err.Error() != "导演台仅接受图片、角色卡或商品卡节点连接" {
+		t.Fatalf("video -> director err = %v, want 导演台仅接受图片、角色卡或商品卡节点连接", err)
 	}
 
 	// 核对 group 补丁字段 metadata.accentColor 与 metadata.expandedHeight 契约。
@@ -215,7 +268,7 @@ func TestRegistryHashIncludesLimitAndPromptSummary(t *testing.T) {
 		t.Fatalf("Registry.Hash() = %q is not valid 64-char hex", h)
 	}
 	summary := reg.PromptSummary()
-	if !strings.Contains(summary, SetVersion) || !strings.Contains(summary, h) || !strings.Contains(summary, "panorama") || !strings.Contains(summary, "character") {
+	if !strings.Contains(summary, SetVersion) || !strings.Contains(summary, h) || !strings.Contains(summary, "panorama") || !strings.Contains(summary, "character") || !strings.Contains(summary, "product") {
 		t.Fatalf("PromptSummary missing required markers: %s", summary)
 	}
 

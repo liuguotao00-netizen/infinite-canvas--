@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"mfncanvas/internal/testutil/testdb"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,26 @@ import (
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
 )
+
+var baselineCreateTablePattern = regexp.MustCompile(`(?im)^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"?([a-z0-9_]+)"?)`)
+
+// countBaselineBusinessTables 从 00001_init.sql 单源解析除 schema_meta 外的业务表总数，消除手工魔数漂移。
+func countBaselineBusinessTables(t *testing.T) int64 {
+	t.Helper()
+	upSQL, err := migrations.BaselineUpSQL("postgres")
+	if err != nil {
+		t.Fatalf("BaselineUpSQL(postgres): %v", err)
+	}
+	seen := make(map[string]struct{})
+	for _, match := range baselineCreateTablePattern.FindAllStringSubmatch(upSQL, -1) {
+		name := strings.ToLower(strings.TrimSpace(match[1]))
+		if name == "" || name == "schema_meta" {
+			continue
+		}
+		seen[name] = struct{}{}
+	}
+	return int64(len(seen))
+}
 
 func openEmptyIsolatedPostgres(t *testing.T) (*gorm.DB, string, string) {
 	t.Helper()
@@ -86,13 +107,17 @@ func TestUpDownStatusPostgres(t *testing.T) {
 	if err := database.EnsureUpToDate(ctx, db); err != nil {
 		t.Fatalf("EnsureUpToDate failed: %v", err)
 	}
-	// 验证 92 张业务表 + schema_meta 全部落库且记录了正确的 SHA-256 指纹。
+	// 验证 00001_init.sql 声明的全部业务表（>= 113 张）+ schema_meta 全部落库且记录了正确的 SHA-256 指纹。
+	expectedBizTables := countBaselineBusinessTables(t)
+	if expectedBizTables < 113 {
+		t.Fatalf("baseline business table count = %d, want >= 113", expectedBizTables)
+	}
 	var tableCount int64
 	if err := db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' AND table_name NOT IN (?, 'schema_meta')`, schemaName, goose.DefaultTablename).Scan(&tableCount).Error; err != nil {
 		t.Fatal(err)
 	}
-	if tableCount != 92 {
-		t.Fatalf("business table count = %d, want 92", tableCount)
+	if tableCount != expectedBizTables {
+		t.Fatalf("business table count = %d, want %d", tableCount, expectedBizTables)
 	}
 	wantFP, err := migrations.BaselineSQLFingerprint("postgres")
 	if err != nil {
@@ -252,7 +277,7 @@ func TestMigrationDisablesAndRestoresStatementTimeout(t *testing.T) {
 	tenantDSN, _ := testdb.CreateIsolatedTestSchema(t, baseDSN)
 
 	// 故意将运行期 statement_timeout 设为 100ms 且 MaxOpenConns=1，
-	// 验证迁移期间通过 SET statement_timeout = 0 完成 92 张表 DDL 且不会中断，
+	// 验证迁移期间通过 SET statement_timeout = 0 完成全量基线表 DDL 且不会中断，
 	// 迁移结束后同一连接归还池前被 RESET 恢复为 100ms。
 	db, err := database.OpenWithPoolConfig("postgres", tenantDSN, database.PoolConfig{
 		MaxOpenConns:       1,

@@ -79,6 +79,7 @@ const (
 	ReasonAgentPaymentUnresolved  ErrorReason = "agent_payment_unresolved"
 	ReasonOutputIncomplete        ErrorReason = "output_incomplete"
 	ReasonStepTimeout             ErrorReason = "step_timeout"
+	ReasonContentPolicyViolation  ErrorReason = "content_policy_violation"
 
 	ReasonAssetCountExceeded     ErrorReason = "asset_count_exceeded"
 	ReasonCanvasCountExceeded    ErrorReason = "canvas_count_exceeded"
@@ -102,7 +103,8 @@ func StatusForReason(reason ErrorReason) int {
 	switch reason {
 	case ReasonInvalidArgument, ReasonInvalidPassword, ReasonPasswordMismatch,
 		ReasonRedeemInvalid, ReasonRedeemUsed, ReasonRedeemExpired, ReasonRedeemBatchOnce,
-		ReasonMembershipGroupMissing, ReasonUserGroupInUse, ReasonAgentNotSupported:
+		ReasonMembershipGroupMissing, ReasonUserGroupInUse, ReasonAgentNotSupported,
+		ReasonContentPolicyViolation:
 		return CodeInvalidArgument
 	case ReasonUnauthorized:
 		return CodeUnauthorized

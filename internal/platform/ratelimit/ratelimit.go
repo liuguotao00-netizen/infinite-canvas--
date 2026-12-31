@@ -30,6 +30,8 @@ const (
 	DimensionIP Dimension = "ip"
 	// DimensionUser 按已认证用户 ID 限流；上下文中无用户 ID 时回退到客户端 IP。
 	DimensionUser Dimension = "user"
+	// DimensionUserIP 按已认证用户 ID + 客户端 IP 复合维度限流；缺失用户 ID 时回退到客户端 IP。
+	DimensionUserIP Dimension = "user_ip"
 )
 
 // Rule 定义一条路由档位限流规则。
@@ -151,14 +153,19 @@ func (l *Limiter) Middleware(rule Rule) gin.HandlerFunc {
 }
 
 func (l *Limiter) resolveSubject(c *gin.Context, requested Dimension) (Dimension, string) {
+	ip := strings.TrimSpace(httpx.ClientIPFromRequest(c.Request))
+	if ip == "" {
+		ip = "unknown"
+	}
+	if requested == DimensionUserIP && l.userIDLookup != nil && c.Request != nil {
+		if userID := strings.TrimSpace(l.userIDLookup(c.Request.Context())); userID != "" {
+			return DimensionUserIP, sanitizeKeyPart(userID) + "|" + sanitizeKeyPart(ip)
+		}
+	}
 	if requested == DimensionUser && l.userIDLookup != nil && c.Request != nil {
 		if userID := strings.TrimSpace(l.userIDLookup(c.Request.Context())); userID != "" {
 			return DimensionUser, userID
 		}
-	}
-	ip := strings.TrimSpace(httpx.ClientIPFromRequest(c.Request))
-	if ip == "" {
-		ip = "unknown"
 	}
 	return DimensionIP, ip
 }

@@ -102,6 +102,11 @@ type Config struct {
 	AgentCleanupIntervalSeconds  int    `env:"AGENT_CLEANUP_INTERVAL_SECONDS" envDefault:"3600"`
 	AgentRunRetentionDays        int    `env:"AGENT_RUN_RETENTION_DAYS" envDefault:"30"`
 	AgentRunTimeoutSeconds       int    `env:"AGENT_RUN_TIMEOUT_SECONDS" envDefault:"1800"`
+
+	// 本地桥接（mfn-bridge）客户端分发配置；统一由配置层解析，业务模块禁止直接读取环境变量。
+	BridgeVersion         string `env:"CANVAS_BRIDGE_VERSION" envDefault:"2.1.0"`
+	BridgeDownloadBaseURL string `env:"CANVAS_BRIDGE_DOWNLOAD_BASE_URL"`
+	BridgeBinarySigned    bool   `env:"CANVAS_BRIDGE_SIGNED" envDefault:"false"`
 }
 
 // archtest:immutable Cfg 是进程启动时 Load 写入、运行期只读的配置哨兵；业务模块只读访问，禁止在运行期改写。
@@ -314,6 +319,16 @@ func normalize(cfg *Config) error {
 	}
 	cfg.AgentRuntimeDir = strings.TrimSpace(cfg.AgentRuntimeDir)
 	cfg.AgentRunnerURL = strings.TrimRight(strings.TrimSpace(cfg.AgentRunnerURL), "/")
+	cfg.BridgeVersion = strings.TrimSpace(cfg.BridgeVersion)
+	if cfg.BridgeVersion == "" {
+		cfg.BridgeVersion = "0.1.0"
+	}
+	cfg.BridgeDownloadBaseURL = strings.TrimRight(strings.TrimSpace(cfg.BridgeDownloadBaseURL), "/")
+	if cfg.BridgeDownloadBaseURL != "" {
+		if err := validateBaseURL(cfg.BridgeDownloadBaseURL); err != nil {
+			problems = append(problems, "CANVAS_BRIDGE_DOWNLOAD_BASE_URL "+err.Error())
+		}
+	}
 	cfg.AgentRunnerToken = strings.TrimSpace(cfg.AgentRunnerToken)
 	cfg.AgentBridgeHost = strings.TrimSpace(cfg.AgentBridgeHost)
 	cfg.AgentBridgeListenAddr = strings.TrimSpace(cfg.AgentBridgeListenAddr)

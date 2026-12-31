@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"mfncanvas/internal/shared/anchorcard"
 )
 
 // InputSnapshotEntry 描述生成结果消费的单条有效输入槽位，与前端 CanvasGenerationInputSnapshotEntry 一一对应。
@@ -358,6 +360,23 @@ func candidateFromNode(node map[string]any) (Candidate, bool) {
 		kind = "video"
 	case "audio":
 		kind = "audio"
+	case "character", "product":
+		img, ok := anchorcard.PrimaryImage(node)
+		if !ok {
+			return Candidate{}, false
+		}
+		resourceKey := NormalizeMediaResourceKey(img.StorageKey)
+		if resourceKey == "" {
+			resourceKey = NormalizeMediaResourceKey(img.PreviewURL)
+		}
+		return Candidate{
+			NodeID:     nodeID,
+			Kind:       "image",
+			ResourceID: resourceKey,
+			StorageKey: img.StorageKey,
+			URL:        img.PreviewURL,
+			Title:      title,
+		}, true
 	default:
 		return Candidate{}, false
 	}

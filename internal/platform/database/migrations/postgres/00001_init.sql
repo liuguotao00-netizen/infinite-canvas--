@@ -1,5 +1,5 @@
 -- +goose Up
--- 00001_init.sql：PostgreSQL 唯一基线表结构（92 张业务表 + 1 张 schema_meta 元数据表）。
+-- 00001_init.sql：PostgreSQL 唯一基线表结构（103 张业务表 + 1 张 schema_meta 元数据表）。
 -- 约定：不硬编码 public schema，依赖当前连接 search_path；禁止数据库外键约束（逻辑引用由业务事务维护）。
 
 -- ============================================================================
@@ -83,6 +83,8 @@ CREATE TABLE api_call_logs (
     trace_id character varying(96) DEFAULT ''::character varying NOT NULL,
     request_id character varying(96) DEFAULT ''::character varying NOT NULL,
     channel_id character varying(64),
+    channel_key_id character varying(64) DEFAULT ''::character varying NOT NULL,
+    channel_key_masked character varying(40) DEFAULT ''::character varying NOT NULL,
     task_id character varying(64),
     billing_order_id character varying(64),
     source character varying(64),
@@ -97,6 +99,7 @@ CREATE TABLE api_call_logs (
     status character varying(24),
     status_code bigint,
     duration_ms bigint,
+    first_token_ms bigint DEFAULT 0 NOT NULL,
     poll_count bigint,
     provider_status character varying(32),
     input_tokens bigint,
@@ -205,6 +208,8 @@ CREATE TABLE user_groups (
     points_per_usd_microcredits bigint,
     points_per_cny_microcredits bigint,
     all_channels boolean,
+    max_character_cards integer DEFAULT 0 NOT NULL,
+    max_product_cards integer DEFAULT 0 NOT NULL,
     model_overrides_json text,
     created_at character varying(64),
     updated_at character varying(64)
@@ -249,6 +254,39 @@ CREATE TABLE user_voices (
 ALTER TABLE ONLY user_voices
     ADD CONSTRAINT user_voices_pkey PRIMARY KEY (id);
 CREATE INDEX idx_user_voices_user_updated ON user_voices USING btree (user_id, updated_at);
+
+CREATE TABLE character_cards (
+    id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    name character varying(120) NOT NULL,
+    role character varying(120) DEFAULT ''::character varying NOT NULL,
+    cover_resource_key character varying(255) DEFAULT ''::character varying NOT NULL,
+    selected_outfit_id character varying(80) DEFAULT ''::character varying NOT NULL,
+    voice_id character varying(80) DEFAULT ''::character varying NOT NULL,
+    definition_json text DEFAULT '{}'::text NOT NULL,
+    revision integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+ALTER TABLE ONLY character_cards
+    ADD CONSTRAINT character_cards_pkey PRIMARY KEY (id);
+CREATE INDEX idx_character_cards_user_updated ON character_cards USING btree (user_id, updated_at);
+COMMENT ON TABLE character_cards IS '用户跨画布角色/模特档案卡库（逻辑关联 user_voices，含乐观锁 revision）';
+
+CREATE TABLE product_cards (
+    id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    name character varying(120) NOT NULL,
+    cover_resource_key character varying(255) DEFAULT ''::character varying NOT NULL,
+    definition_json text DEFAULT '{}'::text NOT NULL,
+    revision integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+ALTER TABLE ONLY product_cards
+    ADD CONSTRAINT product_cards_pkey PRIMARY KEY (id);
+CREATE INDEX idx_product_cards_user_updated ON product_cards USING btree (user_id, updated_at);
+COMMENT ON TABLE product_cards IS '用户跨画布商品/SKU 事实卡库（含透明抠图槽位、外观锚点与乐观锁 revision）';
 
 CREATE TABLE assets (
     id character varying(80) NOT NULL,
@@ -792,6 +830,7 @@ CREATE INDEX idx_billing_orders_membership_id ON billing_orders USING btree (mem
 CREATE INDEX idx_billing_orders_model_key ON billing_orders USING btree (model_key);
 CREATE INDEX idx_billing_orders_resolved_by ON billing_orders USING btree (resolved_by);
 CREATE INDEX idx_billing_orders_scene ON billing_orders USING btree (scene);
+CREATE INDEX idx_billing_orders_settled_perf ON billing_orders USING btree (settled_at, channel_id, model_key) WHERE (status = 'settled'::text);
 CREATE INDEX idx_billing_orders_status_updated ON billing_orders USING btree (status, updated_at);
 CREATE INDEX idx_billing_orders_task_id ON billing_orders USING btree (task_id);
 CREATE INDEX idx_billing_orders_team_id ON billing_orders USING btree (team_id);
@@ -932,7 +971,7 @@ CREATE TABLE model_channels (
     api_format character varying(24),
     name character varying(160),
     base_url character varying(512),
-    api_key text,
+    key_selection_mode character varying(24) DEFAULT 'round_robin'::character varying NOT NULL,
     models text,
     timeout bigint,
     enabled boolean,
@@ -949,6 +988,29 @@ ALTER TABLE ONLY model_channels
     ADD CONSTRAINT model_channels_pkey PRIMARY KEY (id);
 CREATE INDEX idx_model_channels_deleted_at ON model_channels USING btree (deleted_at);
 CREATE INDEX idx_model_channels_enabled ON model_channels USING btree (enabled);
+
+CREATE TABLE channel_api_keys (
+    id character varying(64) NOT NULL,
+    channel_id character varying(64) NOT NULL,
+    name character varying(80) DEFAULT ''::character varying NOT NULL,
+    masked_key character varying(40) DEFAULT ''::character varying NOT NULL,
+    api_key_cipher text NOT NULL,
+    status character varying(24) DEFAULT 'active'::character varying NOT NULL,
+    disabled_code character varying(32) DEFAULT ''::character varying NOT NULL,
+    disabled_reason character varying(500) DEFAULT ''::character varying NOT NULL,
+    disabled_at timestamp with time zone,
+    last_checked_at timestamp with time zone,
+    last_probe_ok boolean DEFAULT false NOT NULL,
+    last_probe_latency_ms bigint DEFAULT 0 NOT NULL,
+    last_error character varying(500) DEFAULT ''::character varying NOT NULL,
+    sort_order bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+ALTER TABLE ONLY channel_api_keys
+    ADD CONSTRAINT channel_api_keys_pkey PRIMARY KEY (id);
+CREATE INDEX idx_channel_api_keys_channel_sort ON channel_api_keys USING btree (channel_id, sort_order, created_at);
+CREATE INDEX idx_channel_api_keys_status ON channel_api_keys USING btree (status);
 
 CREATE TABLE channel_catalog_snapshots (
     channel_id character varying(64) NOT NULL,
@@ -1077,6 +1139,16 @@ ALTER TABLE ONLY channel_protocol_selections ALTER COLUMN id SET DEFAULT nextval
 ALTER TABLE ONLY channel_protocol_selections
     ADD CONSTRAINT channel_protocol_selections_pkey PRIMARY KEY (id);
 CREATE INDEX idx_channel_protocol_selection ON channel_protocol_selections USING btree (channel_id, provider_model_key, capability);
+
+CREATE TABLE channel_route_policies (
+    id character varying(32) NOT NULL,
+    policy_json text NOT NULL,
+    updated_by character varying(64) DEFAULT ''::character varying NOT NULL,
+    last_monitor_run_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+ALTER TABLE ONLY channel_route_policies
+    ADD CONSTRAINT channel_route_policies_pkey PRIMARY KEY (id);
 
 CREATE TABLE logical_models (
     image_pricing text,
@@ -1365,6 +1437,7 @@ CREATE TABLE tasks (
     logical_model_revision_id character varying(64),
     route_id character varying(64),
     channel_model_id character varying(64),
+    channel_key_id character varying(64) DEFAULT ''::character varying NOT NULL,
     protocol_binding_json text,
     workflow_plan_json text,
     route_run bigint,
@@ -1434,6 +1507,7 @@ CREATE TABLE route_attempts (
     route_id character varying(64),
     channel_model_id character varying(64),
     channel_id character varying(64),
+    channel_key_id character varying(64) DEFAULT ''::character varying NOT NULL,
     status character varying(32),
     dispatch_state character varying(32),
     provider_request_id character varying(160),
@@ -1516,6 +1590,16 @@ CREATE INDEX idx_image_generation_logs_task_id ON image_generation_logs USING bt
 CREATE INDEX idx_image_generation_logs_updated_at ON image_generation_logs USING btree (updated_at);
 CREATE INDEX idx_image_generation_logs_user_deleted_created ON image_generation_logs USING btree (user_id, deleted_at, created_at);
 CREATE INDEX idx_image_generation_logs_user_storage ON image_generation_logs USING btree (user_id, storage_bytes);
+
+CREATE TABLE generation_policies (
+    id character varying(32) NOT NULL,
+    policy_json text NOT NULL,
+    updated_by character varying(64) DEFAULT ''::character varying NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+ALTER TABLE ONLY generation_policies
+    ADD CONSTRAINT generation_policies_pkey PRIMARY KEY (id);
+COMMENT ON TABLE generation_policies IS '生成前置内容合规审核与参考图内存压缩策略配置';
 
 -- ============================================================================
 -- canvas（画布项目、租约、分享与媒体版本）
@@ -1870,6 +1954,41 @@ CREATE TABLE agent_profiles (
 ALTER TABLE ONLY agent_profiles
     ADD CONSTRAINT agent_profiles_pkey PRIMARY KEY (id);
 CREATE UNIQUE INDEX ux_agent_profiles_owner_scope ON agent_profiles USING btree (user_id, scope, canvas_id);
+
+CREATE TABLE agent_canvas_memory_settings (
+    id character varying(64) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    canvas_id character varying(80) NOT NULL,
+    candidate_cards_enabled boolean DEFAULT true NOT NULL,
+    canvas_profile_enabled boolean DEFAULT true NOT NULL,
+    cross_canvas_recall_enabled boolean DEFAULT true NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+ALTER TABLE ONLY agent_canvas_memory_settings
+    ADD CONSTRAINT agent_canvas_memory_settings_pkey PRIMARY KEY (id);
+CREATE UNIQUE INDEX ux_agent_canvas_memory_settings_owner_canvas ON agent_canvas_memory_settings USING btree (user_id, canvas_id);
+
+CREATE TABLE agent_memory_candidates (
+    id character varying(64) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    canvas_id character varying(80) NOT NULL,
+    conversation_id character varying(80) DEFAULT ''::character varying NOT NULL,
+    run_id character varying(64) DEFAULT ''::character varying NOT NULL,
+    scope character varying(16) DEFAULT 'canvas'::character varying NOT NULL,
+    section character varying(16) DEFAULT 'notes'::character varying NOT NULL,
+    text text NOT NULL,
+    fingerprint character varying(128) NOT NULL,
+    reason character varying(300) DEFAULT ''::character varying NOT NULL,
+    status character varying(16) DEFAULT 'pending'::character varying NOT NULL,
+    created_at timestamp with time zone,
+    decided_at timestamp with time zone
+);
+ALTER TABLE ONLY agent_memory_candidates
+    ADD CONSTRAINT agent_memory_candidates_pkey PRIMARY KEY (id);
+CREATE INDEX idx_agent_memory_candidates_owner_canvas_status ON agent_memory_candidates USING btree (user_id, canvas_id, status, created_at);
+CREATE UNIQUE INDEX ux_agent_memory_candidates_pending_fp ON agent_memory_candidates USING btree (user_id, canvas_id, fingerprint) WHERE ((status)::text = 'pending'::text);
 
 CREATE TABLE agent_run_contexts (
     run_id character varying(64) NOT NULL,
@@ -2244,6 +2363,7 @@ COMMENT ON TABLE channel_models IS '渠道下具体物理模型能力配置与�
 COMMENT ON TABLE channel_model_price_tiers IS '渠道模型细粒度计费价档（按分辨率、时长与画质等）';
 COMMENT ON TABLE model_capability_templates IS '模型能力默认配置模板库';
 COMMENT ON TABLE channel_protocol_selections IS '渠道模型协议自动推荐与历史选择记录';
+COMMENT ON TABLE channel_route_policies IS '渠道路由亲和性与上游容错熔断策略配置';
 COMMENT ON TABLE logical_models IS '对外统一逻辑模型与统一定价/跟随渠道策略';
 COMMENT ON TABLE logical_model_revisions IS '逻辑模型配置变更历史版本快照';
 COMMENT ON TABLE logical_model_routes IS '逻辑模型指向多条上游渠道模型的路由与权重';
@@ -2280,6 +2400,8 @@ COMMENT ON TABLE agent_tool_calls IS 'Agent 工具调用入参、输出与耗时
 COMMENT ON TABLE agent_memory_documents IS 'Agent 长期用户与项目记忆文档主表';
 COMMENT ON TABLE agent_memory_revisions IS 'Agent 记忆文档历史修改版本';
 COMMENT ON TABLE agent_profiles IS 'Agent 角色人设与系统提示词模板配置';
+COMMENT ON TABLE agent_canvas_memory_settings IS 'Agent 按画布粒度的记忆治理三开关配置';
+COMMENT ON TABLE agent_memory_candidates IS 'Agent 对话结束后提炼的待确认记忆候选条目';
 COMMENT ON TABLE agent_run_contexts IS 'Agent 运行上下文摘要与压缩检查点';
 COMMENT ON TABLE agent_conversation_deletions IS '已删除 Agent 会话永久墓碑索引（禁止 ID 复用）';
 COMMENT ON TABLE agent_action_intents IS 'Agent 待执行画布与媒体动作意图单';
@@ -2413,8 +2535,261 @@ CREATE INDEX idx_pose_library_items_status ON pose_library_items (status, update
 COMMENT ON TABLE pose_library_sources IS '姿势参考图库来源定义与归属声明';
 COMMENT ON TABLE pose_library_items IS '姿势参考图库条目与对象存储同步状态';
 
+CREATE TABLE bridge_devices (
+    id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    device_instance_id character varying(80) NOT NULL,
+    key_thumbprint character varying(96) NOT NULL,
+    public_key character varying(128) NOT NULL,
+    name character varying(120) NOT NULL,
+    platform character varying(32) NOT NULL,
+    arch character varying(32) NOT NULL,
+    client_version character varying(32) NOT NULL,
+    protocol_version character varying(48) NOT NULL,
+    status character varying(24) NOT NULL,
+    paused boolean DEFAULT false NOT NULL,
+    description character varying(240),
+    max_concurrency bigint DEFAULT 2 NOT NULL,
+    connection_epoch bigint DEFAULT 0 NOT NULL,
+    capability_revision bigint DEFAULT 0 NOT NULL,
+    grant_revision bigint DEFAULT 0 NOT NULL,
+    access_token_hash character varying(64),
+    access_token_expires_at timestamp with time zone,
+    refresh_token_hash character varying(64),
+    prev_refresh_token_hash character varying(64) DEFAULT ''::character varying NOT NULL,
+    refresh_token_expires_at timestamp with time zone,
+    refresh_rotated_at timestamp with time zone,
+    last_seen_at timestamp with time zone,
+    revoked_at timestamp with time zone,
+    revoke_reason character varying(120),
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_devices
+    ADD CONSTRAINT bridge_devices_pkey PRIMARY KEY (id);
+CREATE UNIQUE INDEX idx_bridge_device_user_inst ON bridge_devices USING btree (user_id, device_instance_id);
+CREATE INDEX idx_bridge_devices_key_thumbprint ON bridge_devices USING btree (key_thumbprint);
+CREATE INDEX idx_bridge_devices_status ON bridge_devices USING btree (status);
+CREATE INDEX idx_bridge_devices_access_token_hash ON bridge_devices USING btree (access_token_hash);
+CREATE INDEX idx_bridge_devices_refresh_token_hash ON bridge_devices USING btree (refresh_token_hash);
+
+CREATE TABLE bridge_pairing_sessions (
+    id character varying(80) NOT NULL,
+    user_id character varying(64),
+    device_code_hash character varying(64) NOT NULL,
+    authorize_token_hash character varying(64) NOT NULL,
+    device_instance_id character varying(80) NOT NULL,
+    device_name character varying(120) NOT NULL,
+    platform character varying(32) NOT NULL,
+    arch character varying(32) NOT NULL,
+    client_version character varying(32) NOT NULL,
+    public_key character varying(128) NOT NULL,
+    key_thumbprint character varying(96) NOT NULL,
+    server_instance character varying(160) NOT NULL,
+    callback_url character varying(256) DEFAULT ''::character varying NOT NULL,
+    callback_state character varying(128) DEFAULT ''::character varying NOT NULL,
+    auth_code_hash character varying(64) DEFAULT ''::character varying NOT NULL,
+    auth_code_expires_at timestamp with time zone,
+    remote_ip_hash character varying(64),
+    approved_device_id character varying(80),
+    expires_at timestamp with time zone NOT NULL,
+    approved_at timestamp with time zone,
+    denied_at timestamp with time zone,
+    consumed_at timestamp with time zone,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_pairing_sessions
+    ADD CONSTRAINT bridge_pairing_sessions_pkey PRIMARY KEY (id);
+CREATE INDEX idx_bridge_pairing_sessions_user_id ON bridge_pairing_sessions USING btree (user_id);
+CREATE UNIQUE INDEX idx_bridge_pairing_sessions_device_code_hash ON bridge_pairing_sessions USING btree (device_code_hash);
+CREATE UNIQUE INDEX idx_bridge_pairing_sessions_authorize_token_hash ON bridge_pairing_sessions USING btree (authorize_token_hash);
+CREATE INDEX idx_bridge_pairing_sessions_key_thumbprint ON bridge_pairing_sessions USING btree (key_thumbprint);
+CREATE INDEX idx_bridge_pairing_sessions_remote_ip_hash ON bridge_pairing_sessions USING btree (remote_ip_hash);
+CREATE INDEX idx_bridge_pairing_sessions_expires_at ON bridge_pairing_sessions USING btree (expires_at);
+
+CREATE TABLE bridge_capability_snapshots (
+    id character varying(80) NOT NULL,
+    device_id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    revision bigint NOT NULL,
+    grant_revision bigint DEFAULT 0 NOT NULL,
+    manifest_digest character varying(96) NOT NULL,
+    snapshot_json text NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_capability_snapshots
+    ADD CONSTRAINT bridge_capability_snapshots_pkey PRIMARY KEY (id);
+CREATE UNIQUE INDEX idx_bridge_cap_dev_rev ON bridge_capability_snapshots USING btree (device_id, revision);
+CREATE INDEX idx_bridge_capability_snapshots_user_id ON bridge_capability_snapshots USING btree (user_id);
+
+CREATE TABLE bridge_jobs (
+    id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    operation_id character varying(120) NOT NULL,
+    device_id character varying(80) NOT NULL,
+    project_id character varying(80),
+    canvas_id character varying(80),
+    agent_run_id character varying(80),
+    command character varying(64) NOT NULL,
+    capability_revision bigint DEFAULT 0 NOT NULL,
+    grant_revision bigint DEFAULT 0 NOT NULL,
+    recovery_class character varying(32) NOT NULL,
+    payload_json text NOT NULL,
+    summary character varying(240) NOT NULL,
+    call_hash character varying(64) NOT NULL,
+    timeout_sec bigint DEFAULT 60 NOT NULL,
+    execution_phase character varying(32) NOT NULL,
+    reconcile_state character varying(32) NOT NULL,
+    cancel_intent character varying(24) NOT NULL,
+    effect_state character varying(24) NOT NULL,
+    elevation_reason character varying(64),
+    elevation_detail character varying(500),
+    elevation_expires_at timestamp with time zone,
+    active_attempt_id character varying(80),
+    output_tail text,
+    output_truncated boolean DEFAULT false NOT NULL,
+    progress_pct bigint DEFAULT 0 NOT NULL,
+    progress_message character varying(240),
+    input_artifacts_json text,
+    output_artifacts_json text,
+    result_json text,
+    exit_code bigint,
+    error_reason character varying(64),
+    error_message character varying(500),
+    event_seq bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    completed_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_jobs
+    ADD CONSTRAINT bridge_jobs_pkey PRIMARY KEY (id);
+CREATE UNIQUE INDEX idx_bridge_job_user_op ON bridge_jobs USING btree (user_id, operation_id);
+CREATE INDEX idx_bridge_jobs_device_id ON bridge_jobs USING btree (device_id);
+CREATE INDEX idx_bridge_jobs_project_id ON bridge_jobs USING btree (project_id);
+CREATE INDEX idx_bridge_jobs_canvas_id ON bridge_jobs USING btree (canvas_id);
+CREATE INDEX idx_bridge_jobs_agent_run_id ON bridge_jobs USING btree (agent_run_id);
+CREATE INDEX idx_bridge_jobs_execution_phase ON bridge_jobs USING btree (execution_phase);
+CREATE INDEX idx_bridge_jobs_reconcile_state ON bridge_jobs USING btree (reconcile_state);
+
+CREATE TABLE bridge_job_attempts (
+    id character varying(80) NOT NULL,
+    job_id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    device_id character varying(80) NOT NULL,
+    attempt_generation bigint NOT NULL,
+    connection_epoch bigint DEFAULT 0 NOT NULL,
+    capability_revision bigint DEFAULT 0 NOT NULL,
+    grant_revision bigint DEFAULT 0 NOT NULL,
+    call_hash character varying(64) NOT NULL,
+    prepared_nonce character varying(80),
+    boot_id character varying(80),
+    daemon_id character varying(80),
+    start_permit_id character varying(80),
+    start_authorized_at timestamp with time zone,
+    start_not_after timestamp with time zone,
+    execution_phase character varying(32) NOT NULL,
+    reconcile_state character varying(32) NOT NULL,
+    cancel_intent character varying(24) NOT NULL,
+    effect_state character varying(24) NOT NULL,
+    external_ref character varying(160),
+    receipt_digest character varying(64),
+    reconciled_by character varying(64),
+    reconcile_note character varying(500),
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone,
+    finished_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_job_attempts
+    ADD CONSTRAINT bridge_job_attempts_pkey PRIMARY KEY (id);
+CREATE INDEX idx_bridge_job_attempts_job_id ON bridge_job_attempts USING btree (job_id);
+CREATE INDEX idx_bridge_job_attempts_user_id ON bridge_job_attempts USING btree (user_id);
+CREATE INDEX idx_bridge_job_attempts_device_id ON bridge_job_attempts USING btree (device_id);
+CREATE INDEX idx_bridge_job_attempts_start_permit_id ON bridge_job_attempts USING btree (start_permit_id);
+CREATE INDEX idx_bridge_job_attempts_execution_phase ON bridge_job_attempts USING btree (execution_phase);
+CREATE INDEX idx_bridge_job_attempts_reconcile_state ON bridge_job_attempts USING btree (reconcile_state);
+
+CREATE TABLE bridge_control_outboxes (
+    id character varying(80) NOT NULL,
+    device_id character varying(80) NOT NULL,
+    job_id character varying(80),
+    attempt_id character varying(80),
+    message_type character varying(48) NOT NULL,
+    payload_json text NOT NULL,
+    expires_at timestamp with time zone,
+    delivered_at timestamp with time zone,
+    acknowledged_at timestamp with time zone,
+    attempts bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_control_outboxes
+    ADD CONSTRAINT bridge_control_outboxes_pkey PRIMARY KEY (id);
+CREATE INDEX idx_bridge_control_outboxes_device_id ON bridge_control_outboxes USING btree (device_id);
+CREATE INDEX idx_bridge_control_outboxes_job_id ON bridge_control_outboxes USING btree (job_id);
+CREATE INDEX idx_bridge_control_outboxes_attempt_id ON bridge_control_outboxes USING btree (attempt_id);
+CREATE INDEX idx_bridge_control_outboxes_created_at ON bridge_control_outboxes USING btree (created_at);
+
+CREATE TABLE bridge_job_events (
+    job_id character varying(80) NOT NULL,
+    sequence bigint NOT NULL,
+    user_id character varying(64) NOT NULL,
+    attempt_id character varying(80),
+    event_type character varying(48) NOT NULL,
+    event_json text NOT NULL,
+    created_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_job_events
+    ADD CONSTRAINT bridge_job_events_pkey PRIMARY KEY (job_id, sequence);
+CREATE INDEX idx_bridge_job_events_user_id ON bridge_job_events USING btree (user_id);
+
+CREATE TABLE bridge_artifacts (
+    id character varying(80) NOT NULL,
+    user_id character varying(64) NOT NULL,
+    source_device_id character varying(80),
+    job_id character varying(80),
+    filename character varying(200) NOT NULL,
+    mime_type character varying(120),
+    size_bytes bigint DEFAULT 0 NOT NULL,
+    sha256 character varying(64),
+    storage_key character varying(240) NOT NULL,
+    resource_id character varying(80),
+    status character varying(24) NOT NULL,
+    upload_hash character varying(64),
+    upload_expires timestamp with time zone,
+    completed_at timestamp with time zone,
+    created_at timestamp with time zone,
+    updated_at timestamp with time zone
+);
+ALTER TABLE ONLY bridge_artifacts
+    ADD CONSTRAINT bridge_artifacts_pkey PRIMARY KEY (id);
+CREATE INDEX idx_bridge_artifacts_user_id ON bridge_artifacts USING btree (user_id);
+CREATE INDEX idx_bridge_artifacts_source_device_id ON bridge_artifacts USING btree (source_device_id);
+CREATE INDEX idx_bridge_artifacts_job_id ON bridge_artifacts USING btree (job_id);
+CREATE INDEX idx_bridge_artifacts_sha256 ON bridge_artifacts USING btree (sha256);
+CREATE INDEX idx_bridge_artifacts_resource_id ON bridge_artifacts USING btree (resource_id);
+CREATE INDEX idx_bridge_artifacts_status ON bridge_artifacts USING btree (status);
+CREATE INDEX idx_bridge_artifacts_upload_hash ON bridge_artifacts USING btree (upload_hash);
+
+COMMENT ON TABLE bridge_devices IS '用户本机已绑定 mfn-bridge 客户端设备与令牌指纹表';
+COMMENT ON TABLE bridge_pairing_sessions IS '用户本机设备码配对短期授权会话表';
+COMMENT ON TABLE bridge_capability_snapshots IS '本机设备脱敏能力与本地 MCP 工具目录快照版本表';
+COMMENT ON TABLE bridge_jobs IS '派发至本机设备的受控执行任务主表';
+COMMENT ON TABLE bridge_job_attempts IS '本机任务具体执行尝试、启动许可与回执摘要表';
+COMMENT ON TABLE bridge_control_outboxes IS '下行 WSS 设备控制消息事务发件箱表';
+COMMENT ON TABLE bridge_job_events IS '本机任务单调递增审计与进度事件流表';
+COMMENT ON TABLE bridge_artifacts IS '跨设备文件与媒体中转产物元数据表';
+
 -- +goose Down
 -- 逆序清理全部业务表与迁移元数据表（CASCADE 同步清理关联 SEQUENCE）。
+DROP TABLE IF EXISTS bridge_artifacts CASCADE;
+DROP TABLE IF EXISTS bridge_job_events CASCADE;
+DROP TABLE IF EXISTS bridge_control_outboxes CASCADE;
+DROP TABLE IF EXISTS bridge_job_attempts CASCADE;
+DROP TABLE IF EXISTS bridge_jobs CASCADE;
+DROP TABLE IF EXISTS bridge_capability_snapshots CASCADE;
+DROP TABLE IF EXISTS bridge_pairing_sessions CASCADE;
+DROP TABLE IF EXISTS bridge_devices CASCADE;
 DROP TABLE IF EXISTS pose_library_items CASCADE;
 DROP TABLE IF EXISTS pose_library_sources CASCADE;
 DROP TABLE IF EXISTS knowledge_entries CASCADE;
@@ -2429,6 +2804,7 @@ DROP TABLE IF EXISTS agent_canvas_mutations CASCADE;
 DROP TABLE IF EXISTS agent_turn_budgets CASCADE;
 DROP TABLE IF EXISTS agent_project_checkpoints CASCADE;
 DROP TABLE IF EXISTS agent_waiting_calls CASCADE;
+DROP TABLE IF EXISTS agent_media_batches CASCADE;
 DROP TABLE IF EXISTS agent_execution_attempts CASCADE;
 DROP TABLE IF EXISTS agent_approvals CASCADE;
 DROP TABLE IF EXISTS agent_conversation_work CASCADE;
@@ -2436,6 +2812,8 @@ DROP TABLE IF EXISTS agent_session_permissions CASCADE;
 DROP TABLE IF EXISTS agent_action_intents CASCADE;
 DROP TABLE IF EXISTS agent_conversation_deletions CASCADE;
 DROP TABLE IF EXISTS agent_run_contexts CASCADE;
+DROP TABLE IF EXISTS agent_memory_candidates CASCADE;
+DROP TABLE IF EXISTS agent_canvas_memory_settings CASCADE;
 DROP TABLE IF EXISTS agent_profiles CASCADE;
 DROP TABLE IF EXISTS agent_memory_revisions CASCADE;
 DROP TABLE IF EXISTS agent_memory_documents CASCADE;
@@ -2453,6 +2831,7 @@ DROP TABLE IF EXISTS canvas_mutation_receipts CASCADE;
 DROP TABLE IF EXISTS canvas_shares CASCADE;
 DROP TABLE IF EXISTS canvas_edit_leases CASCADE;
 DROP TABLE IF EXISTS canvas_projects CASCADE;
+DROP TABLE IF EXISTS generation_policies CASCADE;
 DROP TABLE IF EXISTS image_generation_logs CASCADE;
 DROP TABLE IF EXISTS video_generation_logs CASCADE;
 DROP TABLE IF EXISTS task_text_delta CASCADE;
@@ -2467,11 +2846,13 @@ DROP TABLE IF EXISTS payment_provider_configs CASCADE;
 DROP TABLE IF EXISTS logical_model_routes CASCADE;
 DROP TABLE IF EXISTS logical_model_revisions CASCADE;
 DROP TABLE IF EXISTS logical_models CASCADE;
+DROP TABLE IF EXISTS channel_route_policies CASCADE;
 DROP TABLE IF EXISTS channel_protocol_selections CASCADE;
 DROP TABLE IF EXISTS model_capability_templates CASCADE;
 DROP TABLE IF EXISTS channel_model_price_tiers CASCADE;
 DROP TABLE IF EXISTS channel_models CASCADE;
 DROP TABLE IF EXISTS channel_catalog_snapshots CASCADE;
+DROP TABLE IF EXISTS channel_api_keys CASCADE;
 DROP TABLE IF EXISTS model_channels CASCADE;
 DROP TABLE IF EXISTS credit_transfers CASCADE;
 DROP TABLE IF EXISTS team_memberships CASCADE;
@@ -2502,6 +2883,8 @@ DROP TABLE IF EXISTS agent_skills CASCADE;
 DROP TABLE IF EXISTS official_assets CASCADE;
 DROP TABLE IF EXISTS asset_folders CASCADE;
 DROP TABLE IF EXISTS assets CASCADE;
+DROP TABLE IF EXISTS product_cards CASCADE;
+DROP TABLE IF EXISTS character_cards CASCADE;
 DROP TABLE IF EXISTS user_voices CASCADE;
 DROP TABLE IF EXISTS user_configs CASCADE;
 DROP TABLE IF EXISTS user_group_channels CASCADE;
