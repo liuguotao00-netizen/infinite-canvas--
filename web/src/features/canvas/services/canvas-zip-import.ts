@@ -20,7 +20,7 @@ const CANVAS_PACKAGE_VERSION = 3;
  */
 export const STORAGE_KEY_PATTERN = /^(?:resource:[a-zA-Z0-9_-]{1,64}|[a-zA-Z0-9_-]+:[^:\s]+:[^:\s]+)$/;
 
-const MEDIA_URL_FIELDS = ["content", "previewContent", "url", "dataUrl", "coverUrl"] as const;
+const MEDIA_URL_FIELDS = ["content", "previewContent", "previewUrl", "voiceSampleUrl", "url", "dataUrl", "coverUrl"] as const;
 
 /** 与后端 `document.IsRuntimeTransientNodeMetadataKey` 严格对齐的运行态/瞬态键清单（外加跨账号脏键）。 */
 const RUNTIME_TRANSIENT_NODE_METADATA_KEYS = new Set<string>([
@@ -171,6 +171,7 @@ function isFatalImportUploadError(error: unknown): boolean {
 
 function inferMediaUploadPrefix(mimeType: string, storageKey: string): string {
     const normalized = mimeType.toLowerCase();
+    if (storageKey.startsWith("anchor-audio:")) return "anchor-audio";
     if (normalized.startsWith("video/") || storageKey.startsWith("video:")) return "video";
     if (normalized.startsWith("audio/") || storageKey.startsWith("audio:")) return "audio";
     return "file";
@@ -286,6 +287,27 @@ function rewriteMediaTree(value: unknown, maps: MediaRewriteMaps): void {
             value.resourceKey = target.storageKey;
         } else if (resourceIdFromStorageKey(trimmedKey)) {
             delete value.resourceKey;
+        }
+    }
+
+    for (const extraKeyField of ["voiceSampleResourceKey", "drawingStorageKey"] as const) {
+        if (typeof value[extraKeyField] !== "string") continue;
+        const trimmedKey = value[extraKeyField].trim();
+        if (!trimmedKey) {
+            delete value[extraKeyField];
+            continue;
+        }
+        const target = lookupMediaTarget(trimmedKey, maps);
+        if (target) {
+            value[extraKeyField] = target.storageKey;
+            if (extraKeyField === "voiceSampleResourceKey" && target.url) {
+                value.voiceSampleUrl = target.url;
+            }
+        } else if (
+            resourceIdFromStorageKey(trimmedKey) ||
+            (isLocalMediaStorageKey(trimmedKey) && !isLocalKeyForScope(trimmedKey, maps.currentScope))
+        ) {
+            delete value[extraKeyField];
         }
     }
 
@@ -418,6 +440,16 @@ function sanitizeImportedNode(node: CanvasNodeData, maps: MediaRewriteMaps): Can
             metadata.status = hasMaterializedNodeMedia(metadata) ? "success" : "idle";
         }
     }
+
+    // 复位未完成的本地图像预处理运行态（如导出时处于 processing/error），避免导入后节点永久卡在转圈态。
+    if (isPlainRecord(metadata.mediaConversion)) {
+        const conv = metadata.mediaConversion;
+        const convStatus = typeof conv.status === "string" ? conv.status.trim().toLowerCase() : "";
+        if (convStatus === "processing" || convStatus === "error") {
+            conv.status = hasMaterializedNodeMedia(metadata) ? "completed" : "idle";
+            delete conv.errorMessage;
+        }
+    }
     return node;
 }
 
@@ -433,11 +465,7 @@ function sanitizeImportedProject(rawProject: CanvasProject, maps: MediaRewriteMa
     rewriteMediaTree(project, maps);
 
     project.nodes = (project.nodes || []).map((node) => sanitizeImportedNode(node, maps));
-    project.chatSessions = (project.chatSessions || []).map((session) => ({
-        ...session,
-        codexThreadId: undefined,
-        codexServiceId: undefined,
-    }));
+    project.chatSessions = (project.chatSessions || []).map((session) => ({ ...session }));
 
     return normalizeCanvasProject(project);
 }

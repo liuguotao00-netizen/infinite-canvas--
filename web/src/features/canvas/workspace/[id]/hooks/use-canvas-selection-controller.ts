@@ -13,13 +13,16 @@ import {
     canvasSelectionHitsBounds,
     createCanvasSelectionBounds,
     createCanvasSelectionSpatialIndexCache,
+    getCanvasHiddenNodeIds,
     resolveCanvasSelectionHitMode,
     resolveCanvasSelectionPreviewDelta,
     resolveCanvasSelectionStrategy,
 } from "@/features/canvas/lib/canvas-selection";
+import { addNodesToStack, isStackGroupNode } from "@/features/canvas/lib/canvas-stack";
 import { canvasNodeBounds, type CanvasSpatialIndex } from "@/features/canvas/lib/canvas-spatial-index";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { subscribeCanvasRealtime } from "@/features/canvas/services/canvas-realtime";
+import { nodeSupportsBottomPanel } from "@/features/canvas/editor/node-registry";
 import type { CanvasNodeData, ContextMenuState, Position, SelectionBox, ViewportTransform } from "@/shared/types/canvas";
 import { CanvasNodeType } from "@/shared/types/canvas";
 import {
@@ -63,6 +66,7 @@ type UseCanvasSelectionControllerOptions = {
     historyPausedRef: MutableRefObject<boolean>;
     viewportRef: MutableRefObject<ViewportTransform>;
     nodesRef: MutableRefObject<CanvasNodeData[]>;
+    connectionsRef?: MutableRefObject<Array<{ id: string; fromNodeId: string; toNodeId: string }>>;
     spatialIndexRef?: MutableRefObject<CanvasSpatialIndex<string> | null>;
     nodeByIdRef?: MutableRefObject<ReadonlyMap<string, CanvasNodeData> | null>;
     selectedNodeIdsRef: MutableRefObject<Set<string>>;
@@ -80,6 +84,7 @@ type UseCanvasSelectionControllerOptions = {
     setSelectionBox: Dispatch<SetStateAction<SelectionBox | null>>;
     onDeselect: () => void;
     onNodeBringToFront: (nodeId: string) => void;
+    onWarning?: (text: string) => void;
     screenToCanvas: (clientX: number, clientY: number) => { x: number; y: number };
 };
 
@@ -111,6 +116,7 @@ export function useCanvasSelectionController({
     historyPausedRef,
     viewportRef,
     nodesRef,
+    connectionsRef,
     spatialIndexRef,
     nodeByIdRef,
     selectedNodeIdsRef,
@@ -128,6 +134,7 @@ export function useCanvasSelectionController({
     setSelectionBox,
     onDeselect,
     onNodeBringToFront,
+    onWarning,
     screenToCanvas,
 }: UseCanvasSelectionControllerOptions) {
     const pendingNodeDragRef = useRef<Position>({ x: 0, y: 0 });
@@ -303,7 +310,7 @@ export function useCanvasSelectionController({
             setHoveredNodeId(null);
             setToolbarNodeId(null);
             setSelectedConnectionId(null);
-            if (clickedNode?.type === CanvasNodeType.Group) setDialogNodeId(null);
+            if (!nodeSupportsBottomPanel(clickedNode?.type)) setDialogNodeId(null);
 
             const nextSelected = new Set(selectedNodeIdsRef.current);
             const isSubtract = event.altKey;
@@ -326,8 +333,8 @@ export function useCanvasSelectionController({
             if ((isSubtract || isMulti) && !nextSelected.has(nodeId)) return;
 
             if (clickedNode?.metadata?.locked) {
-                // 锁定节点仅在单选且非 Group 时打开下方只读/属性面板，多选与 Group 不误开面板。
-                setDialogNodeId(singleTarget && clickedNode.type !== CanvasNodeType.Group ? nodeId : null);
+                // 锁定节点仅在单选且该节点类型支持底部面板时打开下方只读/属性面板，多选与无底部面板节点（如 Group / 角色卡 / 商品卡）不误开面板。
+                setDialogNodeId(singleTarget && nodeSupportsBottomPanel(clickedNode.type) ? nodeId : null);
                 return;
             }
 
@@ -459,27 +466,67 @@ export function useCanvasSelectionController({
             setIsNodeDragging(false);
             if (shouldCommit) {
                 const movedIds = new Set(draggedNodeIdsRef.current);
-                runWithCanvasChangeOrigin({ kind: "local-structure", entry: "drag" }, () => {
-                    setNodes((prev) => {
-                        const positioned = prev.map((node) => {
-                            const initial = initialById.get(node.id);
-                            if (!initial || node.metadata?.locked) return node;
-                            const nextPosition = { x: initial.x + dx, y: initial.y + dy };
-                            if (node.position.x === nextPosition.x && node.position.y === nextPosition.y) return node;
-                            return { ...node, position: nextPosition };
-                        });
-                        const targetGroup = findGroupDropTargetFromIndex(frameDropIndexRef.current, draggedNodesRef.current, movedIds, { x: dx, y: dy });
-                        if (targetGroup) return snapNodesIntoGroup(movedIds, positioned, targetGroup);
-                        return positioned.map((node) => {
-                            if (node.metadata?.locked || !movedIds.has(node.id) || node.type === CanvasNodeType.Group) return node;
-                            // 跟随父分组整体平移的子节点（含折叠态隐藏子节点）保持原 groupId，避免被折叠态高度误判脱组。
-                            if (node.metadata?.groupId && movedIds.has(node.metadata.groupId)) return node;
-                            const groupId = findContainingGroupId(node, positioned);
-                            if (node.metadata?.groupId === groupId) return node;
-                            return { ...node, metadata: { ...node.metadata, groupId } };
-                        });
-                    });
+                const currentNodes = nodesRef.current;
+                const positioned = currentNodes.map((node) => {
+                    const initial = initialById.get(node.id);
+                    if (!initial || node.metadata?.locked) return node;
+                    const nextPosition = { x: initial.x + dx, y: initial.y + dy };
+                    if (node.position.x === nextPosition.x && node.position.y === nextPosition.y) return node;
+                    return { ...node, position: nextPosition };
                 });
+                const targetGroup = findGroupDropTargetFromIndex(
+                    frameDropIndexRef.current,
+                    draggedNodesRef.current,
+                    movedIds,
+                    { x: dx, y: dy },
+                );
+                if (targetGroup && isStackGroupNode(targetGroup)) {
+                    // 先保留混合选区位移后的 positioned，再执行入堆；严禁在 setNodes updater 内部调用 setSelectedNodeIds 等副作用。
+                    const added = addNodesToStack(positioned, targetGroup.id, Array.from(movedIds));
+                    if (added.ok) {
+                        nodesRef.current = added.nodes;
+                        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "drag" }, () => {
+                            setNodes(added.nodes);
+                        });
+                        const nextSel = new Set([targetGroup.id]);
+                        selectedNodeIdsRef.current = nextSel;
+                        setSelectedNodeIds(nextSel);
+                        const hiddenIds = getCanvasHiddenNodeIds(added.nodes);
+                        setHoveredNodeId((cur) => (cur && hiddenIds.has(cur) ? null : cur));
+                        setToolbarNodeId((cur) => (cur && hiddenIds.has(cur) ? null : cur));
+                        setDialogNodeId((cur) => (cur && hiddenIds.has(cur) ? null : cur));
+                        setSelectedConnectionId((cur) => {
+                            if (!cur) return cur;
+                            const conn = connectionsRef?.current.find((c) => c.id === cur);
+                            if (!conn) return cur;
+                            return hiddenIds.has(conn.fromNodeId) || hiddenIds.has(conn.toNodeId) ? null : cur;
+                        });
+                    } else {
+                        // 入叠失败（如超出 50 节点上限）仍保留用户松手位置，避免节点意外弹回拖拽起点。
+                        nodesRef.current = positioned;
+                        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "drag" }, () => {
+                            setNodes(positioned);
+                        });
+                        if (added.reason) {
+                            onWarning?.(added.reason);
+                        }
+                    }
+                } else {
+                    const nextNodes = targetGroup
+                        ? snapNodesIntoGroup(movedIds, positioned, targetGroup)
+                        : positioned.map((node) => {
+                              if (node.metadata?.locked || !movedIds.has(node.id) || node.type === CanvasNodeType.Group) return node;
+                              // 跟随父分组整体平移的子节点（含折叠态隐藏子节点）保持原 groupId，避免被折叠态高度误判脱组。
+                              if (node.metadata?.groupId && movedIds.has(node.metadata.groupId)) return node;
+                              const groupId = findContainingGroupId(node, positioned);
+                              if (node.metadata?.groupId === groupId) return node;
+                              return { ...node, metadata: { ...node.metadata, groupId } };
+                          });
+                    nodesRef.current = nextNodes;
+                    runWithCanvasChangeOrigin({ kind: "local-structure", entry: "drag" }, () => {
+                        setNodes(nextNodes);
+                    });
+                }
             }
 
             dragRef.current.isDraggingNode = false;
@@ -494,11 +541,10 @@ export function useCanvasSelectionController({
             setDropTargetGroupId(null);
             if (wasClick && clickedNodeId) {
                 const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
-                if (clickedNode?.type === CanvasNodeType.Group) setDialogNodeId(null);
-                else setDialogNodeId(clickedNodeId);
+                setDialogNodeId(nodeSupportsBottomPanel(clickedNode?.type) ? clickedNodeId : null);
             }
         },
-        [alignmentContextRef, containerRef, dragRef, historyPausedRef, nodeDraggingRef, nodesRef, rafRef, screenToCanvas, setDialogNodeId, setDropTargetGroupId, setIsNodeDragging, setNodes, stopDragAltListeners, viewportRef],
+        [alignmentContextRef, connectionsRef, containerRef, dragRef, historyPausedRef, nodeDraggingRef, nodesRef, onWarning, rafRef, screenToCanvas, selectedNodeIdsRef, setDialogNodeId, setDropTargetGroupId, setHoveredNodeId, setIsNodeDragging, setNodes, setSelectedConnectionId, setSelectedNodeIds, setToolbarNodeId, stopDragAltListeners, viewportRef],
     );
 
     const handleNodeDragMove = useCallback(

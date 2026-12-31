@@ -92,7 +92,6 @@ describe("canvas-agent-debug-export", () => {
         ];
 
         const agentConfig = {
-            mode: "api",
             maxCredits: 200,
             imageQuality: "2K",
             imageSize: "16:9",
@@ -104,7 +103,6 @@ describe("canvas-agent-debug-export", () => {
         const payload = buildAgentDebugExport({
             canvasId: "canvas-abc",
             isDraftProject: false,
-            mode: "api",
             isRunning: false,
             cameraFollowEnabled: false,
             agentConfig,
@@ -147,11 +145,9 @@ describe("canvas-agent-debug-export", () => {
         };
         const payload = buildAgentDebugExport({
             canvasId: "c1",
-            mode: "api",
             isRunning: false,
             cameraFollowEnabled: true,
             agentConfig: {
-                mode: "api",
                 imageQuality: "2K",
                 imageSize: "16:9",
                 vquality: "1080p",

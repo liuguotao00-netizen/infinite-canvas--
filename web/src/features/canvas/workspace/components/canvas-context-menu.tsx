@@ -17,17 +17,22 @@ import {
     Image as ImageIcon,
     Layers3,
     LayoutTemplate,
+    Library,
     Link2,
     Maximize2,
+    Pencil,
     PenTool,
     PersonStanding,
     Plus,
     Redo2,
     Scan,
     Scissors,
+    ShoppingBag,
     Trash2,
     Undo2,
+    Ungroup,
     Upload,
+    UserRound,
     Volume2,
 } from "lucide-react";
 
@@ -42,9 +47,12 @@ import { nodeToolCommand } from "./canvas-tool-commands";
 
 const CREATABLE_NODE_TYPES: readonly CanvasNodeType[] = [
     CanvasNodeType.Text,
+    CanvasNodeType.Note,
     CanvasNodeType.Image,
     CanvasNodeType.Video,
     CanvasNodeType.Audio,
+    CanvasNodeType.Character,
+    CanvasNodeType.Product,
     CanvasNodeType.Panorama,
     CanvasNodeType.ColorGrade,
     CanvasNodeType.MediaConversion,
@@ -71,6 +79,7 @@ export function CanvasNodeContextMenu({
     onCreateNode,
     onUploadHere,
     onOpenAssetLibrary,
+    onOpenAnchorCardLibrary,
     onOpenPoseLibrary,
     onOpenDrawingBoard,
     onUndo,
@@ -79,10 +88,19 @@ export function CanvasNodeContextMenu({
     onCopyNode,
     onCopySelection,
     onSpreadSelection,
+    onCreateStack,
+    onOpenStackFocus,
+    onUnstack,
+    onConvertNoteToText,
     onSendToAgent,
     onViewMedia,
     onOpenVersions,
     onSaveAsset,
+    onEditAnchorCard,
+    onSaveAnchorCardToLibrary,
+    anchorCardHasLibrarySource = false,
+    onConvertImageToCharacterCard,
+    onConvertImageToProductCard,
     onCopyMediaUrl,
     onCopyTextContent,
     onGenerateImageFromText,
@@ -116,6 +134,7 @@ export function CanvasNodeContextMenu({
     onCreateNode?: (type: CanvasNodeType, worldPosition: { x: number; y: number }) => void;
     onUploadHere?: (worldPosition: { x: number; y: number }) => void;
     onOpenAssetLibrary?: (worldPosition: { x: number; y: number }) => void;
+    onOpenAnchorCardLibrary?: (worldPosition: { x: number; y: number }) => void;
     onOpenPoseLibrary?: (worldPosition: { x: number; y: number }) => void;
     onOpenDrawingBoard?: (worldPosition: { x: number; y: number }) => void;
     onUndo?: () => void;
@@ -124,10 +143,19 @@ export function CanvasNodeContextMenu({
     onCopyNode?: () => void;
     onCopySelection?: () => void;
     onSpreadSelection?: () => void;
+    onCreateStack?: () => void;
+    onOpenStackFocus?: () => void;
+    onUnstack?: () => void;
+    onConvertNoteToText?: () => void;
     onSendToAgent?: () => void;
     onViewMedia?: () => void;
     onOpenVersions?: () => void;
     onSaveAsset?: () => void;
+    onEditAnchorCard?: () => void;
+    onSaveAnchorCardToLibrary?: () => void;
+    anchorCardHasLibrarySource?: boolean;
+    onConvertImageToCharacterCard?: () => void;
+    onConvertImageToProductCard?: () => void;
     onCopyMediaUrl?: () => void;
     onCopyTextContent?: () => void;
     onGenerateImageFromText?: () => void;
@@ -266,7 +294,12 @@ export function CanvasNodeContextMenu({
                                 {createOpen ? (
                                     <div className="my-1 ml-2.5 mr-1.5 space-y-0.5 border-l pl-1.5" style={{ borderColor: theme.toolbar.border }}>
                                         {CREATABLE_NODE_TYPES.map((type) => {
-                                            const NodeIcon = getCanvasNodeIcon(type);
+                                            const NodeIcon =
+                                                type === CanvasNodeType.Character
+                                                    ? UserRound
+                                                    : type === CanvasNodeType.Product
+                                                      ? ShoppingBag
+                                                      : getCanvasNodeIcon(type);
                                             return (
                                                 <MenuButton
                                                     key={type}
@@ -285,6 +318,9 @@ export function CanvasNodeContextMenu({
                         ) : null}
                         {onOpenAssetLibrary ? (
                             <MenuButton icon={<FolderOpen className="size-4" />} label="从素材库插入" onClick={() => runAction(() => onOpenAssetLibrary(menu.worldPosition))} />
+                        ) : null}
+                        {onOpenAnchorCardLibrary ? (
+                            <MenuButton icon={<Library className="size-4" />} label="从卡库插入" onClick={() => runAction(() => onOpenAnchorCardLibrary(menu.worldPosition))} />
                         ) : null}
                         {onOpenPoseLibrary ? (
                             <MenuButton icon={<PersonStanding className="size-4" />} label="姿势参考" onClick={() => runAction(() => onOpenPoseLibrary(menu.worldPosition))} />
@@ -308,6 +344,14 @@ export function CanvasNodeContextMenu({
                                 label="自适应整理画布"
                                 detail="保持相对布局并加大边距"
                                 onClick={() => runAction(onSpreadSelection)}
+                            />
+                        ) : null}
+                        {onCreateStack ? (
+                            <MenuButton
+                                icon={<Layers3 className="size-4" />}
+                                label="堆叠选中节点"
+                                shortcut="⇧S"
+                                onClick={() => runAction(onCreateStack)}
                             />
                         ) : null}
                         <MenuDivider color={theme.toolbar.border} />
@@ -364,6 +408,53 @@ export function CanvasNodeContextMenu({
                                 <MenuDivider color={theme.toolbar.border} />
                             </>
                         ) : null}
+                        {onEditAnchorCard || onSaveAnchorCardToLibrary ? (
+                            <>
+                                {onEditAnchorCard ? (
+                                    <MenuButton
+                                        commandId="editAnchorCard"
+                                        icon={<Pencil className="size-4" />}
+                                        label="编辑档案"
+                                        disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined}
+                                        onClick={() => runAction(onEditAnchorCard)}
+                                    />
+                                ) : null}
+                                {onSaveAnchorCardToLibrary ? (
+                                    <MenuButton
+                                        commandId="saveAnchorCardToLibrary"
+                                        icon={<BookmarkPlus className="size-4" />}
+                                        label={anchorCardHasLibrarySource ? "更新卡库" : "存入卡库"}
+                                        disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined}
+                                        onClick={() => runAction(onSaveAnchorCardToLibrary)}
+                                    />
+                                ) : null}
+                                <MenuDivider color={theme.toolbar.border} />
+                            </>
+                        ) : null}
+                        {onOpenStackFocus || onUnstack || onConvertNoteToText ? (
+                            <>
+                                {onOpenStackFocus ? (
+                                    <MenuButton icon={<Maximize2 className="size-4" />} label="展开堆叠" onClick={() => runAction(onOpenStackFocus)} />
+                                ) : null}
+                                {onUnstack ? (
+                                    <MenuButton
+                                        icon={<Ungroup className="size-4" />}
+                                        label="取消堆叠"
+                                        disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined}
+                                        onClick={() => runAction(onUnstack)}
+                                    />
+                                ) : null}
+                                {onConvertNoteToText ? (
+                                    <MenuButton
+                                        icon={<Pencil className="size-4" />}
+                                        label="转为文本节点"
+                                        disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined}
+                                        onClick={() => runAction(onConvertNoteToText)}
+                                    />
+                                ) : null}
+                                <MenuDivider color={theme.toolbar.border} />
+                            </>
+                        ) : null}
                         {onViewMedia ? <MenuButton icon={<Maximize2 className="size-4" />} label="全屏预览" onClick={() => runAction(onViewMedia)} /> : null}
                         {onOpenVersions ? (
                             <MenuButton
@@ -383,7 +474,13 @@ export function CanvasNodeContextMenu({
                         {onSendToAgent ? <MenuButton icon={<AtSign className="size-4" />} label="发送到 Agent" onClick={() => runAction(onSendToAgent)} /> : null}
                         {onDecomposeLayers ? <MenuButton commandId="layerDecomposition" icon={<Plus className="size-4" />} label="分解图层" onClick={onDecomposeLayers} disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : decomposeLayersDisabledReason} /> : null}
                         {onRegionEdit ? <MenuButton commandId="regionEdit" icon={<Scan className="size-4" />} label="区域标注" onClick={onRegionEdit} disabledReason={isNodeLocked ? "节点已锁定，请先解锁" : undefined} /> : null}
-                        {(onViewMedia || onOpenVersions || onOpenTextEditor || onGenerateImageFromText || onGenerateAudioFromText || onSendToAgent || onDecomposeLayers || onRegionEdit) ? (
+                        {onConvertImageToCharacterCard ? (
+                            <MenuButton commandId="convertToCharacterCard" icon={<UserRound className="size-4" />} label="转为角色卡" onClick={() => runAction(onConvertImageToCharacterCard)} />
+                        ) : null}
+                        {onConvertImageToProductCard ? (
+                            <MenuButton commandId="convertToProductCard" icon={<ShoppingBag className="size-4" />} label="转为商品卡" onClick={() => runAction(onConvertImageToProductCard)} />
+                        ) : null}
+                        {(onViewMedia || onOpenVersions || onOpenTextEditor || onGenerateImageFromText || onGenerateAudioFromText || onSendToAgent || onDecomposeLayers || onRegionEdit || onConvertImageToCharacterCard || onConvertImageToProductCard) ? (
                             <MenuDivider color={theme.toolbar.border} />
                         ) : null}
                         {onCopyNode ? <MenuButton icon={<Copy className="size-4" />} label="复制节点" shortcut="⌘C" onClick={() => runAction(onCopyNode)} /> : null}

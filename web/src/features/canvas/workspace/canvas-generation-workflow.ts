@@ -4,7 +4,14 @@ import { sanitizeAssetGenerationInfo, type AssetGenerationInfo } from "@/shared/
 
 import { workflowProviderFromProtocol } from "@/shared/lib/model-channel";
 
-import { comfyOutputStorageKey, submitWorkflowTask, workflowMediaSource, type WorkflowGenerationTask } from "@/shared/api/workflow-generation";
+import {
+    buildWorkflowFieldValuesPayload,
+    comfyOutputStorageKey,
+    getCustomExposedWorkflowFields,
+    submitWorkflowTask,
+    workflowMediaSource,
+    type WorkflowGenerationTask,
+} from "@/shared/api/workflow-generation";
 import type { CanvasAudioTask } from "@/shared/api/audio";
 import { generationMediaItem, stringifyGenerationResultJson } from "@/shared/api/generation-task/generation-task-media";
 
@@ -14,7 +21,7 @@ import { materializeImageOutputs } from "@/shared/runtime-bridge";
 
 import { downloadRemoteMedia, uploadMediaFile } from "@/shared/media/file-storage";
 
-import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
@@ -45,6 +52,8 @@ export async function submitCanvasWorkflowTask(config: AiConfig, mode: "image" |
     const modelKey = config.model.trim();
     const provider = workflowProviderFromProtocol(catalogModelProtocol(config, modelKey, channelId));
     const mediaProvider = provider === "comfyui" || provider === "runninghub" ? provider : undefined;
+    const customFields = getCustomExposedWorkflowFields(catalogModelCostFor(config, modelKey, channelId)?.capabilityConfig);
+    const fieldValues = buildWorkflowFieldValuesPayload(customFields, config.workflowFieldValues);
     const [referenceImages, referenceVideos, referenceAudios] = await Promise.all([
         Promise.all(images.map((image) => workflowMediaSource(image.dataUrl, mediaProvider))),
         Promise.all(videos.map((video) => workflowMediaSource(video.url, mediaProvider))),
@@ -61,6 +70,7 @@ export async function submitCanvasWorkflowTask(config: AiConfig, mode: "image" |
         expectedCapability: mode,
         prompt,
         systemPrompt: config.systemPrompt,
+        fieldValues,
         referenceImages,
         referenceVideos,
         referenceAudios,

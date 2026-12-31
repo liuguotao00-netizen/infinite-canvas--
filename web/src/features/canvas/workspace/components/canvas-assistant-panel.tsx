@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { useQuery } from "@tanstack/react-query";
 import { motion } from "motion/react";
 
+import { extractSelectedAnchorCardsForBrief } from "@/features/canvas/lib/canvas-anchor-cards";
 import {
     readCanvasAgentCameraFollow,
     subscribeCanvasAgentCameraFollow,
@@ -11,23 +14,22 @@ import {
 } from "@/features/canvas/lib/canvas-agent-debug-export";
 import { canvasAgentUserErrorMessage } from "@/features/canvas/lib/canvas-agent-error";
 import { buildVisualQaPrompt, isInspectableImageNode, type VisualQaModeHint } from "@/features/canvas/lib/canvas-visual-qa-prompt";
-import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
+import { getAgentPermission, type CanvasAgentPermissionMode } from "@/features/canvas/services/api/agent-control";
+import { canvasAmbientColorMask, canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
 import { useKnowledgeStore } from "@/shared/stores/use-knowledge-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
+import { CanvasNodeType } from "@/shared/types/canvas";
 import { markToolEventsUndone } from "../agent/core/agent-canvas-undo";
 import { CanvasSessionDeleteModal } from "../agent/ui/assistant-ui-history";
 import { CanvasAssistantApiChat } from "../agent/ui/assistant-ui-thread";
-import { isCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import { CanvasMediaBatchBar } from "../agent/ui/canvas-media-batch-bar";
 import { latestAgentMediaBatch } from "../agent/core/server-events/media-batch-progress";
-import { CodexConfirmationDialog, CodexControlsBar } from "./canvas-assistant-agent-dialogs";
+import { CanvasAssistantCanvasPreview } from "./canvas-assistant-canvas-preview";
 import { CanvasAssistantComposer } from "./canvas-assistant-composer";
 import type { CanvasPromptChipInputActions } from "../shared/canvas-prompt-chip-input";
 import { CanvasAssistantPanelHeader } from "./canvas-assistant-panel-header";
 import { CanvasAssistantSettingsModal } from "./canvas-assistant-settings-modal";
-import { CanvasAssistantStatusStrip } from "./canvas-assistant-status-strip";
 import type { CanvasAssistantPanelProps } from "./canvas-assistant-types";
-import { CanvasCodexConnectView } from "./canvas-codex-connect-view";
 import { CanvasPermissionControl } from "./canvas-permission-control";
 import { useAssistantPanelResize } from "./use-assistant-panel-resize";
 import { useCanvasAssistantAgent } from "./use-canvas-assistant-agent";
@@ -37,16 +39,37 @@ import { useCanvasAssistantState } from "./use-canvas-assistant-state";
 import "./canvas-assistant-panel.css";
 
 const PANEL_MOTION_SECONDS = 0.5;
+const NARROW_VIEWPORT_BREAKPOINT_PX = 1024;
+
+function readIsNarrowViewport(): boolean {
+    if (typeof window === "undefined") return false;
+    if (typeof window.matchMedia === "function") {
+        return window.matchMedia(`(max-width: ${NARROW_VIEWPORT_BREAKPOINT_PX - 1}px)`).matches;
+    }
+    return window.innerWidth < NARROW_VIEWPORT_BREAKPOINT_PX;
+}
 
 /**
  * 画布助手面板入口（瘦身骨架）：
- * 组合本地状态、会话操作、顶部状态条 `<CanvasAssistantStatusStrip />` 与批量媒体进度条 `<CanvasMediaBatchBar />`。
+ * 组合本地状态、会话操作与批量媒体进度条 `<CanvasMediaBatchBar />`。
  */
 export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
-    const messageListRef = useRef<HTMLDivElement>(null);
     const promptActionsRef = useRef<CanvasPromptChipInputActions | null>(null);
     const deleteConfirmingRef = useRef(false);
     const [dismissedBatchId, setDismissedBatchId] = useState<string | null>(null);
+    const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(readIsNarrowViewport);
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const onChange = () => setIsNarrowViewport(readIsNarrowViewport());
+        if (typeof window.matchMedia === "function") {
+            const mediaQuery = window.matchMedia(`(max-width: ${NARROW_VIEWPORT_BREAKPOINT_PX - 1}px)`);
+            onChange();
+            mediaQuery.addEventListener?.("change", onChange);
+            return () => mediaQuery.removeEventListener?.("change", onChange);
+        }
+        window.addEventListener("resize", onChange);
+        return () => window.removeEventListener("resize", onChange);
+    }, []);
     /** 记录本次停留当前会话期间观测到处于活跃态的批次 ID，避免切会话后历史已完成批次反复重弹。 */
     const [liveBatchState, setLiveBatchState] = useState<{ sessionId: string | null; ids: string[] }>({
         sessionId: null,
@@ -57,7 +80,6 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
     const sessionActions = useCanvasAssistantSessionActions({
         panelStore: state.panelStore,
         appMessage: state.appMessage,
-        mode: state.mode,
         activeSession: state.activeSession,
         sessionsRef: state.sessionsRef,
         activeSessionIdRef: state.activeSessionIdRef,
@@ -67,24 +89,43 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
     const {
         startResize,
         collapse,
-        canDock,
-        isFloating,
-        floatingBounds,
-        toggleDockMode,
-        startFloatingMove,
-        startFloatingResize,
+        isExpanded,
+        previewOpen,
+        toggleExpanded,
+        exitExpanded,
+        openPreview,
+        closePreview,
     } = useAssistantPanelResize({
         panelStore: state.panelStore,
-        width: state.width,
         onWidthChange: state.onWidthChange,
         onCollapseStart: state.onCollapseStart,
         onCollapse: state.onCollapse,
     });
+
+    // 全屏态按 Esc 快捷退出回到右侧停靠。
+    useEffect(() => {
+        if (!isExpanded) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            const target = event.target as HTMLElement | null;
+            if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+            exitExpanded();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [exitExpanded, isExpanded]);
     const agent = useCanvasAssistantAgent({
         state,
         sessionActions,
     });
     const profileUserId = useUserStore((store) => store.user?.id ?? "");
+    const activeConversationId = state.activeSession?.id ?? "";
+    const permissionQuery = useQuery({
+        queryKey: ["canvas-permission", profileUserId || undefined, props.canvasId, activeConversationId],
+        enabled: Boolean(profileUserId && activeConversationId && props.canvasId && !props.isDraftProject),
+        queryFn: ({ signal }) => getAgentPermission(props.canvasId, activeConversationId, signal),
+    });
+    const sessionPermissionMode: CanvasAgentPermissionMode = permissionQuery.data?.mode ?? "request_approval";
     const cameraFollowEnabled = useSyncExternalStore(
         subscribeCanvasAgentCameraFollow,
         readCanvasAgentCameraFollow,
@@ -93,10 +134,10 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
 
     useEffect(() => {
         setDismissedBatchId(null);
-    }, [state.resolvedActiveSessionId, state.view, agent.showCodexConnection]);
+    }, [state.resolvedActiveSessionId, state.view]);
 
     useEffect(() => {
-        if (state.view !== "chat" || agent.showCodexConnection) return;
+        if (state.view !== "chat") return;
         const click = state.referenceNodeClick;
         if (!click.insertDirectly || click.version <= state.consumedReferenceNodeClickVersionRef.current) return;
         const ids = Array.from(new Set((click.nodeIds?.length ? click.nodeIds : click.nodeId ? [click.nodeId] : []).filter(Boolean)));
@@ -123,7 +164,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
             runInsert();
         });
         return () => window.cancelAnimationFrame(frame);
-    }, [agent.showCodexConnection, state.referenceNodeClick, state.resourceReferences, state.view]);
+    }, [state.referenceNodeClick, state.resourceReferences, state.view]);
 
     const deleteTargetSessions = useMemo(
         () => state.visibleSessions.filter((session) => state.deleteChatIds.includes(session.id)),
@@ -156,7 +197,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
             const message = error instanceof Error && error.message ? error.message : "删除会话失败";
             state.setDeleteFailures(ids.map((id) => {
                 const session = state.visibleSessions.find((item) => item.id === id);
-                return { sessionId: id, provider: session?.provider === "codex" ? "codex" : "api", title: session?.title || "新对话", stage: "platform_delete", targetId: id, message };
+                return { sessionId: id, provider: "api", title: session?.title || "新对话", stage: "platform_delete", targetId: id, message };
             }));
             state.appMessage.error(message);
         } finally {
@@ -174,10 +215,16 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
                 ? state.displayedMessages.map((msg) => (msg.id === overlay.messageId ? { ...msg, ...overlay.patch } : msg))
                 : state.displayedMessages;
             const payload = buildAgentDebugExport({
-                canvasId: props.canvasId, isDraftProject: props.isDraftProject, mode: state.mode, isRunning: state.isRunning,
-                cameraFollowEnabled, agentConfig: state.agentConfig, activeSession: state.activeSession,
-                displayedMessages: exportMessages, sessions: state.visibleSessions, nodes: props.nodes, selectedNodeIds: state.selectedNodeIds,
-                codexSummary: state.mode === "codex" ? { status: agent.codex.status, model: agent.codexModel?.model, effort: agent.codexEffort, pendingConfirmations: state.codexConfirmations.length } : undefined,
+                canvasId: props.canvasId,
+                isDraftProject: props.isDraftProject,
+                isRunning: state.isRunning,
+                cameraFollowEnabled,
+                agentConfig: state.agentConfig,
+                activeSession: state.activeSession,
+                displayedMessages: exportMessages,
+                sessions: state.visibleSessions,
+                nodes: props.nodes,
+                selectedNodeIds: state.selectedNodeIds,
             });
             state.appMessage.success(`已导出脱敏诊断包：${downloadAgentDebugExport(payload, props.canvasId)}`);
         } catch (error) {
@@ -185,8 +232,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
         }
     };
 
-    const { background, borderColor, color } = canvasGlassPanelSurface(state.colorTheme);
-    const panelBg = state.colorTheme === "dark" ? "#0d0d10" : background;
+    const { borderColor, color } = canvasGlassPanelSurface(state.colorTheme);
     const dockBackdropClass = state.colorTheme === "dark" ? "" : CANVAS_GLASS_BACKDROP_CLASS;
     const activeMediaBatch = useMemo(() => latestAgentMediaBatch(state.displayedMessages), [state.displayedMessages]);
     const liveBatchIdsForSession = liveBatchState.sessionId === state.resolvedActiveSessionId ? liveBatchState.ids : [];
@@ -210,20 +256,19 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
         && (activeMediaBatch.phase !== "done" || liveBatchIdsForSession.includes(activeMediaBatch.batchId)),
     );
     const visibleMediaBatch = shouldShowMediaBatch ? activeMediaBatch : undefined;
-    const codexControls = state.mode === "codex" ? (
-        <CodexControlsBar
-            models={agent.codex.models} selectedModel={agent.codexModel} selectedEffort={agent.codexEffort}
-            isRunning={state.isRunning} textColor={state.theme.node.text}
-            onSelectModel={(key) => state.onAgentConfigChange({ codexModel: key, codexEffort: undefined })}
-            onSelectEffort={(key) => state.onAgentConfigChange({ codexEffort: key })}
-        />
-    ) : undefined;
 
+    const selectedAnchorCards = useMemo(
+        () => extractSelectedAnchorCardsForBrief(props.nodes, state.selectedNodeIds),
+        [props.nodes, state.selectedNodeIds],
+    );
     const selectedImageReferences = useMemo(
-        () => state.resourceReferences.filter(
-            (reference) => reference.kind === "image" && state.selectedNodeIds.has(reference.nodeId),
-        ),
-        [state.resourceReferences, state.selectedNodeIds],
+        () => state.resourceReferences.filter((reference) => {
+            if (reference.kind !== "image") return false;
+            if (!state.selectedNodeIds.has(reference.nodeId)) return false;
+            const sourceNode = state.nodeById.get(reference.nodeId);
+            return sourceNode?.type !== CanvasNodeType.Product && sourceNode?.type !== CanvasNodeType.Character;
+        }),
+        [state.nodeById, state.resourceReferences, state.selectedNodeIds],
     );
     const selectedInspectableNodeIds = useMemo(() => {
         const fromSelection = props.nodes
@@ -236,13 +281,14 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
     }, [props.nodes, state.composerReferences, state.nodeById, state.selectedNodeIds]);
     const handleVisualQa = (targetNodeIds: string[]) => {
         if (!targetNodeIds.length || state.isRunning) return;
-        const preset = useKnowledgeStore.getState().getMountPref(props.canvasId).preset;
-        const modeHint: VisualQaModeHint =
-            preset === "short_drama"
+        const pref = useKnowledgeStore.getState().getMountPref(props.canvasId);
+        const activePresets = pref.autoSystem ? pref.presets : [];
+        const hasEcommerce = activePresets.includes("ecommerce_main") || activePresets.includes("ecommerce_detail");
+        const modeHint: VisualQaModeHint = hasEcommerce
+            ? "ecommerce"
+            : activePresets.includes("short_drama")
                 ? "short_drama"
-                : preset === "ecommerce_main" || preset === "ecommerce_detail"
-                    ? "ecommerce"
-                    : "auto";
+                : "auto";
         const qa = buildVisualQaPrompt({
             targetNodeIds,
             nodes: props.nodes,
@@ -252,7 +298,7 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
         void agent.sendMessage(qa.prompt, state.resolveReferences(qa.referenceNodeIds), undefined, true);
     };
 
-    const composerView = state.view === "chat" && !agent.showCodexConnection ? (
+    const composerView = state.view === "chat" ? (
         <>
             {visibleMediaBatch ? (
                 <CanvasMediaBatchBar
@@ -272,15 +318,24 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
             <CanvasAssistantComposer
                 projectId={props.canvasId}
                 externalPromptActionsRef={promptActionsRef}
-                prompt={state.prompt} isRunning={state.isRunning} codexControls={codexControls}
-                contextUsage={state.mode === "codex" ? (isCodexCanvasAgentSession(state.activeSession) && state.activeSession.contextUsage?.threadId === state.activeSession.codexThreadId ? state.activeSession.contextUsage : undefined) : undefined}
-                apiContextUsage={state.mode === "api" && state.activeSession?.provider === "api" ? state.activeSession.contextUsage : undefined}
-                sessionThinkingLevel={state.activeSession?.provider === "api" ? state.activeSession.thinkingLevel : undefined}
-                references={state.composerReferences} availableReferences={state.resourceReferences} pendingReferences={state.pendingReferences}
+                prompt={state.prompt}
+                isRunning={state.isRunning}
+                apiContextUsage={state.activeSession?.contextUsage}
+                sessionThinkingLevel={state.activeSession?.thinkingLevel}
+                references={state.composerReferences}
+                availableReferences={state.resourceReferences}
+                pendingReferences={state.pendingReferences}
                 selectedImageReferences={selectedImageReferences}
+                selectedProductCards={selectedAnchorCards.productCards}
+                selectedCharacterCards={selectedAnchorCards.characterCards}
+                permissionMode={sessionPermissionMode}
                 inspectableImageNodeIds={selectedInspectableNodeIds}
-                pinnedSkillIds={state.pinnedSkillIds} agentConfig={state.agentConfig} onAgentConfigChange={state.onAgentConfigChange}
-                onPromptChange={state.setPrompt} onTogglePinnedSkill={sessionActions.togglePinnedSkill} onRemovePinnedSkill={sessionActions.removePinnedSkill}
+                pinnedSkillIds={state.pinnedSkillIds}
+                agentConfig={state.agentConfig}
+                onAgentConfigChange={state.onAgentConfigChange}
+                onPromptChange={state.setPrompt}
+                onTogglePinnedSkill={sessionActions.togglePinnedSkill}
+                onRemovePinnedSkill={sessionActions.removePinnedSkill}
                 onReferenceIdsChange={(ids) => {
                     state.consumedReferenceNodeClickVersionRef.current = state.referenceNodeClick.version;
                     const removedSelectedIds = state.composerReferenceIds.filter((id) => state.selectedNodeIds.has(id) && !ids.includes(id));
@@ -294,107 +349,120 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
                 }}
                 onTriggerVisualQa={handleVisualQa}
                 onStop={() => void agent.stopAgent()}
-                onOpenUpload={state.onOpenUpload} onOpenAssets={state.onOpenAssets} onPasteImage={state.onPasteImage}
+                onOpenUpload={state.onOpenUpload}
+                onOpenAssets={state.onOpenAssets}
+                onPasteImage={state.onPasteImage}
                 permissionControl={state.activeSession ? <CanvasPermissionControl key={`permission-${profileUserId}:${props.canvasId}:${state.activeSession.id}`} projectId={props.canvasId} conversationId={state.activeSession.id} isDraftProject={props.isDraftProject} /> : null}
+                bridgeControl={props.bridgeControl}
                 assistantUi={true}
             />
         </>
     ) : null;
 
+    const handleFocusNodeWithExit = (nodeId: string) => {
+        if (isExpanded) exitExpanded();
+        state.onFocusNode(nodeId);
+    };
+    const handleFocusNodesWithExit = (nodeIds: string[]) => {
+        if (isExpanded) exitExpanded();
+        state.onFocusNodes?.(nodeIds);
+    };
+
     const panelInner = (
         <>
-            {!isFloating ? (
+            {!isExpanded ? (
                 <button type="button" className="canvas-agent-panel-resizer" onPointerDown={startResize} aria-label="调整右侧面板宽度" />
             ) : null}
             <CanvasAssistantPanelHeader
-                colorTheme={state.colorTheme} mode={state.mode} view={state.view} showCodexConnection={agent.showCodexConnection}
-                activeSession={state.activeSession} resolvedActiveSessionId={state.resolvedActiveSessionId}
-                isRunning={state.isRunning} hasMessages={state.hasMessages}
-                isFloating={isFloating} canDock={canDock} iconButtonStyle={state.iconButtonStyle}
-                onSwitchMode={agent.switchMode} onToggleDockMode={toggleDockMode} onHeaderPointerDown={startFloatingMove}
+                colorTheme={state.colorTheme}
+                view={state.view}
+                activeSession={state.activeSession}
+                resolvedActiveSessionId={state.resolvedActiveSessionId}
+                hasMessages={state.hasMessages}
+                isExpanded={isExpanded}
+                previewOpen={previewOpen}
+                iconButtonStyle={state.iconButtonStyle}
+                onToggleExpanded={toggleExpanded}
+                onOpenPreview={openPreview}
                 onRenameSession={sessionActions.renameSession}
-                onOpenConnect={() => { state.setView("connect"); messageListRef.current?.scrollTo({ top: 0 }); }}
                 onToggleHistory={() => state.setView(state.view === "history" ? "chat" : "history")}
                 onNewChat={() => { sessionActions.startChatSession(); state.setView("chat"); }}
-                onOpenSettings={() => state.setSettingsOpen(true)} onCollapse={collapse}
+                onOpenSettings={() => state.setSettingsOpen(true)}
+                onCollapse={collapse}
                 onRenameError={(msg) => state.appMessage.error(msg)}
             />
-            {state.view === "chat" && !agent.showCodexConnection ? (
-                <CanvasAssistantStatusStrip
-                    colorTheme={state.colorTheme} isDraftProject={props.isDraftProject}
-                    isRunning={state.isRunning} messages={state.displayedMessages}
-                    panelStore={state.panelStore} sessionId={state.resolvedActiveSessionId}
-                    onStop={() => void agent.stopAgent()}
-                />
-            ) : null}
 
-            {agent.showCodexConnection ? (
-                <div ref={messageListRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-                    <CanvasCodexConnectView agent={agent.codex} onChat={() => state.setView("chat")} />
-                </div>
-            ) : (
-                <div className="flex min-h-0 flex-1 flex-col">
-                    {state.activeSession ? (
-                        <CanvasAssistantApiChat
-                            runtime={state.mode === "api" ? "api" : "external"}
-                            view={state.view === "history" ? "history" : "chat"}
-                            projectId={props.canvasId} conversationId={state.activeSession.id} isDraftProject={props.isDraftProject}
-                            panelStore={state.panelStore}
-                            messages={state.displayedMessages} isRunning={state.isRunning} selectedNodeIds={state.selectedNodeIds}
-                            sessions={state.visibleSessions}
-                            activeSessionId={state.resolvedActiveSessionId}
-                            onFocusNode={state.onFocusNode} onFocusNodes={state.onFocusNodes} onSubmitPrompt={agent.submitSuggestion}
-                            onReloadMessage={async (parentId, sourceId) => {
-                                if (state.mode !== "api") {
-                                    const target = state.displayedMessages.find((item) => item.id === sourceId);
-                                    if (target) agent.retryMessage(target);
-                                    return;
-                                }
-                                try {
-                                    await agent.reloadMessage(parentId, sourceId);
-                                } catch (error) {
-                                    state.appMessage.error(canvasAgentUserErrorMessage(error, "重新生成失败"));
-                                    throw error;
-                                }
-                            }}
-                            onSwitchSession={(sessionId) => { sessionActions.commitSessions(state.sessionsRef.current, sessionId); state.setView("chat"); }}
-                            onNewSession={() => { sessionActions.startChatSession(); state.setView("chat"); }}
-                            onRenameSession={sessionActions.renameSession}
-                            onDeleteSession={(sessionId) => { state.setDeleteFailures([]); state.setDeleteChatIds([sessionId]); }}
-                            checkedSessionIds={state.checkedChatIds} onCheckedSessionIdsChange={state.setCheckedChatIds}
-                            onRequestBatchDelete={(ids) => { state.setDeleteFailures([]); state.setDeleteChatIds(ids); }}
-                            onCancel={() => agent.stopAgent()}
-                            onMarkToolEventUndone={(messageId, stepId) => {
-                                sessionActions.updateMessage(state.activeSession!.id, messageId, (message) => ({
-                                    toolEvents: markToolEventsUndone(message.toolEvents || [], stepId, message.runId),
-                                }));
-                            }}
-                            composer={composerView}
-                        />
-                    ) : null}
-                </div>
-            )}
+            <div className={isExpanded ? "mx-auto flex min-h-0 w-full max-w-[780px] flex-1 flex-col" : "flex min-h-0 flex-1 flex-col"}>
+                {state.activeSession ? (
+                    <CanvasAssistantApiChat
+                        runtime="api"
+                        view={state.view === "history" ? "history" : "chat"}
+                        projectId={props.canvasId}
+                        conversationId={state.activeSession.id}
+                        isDraftProject={props.isDraftProject}
+                        panelStore={state.panelStore}
+                        messages={state.displayedMessages}
+                        isRunning={state.isRunning}
+                        selectedNodeIds={state.selectedNodeIds}
+                        sessions={state.visibleSessions}
+                        activeSessionId={state.resolvedActiveSessionId}
+                        onFocusNode={handleFocusNodeWithExit}
+                        onFocusNodes={handleFocusNodesWithExit}
+                        onSubmitPrompt={agent.submitSuggestion}
+                        onReloadMessage={async (parentId, sourceId) => {
+                            try {
+                                await agent.reloadMessage(parentId, sourceId);
+                            } catch (error) {
+                                state.appMessage.error(canvasAgentUserErrorMessage(error, "重新生成失败"));
+                                throw error;
+                            }
+                        }}
+                        onSwitchSession={(sessionId) => { sessionActions.commitSessions(state.sessionsRef.current, sessionId); state.setView("chat"); }}
+                        onNewSession={() => { sessionActions.startChatSession(); state.setView("chat"); }}
+                        onRenameSession={sessionActions.renameSession}
+                        onDeleteSession={(sessionId) => { state.setDeleteFailures([]); state.setDeleteChatIds([sessionId]); }}
+                        checkedSessionIds={state.checkedChatIds}
+                        onCheckedSessionIdsChange={state.setCheckedChatIds}
+                        onRequestBatchDelete={(ids) => { state.setDeleteFailures([]); state.setDeleteChatIds(ids); }}
+                        onCancel={() => agent.stopAgent()}
+                        onMarkToolEventUndone={(messageId, stepId) => {
+                            sessionActions.updateMessage(state.activeSession!.id, messageId, (message) => ({
+                                toolEvents: markToolEventsUndone(message.toolEvents || [], stepId, message.runId),
+                            }));
+                        }}
+                        composer={composerView}
+                    />
+                ) : null}
+            </div>
 
-            {state.mode === "codex" && state.codexConfirmations.length ? (
-                <div className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto pb-2">
-                    {state.codexConfirmations.map((confirmation) => <CodexConfirmationDialog key={confirmation.id} confirmation={confirmation} />)}
-                </div>
-            ) : null}
-
-            {isFloating ? (
-                <button
-                    type="button"
-                    aria-label="调整浮动窗口尺寸"
-                    onPointerDown={startFloatingResize}
-                    className="absolute bottom-0 right-0 z-20 size-4 cursor-nwse-resize rounded-br-2xl"
+            {isExpanded && previewOpen ? (
+                <CanvasAssistantCanvasPreview
+                    colorTheme={state.colorTheme}
+                    nodes={props.nodes}
+                    connections={props.connections ?? []}
+                    onClose={closePreview}
+                    onJumpToCanvas={(nodeId) => {
+                        exitExpanded();
+                        if (nodeId) {
+                            window.setTimeout(() => state.onFocusNode(nodeId), 40);
+                        } else if (props.nodes.length) {
+                            window.setTimeout(() => state.onFocusNodes?.(props.nodes.map((n) => n.id)), 40);
+                        }
+                    }}
                 />
             ) : null}
 
             <CanvasAssistantSettingsModal
-                open={state.settingsOpen} colorTheme={state.colorTheme} mode={state.mode} canvasId={props.canvasId}
-                isDraftProject={props.isDraftProject} profileUserId={profileUserId} cameraFollowEnabled={cameraFollowEnabled}
-                agentConfig={state.agentConfig} onAgentConfigChange={state.onAgentConfigChange}
-                onExportDiagnostics={handleExportDiagnostics} onClose={() => state.setSettingsOpen(false)}
+                open={state.settingsOpen}
+                colorTheme={state.colorTheme}
+                canvasId={props.canvasId}
+                isDraftProject={props.isDraftProject}
+                profileUserId={profileUserId}
+                cameraFollowEnabled={cameraFollowEnabled}
+                agentConfig={state.agentConfig}
+                onAgentConfigChange={state.onAgentConfigChange}
+                onExportDiagnostics={handleExportDiagnostics}
+                onClose={() => state.setSettingsOpen(false)}
             />
             <CanvasSessionDeleteModal
                 open={state.deleteChatIds.length > 0 && deleteTargetSessions.length > 0}
@@ -405,22 +473,48 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
         </>
     );
 
-    if (isFloating) {
+    const ambientMask = canvasAmbientColorMask(state.colorTheme);
+
+    if (isExpanded) {
+        const isDark = state.colorTheme === "dark";
+        const expandedView = (
+            <motion.aside
+                data-canvas-agent-panel
+                data-agent-dock-mode="expanded"
+                data-canvas-no-zoom
+                initial={{ opacity: 0 }}
+                animate={{ opacity: state.closing ? 0 : 1 }}
+                transition={{ duration: 0.18 }}
+                className="fixed inset-0 z-[120] flex flex-col overflow-hidden"
+                style={{
+                    backgroundColor: isDark ? "#16161a" : "#ffffff",
+                    backgroundImage: ambientMask,
+                    color,
+                    pointerEvents: state.closing ? "none" : undefined,
+                }}
+                onWheel={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                {panelInner}
+            </motion.aside>
+        );
+        return typeof document !== "undefined" ? createPortal(expandedView, document.body) : expandedView;
+    }
+
+    if (isNarrowViewport) {
         return (
             <motion.aside
                 data-canvas-agent-panel
-                data-agent-dock-mode="floating"
+                data-agent-dock-mode="overlay"
                 data-canvas-no-zoom
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: state.closing ? 0 : 1, scale: state.closing ? 0.96 : 1 }}
-                transition={{ duration: 0.2 }}
-                className={`fixed z-40 flex flex-col overflow-hidden rounded-2xl border shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+                className={`canvas-agent-panel-dock fixed right-0 inset-y-0 z-40 flex max-w-full flex-col shadow-2xl ${dockBackdropClass}`}
+                initial={{ x: "100%", opacity: 0 }}
+                animate={{ x: state.closing ? "100%" : 0, opacity: state.closing ? 0 : 1 }}
+                transition={{ duration: state.resizing ? 0 : PANEL_MOTION_SECONDS, ease: [0.22, 1, 0.36, 1] }}
                 style={{
-                    left: floatingBounds.x,
-                    top: floatingBounds.y,
-                    width: floatingBounds.width,
-                    height: floatingBounds.height,
-                    background: panelBg,
+                    width: state.width,
+                    backgroundColor: state.colorTheme === "dark" ? "#16161a" : "#ffffff",
+                    backgroundImage: ambientMask,
                     borderColor,
                     color,
                     pointerEvents: state.closing ? "none" : undefined,
@@ -448,7 +542,13 @@ export function CanvasAssistantPanel(props: CanvasAssistantPanelProps) {
                 initial={{ x: 48 }}
                 animate={{ x: state.closing ? 28 : 0 }}
                 transition={{ duration: state.resizing ? 0 : PANEL_MOTION_SECONDS, ease: [0.22, 1, 0.36, 1] }}
-                style={{ width: state.width, background: panelBg, borderColor, color }}
+                style={{
+                    width: state.width,
+                    backgroundColor: state.colorTheme === "dark" ? "#16161a" : "#ffffff",
+                    backgroundImage: ambientMask,
+                    borderColor,
+                    color,
+                }}
             >
                 {panelInner}
             </motion.aside>

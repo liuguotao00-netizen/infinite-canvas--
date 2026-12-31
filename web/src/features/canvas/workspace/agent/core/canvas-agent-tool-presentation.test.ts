@@ -13,7 +13,7 @@ import type { CanvasAgentToolEvent } from "@/shared/types/canvas";
 test("every canonical generated tool has presentation metadata", () => {
     const missing = CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.map((item) => item.function.name).filter((name) => !hasCanvasAgentToolMeta(name));
     assert.deepEqual(missing, []);
-    assert.equal(CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.length, 40);
+    assert.equal(CANVAS_AGENT_GENERATED_TOOL_SCHEMAS.length, 49);
 });
 
 test("classifyCanvasAgentToolResult fills errorClass and requiredAction without treating deferred/waiting as failure", () => {

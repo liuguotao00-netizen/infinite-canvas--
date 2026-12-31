@@ -1,20 +1,35 @@
 /**
  * 画布节点编译期唯一声明式注册表（对标 tldraw / Tiptap 声明式 Spec）：
- * - 统一收口全部 8 个 CanvasNodeType 的默认尺寸、初始 metadata、展示标签、筛选下拉选项、
+ * - 统一收口全部 12 个 CanvasNodeType 的默认尺寸、初始 metadata、展示标签、筛选下拉选项、
  *   创建菜单分区与排序，以及工具条静态能力声明；
  * - 纯 TypeScript 领域数据模块：严禁导入 React / Lucide / UI 组件（不破坏 React.lazy 代码分割），
  *   不提供运行时可变 register() API，保留 TypeScript 编译期穷尽检查；
  * - 依赖方向严格单向：仅依赖 @/shared/types/canvas 与 @/features/canvas/generation/domain/config，
  *   严禁反向引用 workspace/，杜绝循环依赖。
  */
-import { CanvasNodeType, type CanvasNodeMetadata } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import { PANORAMA_IMAGE_SIZE } from "@/features/canvas/generation/domain/config";
+import {
+    extractCharacterSearchableText,
+    extractCharacterVisualList,
+    extractDefaultSearchableText,
+    extractProductSearchableText,
+    extractProductVisualList,
+    extractStandardVisualList,
+    extractTextSearchableText,
+    type CanvasNodeVisualSource,
+} from "../lib/canvas-node-visual";
+
+export type { CanvasNodeVisualSource };
 
 /** 全景图节点默认画布尺寸（2:1 球形全景展示比例）；workspace/utils/canvas-panorama.ts 单向重导出本常量。 */
 export const PANORAMA_NODE_SIZE = { width: 340, height: 170 } as const;
 
 /** 节点语义分类：媒体节点 / 文本节点 / 控制配置节点 / 容器节点。 */
 type CanvasNodeCategory = "media" | "text" | "control" | "container";
+
+/** 节点小地图色阶角色（单源驱动 canvas-minimap.tsx 配色）。 */
+export type CanvasNodeMinimapRole = "image" | "text" | "video" | "audio" | "anchor" | "control" | "group";
 
 /** 节点生成设置入口位置：主工具条 / ⋯ 更多菜单 / 无生成设置入口。 */
 type CanvasNodeGenerationEntry = "primary-toolbar" | "more-menu" | "none";
@@ -34,6 +49,8 @@ type CanvasNodeCapabilities = {
     readonly saveToAsset: CanvasNodeSaveToAssetPolicy;
     readonly preview: boolean;
     readonly download: boolean;
+    /** 是否支持“创建参数变体”（Cmd+D 变体复制）；锚点卡/调色/预处理/导演台/分组为 false，复制时走完整深拷贝。 */
+    readonly supportsVariant: boolean;
 };
 
 /** 节点在连线释放菜单与空白处添加节点菜单中的声明式元信息。 */
@@ -67,13 +84,33 @@ type CanvasNodeSpec = {
     readonly filterLabel?: string;
     /** 节点语义大类。 */
     readonly category: CanvasNodeCategory;
+    /** 小地图色阶角色。 */
+    readonly minimapRole: CanvasNodeMinimapRole;
     /** 新建节点时的初始 metadata 模板。 */
     readonly metadata?: CanvasNodeMetadata;
     /** 节点静态能力声明。 */
     readonly capabilities: CanvasNodeCapabilities;
     /** 节点创建菜单元信息。 */
     readonly createMenu: CanvasNodeCreateMenuSpec;
+    /** 提取该节点的全部激活视觉图列表（空数组表示该节点当前无视觉输出）。 */
+    readonly extractVisualList: (node: CanvasNodeData) => CanvasNodeVisualSource[];
+    /** 提取该节点的主视觉图（默认取 extractVisualList 首项）。 */
+    readonly extractPrimaryVisual: (node: CanvasNodeData) => CanvasNodeVisualSource | null;
+    /** 提取该节点可供画布命令搜索（Mod+F）检索的纯文本摘要。 */
+    readonly extractSearchableText: (node: CanvasNodeData) => string;
 };
+
+function extractStandardPrimaryVisual(node: CanvasNodeData): CanvasNodeVisualSource | null {
+    return extractStandardVisualList(node)[0] ?? null;
+}
+
+function extractEmptyVisualList(): CanvasNodeVisualSource[] {
+    return [];
+}
+
+function extractEmptyPrimaryVisual(): CanvasNodeVisualSource | null {
+    return null;
+}
 
 /**
  * 全仓唯一编译期节点注册表。
@@ -88,6 +125,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "图片",
         shortLabel: "图片",
         category: "media",
+        minimapRole: "image",
         metadata: { content: "", status: "idle" },
         capabilities: {
             generationEntry: "more-menu",
@@ -97,6 +135,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "when-has-source",
             preview: true,
             download: true,
+            supportsVariant: true,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -104,6 +143,9 @@ export const CANVAS_NODE_REGISTRY = {
             order: 2,
             title: "图片生成",
         },
+        extractVisualList: extractStandardVisualList,
+        extractPrimaryVisual: extractStandardPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.Panorama]: {
         type: CanvasNodeType.Panorama,
@@ -112,6 +154,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "全景图",
         shortLabel: "全景",
         category: "media",
+        minimapRole: "image",
         metadata: { content: "", status: "idle", size: PANORAMA_IMAGE_SIZE, panoramaSourcePrompt: "" },
         capabilities: {
             generationEntry: "more-menu",
@@ -121,6 +164,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "when-has-source",
             preview: true,
             download: true,
+            supportsVariant: true,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -129,6 +173,9 @@ export const CANVAS_NODE_REGISTRY = {
             title: "全景图",
             description: "文生全景、图生全景",
         },
+        extractVisualList: extractStandardVisualList,
+        extractPrimaryVisual: extractStandardPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.Text]: {
         type: CanvasNodeType.Text,
@@ -138,6 +185,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "文本",
         shortLabel: "文本",
         category: "text",
+        minimapRole: "text",
         metadata: { content: "", status: "idle", fontSize: 14 },
         capabilities: {
             generationEntry: "primary-toolbar",
@@ -147,6 +195,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "editable-text",
             preview: false,
             download: false,
+            supportsVariant: true,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -154,6 +203,119 @@ export const CANVAS_NODE_REGISTRY = {
             order: 1,
             title: "文本生成",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractTextSearchableText,
+    },
+    [CanvasNodeType.Note]: {
+        type: CanvasNodeType.Note,
+        width: 260,
+        height: 220,
+        title: "便笺",
+        label: "便笺",
+        shortLabel: "便笺",
+        category: "text",
+        minimapRole: "text",
+        metadata: { content: "", status: "idle", accentColor: "amber", fontSize: 15 },
+        capabilities: {
+            generationEntry: "none",
+            aspectLock: false,
+            uploadReplace: false,
+            reversePrompt: false,
+            saveToAsset: "never",
+            preview: false,
+            download: false,
+            supportsVariant: false,
+        },
+        createMenu: {
+            inConnectionMenu: false,
+            slot: "top-level",
+            order: 2.5,
+            title: "便笺",
+            description: "随手批注、灵感与分镜备注",
+        },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractTextSearchableText,
+    },
+    [CanvasNodeType.Character]: {
+        type: CanvasNodeType.Character,
+        width: 280,
+        height: 360,
+        title: "角色卡",
+        label: "角色卡",
+        shortLabel: "角色",
+        category: "media",
+        minimapRole: "anchor",
+        metadata: {
+            content: "",
+            status: "idle",
+            characterCard: {
+                name: "",
+                selectedOutfitId: "outfit-default",
+                outfits: [{ id: "outfit-default", label: "默认造型" }],
+            },
+        },
+        capabilities: {
+            generationEntry: "none",
+            aspectLock: false,
+            uploadReplace: false,
+            reversePrompt: false,
+            saveToAsset: "never",
+            preview: true,
+            download: false,
+            supportsVariant: false,
+        },
+        createMenu: {
+            inConnectionMenu: false,
+            slot: "top-level",
+            order: 3.1,
+            title: "角色卡",
+            description: "主角 / 模特 / 换装",
+        },
+        extractVisualList: extractCharacterVisualList,
+        extractPrimaryVisual: (node) => extractCharacterVisualList(node)[0] ?? null,
+        extractSearchableText: extractCharacterSearchableText,
+    },
+    [CanvasNodeType.Product]: {
+        type: CanvasNodeType.Product,
+        width: 280,
+        height: 360,
+        title: "商品卡",
+        label: "商品卡",
+        shortLabel: "商品",
+        category: "media",
+        minimapRole: "anchor",
+        metadata: {
+            content: "",
+            status: "idle",
+            productCard: {
+                name: "",
+                sellingPoints: [],
+                activeImageIds: [],
+                images: [],
+            },
+        },
+        capabilities: {
+            generationEntry: "none",
+            aspectLock: false,
+            uploadReplace: false,
+            reversePrompt: false,
+            saveToAsset: "never",
+            preview: true,
+            download: false,
+            supportsVariant: false,
+        },
+        createMenu: {
+            inConnectionMenu: false,
+            slot: "top-level",
+            order: 3.2,
+            title: "商品卡",
+            description: "商品图 / 卖点事实",
+        },
+        extractVisualList: extractProductVisualList,
+        extractPrimaryVisual: (node) => extractProductVisualList(node)[0] ?? null,
+        extractSearchableText: extractProductSearchableText,
     },
     [CanvasNodeType.Config]: {
         type: CanvasNodeType.Config,
@@ -164,6 +326,7 @@ export const CANVAS_NODE_REGISTRY = {
         shortLabel: "配置",
         filterLabel: "配置",
         category: "control",
+        minimapRole: "control",
         metadata: { content: "", status: "idle", generationMode: "image", imageSizeSource: "default" },
         capabilities: {
             generationEntry: "primary-toolbar",
@@ -173,6 +336,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "never",
             preview: false,
             download: false,
+            supportsVariant: true,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -181,6 +345,9 @@ export const CANVAS_NODE_REGISTRY = {
             title: "配置节点",
             description: "模型、尺寸、数量和输入顺序",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.Video]: {
         type: CanvasNodeType.Video,
@@ -190,6 +357,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "视频",
         shortLabel: "视频",
         category: "media",
+        minimapRole: "video",
         metadata: { content: "", status: "idle" },
         capabilities: {
             generationEntry: "more-menu",
@@ -199,6 +367,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "when-has-source",
             preview: true,
             download: true,
+            supportsVariant: true,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -206,6 +375,9 @@ export const CANVAS_NODE_REGISTRY = {
             order: 3,
             title: "视频生成",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.Audio]: {
         type: CanvasNodeType.Audio,
@@ -215,6 +387,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "音频",
         shortLabel: "音频",
         category: "media",
+        minimapRole: "audio",
         metadata: { content: "", status: "idle" },
         capabilities: {
             generationEntry: "primary-toolbar",
@@ -224,6 +397,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "when-has-source",
             preview: false,
             download: true,
+            supportsVariant: true,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -231,6 +405,9 @@ export const CANVAS_NODE_REGISTRY = {
             order: 4,
             title: "音频参考",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.ColorGrade]: {
         type: CanvasNodeType.ColorGrade,
@@ -240,6 +417,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "调色",
         shortLabel: "调色",
         category: "media",
+        minimapRole: "image",
         metadata: { status: "idle", colorGrade: { brightness: 100, contrast: 100, saturate: 100, hueRotate: 0 } },
         capabilities: {
             generationEntry: "none",
@@ -249,6 +427,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "never",
             preview: false,
             download: false,
+            supportsVariant: false,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -257,6 +436,9 @@ export const CANVAS_NODE_REGISTRY = {
             title: "实时调色",
             description: "无损亮度/对比度/饱和度/色相",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.MediaConversion]: {
         type: CanvasNodeType.MediaConversion,
@@ -266,6 +448,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "图像预处理",
         shortLabel: "预处理",
         category: "media",
+        minimapRole: "image",
         metadata: { status: "idle", mediaConversion: { operation: "edge-canny", status: "idle" } },
         capabilities: {
             generationEntry: "none",
@@ -275,6 +458,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "when-has-source",
             preview: true,
             download: true,
+            supportsVariant: false,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -283,6 +467,9 @@ export const CANVAS_NODE_REGISTRY = {
             title: "图像预处理",
             description: "本地灰度 / Canny 边缘 / 线稿",
         },
+        extractVisualList: extractStandardVisualList,
+        extractPrimaryVisual: extractStandardPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.Director]: {
         type: CanvasNodeType.Director,
@@ -292,6 +479,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "导演台",
         shortLabel: "导演",
         category: "control",
+        minimapRole: "control",
         metadata: { status: "idle" },
         capabilities: {
             generationEntry: "none",
@@ -301,6 +489,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "never",
             preview: false,
             download: false,
+            supportsVariant: false,
         },
         createMenu: {
             inConnectionMenu: true,
@@ -309,6 +498,9 @@ export const CANVAS_NODE_REGISTRY = {
             title: "3D 导演台",
             description: "3D场景、角色、机位",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
     [CanvasNodeType.Group]: {
         type: CanvasNodeType.Group,
@@ -318,6 +510,7 @@ export const CANVAS_NODE_REGISTRY = {
         label: "组",
         shortLabel: "分组",
         category: "container",
+        minimapRole: "group",
         metadata: { status: "idle" },
         capabilities: {
             generationEntry: "none",
@@ -327,6 +520,7 @@ export const CANVAS_NODE_REGISTRY = {
             saveToAsset: "never",
             preview: false,
             download: false,
+            supportsVariant: false,
         },
         createMenu: {
             inConnectionMenu: false,
@@ -334,6 +528,9 @@ export const CANVAS_NODE_REGISTRY = {
             order: 9,
             title: "组",
         },
+        extractVisualList: extractEmptyVisualList,
+        extractPrimaryVisual: extractEmptyPrimaryVisual,
+        extractSearchableText: extractDefaultSearchableText,
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 
@@ -353,6 +550,21 @@ export const NODE_DEFAULT_SIZE = {
         width: CANVAS_NODE_REGISTRY[CanvasNodeType.Text].width,
         height: CANVAS_NODE_REGISTRY[CanvasNodeType.Text].height,
         title: CANVAS_NODE_REGISTRY[CanvasNodeType.Text].title,
+    },
+    [CanvasNodeType.Note]: {
+        width: CANVAS_NODE_REGISTRY[CanvasNodeType.Note].width,
+        height: CANVAS_NODE_REGISTRY[CanvasNodeType.Note].height,
+        title: CANVAS_NODE_REGISTRY[CanvasNodeType.Note].title,
+    },
+    [CanvasNodeType.Character]: {
+        width: CANVAS_NODE_REGISTRY[CanvasNodeType.Character].width,
+        height: CANVAS_NODE_REGISTRY[CanvasNodeType.Character].height,
+        title: CANVAS_NODE_REGISTRY[CanvasNodeType.Character].title,
+    },
+    [CanvasNodeType.Product]: {
+        width: CANVAS_NODE_REGISTRY[CanvasNodeType.Product].width,
+        height: CANVAS_NODE_REGISTRY[CanvasNodeType.Product].height,
+        title: CANVAS_NODE_REGISTRY[CanvasNodeType.Product].title,
     },
     [CanvasNodeType.Config]: {
         width: CANVAS_NODE_REGISTRY[CanvasNodeType.Config].width,
@@ -396,11 +608,53 @@ export function getNodeSpec(type: CanvasNodeType) {
     return CANVAS_NODE_REGISTRY[type];
 }
 
-/** 全部 10 个节点类型的权威展示顺序（用于侧栏筛选下拉及穷尽性校验）。 */
+/** 单源判断节点是否支持“创建参数变体”（锚点卡/调色/预处理/导演台/分组走完整深拷贝而非参数变体）。 */
+export function nodeSupportsVariant(type: CanvasNodeType | undefined): boolean {
+    return Boolean(type && CANVAS_NODE_REGISTRY[type]?.capabilities.supportsVariant);
+}
+
+/** 单源获取节点在小地图中的色阶角色。 */
+export function nodeMinimapRole(type: CanvasNodeType): CanvasNodeMinimapRole {
+    return CANVAS_NODE_REGISTRY[type].minimapRole;
+}
+
+/** 单源提取节点全部激活视觉源列表（统一打通普通图、全景图、预处理结果、角色卡造型图与商品卡多图）。 */
+export function extractNodeVisualList(node: CanvasNodeData | undefined | null): CanvasNodeVisualSource[] {
+    if (!node) return [];
+    return CANVAS_NODE_REGISTRY[node.type]?.extractVisualList(node) ?? [];
+}
+
+/** 单源提取节点的主视觉图（无视觉图时返回 null）。 */
+export function extractNodePrimaryVisual(node: CanvasNodeData | undefined | null): CanvasNodeVisualSource | null {
+    if (!node) return null;
+    return CANVAS_NODE_REGISTRY[node.type]?.extractPrimaryVisual(node) ?? null;
+}
+
+/** 单源提取节点可供命令搜索（Mod+F）命中的文本摘要。 */
+export function extractNodeSearchableText(node: CanvasNodeData | undefined | null): string {
+    if (!node) return "";
+    return CANVAS_NODE_REGISTRY[node.type]?.extractSearchableText(node) ?? "";
+}
+
+/**
+ * 判断节点类型是否支持底部编辑/生成浮层面板（CanvasNodePromptPanel 或 CanvasConfigComposer）。
+ * 与注册表 capabilities.generationEntry 严格同源：
+ * - Image / Panorama / Text / Config / Video / Audio 支持底部浮层面板；
+ * - Character / Product / ColorGrade / MediaConversion / Director / Group 不支持，
+ *   避免单击、复制、粘贴或拖线创建无底部生成面板的节点时误弹生图浮层。
+ */
+export function nodeSupportsBottomPanel(type: CanvasNodeType | undefined): boolean {
+    return Boolean(type && CANVAS_NODE_REGISTRY[type]?.capabilities.generationEntry !== "none");
+}
+
+/** 全部 13 个节点类型的权威展示顺序（用于侧栏筛选下拉及穷尽性校验）。 */
 export const CANVAS_NODE_TYPE_ORDER: readonly CanvasNodeType[] = [
     CanvasNodeType.Image,
     CanvasNodeType.Panorama,
     CanvasNodeType.Text,
+    CanvasNodeType.Note,
+    CanvasNodeType.Character,
+    CanvasNodeType.Product,
     CanvasNodeType.Config,
     CanvasNodeType.Video,
     CanvasNodeType.Audio,

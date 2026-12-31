@@ -13,7 +13,7 @@ import {
 } from "@/shared/lib/catalog-capability";
 import { canGenerateMediaInPlace } from "@/features/canvas/lib/canvas-generation-layout";
 import { mediaVersionFieldsBeforeReplace, restoreMediaFromCurrentVersion, restoreReplacedMedia, snapshotReplacedMedia, type CanvasReplacedMediaSnapshot } from "@/features/canvas/lib/canvas-media-versions";
-import { missingNodeGenerationSpec } from "@/features/canvas/lib/generation-contract";
+import { metadataFromConfig, missingNodeGenerationSpec, readNodeGenerationSpec } from "@/features/canvas/lib/generation-contract";
 import { videoProcessingRetryMetadata } from "../media/domain/video-processing";
 import { getGenerationTask, recoverGenerationTaskMedia } from "@/shared/api/generation-task/generation-task";
 import type { CanvasImageTask } from "@/shared/api/image";
@@ -22,7 +22,8 @@ import { useUserStore } from "@/shared/stores/use-user-store";
 import { generationTaskCompletedStatus, generationTaskFailedStatus } from "@/shared/lib/generation-task-status";
 import { useCanvasRunningTaskSync } from "./use-canvas-running-task-sync";
 
-import { buildNodeGenerationContext, hydrateNodeGenerationContext } from "./components/canvas-node-generation";
+import { buildNodeGenerationContext, hydrateNodeGenerationContext, resolveGenerationSpecExtrasForTarget } from "./canvas-generation-context";
+import type { ColorGradeBakePort } from "../generation/domain/node-input-expansion";
 import type { CanvasImageLightingOptions } from "@/features/canvas/lib/canvas-image-lighting";
 import type { PortraitEmotionPayload } from "../media/domain/portrait-emotion";
 import { buildPortraitTexturePrompt } from "../media/domain/portrait-texture";
@@ -55,7 +56,7 @@ import { setCanvasNodeTaskProgress } from "./[id]/hooks/use-canvas-generation-st
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
 import { applyCameraPrompt } from "./utils/canvas-camera";
-import { isCanvasImageNodeType, isPanoramaNodeType } from "./utils/canvas-panorama";
+import { buildPanoramaPrompt, isCanvasImageNodeType, isPanoramaNodeType } from "./utils/canvas-panorama";
 import { canvasNodePrompt } from "./utils/canvas-resource-references";
 
 const NODE_STATUS_LOADING = "loading" as const;
@@ -63,7 +64,21 @@ const NODE_STATUS_ERROR = "error" as const;
 
 type CanvasGenerationExecutorInput = Omit<CanvasGenerationHost, "effectiveConfig" | "message" | "openConfigDialog" | "isAiConfigReady"> & {
     compositeEmotion?: CompositeEmotionPort;
+    bakeColorGrade?: ColorGradeBakePort;
 };
+
+/** 统一拼装非全景图像节点的质感与镜头控制提示词修饰链（生成与重试单源复用）。 */
+function decorateImageGenerationPrompt(
+    effectivePrompt: string,
+    node: CanvasNodeData | undefined,
+    cameraControl?: CanvasNodeMetadata["cameraControl"],
+): string {
+    const basePrompt =
+        node?.metadata?.workflowKind === "portrait-texture"
+            ? buildPortraitTexturePrompt(effectivePrompt, node.metadata.portraitTexture)
+            : effectivePrompt;
+    return applyCameraPrompt(basePrompt, cameraControl ?? node?.metadata?.cameraControl);
+}
 
 export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput) {
     const { message } = App.useApp();
@@ -92,6 +107,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         handleStopNode,
         rememberNodeTask,
         compositeEmotion,
+        bakeColorGrade,
     } = input;
 
     const hostOf = useCallback((): CanvasGenerationHost => ({
@@ -297,7 +313,12 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             message.error(specError);
             return;
         }
-        const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode, mode === "image" ? getGenerationResourceNodes(nodeId, nodesRef.current, connectionsRef.current) : []);
+        const generationConfig = buildGenerationConfig(
+            effectiveConfig,
+            sourceNode,
+            mode,
+            mode === "image" || mode === "audio" ? getGenerationResourceNodes(nodeId, nodesRef.current, connectionsRef.current) : [],
+        );
         const workflowRun = mode !== "text" && canvasUsesWorkflowProvider(generationConfig);
         if (workflowRun && !(useUserStore.getState().user?.id ?? "")) {
             message.error(LOGIN_REQUIRED_MESSAGE);
@@ -342,10 +363,12 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         const editingTextNode = mode === "text" && Boolean(sourceTextContent) && !overwriteExisting;
         const generationContext = await hydrateNodeGenerationContext(
             buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
+            bakeColorGrade,
         );
         const effectivePrompt = generationContext.prompt.trim();
+        const rawPrompt = prompt.trim();
         const markSourceStatus = !isCanvasImageNodeType(sourceNode?.type) && !editingTextNode && !isCreateDraftSibling;
-        const statusPrompt = sourceNode?.type === CanvasNodeType.Config ? effectivePrompt : prompt;
+        const statusPrompt = rawPrompt || prompt;
         if (!effectivePrompt && (mode === "text" || (mode === "audio" && !workflowRun))) {
             if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
             return;
@@ -361,11 +384,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         };
         try {
             if (mode === "image" && !isPanoramaNodeType(sourceNode?.type)) {
-                const basePrompt =
-                    sourceNode?.metadata?.workflowKind === "portrait-texture"
-                        ? buildPortraitTexturePrompt(effectivePrompt, sourceNode.metadata.portraitTexture)
-                        : effectivePrompt;
-                run.requestPrompt = applyCameraPrompt(basePrompt, sourceNode?.metadata?.cameraControl);
+                run.requestPrompt = decorateImageGenerationPrompt(effectivePrompt, sourceNode);
             }
             if (overwriteExisting && (nodeTaskRunsRef.current.get(nodeId) !== preparingRun || preparingRun?.preparing !== runningRequest)) return;
             const currentStatus = nodesRef.current.find((node) => node.id === nodeId)?.metadata?.status;
@@ -413,7 +432,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                     if (mode === "text" && (node.id !== nodeId || !isConfigNode) && (node.metadata?.clientTaskId !== textTaskId || !isNodeTaskActive(node.id, textTaskId))) return node;
                     if (node.id !== nodeId && !run.pendingChildIds.includes(node.id)) return node;
                     if (node.id === nodeId && !markSourceStatus) return node;
-                    const failedMetadata = { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, effectivePrompt) };
+                    const failedMetadata = { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, rawPrompt || effectivePrompt) };
                     const restoredMetadata = node.id === nodeId ? restoreReplacedMedia(failedMetadata, replacedMedia) ?? restoreMediaFromCurrentVersion(failedMetadata) : failedMetadata;
                     return { ...node, metadata: restoredMetadata || failedMetadata };
                 });
@@ -429,7 +448,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             }
             if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
         }
-    }, [connectionsRef, effectiveConfig, generationRuntime, handleStopNode, hostOf, isAiConfigReady, isNodeTaskActive, message, nodeTaskRunsRef, nodesRef, openConfigDialog, projectId, runningRequestRef, setNodes, setRunningNodeId]);
+    }, [bakeColorGrade, connectionsRef, effectiveConfig, generationRuntime, handleStopNode, hostOf, isAiConfigReady, isNodeTaskActive, message, nodeTaskRunsRef, nodesRef, openConfigDialog, projectId, runningRequestRef, setNodes, setRunningNodeId]);
 
     const submitRetry = useCallback(async (node: CanvasNodeData, intent: GenerationRunIntent = "retry"): Promise<GenerationSubmitReceipt> => {
         if (node.type === CanvasNodeType.Video && !node.metadata?.videoDraft && node.metadata?.videoDraftSourceTaskId) {
@@ -459,8 +478,26 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
         const useCurrentImageInputs = intent === "recompute" || (node.type === CanvasNodeType.Image && node.metadata?.retryWithCurrentImageInputs === true);
         const useSavedImageMetadata = intent !== "recompute" && Boolean(savedImageMetadata?.generationType);
         const generationType = useSavedImageMetadata ? savedImageMetadata?.generationType : undefined;
-        const retryInputs = useCurrentImageInputs ? getGenerationResourceNodes(sourceNode.id, nodesRef.current, connectionsRef.current) : [];
-        const generationConfig = { ...buildGenerationConfig(effectiveConfig, specNode, retryMode, retryInputs), count: "1" };
+        const retryInputs = useCurrentImageInputs || retryMode === "audio"
+            ? getGenerationResourceNodes(sourceNode.id, nodesRef.current, connectionsRef.current)
+            : [];
+        const builtRetryConfig = buildGenerationConfig(effectiveConfig, specNode, retryMode, retryInputs);
+        const nodeWorkflowFieldValues =
+            node.metadata?.workflowFieldValues &&
+            typeof node.metadata.workflowFieldValues === "object" &&
+            !Array.isArray(node.metadata.workflowFieldValues) &&
+            Object.keys(node.metadata.workflowFieldValues).length > 0
+                ? node.metadata.workflowFieldValues
+                : undefined;
+        const generationConfig = {
+            ...builtRetryConfig,
+            ...(builtRetryConfig.workflowFieldValues
+                ? {}
+                : nodeWorkflowFieldValues
+                  ? { workflowFieldValues: { ...nodeWorkflowFieldValues } }
+                  : {}),
+            count: "1",
+        };
         const retryWorkflow = node.type !== CanvasNodeType.Text && canvasUsesWorkflowProvider(generationConfig);
         const batchPrimaryId = retryWorkflow && isCanvasImageNodeType(node.type) && node.metadata?.isBatchRoot ? node.metadata.primaryImageId : undefined;
         const retryTargetId = batchPrimaryId && nodesRef.current.some((item) => item.id === batchPrimaryId) ? batchPrimaryId : node.id;
@@ -475,17 +512,30 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             openConfigDialog(true);
             return { status: "failed", reason: "模型配置未就绪" };
         }
-        const context = useSavedImageMetadata ? null : await hydrateNodeGenerationContext(
-            buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, canvasNodePrompt(sourceNode) || canvasNodePrompt(node)),
-        ).catch((error: unknown) => {
-            if (!useCurrentImageInputs) throw error;
-            return null;
-        });
-        const prompt = (isPanorama
-            ? savedImageMetadata?.panoramaFinalPrompt || ""
-            : useSavedImageMetadata
-                ? savedImageMetadata?.prompt || ""
-                : context?.prompt || canvasNodePrompt(sourceNode) || canvasNodePrompt(node) || "").trim();
+        const sourceSpec = readNodeGenerationSpec(specNode);
+        const rawPrompt = (
+            isPanorama
+                ? savedImageMetadata?.panoramaSourcePrompt || canvasNodePrompt(sourceNode) || canvasNodePrompt(node) || sourceSpec?.prompt || ""
+                : sourceSpec?.prompt || canvasNodePrompt(sourceNode) || canvasNodePrompt(node) || savedImageMetadata?.prompt || ""
+        ).trim();
+        const hasSpecBindings = Boolean(sourceSpec?.referenceBindings?.length);
+        const shouldResolveLiveContext = !useSavedImageMetadata || useCurrentImageInputs || hasSpecBindings;
+        const context = shouldResolveLiveContext
+            ? await hydrateNodeGenerationContext(
+                  buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, rawPrompt),
+                  bakeColorGrade,
+              ).catch((error: unknown) => {
+                  if (!useCurrentImageInputs && !useSavedImageMetadata) throw error;
+                  return null;
+              })
+            : null;
+        const effectivePrompt = (
+            isPanorama
+                ? savedImageMetadata?.panoramaFinalPrompt || (context?.prompt ? buildPanoramaPrompt(context.prompt.trim(), Boolean(context.referenceImages.length)) : "")
+                : context
+                    ? context.prompt
+                    : savedImageMetadata?.prompt || rawPrompt
+        ).trim();
         const retryVideoCap =
             node.type === CanvasNodeType.Video
                 ? catalogVideoCapability(
@@ -513,9 +563,9 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             retryVideoDraftMode &&
                 videoDraftSupportsReferenceOnly(retryVideoCap) &&
                 hasRetryVideoRefs &&
-                (node.metadata?.videoDraftReferenceOnly === true || !prompt),
+                (node.metadata?.videoDraftReferenceOnly === true || !effectivePrompt),
         );
-        if (!prompt && !retryWorkflow && !canRetryDraftReferenceOnly) {
+        if (!effectivePrompt && !retryWorkflow && !canRetryDraftReferenceOnly) {
             message.warning("找不到提示词，无法重试");
             return { status: "skipped", reason: "找不到提示词" };
         }
@@ -530,14 +580,34 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                             : generationConfig.videoMode,
                   }
                 : generationConfig;
-        const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
-        const retryReferenceImages = useSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata) : useReferenceImages ? (context?.referenceImages || []) : [];
+        const useReferenceImages = Boolean(context?.referenceImages.length) || (generationType ? generationType === "edit" : false);
+        const retryReferenceImages = context
+            ? (useReferenceImages ? context.referenceImages : [])
+            : useSavedImageMetadata && savedImageMetadata
+                ? await resolveMetadataReferences(savedImageMetadata)
+                : [];
         if ((useCurrentImageInputs && !context) || (useReferenceImages && !retryReferenceImages)) {
             message.error("参考图片已丢失，无法继续重试");
             setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: "参考图片已丢失，无法继续重试" } } : item)));
             return { status: "failed", reason: "参考图片已丢失，无法继续重试" };
         }
         const retryImages = retryReferenceImages || [];
+        const retrySpecExtras =
+            retryMode === "image" || retryMode === "video" || retryMode === "audio"
+                ? resolveGenerationSpecExtrasForTarget({
+                      mode: retryMode,
+                      targetNode: specNode,
+                      targetNodeId: retryTargetId,
+                      nodes: nodesRef.current,
+                      connections: connectionsRef.current,
+                      preserveExistingSpec: true,
+                      rawPrompt,
+                  })
+                : undefined;
+        const retryContractMetadata =
+            !isPanorama && retrySpecExtras && (retryMode === "image" || retryMode === "video" || retryMode === "audio")
+                ? metadataFromConfig(retryMode, rawPrompt, effectiveRetryConfig, retrySpecExtras)
+                : {};
         const admission = generationRunAdmission(node, intent);
         const liveTarget = nodesRef.current.find((item) => item.id === node.id && item.metadata?.taskId === node.metadata?.taskId);
         if (!admission.allowed || !liveTarget) return { status: "skipped", reason: admission.reason || "节点状态已变化" };
@@ -568,6 +638,10 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             if (!isRetryTarget && !(retryMirrorsRoot && item.id === retryBatchRootId)) return item;
             const metadata: CanvasNodeMetadata = {
                 ...item.metadata,
+                ...(isRetryTarget ? retryContractMetadata : {}),
+                ...(isRetryTarget && !isPanorama && item.type !== CanvasNodeType.Text
+                    ? { prompt: rawPrompt, composerContent: rawPrompt }
+                    : {}),
                 ...mediaVersionFieldsBeforeReplace(item),
                 clientTaskId: isRetryTarget ? retryClientTaskId || undefined : undefined,
                 taskBackend: retryWorkflow ? "workflow" : undefined,
@@ -592,7 +666,7 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                           videoDraftSourceTaskId: undefined,
                           videoDraftResolution: undefined,
                           videoDraftError: undefined,
-                          videoDraftReferenceOnly: canRetryDraftReferenceOnly && !prompt ? true : undefined,
+                          videoDraftReferenceOnly: canRetryDraftReferenceOnly && !effectivePrompt ? true : undefined,
                       }
                     : {}),
             };
@@ -624,14 +698,13 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
             return { status: "submitted", ...(taskId ? { taskId } : {}) };
         };
         try {
-            const retryBasePrompt =
-                !isPanorama && isCanvasImageNodeType(node.type) && node.metadata?.workflowKind === "portrait-texture"
-                    ? buildPortraitTexturePrompt(prompt, node.metadata.portraitTexture)
-                    : prompt;
-            const requestPrompt = isPanorama || !isCanvasImageNodeType(node.type) ? prompt : applyCameraPrompt(retryBasePrompt, savedImageMetadata?.cameraControl || node.metadata?.cameraControl);
+            const requestPrompt =
+                isPanorama || !isCanvasImageNodeType(node.type)
+                    ? effectivePrompt
+                    : decorateImageGenerationPrompt(effectivePrompt, node, savedImageMetadata?.cameraControl);
             if (node.type === CanvasNodeType.Text) {
                 if (!context) return { status: "skipped", reason: "缺少文本输入" };
-                await executeTextRetry(host, { node, retryClientTaskId, generationConfig, context, prompt });
+                await executeTextRetry(host, { node, retryClientTaskId, generationConfig, context, prompt: effectivePrompt });
                 return receiptAfterRun();
             }
             if (node.type === CanvasNodeType.Video) {
@@ -641,14 +714,17 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                         ...node,
                         metadata: {
                             ...node.metadata,
-                            videoDraftReferenceOnly: canRetryDraftReferenceOnly && !prompt ? true : undefined,
+                            ...retryContractMetadata,
+                            prompt: rawPrompt,
+                            composerContent: rawPrompt,
+                            videoDraftReferenceOnly: canRetryDraftReferenceOnly && !effectivePrompt ? true : undefined,
                         },
                     },
                     retryVideoTaskId,
                     retryStartedAt,
                     generationConfig: effectiveRetryConfig,
                     retryWorkflow,
-                    requestPrompt: canRetryDraftReferenceOnly && !prompt ? "" : requestPrompt,
+                    requestPrompt: canRetryDraftReferenceOnly && !effectivePrompt ? "" : requestPrompt,
                     context,
                     retryImages,
                     videoEditOperation: processingRetry.videoEditOperation || node.metadata?.videoEditOperation,
@@ -657,11 +733,11 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                 return receiptAfterRun();
             }
             if (node.type === CanvasNodeType.Audio) {
-                await executeAudioRetry(host, { node, sourceNode, retryAudioTaskId, retryStartedAt, generationConfig, retryWorkflow, prompt, context });
+                await executeAudioRetry(host, { node, sourceNode, retryAudioTaskId, retryStartedAt, generationConfig, retryWorkflow, requestPrompt: effectivePrompt, rawPrompt, specExtras: retrySpecExtras, context });
                 return receiptAfterRun();
             }
             await executeImageRetry(host, {
-                node, retryTargetId, retryBatchRootId, retryMirrorsRoot, retryImageTaskId, retryStartedAt, generationConfig, retryWorkflow, requestPrompt, prompt, isPanorama, useReferenceImages, retryImages, retryMask: context?.mask || undefined, generationType, savedImageMetadata, useCurrentImageInputs,
+                node, retryTargetId, retryBatchRootId, retryMirrorsRoot, retryImageTaskId, retryStartedAt, generationConfig, retryWorkflow, requestPrompt, rawPrompt, ...(isPanorama ? { panoramaFinalPrompt: effectivePrompt } : {}), specExtras: retrySpecExtras, isPanorama, useReferenceImages, retryImages, retryMask: context?.mask || undefined, generationType: context ? undefined : generationType, savedImageMetadata, useCurrentImageInputs,
             });
             return receiptAfterRun();
         } catch (error) {
@@ -673,14 +749,14 @@ export function useCanvasGenerationExecutor(input: CanvasGenerationExecutorInput
                 setNodes((prev) => applyCanvasImageTaskUpdate(prev, retryTargetId, failedTask, retryStartedAt, { width: node.width, height: node.height }, retryImageTaskId, replacedMediaById.get(retryTargetId), projectId));
                 setConnections((prev) => isNodeTaskActive(retryTargetId, retryImageTaskId) ? applyCanvasImageTaskConnections(prev, retryTargetId, failedTask, retryBatchRootId) : prev);
             } else {
-                setNodes((prev) => node.type !== CanvasNodeType.Text || (isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId)) ? restoreRetryNodes(prev.map((item) => (item.id === retryTargetId || (retryMirrorsRoot && item.id === retryBatchRootId) ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, prompt || generationPrompt(node)) } } : item))) : prev);
+                setNodes((prev) => node.type !== CanvasNodeType.Text || (isNodeTaskActive(node.id, retryClientTaskId) && prev.some((item) => item.id === node.id && item.metadata?.clientTaskId === retryClientTaskId)) ? restoreRetryNodes(prev.map((item) => (item.id === retryTargetId || (retryMirrorsRoot && item.id === retryBatchRootId) ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, generationFailure: generationFailure(error, rawPrompt || effectivePrompt || generationPrompt(node)) } } : item))) : prev);
             }
             return { status: "failed", reason: errorDetails };
         } finally {
             if (replacedMediaById.size) setNodes((prev) => restoreRetryNodes(prev));
             if (runningRequestRef.current === runningRequest) setRunningNodeId(null);
         }
-    }, [connectionsRef, effectiveConfig, generationRuntime, hostOf, isAiConfigReady, isNodeTaskActive, message, nodesRef, openConfigDialog, projectId, runningRequestRef, setConnections, setNodes, setRunningNodeId, upgradeVideoDraftInPlace]);
+    }, [bakeColorGrade, connectionsRef, effectiveConfig, generationRuntime, hostOf, isAiConfigReady, isNodeTaskActive, message, nodesRef, openConfigDialog, projectId, runningRequestRef, setConnections, setNodes, setRunningNodeId, upgradeVideoDraftInPlace]);
 
     const executeGenerationTarget = useCallback(async (node: CanvasNodeData, intent: GenerationRunIntent): Promise<GenerationRunReceipt[]> => {
         try {

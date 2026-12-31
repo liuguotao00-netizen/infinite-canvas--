@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 
+import { buildSharedRemoveBackgroundPrompt } from "@/shared/lib/image-reference-prompt";
 import {
     buildOutpaintPrompt,
-    buildRemoveBackgroundPrompt,
     computeOutpaintLayout,
     computePresetExpansionPcts,
 } from "./image-outpaint";
@@ -47,7 +47,7 @@ describe("image-outpaint L1 纯域", () => {
         expect(large.offsetY).toBeGreaterThan(0);
     });
 
-    test("buildOutpaintPrompt 与 buildRemoveBackgroundPrompt 输出规范中文指令", () => {
+    test("buildOutpaintPrompt 与 buildSharedRemoveBackgroundPrompt 输出规范中文指令", () => {
         const outpaintPrompt = buildOutpaintPrompt({
             preset: "16:9",
             topPct: 0,
@@ -59,7 +59,7 @@ describe("image-outpaint L1 纯域", () => {
         expect(outpaintPrompt).toContain("左侧、右侧");
         expect(outpaintPrompt).toContain("延展木质桌面");
 
-        const bgPrompt = buildRemoveBackgroundPrompt();
+        const bgPrompt = buildSharedRemoveBackgroundPrompt();
         expect(bgPrompt).toContain("alpha=0");
         expect(bgPrompt).toContain("透明背景");
     });

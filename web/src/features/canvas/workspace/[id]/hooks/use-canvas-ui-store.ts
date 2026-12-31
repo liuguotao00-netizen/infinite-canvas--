@@ -44,6 +44,7 @@ export function useCanvasUiStore(options?: UseCanvasUiStoreOptions) {
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const assetInsertPositionRef = useRef<Position | null>(null);
+    const assetLinkTargetNodeIdRef = useRef<string | null>(null);
     const draggedAssetPayloadRef = useRef<InsertAssetPayload | null>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
     const rafRef = useRef<number | null>(null);
@@ -296,6 +297,7 @@ export function useCanvasUiStore(options?: UseCanvasUiStoreOptions) {
         containerRef,
         imageInputRef,
         assetInsertPositionRef,
+        assetLinkTargetNodeIdRef,
         draggedAssetPayloadRef,
         uploadTargetRef,
         rafRef,

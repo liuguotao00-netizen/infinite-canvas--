@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 
-import { buildApiContextUsageDisplay, buildCodexContextUsageDisplay, contextUsagePercent, CONTEXT_USAGE_CATEGORY_META } from "./context-usage-display";
+import { buildApiContextUsageDisplay, contextUsagePercent, CONTEXT_USAGE_CATEGORY_META } from "./context-usage-display";
 
 test("七类分类固定顺序与中文名称完整", () => {
     assert.deepEqual(CONTEXT_USAGE_CATEGORY_META.map((item) => item.key), ["system_prompt", "skills", "tools", "conversation", "canvas_context", "memory", "other"]);
@@ -60,7 +60,4 @@ test("无明细时明确分类暂不可用，仅 Pi 可用时注明会话估算�
     assert.equal(invalidated.statusText, "等待重新统计");
 
     assert.equal(buildApiContextUsageDisplay(undefined).statusText, "暂未获取用量");
-    const codex = buildCodexContextUsageDisplay({ tokens: 500, contextWindow: 1000, threadId: "t1" });
-    assert.equal(codex.mode, "codex");
-    assert.equal(contextUsagePercent(codex), 50);
 });

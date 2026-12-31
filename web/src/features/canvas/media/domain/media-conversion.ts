@@ -1,3 +1,4 @@
+import { extractCanvasNodePrimaryVisual } from "../../lib/canvas-node-visual";
 import type {
     CanvasMediaConversionOperation,
     CanvasMediaConversionState,
@@ -29,14 +30,16 @@ function compactSource(value: string) {
     return `${value.slice(0, 1024)}|${value.slice(-1024)}|${value.length}`;
 }
 
-/** 计算上游输入节点内容指纹，用于识别上游换图后的 stale 过期态。 */
+/** 计算上游输入节点内容指纹（接入 12 节点视觉提取注册表，确保锚点卡切换造型/主图后精准触发 stale）。 */
 export function mediaConversionSourceFingerprint(node: CanvasNodeData): string {
     const metadata = node.metadata;
+    const visual = extractCanvasNodePrimaryVisual(node);
     const source = [
         node.id,
-        metadata?.storageKey || "",
-        compactSource(metadata?.content || metadata?.previewContent || ""),
-        metadata?.mimeType || "",
+        visual?.slotId || "",
+        visual?.storageKey || metadata?.storageKey || "",
+        compactSource(visual?.content || visual?.previewUrl || metadata?.content || metadata?.previewContent || ""),
+        visual?.mimeType || metadata?.mimeType || "",
         metadata?.bytes || "",
         metadata?.naturalWidth || "",
         metadata?.naturalHeight || "",

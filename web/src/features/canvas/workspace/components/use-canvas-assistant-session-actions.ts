@@ -3,19 +3,15 @@ import { useEffect, type MutableRefObject } from "react";
 import { displayPromptSummary } from "@/features/canvas/lib/canvas-mention-display";
 import { flushCanvasStorePersistence } from "@/features/canvas";
 import { MAX_CANVAS_AGENT_SKILLS } from "@/shared/constant/canvas";
-import {
-    type CanvasAssistantMessage,
-    type CanvasAssistantSession,
-} from "@/shared/types/canvas";
+import type { CanvasAssistantMessage, CanvasAssistantSession } from "@/shared/types/canvas";
 
-import type { AssistantPanelMode, AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
+import type { AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
 import { persistSessionRename } from "../agent/core/canvas-agent-session";
 import { createSession } from "./canvas-assistant-helpers";
 
 type CanvasAssistantSessionActionsInput = {
     panelStore: AssistantPanelStore;
     appMessage: { warning: (content: string) => void };
-    mode: AssistantPanelMode;
     activeSession: CanvasAssistantSession | null;
     sessionsRef: MutableRefObject<CanvasAssistantSession[]>;
     activeSessionIdRef: MutableRefObject<string | null>;
@@ -28,7 +24,6 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
     const {
         panelStore,
         appMessage,
-        mode,
         activeSession,
         sessionsRef,
         activeSessionIdRef,
@@ -45,7 +40,7 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         sessionsRef.current = nextSessions;
         activeSessionIdRef.current = nextActiveSessionId;
         const selected = nextSessions.find((session) => session.id === nextActiveSessionId);
-        if (selected) panelStore.getState().rememberSessionId(selected.provider, selected.id);
+        if (selected) panelStore.getState().rememberSessionId(selected.id);
         onSessionsChange(nextSessions, nextActiveSessionId);
     };
 
@@ -61,11 +56,12 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         await persistSessionRename({
             title,
             currentTitle: originalTitle,
-            applyTitle: (nextTitle) => updateSession(sessionId, (current) => ({
-                ...current,
-                title: nextTitle,
-                updatedAt: nextTitle === originalTitle ? originalUpdatedAt : new Date().toISOString(),
-            })),
+            applyTitle: (nextTitle) =>
+                updateSession(sessionId, (current) => ({
+                    ...current,
+                    title: nextTitle,
+                    updatedAt: nextTitle === originalTitle ? originalUpdatedAt : new Date().toISOString(),
+                })),
             persist: flushCanvasStorePersistence,
         });
     };
@@ -86,11 +82,11 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
     ) => {
         updateSession(sessionId, (session) => ({
             ...session,
-            messages: session.messages.map((message) => (
+            messages: session.messages.map((message) =>
                 message.id === messageId
                     ? { ...message, ...(typeof patch === "function" ? patch(message) : patch) }
-                    : message
-            )),
+                    : message,
+            ),
             updatedAt: new Date().toISOString(),
         }));
     };
@@ -105,13 +101,13 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
         updateSession(sessionId, (session) => {
             const withMessage = messageId
                 ? {
-                    ...session,
-                    messages: session.messages.map((message) => (
-                        message.id === messageId
-                            ? { ...message, ...(typeof messagePatch === "function" ? messagePatch(message) : messagePatch) }
-                            : message
-                    )),
-                }
+                      ...session,
+                      messages: session.messages.map((message) =>
+                          message.id === messageId
+                              ? { ...message, ...(typeof messagePatch === "function" ? messagePatch(message) : messagePatch) }
+                              : message,
+                      ),
+                  }
                 : session;
             return sessionUpdater(withMessage);
         });
@@ -122,12 +118,12 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
             commitSessions(sessionsRef.current, activeSession.id);
             return;
         }
-        const session = createSession(mode);
+        const session = createSession();
         commitSessions([session, ...sessionsRef.current], session.id);
     };
 
     const setSessionPinnedSkillIds = (updater: (current: string[]) => string[]) => {
-        const target = activeSession || createSession(mode);
+        const target = activeSession || createSession();
         const currentIds = target.pinnedSkillIds || [];
         const nextIds = Array.from(new Set(updater(currentIds).map((id) => id.trim()).filter(Boolean)));
         if (nextIds.length > MAX_CANVAS_AGENT_SKILLS) {
@@ -150,7 +146,6 @@ export function useCanvasAssistantSessionActions(input: CanvasAssistantSessionAc
     const togglePinnedSkill = (skillId: string) => {
         const clean = skillId.trim();
         if (!clean) return;
-        // 技能固定改为单选：再次点击已选技能取消固定，点击其他技能直接替换。
         setSessionPinnedSkillIds((current) => (current.includes(clean) ? [] : [clean]));
     };
 

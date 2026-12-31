@@ -1,8 +1,8 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 
-import { Pencil } from "lucide-react";
+import { Pencil, Type } from "lucide-react";
 
 import { type CanvasTheme } from "@/shared/lib/canvas-theme";
 
@@ -31,12 +31,56 @@ import { CANVAS_NODE_DRAG_MIME } from "./canvas-node-reference-bar";
 
 
 import type { NodeContentRendererProps } from "./canvas-node-types";
-import { AudioNodeContent, EmptyImageContent, ErrorContent, ImageContent, ImageNodeContent, LoadingContent, UnknownNodeContent, VideoNodeContent } from "./canvas-node-media-content";
+import { AudioNodeContent, CanvasEmptyNodePlaceholder, EmptyImageContent, ErrorContent, ImageContent, ImageNodeContent, LoadingContent, UnknownNodeContent, VideoNodeContent } from "./canvas-node-media-content";
 import { ColorGradeNodeContent } from "./canvas-color-grade-node-content";
 import { MediaConversionNodeContent } from "./canvas-media-conversion-node-content";
 import { PanoramaNodeContent } from "./canvas-panorama-node-content";
+import { AnchorCardNodeContent } from "./canvas-anchor-card-content";
+import { CanvasNoteNodeContent } from "./canvas-note-node-content";
 
 export function NodeContent(props: NodeContentRendererProps): React.JSX.Element | null {
+    const status = props.node.metadata?.status;
+    const isGenerating = status === "loading" || status === "stopping";
+    const hasVisualOutput = Boolean(
+        props.node.metadata?.content || props.node.metadata?.storageKey || props.node.metadata?.previewContent,
+    );
+    const prevNodeRef = useRef<{ id: string; wasGenerating: boolean }>({
+        id: props.node.id,
+        wasGenerating: isGenerating,
+    });
+    const [revealing, setRevealing] = useState(false);
+
+    // 首帧同步判定是否刚由生成态成功切入成图态，彻底消除成图首帧闪现后再柔焦的 1 帧跳变。
+    const justFinished =
+        prevNodeRef.current.id === props.node.id &&
+        prevNodeRef.current.wasGenerating &&
+        !isGenerating &&
+        status !== "error" &&
+        status !== "stopped" &&
+        hasVisualOutput;
+    const revealOnMount = justFinished || revealing;
+
+    useEffect(() => {
+        const prev = prevNodeRef.current;
+        const finishedNow =
+            prev.id === props.node.id &&
+            prev.wasGenerating &&
+            !isGenerating &&
+            status !== "error" &&
+            status !== "stopped" &&
+            hasVisualOutput;
+        prevNodeRef.current = { id: props.node.id, wasGenerating: isGenerating };
+
+        if (finishedNow) {
+            setRevealing(true);
+            const timer = window.setTimeout(() => setRevealing(false), 1400);
+            return () => window.clearTimeout(timer);
+        }
+        if (isGenerating || prev.id !== props.node.id) {
+            setRevealing(false);
+        }
+    }, [hasVisualOutput, isGenerating, props.node.id, status]);
+
     if (props.node.type === CanvasNodeType.Group) return null;
     if (props.node.metadata?.fileUpload) {
         // 视觉媒体上传进度统一由底部 MediaBottomInfoOverlay 承接，音频上传状态由卡片居中文字承接。
@@ -53,24 +97,33 @@ export function NodeContent(props: NodeContentRendererProps): React.JSX.Element 
         if (rendered == null || rendered === false) return null;
         return <>{rendered}</>;
     }
-    if (props.isBatchRoot) return props.node.type === CanvasNodeType.Panorama ? <PanoramaNodeContent {...props} /> : <ImageNodeContent {...props} />;
-    if (props.node.metadata?.status === "stopped") return (
+    if (props.isBatchRoot) {
+        return props.node.type === CanvasNodeType.Panorama ? (
+            <PanoramaNodeContent {...props} revealOnMount={revealOnMount} />
+        ) : (
+            <ImageNodeContent {...props} revealOnMount={revealOnMount} />
+        );
+    }
+    if (status === "stopped") return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: props.theme.node.muted }}>
             <span className="text-sm">已停止</span>
             <button type="button" className="rounded-full border px-3 py-1.5 text-xs" style={{ color: props.theme.node.text, background: props.theme.toolbar.panel, borderColor: props.theme.toolbar.border }} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); props.onRetry?.(props.node); }}>重新生成</button>
         </div>
     );
-    if ((props.node.metadata?.status === "loading" || props.node.metadata?.status === "stopping") && (props.node.type !== CanvasNodeType.Text || !props.node.metadata.content)) return <LoadingContent node={props.node} theme={props.theme} now={props.now} />;
-    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
+    if (isGenerating && (props.node.type !== CanvasNodeType.Text || !props.node.metadata?.content)) return <LoadingContent node={props.node} theme={props.theme} now={props.now} />;
+    if (status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
 
     const Renderer = nodeContentRenderers[props.node.type];
-    return Renderer ? <Renderer {...props} /> : <UnknownNodeContent theme={props.theme} />;
+    return Renderer ? <Renderer {...props} revealOnMount={revealOnMount} /> : <UnknownNodeContent theme={props.theme} />;
 }
 
 const nodeContentRenderers = {
     [CanvasNodeType.Text]: TextContent,
+    [CanvasNodeType.Note]: NoteContentAdapter,
     [CanvasNodeType.Image]: ImageNodeContent,
     [CanvasNodeType.Panorama]: PanoramaNodeContent,
+    [CanvasNodeType.Character]: AnchorCardNodeContent,
+    [CanvasNodeType.Product]: AnchorCardNodeContent,
     [CanvasNodeType.ColorGrade]: ColorGradeNodeContent,
     [CanvasNodeType.MediaConversion]: MediaConversionNodeContent,
     [CanvasNodeType.Config]: EmptyImageContent,
@@ -80,6 +133,20 @@ const nodeContentRenderers = {
 } satisfies Partial<Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>>;
 
 
+function NoteContentAdapter(props: NodeContentRendererProps) {
+    return (
+        <CanvasNoteNodeContent
+            node={props.node}
+            isSelected={props.isSelected}
+            readOnly={props.readOnly}
+            onContentChange={(content) => props.onContentChange(props.node.id, content)}
+            onUpdateMetadata={props.onUpdateNodeMetadata ? (patch) => props.onUpdateNodeMetadata?.(props.node.id, patch) : undefined}
+            onConvertNoteToText={props.onConvertNoteToText}
+            onEditingChange={props.onEditingChange}
+        />
+    );
+}
+
 const CANVAS_RICH_TEXT_CLASS = "block h-full w-full select-text overflow-y-auto break-words bg-transparent px-4 py-4 font-mono [&_a]:underline [&_blockquote]:my-2 [&_blockquote]:rounded-md [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:opacity-75 [&_code]:rounded [&_code]:bg-black/6 [&_code]:px-1 dark:[&_code]:bg-white/10 [&_h1]:my-2 [&_h1]:text-[1.55em] [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-[1.3em] [&_h2]:font-semibold [&_h3]:my-2 [&_h3]:text-[1.12em] [&_h3]:font-semibold [&_hr]:my-3 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-current [&_hr]:opacity-20 [&_li]:my-0.5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-black/90 [&_pre]:p-2 [&_pre]:text-white [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5";
 
 function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, onContentChange, onStopEditing }: NodeContentRendererProps) {
@@ -88,6 +155,8 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
     const richTextHTML = useMemo(() => canvasRichTextHTML(node.metadata?.richText), [node.metadata?.richText]);
     const markdown = isMarkdownText(node);
     const textContent = resolveCanvasTextContent(node);
+
+    const isEmpty = !textContent && !richTextHTML;
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden">
@@ -107,6 +176,12 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     onPointerDown={(event) => event.stopPropagation()}
                     onWheel={(event) => event.stopPropagation()}
                 />
+            ) : isEmpty ? (
+                <CanvasEmptyNodePlaceholder
+                    icon={Type}
+                    hint={markdown ? "双击输入 Markdown" : "双击输入文字"}
+                    theme={theme}
+                />
             ) : markdown ? (
                 <MarkdownTextPreview content={textContent} theme={theme} fontSize={fontSize} placeholder="双击编辑 Markdown 文本" />
             ) : richTextHTML ? (
@@ -117,7 +192,7 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     style={textStyle}
                     data-canvas-wheel-intent
                 >
-                    {textContent || <span style={{ color: theme.node.placeholder }}>双击编辑文字</span>}
+                    {textContent}
                 </div>
             )}
         </div>

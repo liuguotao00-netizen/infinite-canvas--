@@ -1,6 +1,6 @@
 type CanvasWorkWaitingKind = "form" | "approval" | "media" | "media_batch";
 
-export type CanvasWorkWaitingResume = {
+type CanvasWorkWaitingResume = {
     waitingCallId: string;
     callId: string;
     tool: string;

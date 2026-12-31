@@ -1,3 +1,4 @@
+import { extractCanvasNodePrimaryVisual } from "./canvas-node-visual";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 
 /** 双图 / 多图对比弹窗统一消费的图片条目契约。 */
@@ -11,11 +12,11 @@ export type CanvasCompareImageItem = {
     model?: string;
 };
 
-/** 判断节点是否具备可用于拉杆对比的图片源。 */
+/** 判断节点是否具备可用于拉杆对比的图片源（经 L1 注册表单源提取，涵盖普通图、全景图、预处理与角色卡/商品卡）。 */
 function isUsableCompareImageNode(node: CanvasNodeData | undefined, excludeNodeId: string): boolean {
     if (!node || node.id === excludeNodeId) return false;
-    if (node.type !== CanvasNodeType.Image) return false;
-    return Boolean(node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent);
+    const visual = extractCanvasNodePrimaryVisual(node);
+    return Boolean(visual && (visual.content || visual.previewUrl || visual.storageKey));
 }
 
 /** 规范化资源键（兼容 `resource:<id>` 与裸资源 ID）。 */
@@ -38,13 +39,16 @@ function findRecipeSourceNode(
 
     for (const candidate of nodes) {
         if (!isUsableCompareImageNode(candidate, node.id)) continue;
-        const candidateResourceId = normalizeResourceIdentity(candidate.metadata?.storageKey);
+        const visual = extractCanvasNodePrimaryVisual(candidate);
+        const candidateStorageKey = visual?.storageKey ?? candidate.metadata?.storageKey;
+        const candidateContent = visual?.content ?? candidate.metadata?.content;
+        const candidateResourceId = normalizeResourceIdentity(candidateStorageKey);
         if (targetResourceId && candidateResourceId && candidateResourceId === targetResourceId) {
             return candidate;
         }
         if (
             targetLocalKey
-            && (candidate.metadata?.storageKey === targetLocalKey || candidate.metadata?.content === targetLocalKey)
+            && (candidateStorageKey === targetLocalKey || candidateContent === targetLocalKey)
         ) {
             return candidate;
         }
@@ -120,11 +124,15 @@ function findReferenceImageNode(
         const refResourceId = normalizeResourceIdentity(ref);
         for (const candidate of nodes) {
             if (!isUsableCompareImageNode(candidate, node.id)) continue;
+            const visual = extractCanvasNodePrimaryVisual(candidate);
+            const storageKey = visual?.storageKey ?? candidate.metadata?.storageKey;
+            const content = visual?.content ?? candidate.metadata?.content;
+            const previewContent = visual?.previewUrl ?? candidate.metadata?.previewContent;
             if (
-                candidate.metadata?.storageKey === ref
-                || candidate.metadata?.content === ref
-                || candidate.metadata?.previewContent === ref
-                || (refResourceId && normalizeResourceIdentity(candidate.metadata?.storageKey) === refResourceId)
+                storageKey === ref
+                || content === ref
+                || previewContent === ref
+                || (refResourceId && normalizeResourceIdentity(storageKey) === refResourceId)
             ) {
                 return candidate;
             }
@@ -167,13 +175,14 @@ export function resolveUpstreamCompareNode(
     return findReferenceImageNode(node, nodes, nodeById);
 }
 
-/** 将画布图片节点转换为双图对比弹窗条目。 */
+/** 将画布视觉节点转换为双图对比弹窗条目（兼容普通图与锚点卡主视觉图）。 */
 export function buildCompareImageItem(node: CanvasNodeData): CanvasCompareImageItem {
+    const visual = extractCanvasNodePrimaryVisual(node);
     return {
         id: node.id,
-        title: node.title || "图片节点",
-        src: node.metadata?.content || node.metadata?.previewContent || "",
-        storageKey: node.metadata?.storageKey,
+        title: node.title || visual?.label || "图片节点",
+        src: visual?.content || visual?.previewUrl || node.metadata?.content || node.metadata?.previewContent || "",
+        storageKey: visual?.storageKey ?? node.metadata?.storageKey,
         width: node.metadata?.naturalWidth,
         height: node.metadata?.naturalHeight,
         model: node.metadata?.model,

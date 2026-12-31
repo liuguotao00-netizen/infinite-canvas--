@@ -152,9 +152,8 @@ describe("importCanvasZipFile", () => {
                     {
                         id: "chat-1",
                         title: "历史对话",
-                        provider: "codex",
-                        codexThreadId: "thread-old",
-                        codexServiceId: "svc-old",
+                        provider: "api",
+                        uiSchema: 3,
                         messages: [
                             {
                                 id: "m1",
@@ -290,9 +289,8 @@ describe("importCanvasZipFile", () => {
         expect(orphanMeta.assetId).toBeUndefined();
         expect(orphanMeta.status).toBe("idle");
 
-        // 会话附件也被重写并剥离旧 assetId 与 codexThreadId
-        const chatSession = imported1.chatSessions[0] as unknown as { codexThreadId?: string; messages: Array<{ images: Array<Record<string, unknown>> }> };
-        expect(chatSession.codexThreadId).toBeUndefined();
+        // 会话附件也被重写并剥离旧 assetId
+        const chatSession = imported1.chatSessions[0] as unknown as { messages: Array<{ images: Array<Record<string, unknown>> }> };
         expect(chatSession.messages[0]?.images[0]?.storageKey).toBe("resource:new-img-99");
         expect(chatSession.messages[0]?.images[0]?.url).toBe("/api/resources/new-img-99/file");
         expect(chatSession.messages[0]?.images[0]?.assetId).toBeUndefined();

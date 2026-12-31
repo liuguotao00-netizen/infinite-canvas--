@@ -25,7 +25,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 import type { ReferenceImage } from "@/shared/types/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import { buildGenerationConfig } from "@/features/canvas/generation/domain/config";
-import { buildNodeGenerationContext } from "./components/canvas-node-generation";
+import { buildNodeGenerationContext } from "./canvas-generation-context";
 import { buildCanvasVideoSnapshot, planCanvasVideoPanelInput } from "./canvas-video-request";
 
 const videoCapability: CatalogVideoCapability = {

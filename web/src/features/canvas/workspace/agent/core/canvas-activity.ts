@@ -1,7 +1,7 @@
 import { foldCanvasAgentToolEvents } from "@/features/canvas/lib/canvas-agent-tool-presentation";
 import type { CanvasAgentToolEvent, CanvasAssistantActivitySegment as Segment, CanvasAssistantMessage } from "@/shared/types/canvas";
 
-/** API 只在连续事件消费时调用，Codex 按回调顺序调用。工具首次出现占位，后续回执只更新事实。 */
+/** 在连续事件消费时追加活动时间线：工具首次出现占位，后续回执只更新事实。 */
 export function appendActivity(timeline: Segment[] = [], value: string | { callId: string }, sequence = timeline.length): Segment[] {
     if (typeof value !== "string") {
         const { callId } = value;

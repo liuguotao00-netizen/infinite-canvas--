@@ -3,18 +3,17 @@ import { Button, InputNumber, Modal, Segmented, Switch } from "antd";
 import { Download } from "lucide-react";
 
 import { persistCanvasAgentCameraFollow } from "@/features/canvas/lib/canvas-agent-camera-follow";
+import { AgentCanvasMemoryGovernance } from "@/shared/components/agent-memory/agent-canvas-memory-governance";
 import { AgentMemoryPane } from "@/shared/components/agent-memory/agent-memory-pane";
 import { AgentProfileEditor } from "@/shared/components/agent-memory/agent-profile-editor";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasAgentConfig } from "@/shared/types/canvas";
-import type { AssistantPanelMode } from "../agent/hooks/assistant-panel-store";
 
 type SettingsTab = "runtime" | "profile" | "memory";
 
 type CanvasAssistantSettingsModalProps = {
     open: boolean;
     colorTheme: "light" | "dark";
-    mode: AssistantPanelMode;
     canvasId: string;
     isDraftProject?: boolean;
     profileUserId: string;
@@ -37,7 +36,6 @@ function clampInt(value: number | null | undefined, min: number, max: number, fa
 export function CanvasAssistantSettingsModal({
     open,
     colorTheme,
-    mode,
     canvasId,
     isDraftProject,
     profileUserId,
@@ -48,7 +46,7 @@ export function CanvasAssistantSettingsModal({
     onClose,
 }: CanvasAssistantSettingsModalProps) {
     const theme = canvasThemes[colorTheme];
-    const canManageMemory = mode !== "codex" && Boolean(profileUserId);
+    const canManageMemory = Boolean(profileUserId);
     const [activeTab, setActiveTab] = useState<SettingsTab>("runtime");
     const [settingsSaved, setSettingsSaved] = useState(false);
     const settingsSavedTimerRef = useRef<number | null>(null);
@@ -149,94 +147,90 @@ export function CanvasAssistantSettingsModal({
                             }}
                         />
                     </div>
-                    {mode !== "codex" ? (
-                        <>
-                            <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
-                                <div className="min-w-0">
-                                    <div className="text-sm font-medium">本轮积分上限</div>
-                                    <div className="mt-0.5 text-xs leading-5 opacity-55">自动模式下单轮累计消耗上限（默认 200，超限暂停确认）</div>
-                                </div>
-                                <InputNumber
-                                    className="!w-28"
-                                    min={1}
-                                    max={1_000_000}
-                                    precision={0}
-                                    value={maxCreditsDraft}
-                                    onChange={(value) => {
-                                        setMaxCreditsDraft(typeof value === "number" ? value : null);
-                                        if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
-                                            onAgentConfigChange({ maxCredits: clampInt(value, 1, 1_000_000, 200) });
-                                            flashSettingsSaved();
-                                        }
-                                    }}
-                                    onBlur={() => commitNumericField("maxCredits", maxCreditsDraft, 1, 1_000_000, 200, setMaxCreditsDraft)}
-                                />
-                            </div>
-                            <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
-                                <div className="min-w-0">
-                                    <div className="text-sm font-medium">最大步数</div>
-                                    <div className="mt-0.5 text-xs leading-5 opacity-55">单轮最多执行的思考与工具步数，0 为不限</div>
-                                </div>
-                                <InputNumber
-                                    className="!w-28"
-                                    min={0}
-                                    max={9999}
-                                    precision={0}
-                                    value={maxStepsDraft}
-                                    onChange={(value) => {
-                                        setMaxStepsDraft(typeof value === "number" ? value : null);
-                                        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-                                            onAgentConfigChange({ maxSteps: clampInt(value, 0, 9999, 0) });
-                                            flashSettingsSaved();
-                                        }
-                                    }}
-                                    onBlur={() => commitNumericField("maxSteps", maxStepsDraft, 0, 9999, 0, setMaxStepsDraft)}
-                                />
-                            </div>
-                            <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
-                                <div className="min-w-0">
-                                    <div className="text-sm font-medium">最大生成任务数</div>
-                                    <div className="mt-0.5 text-xs leading-5 opacity-55">单轮允许提交的图片、视频或音频任务总数，0 为不限</div>
-                                </div>
-                                <InputNumber
-                                    className="!w-28"
-                                    min={0}
-                                    max={9999}
-                                    precision={0}
-                                    value={maxTasksDraft}
-                                    onChange={(value) => {
-                                        setMaxTasksDraft(typeof value === "number" ? value : null);
-                                        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-                                            onAgentConfigChange({ maxGenerationTasks: clampInt(value, 0, 9999, 0) });
-                                            flashSettingsSaved();
-                                        }
-                                    }}
-                                    onBlur={() => commitNumericField("maxGenerationTasks", maxTasksDraft, 0, 9999, 0, setMaxTasksDraft)}
-                                />
-                            </div>
-                            <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
-                                <div className="min-w-0">
-                                    <div className="text-sm font-medium">最大视频秒数</div>
-                                    <div className="mt-0.5 text-xs leading-5 opacity-55">单轮累计生成的视频时长上限（秒），0 为不限</div>
-                                </div>
-                                <InputNumber
-                                    className="!w-28"
-                                    min={0}
-                                    max={9999}
-                                    precision={0}
-                                    value={maxVideoSecDraft}
-                                    onChange={(value) => {
-                                        setMaxVideoSecDraft(typeof value === "number" ? value : null);
-                                        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-                                            onAgentConfigChange({ maxVideoSeconds: clampInt(value, 0, 9999, 0) });
-                                            flashSettingsSaved();
-                                        }
-                                    }}
-                                    onBlur={() => commitNumericField("maxVideoSeconds", maxVideoSecDraft, 0, 9999, 0, setMaxVideoSecDraft)}
-                                />
-                            </div>
-                        </>
-                    ) : null}
+                    <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
+                        <div className="min-w-0">
+                            <div className="text-sm font-medium">本轮积分上限</div>
+                            <div className="mt-0.5 text-xs leading-5 opacity-55">自动模式下单轮累计消耗上限（默认 200，超限暂停确认）</div>
+                        </div>
+                        <InputNumber
+                            className="!w-28"
+                            min={1}
+                            max={1_000_000}
+                            precision={0}
+                            value={maxCreditsDraft}
+                            onChange={(value) => {
+                                setMaxCreditsDraft(typeof value === "number" ? value : null);
+                                if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
+                                    onAgentConfigChange({ maxCredits: clampInt(value, 1, 1_000_000, 200) });
+                                    flashSettingsSaved();
+                                }
+                            }}
+                            onBlur={() => commitNumericField("maxCredits", maxCreditsDraft, 1, 1_000_000, 200, setMaxCreditsDraft)}
+                        />
+                    </div>
+                    <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
+                        <div className="min-w-0">
+                            <div className="text-sm font-medium">最大步数</div>
+                            <div className="mt-0.5 text-xs leading-5 opacity-55">单轮最多执行的思考与工具步数，0 为不限</div>
+                        </div>
+                        <InputNumber
+                            className="!w-28"
+                            min={0}
+                            max={9999}
+                            precision={0}
+                            value={maxStepsDraft}
+                            onChange={(value) => {
+                                setMaxStepsDraft(typeof value === "number" ? value : null);
+                                if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+                                    onAgentConfigChange({ maxSteps: clampInt(value, 0, 9999, 0) });
+                                    flashSettingsSaved();
+                                }
+                            }}
+                            onBlur={() => commitNumericField("maxSteps", maxStepsDraft, 0, 9999, 0, setMaxStepsDraft)}
+                        />
+                    </div>
+                    <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
+                        <div className="min-w-0">
+                            <div className="text-sm font-medium">最大生成任务数</div>
+                            <div className="mt-0.5 text-xs leading-5 opacity-55">单轮允许提交的图片、视频或音频任务总数，0 为不限</div>
+                        </div>
+                        <InputNumber
+                            className="!w-28"
+                            min={0}
+                            max={9999}
+                            precision={0}
+                            value={maxTasksDraft}
+                            onChange={(value) => {
+                                setMaxTasksDraft(typeof value === "number" ? value : null);
+                                if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+                                    onAgentConfigChange({ maxGenerationTasks: clampInt(value, 0, 9999, 0) });
+                                    flashSettingsSaved();
+                                }
+                            }}
+                            onBlur={() => commitNumericField("maxGenerationTasks", maxTasksDraft, 0, 9999, 0, setMaxTasksDraft)}
+                        />
+                    </div>
+                    <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
+                        <div className="min-w-0">
+                            <div className="text-sm font-medium">最大视频秒数</div>
+                            <div className="mt-0.5 text-xs leading-5 opacity-55">单轮累计生成的视频时长上限（秒），0 为不限</div>
+                        </div>
+                        <InputNumber
+                            className="!w-28"
+                            min={0}
+                            max={9999}
+                            precision={0}
+                            value={maxVideoSecDraft}
+                            onChange={(value) => {
+                                setMaxVideoSecDraft(typeof value === "number" ? value : null);
+                                if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+                                    onAgentConfigChange({ maxVideoSeconds: clampInt(value, 0, 9999, 0) });
+                                    flashSettingsSaved();
+                                }
+                            }}
+                            onBlur={() => commitNumericField("maxVideoSeconds", maxVideoSecDraft, 0, 9999, 0, setMaxVideoSecDraft)}
+                        />
+                    </div>
                     <div className="flex items-center justify-between gap-6 py-3" style={{ borderColor: theme.node.stroke }}>
                         <div className="min-w-0">
                             <div className="text-sm font-medium">调试诊断包</div>
@@ -259,14 +253,21 @@ export function CanvasAssistantSettingsModal({
                             <div className="mt-0.5 text-xs leading-5 opacity-55">保存画布后即可配置本画布专属偏好。</div>
                         </div>
                     ) : (
-                        <AgentProfileEditor
-                            userId={profileUserId}
-                            canvasId={canvasId}
-                            scope="canvas"
-                            title="当前画布长期偏好"
-                            description="仅对当前画布生效，与全局偏好合并时优先采用本画布设置。"
-                            active={open && effectiveTab === "profile"}
-                        />
+                        <>
+                            <AgentCanvasMemoryGovernance
+                                userId={profileUserId}
+                                canvasId={canvasId}
+                                active={open && effectiveTab === "profile"}
+                            />
+                            <AgentProfileEditor
+                                userId={profileUserId}
+                                canvasId={canvasId}
+                                scope="canvas"
+                                title="当前画布长期偏好"
+                                description="仅对当前画布生效，与全局偏好合并时优先采用本画布设置。"
+                                active={open && effectiveTab === "profile"}
+                            />
+                        </>
                     )}
                 </div>
             ) : null}

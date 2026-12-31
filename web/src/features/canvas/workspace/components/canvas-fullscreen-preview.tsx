@@ -32,7 +32,7 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
     const [videoLoadErrorSrc, setVideoLoadErrorSrc] = useState("");
     const [videoRetryCount, setVideoRetryCount] = useState(0);
     const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number }>({ x: 0, y: 0, panX: 0, panY: 0 });
-    const imgRef = useRef<HTMLImageElement>(null);
+    const imgContainerRef = useRef<HTMLDivElement>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
     const videoPlayerRef = useRef<HTMLDivElement>(null);
 
@@ -56,7 +56,7 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
     }, [isVideo]);
 
     useEffect(() => {
-        const el = imgRef.current;
+        const el = imgContainerRef.current;
         if (!el) return;
         el.addEventListener("wheel", handleWheel, { passive: false });
         return () => el.removeEventListener("wheel", handleWheel);
@@ -260,22 +260,26 @@ export function FullscreenPreview({ src, storageKey, alt, isVideo, isPanorama, p
                     </div>
                 </div>
             ) : (
-                <img
-                    ref={imgRef}
-                    src={resolvedSrc}
-                    alt={alt}
-                    draggable={false}
+                <div
+                    ref={imgContainerRef}
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
                     onPointerUp={handlePointerUp}
-                    className={`max-h-[85vh] max-w-[85vw] object-contain rounded-2xl shadow-[0_24px_72px_rgba(0,0,0,0.4)] ${zoom > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-default"}`}
                     onClick={(e) => e.stopPropagation()}
-                    onDragStart={(e) => e.preventDefault()}
+                    className={`relative inline-flex max-h-[85vh] max-w-[85vw] select-none items-center justify-center overflow-hidden rounded-2xl shadow-[0_24px_72px_rgba(0,0,0,0.4)] ${zoom > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-default"}`}
                     style={{
                         transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoom})`,
                         transition: isDragging ? "none" : "transform 0.12s cubic-bezier(0.25, 0.46, 0.45, 0.94)",
                     }}
-                />
+                >
+                    <img
+                        src={resolvedSrc}
+                        alt={alt}
+                        draggable={false}
+                        className="block max-h-[85vh] max-w-[85vw] object-contain"
+                        onDragStart={(e) => e.preventDefault()}
+                    />
+                </div>
             )}
         </div>
     );

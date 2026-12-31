@@ -16,6 +16,7 @@ import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
 
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 
+import { nodeSupportsBottomPanel } from "@/features/canvas/editor/node-registry";
 import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasGroupFolderStyle } from "@/shared/types/canvas";
 import {
     CANVAS_GROUP_ACCENT_ORDER,
@@ -26,6 +27,8 @@ import {
     resolveGroupFolderStyle,
 } from "../utils/canvas-group";
 import { CanvasGroupFolderPreview } from "./canvas-group-folder-preview";
+import { CanvasStackPreview } from "./canvas-stack-preview";
+import { isStackGroupNode } from "@/features/canvas/lib/canvas-stack";
 import { isCanvasImageNodeType } from "../utils/canvas-panorama";
 
 import type { CanvasNodeRenderLOD } from "@/features/canvas/lib/canvas-node-lod";
@@ -44,8 +47,8 @@ import { useCanvasNodeUploadProgress } from "../[id]/hooks/use-canvas-generation
 import { CanvasNodeLodContent, MediaBottomInfoOverlay, NodeContent, NodeExternalHeader, formatMediaDimensionLabel, headerIncludesNaturalDimensions } from "./canvas-node-content";
 import { useCanvasNodeResize } from "./use-canvas-node-resize";
 import { useCanvasNodeResizeMotion, useCanvasNodeResizeStyle } from "./canvas-node-resize-motion";
-import { observeCanvasOverlayBounds, placeCanvasNodePanel, resolveCanvasNodePanelWidth, updateCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
-import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/viewport/live";
+import { placeCanvasNodePanel, resolveCanvasNodePanelWidth, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
+import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview } from "@/features/canvas/viewport/live";
 import { canvasConnectionTilt } from "@/features/canvas/lib/canvas-connection-tilt";
 import { agentNodeEntranceDelay, prefersReducedMotion } from "@/features/canvas/lib/canvas-agent-entrance";
 import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
@@ -96,6 +99,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onUpdateNodeMetadata,
     onTitleChange,
     onToggleGroupCollapsed,
+    onOpenStackFocus,
+    onConvertNoteToText,
     onChangeGroupAccentColor,
     onChangeGroupFolderStyle,
     onToggleBatch,
@@ -103,6 +108,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onRetry,
     onUpload,
     onViewImage,
+    onEditAnchorCard,
+    anchorCardRemoteRevision,
     onCapturePanoramaView,
     onExportPanoramaFourViews,
     onOpenMediaVersions,
@@ -117,10 +124,13 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
     const isGroup = data.type === CanvasNodeType.Group;
-    const isGroupCollapsed = isGroup && Boolean(data.metadata?.collapsed);
-    const groupAccentColor = isGroup ? data.metadata?.accentColor : undefined;
-    const groupAccentPalette = isGroup ? resolveCanvasGroupAccentPalette(groupAccentColor, colorTheme) : null;
-    const groupFolderStyle = isGroup ? resolveGroupFolderStyle(data.metadata?.groupFolderStyle) : "glass";
+    const isStack = isStackGroupNode(data);
+    const isFrameGroup = isGroup && !isStack;
+    const isNote = data.type === CanvasNodeType.Note;
+    const isGroupCollapsed = isFrameGroup && Boolean(data.metadata?.collapsed);
+    const groupAccentColor = isFrameGroup ? data.metadata?.accentColor : undefined;
+    const groupAccentPalette = isFrameGroup ? resolveCanvasGroupAccentPalette(groupAccentColor, colorTheme) : null;
+    const groupFolderStyle = isFrameGroup ? resolveGroupFolderStyle(data.metadata?.groupFolderStyle) : "glass";
     const isGroupVisualFolder = isGroupCollapsed && groupFolderStyle !== "compact";
     const groupFolderPalette = isGroupVisualFolder ? CANVAS_GROUP_FOLDER_STYLES[groupFolderStyle][colorTheme] : null;
     // 正在激活播放的视频节点强制保持 full LOD，避免微远视口降级中断播放。
@@ -142,7 +152,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         isConnectionTarget,
         isHovered: hovered,
         isGroupDropTarget,
-        baseStroke: isGroup && groupAccentPalette ? groupAccentPalette.border : hasImageContent || hasVideoContent ? "transparent" : theme.node.stroke,
+        baseStroke: isFrameGroup && groupAccentPalette ? groupAccentPalette.border : isStack || isNote || hasImageContent || hasVideoContent ? "transparent" : theme.node.stroke,
         activeStroke: theme.node.activeStroke,
         status: data.metadata?.status,
     });
@@ -181,7 +191,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         return () => window.clearTimeout(timer);
     }, [entranceDelay]);
     const [panelContainer, setPanelContainer] = useState<HTMLDivElement | null>(null);
-    const panelVisible = Boolean(showPanel && !referenceSelectionState && !isGroup && renderPanel);
+    const panelVisible = Boolean(showPanel && !referenceSelectionState && nodeSupportsBottomPanel(data.type) && renderPanel);
     const panelOverlayLayer = useCanvasOverlayLayer(`node-panel:${data.id}`);
     useCanvasNodeResizeStyle(nodeRef, data);
     const handleResizePointerDown = useCanvasNodeResize(data, scale, onResize, readOnly);
@@ -194,29 +204,22 @@ export const CanvasNode = React.memo(function CanvasNode({
         const panel = panelWrapperRef.current;
         if (!panelVisible || !panelContainer || !panel) return;
         let viewport = getCanvasLiveViewport(panelContainer);
-        let bounds: CanvasOverlayBounds;
+        let liveDragOffset: { x: number; y: number } | null = null;
+        const bounds: CanvasOverlayBounds = { left: 12, top: 12, right: panelContainer.clientWidth - 12, bottom: panelContainer.clientHeight - 12 };
         let height = 190;
-        // 定位与发布使用同一份屏幕坐标；缩放、平移帧不读取节点或面板布局。
+        // 面板固定锚定在节点正下方居中（不按视口压缩宽高，支持节点拖拽帧 60fps 紧贴同步移动）。
         const update = () => {
             const node = resizeMotion?.resolveNode(data) ?? data;
-            const width = Math.min(panelWidth ?? resolveCanvasNodePanelWidth(node, viewport), bounds.right - bounds.left);
-            const maxHeight = bounds.bottom - bounds.top;
-            const { left, top } = placeCanvasNodePanel(node, viewport, bounds, { width, height });
+            const width = panelWidth ?? resolveCanvasNodePanelWidth(node, viewport);
+            const { left, top } = placeCanvasNodePanel(node, viewport, bounds, { width, height }, liveDragOffset);
             panel.style.width = `${width}px`;
-            panel.style.maxHeight = `${maxHeight}px`;
+            panel.style.maxHeight = "none";
             panel.style.transform = `translate3d(${left}px, ${top}px, 0)`;
-            updateCanvasNodePanelBounds(panelContainer, panel, { left, top, right: left + width, bottom: top + Math.min(height, maxHeight) });
         };
         const measure = () => {
             height = panel.scrollHeight || 190;
             update();
         };
-        const stopBounds = observeCanvasOverlayBounds(panelContainer, (next) => {
-            if (bounds && bounds.left === next.left && bounds.top === next.top && bounds.right === next.right && bounds.bottom === next.bottom) return;
-            bounds = next;
-            update();
-        });
-        // observeCanvasOverlayBounds 同步提供可用宽度，按最终宽度测量换行后的高度。
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(panel);
@@ -225,13 +228,18 @@ export const CanvasNode = React.memo(function CanvasNode({
             viewport = next;
             update();
         });
+        const stopDrag = subscribeCanvasNodeDragPreview(panelContainer, (preview) => {
+            const nextOffset = preview?.nodeIds.has(data.id) ? { x: preview.x, y: preview.y } : null;
+            if (liveDragOffset?.x === nextOffset?.x && liveDragOffset?.y === nextOffset?.y) return;
+            liveDragOffset = nextOffset;
+            update();
+        });
         const stopResize = resizeMotion?.subscribeNode(data.id, update);
         return () => {
             observer.disconnect();
-            stopBounds();
             stopViewport();
+            stopDrag();
             stopResize?.();
-            updateCanvasNodePanelBounds(panelContainer, panel, null);
         };
     }, [panelVisible, panelContainer, data, panelWidth, resizeMotion]);
 
@@ -372,7 +380,18 @@ export const CanvasNode = React.memo(function CanvasNode({
             onViewImage?.(data);
             return;
         }
-        if (isGroup && !readOnly && !data.metadata?.locked && onToggleGroupCollapsed) {
+        if ((data.type === CanvasNodeType.Character || data.type === CanvasNodeType.Product) && (readOnly || !data.metadata?.locked) && onEditAnchorCard) {
+            event.preventDefault();
+            event.stopPropagation();
+            onEditAnchorCard(data);
+            return;
+        }
+        if (isStack && onOpenStackFocus) {
+            event.stopPropagation();
+            onOpenStackFocus(data.id);
+            return;
+        }
+        if (isFrameGroup && !readOnly && !data.metadata?.locked && onToggleGroupCollapsed) {
             event.stopPropagation();
             onToggleGroupCollapsed(data.id);
             return;
@@ -380,7 +399,7 @@ export const CanvasNode = React.memo(function CanvasNode({
         if (readOnly || data.type !== CanvasNodeType.Text) return;
         event.stopPropagation();
         setIsEditingContent(true);
-    }, [data, hasImageContent, hasVideoContent, isBatchRoot, isGroup, onToggleBatch, onToggleGroupCollapsed, onViewImage, readOnly, referenceSelectionState]);
+    }, [data, hasImageContent, hasVideoContent, isBatchRoot, isFrameGroup, isStack, onEditAnchorCard, onOpenStackFocus, onToggleBatch, onToggleGroupCollapsed, onViewImage, readOnly, referenceSelectionState]);
 
     const panelPortal = panelContainer && panelVisible && renderPanel
         ? createPortal(
@@ -419,8 +438,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                 data-node-state={nodeState}
                 data-state={dataState}
                 aria-readonly={readOnly || undefined}
-                className={`node-element node-frame absolute overflow-hidden rounded-2xl ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
-                style={{ transform: `translate(${data.position.x}px, ${data.position.y}px)`, width: data.width, height: data.height, background: isGroup ? (groupAccentPalette?.bg ?? theme.node.panel) : hasMediaContent ? "transparent" : theme.node.fill, color: theme.node.text, boxShadow: highlightShadow, ...(entranceDelay !== null ? ({ "--agent-entrance-delay": `${entranceDelay}ms` } as React.CSSProperties) : {}) }}
+                className={`node-element node-frame absolute overflow-hidden rounded-2xl ${isFrameGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
+                style={{ transform: `translate(${data.position.x}px, ${data.position.y}px)`, width: data.width, height: data.height, background: isFrameGroup ? (groupAccentPalette?.bg ?? theme.node.panel) : hasMediaContent ? "transparent" : theme.node.fill, color: theme.node.text, boxShadow: highlightShadow, ...(entranceDelay !== null ? ({ "--agent-entrance-delay": `${entranceDelay}ms` } as React.CSSProperties) : {}) }}
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
                 onMouseDownCapture={handleMouseDownCapture}
@@ -441,7 +460,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             data-node-id={data.id}
             data-node-type={data.type}
             data-agent-entrance={entranceDelay !== null ? "true" : undefined}
-            className={`node-element absolute flex select-none flex-col ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
+            className={`node-element absolute flex select-none flex-col ${isFrameGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"} ${referenceSelectionState === "available" ? "cursor-pointer" : referenceSelectionState ? "cursor-not-allowed" : ""}`}
             style={{
                 transform: `translate(${data.position.x}px, ${data.position.y}px)`,
                 width: data.width,
@@ -454,7 +473,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             onMouseDownCapture={handleMouseDownCapture}
             onContextMenu={handleContextMenu}
         >
-            {showChrome && !referenceSelectionState && !isGroup ? (
+            {showChrome && !referenceSelectionState && !isFrameGroup && !isNote ? (
                 <NodeExternalHeader
                     node={data}
                     scale={scale}
@@ -473,15 +492,16 @@ export const CanvasNode = React.memo(function CanvasNode({
                 ref={shellRef}
                 data-node-state={nodeState}
                 data-state={dataState}
-                data-group-collapsed={isGroup ? (isGroupCollapsed ? "true" : "false") : undefined}
+                data-group-collapsed={isFrameGroup ? (isGroupCollapsed ? "true" : "false") : undefined}
                 data-group-accent={groupAccentColor}
-                data-group-folder-style={isGroup ? groupFolderStyle : undefined}
+                data-group-folder-style={isFrameGroup ? groupFolderStyle : undefined}
+                data-stack-node={isStack ? "true" : undefined}
                 data-connection-tilt={connectionTilt ? "true" : undefined}
-                className={`node-frame canvas-node-shell relative h-full w-full overflow-visible ${isGroup ? "rounded-xl" : "rounded-2xl"}`}
+                className={`node-frame canvas-node-shell relative h-full w-full overflow-visible ${isFrameGroup ? "rounded-xl" : "rounded-2xl"}`}
                 style={{
-                    background: isGroup
+                    background: isFrameGroup
                         ? (groupFolderPalette?.surface ?? groupAccentPalette?.bg ?? theme.node.panel)
-                        : hasImageContent || hasVideoContent
+                        : isStack || isNote || hasImageContent || hasVideoContent
                           ? "transparent"
                           : theme.node.fill,
                     boxShadow: highlightShadow,
@@ -490,10 +510,10 @@ export const CanvasNode = React.memo(function CanvasNode({
                 onDoubleClick={handleShellDoubleClick}
             >
                 <div
-                    className={`relative flex h-full w-full items-center justify-center rounded-[inherit] ${isBatchRoot ? "overflow-visible" : "overflow-hidden"}`}
+                    className={`relative flex h-full w-full items-center justify-center rounded-[inherit] ${isBatchRoot || isStack ? "overflow-visible" : "overflow-hidden"}`}
                     style={
                         {
-                            background: isGroup ? "transparent" : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
+                            background: isGroup || isNote ? "transparent" : hasImageContent || hasVideoContent ? "transparent" : theme.node.fill,
                             "--batch-from-x": `${batchMotion?.x || 0}px`,
                             "--batch-from-y": `${batchMotion?.y || 0}px`,
                             "--batch-from-rotate": `${6 + (batchMotion?.index || 0) * 4}deg`,
@@ -502,7 +522,15 @@ export const CanvasNode = React.memo(function CanvasNode({
                         } as React.CSSProperties
                     }
                 >
-                    {isGroup ? (
+                    {isStack ? (
+                        <CanvasStackPreview
+                            stack={data}
+                            coverNodes={groupCoverNodes ?? []}
+                            memberCount={groupChildCount}
+                            hovered={hovered}
+                            isDropTarget={isGroupDropTarget}
+                        />
+                    ) : isFrameGroup ? (
                         <div className="flex h-full w-full flex-col">
                             <GroupHeaderBar
                                 title={data.title || "组"}
@@ -560,10 +588,14 @@ export const CanvasNode = React.memo(function CanvasNode({
                             onResize={onResize}
                             onContentChange={onContentChange}
                             onUpdateNodeMetadata={onUpdateNodeMetadata}
+                            onConvertNoteToText={onConvertNoteToText ? () => onConvertNoteToText(data.id) : undefined}
+                            onEditingChange={setIsEditingContent}
                             onStopEditing={handleStopEditing}
                             onRetry={onRetry}
                             onUpload={onUpload}
                             onViewImage={onViewImage}
+                            onEditAnchorCard={onEditAnchorCard}
+                            anchorCardRemoteRevision={anchorCardRemoteRevision}
                             onCapturePanoramaView={onCapturePanoramaView}
                             onExportPanoramaFourViews={onExportPanoramaFourViews}
                             onToggleBatch={handleToggleBatch}
@@ -573,7 +605,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     )}
                 </div>
 
-                {!isGroup && !hasMediaContent ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
+                {data.type === CanvasNodeType.Text && !hasMediaContent && Boolean(data.metadata?.content || data.metadata?.richText) ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12" style={{ background: `linear-gradient(to top, ${theme.canvas.background}66, transparent)` }} /> : null}
                 {showMediaBottomInfo ? (
                     <MediaBottomInfoOverlay
                         node={data}
@@ -584,7 +616,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     />
                 ) : null}
 
-                {showChrome && data.type === CanvasNodeType.Text && data.metadata?.workflowKind !== "character" && !referenceSelectionState && isSelected && onOpenTextEditor ? (
+                {showChrome && data.type === CanvasNodeType.Text && !referenceSelectionState && isSelected && onOpenTextEditor ? (
                     <button
                         type="button"
                         className="absolute bottom-3 left-1/2 z-[60] inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-lg backdrop-blur-xl transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -612,9 +644,13 @@ export const CanvasNode = React.memo(function CanvasNode({
                 {hasMediaVersionHistory(data) && onOpenMediaVersions && !referenceSelectionState ? <MediaVersionBadge node={data} theme={theme} onOpen={handleOpenMediaVersions} /> : null}
             </div>
 
-            {!readOnly && !referenceSelectionState && !isGroup ? (
+            {!readOnly && !referenceSelectionState && !isGroup && !isNote ? (
                 <>
-                    <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onPointerDown={handleConnectTargetStart} />
+                    <ConnectionHandleDot
+                        side="left"
+                        visible={data.type !== CanvasNodeType.Character && data.type !== CanvasNodeType.Product && (hovered || isSelected || isConnecting)}
+                        onPointerDown={handleConnectTargetStart}
+                    />
                     <ConnectionHandleDot side="right" visible={data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onPointerDown={handleConnectSourceStart} />
                 </>
             ) : null}
@@ -678,6 +714,8 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.onUpdateNodeMetadata === next.onUpdateNodeMetadata &&
         previous.onTitleChange === next.onTitleChange &&
         previous.onToggleGroupCollapsed === next.onToggleGroupCollapsed &&
+        previous.onOpenStackFocus === next.onOpenStackFocus &&
+        previous.onConvertNoteToText === next.onConvertNoteToText &&
         previous.onChangeGroupAccentColor === next.onChangeGroupAccentColor &&
         previous.onChangeGroupFolderStyle === next.onChangeGroupFolderStyle &&
         previous.onToggleBatch === next.onToggleBatch &&
@@ -685,6 +723,8 @@ function areCanvasNodePropsEqual(previous: CanvasNodeProps, next: CanvasNodeProp
         previous.onRetry === next.onRetry &&
         previous.onUpload === next.onUpload &&
         previous.onViewImage === next.onViewImage &&
+        previous.onEditAnchorCard === next.onEditAnchorCard &&
+        previous.anchorCardRemoteRevision === next.anchorCardRemoteRevision &&
         previous.onCapturePanoramaView === next.onCapturePanoramaView &&
         previous.onExportPanoramaFourViews === next.onExportPanoramaFourViews &&
         previous.onOpenMediaVersions === next.onOpenMediaVersions &&

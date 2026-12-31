@@ -6,11 +6,16 @@ import { nanoid } from "nanoid";
 
 import { canvasGlassPanelSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { ContextBreakdown } from "@/features/canvas/workspace/assistant-ui/elements/context-breakdown";
+import type {
+    EcommerceBriefCharacterCard,
+    EcommerceBriefProductCard,
+} from "@/features/canvas/lib/canvas-anchor-cards";
 import { resolveCanvasAgentTextSelection, resolveCanvasAgentThinkingLevel, writeCanvasAgentThinkingPreference } from "@/features/canvas/lib/canvas-agent-config";
+import type { CanvasAgentPermissionMode } from "@/features/canvas/services/api/agent-control";
 import { useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { useKnowledgeStore } from "@/shared/stores/use-knowledge-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import type { ApiCanvasAgentContextUsageState, CanvasAgentConfig, CanvasAgentContextUsage, CanvasAssistantReference } from "@/shared/types/canvas";
+import type { ApiCanvasAgentContextUsageState, CanvasAgentConfig, CanvasAssistantReference } from "@/shared/types/canvas";
 import {
     AGENT_MAX_TEXT_ATTACHMENTS,
     composePromptWithTextAttachments,
@@ -19,7 +24,7 @@ import {
     updateAgentTextAttachment,
     type AgentTextAttachment,
 } from "../agent/core/agent-composer-attachments";
-import { buildApiContextUsageDisplay, buildCodexContextUsageDisplay, contextUsagePercent } from "../agent/core/context-usage-display";
+import { buildApiContextUsageDisplay, contextUsagePercent } from "../agent/core/context-usage-display";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { CanvasAgentKnowledgePopover } from "./canvas-agent-knowledge-popover";
 import { CanvasAgentSkillPopover } from "./canvas-agent-skill-popover";
@@ -34,9 +39,6 @@ type CanvasAssistantComposerProps = {
     projectId?: string;
     prompt: string;
     isRunning: boolean;
-    codexControls?: ReactNode;
-    /** Codex 本地线程用量（独立链路）。 */
-    contextUsage?: CanvasAgentContextUsage;
     /** API Run 双范围用量状态：最近一次模型输入与 Pi 会话估算分别存储。 */
     apiContextUsage?: ApiCanvasAgentContextUsageState;
     sessionThinkingLevel?: string;
@@ -45,6 +47,12 @@ type CanvasAssistantComposerProps = {
     pendingReferences?: CanvasResourceReference[];
     /** 当前画布已选中的图片参考节点，供风格企划起手自动附带。 */
     selectedImageReferences?: CanvasResourceReference[];
+    /** 当前画布已选中的商品卡结构化摘要（每个 product 节点计为 1 个主体）。 */
+    selectedProductCards?: EcommerceBriefProductCard[];
+    /** 当前画布已选中的角色卡（模特/主播）结构化摘要。 */
+    selectedCharacterCards?: EcommerceBriefCharacterCard[];
+    /** 当前会话执行权限档位，供电商企划指令自适应 `auto` 直通流。 */
+    permissionMode?: CanvasAgentPermissionMode;
     /** 可直接发起一键视觉质检的成图节点 ID 列表（画布已选或已引用成图）。 */
     inspectableImageNodeIds?: string[];
     pinnedSkillIds?: string[];
@@ -65,7 +73,9 @@ type CanvasAssistantComposerProps = {
     onOpenAssets: () => void;
     onPasteImage: (file: File) => void;
     permissionControl?: ReactNode;
-    /** API 模式接入 assistant-ui Composer 外壳；Codex 旧路径不使用 runtime，不启用。 */
+    /** L4 组合根注入的本地连接器胶囊插槽。 */
+    bridgeControl?: ReactNode;
+    /** 接入 assistant-ui Composer 外壳。 */
     assistantUi?: boolean;
     /** 由外层面板传入，供右键「发送到 Agent」直接向输入框插入 @节点 芯片并聚焦。 */
     externalPromptActionsRef?: { current: CanvasPromptChipInputActions | null };
@@ -75,14 +85,15 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
     projectId,
     prompt,
     isRunning,
-    codexControls,
-    contextUsage,
     apiContextUsage,
     sessionThinkingLevel,
     references,
     availableReferences,
     pendingReferences,
     selectedImageReferences,
+    selectedProductCards,
+    selectedCharacterCards,
+    permissionMode,
     inspectableImageNodeIds,
     pinnedSkillIds,
     agentConfig,
@@ -100,6 +111,7 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
     onOpenAssets,
     onPasteImage,
     permissionControl,
+    bridgeControl,
     assistantUi = false,
     externalPromptActionsRef,
 }: CanvasAssistantComposerProps) {
@@ -116,16 +128,15 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
         () => textAttachments.find((item) => item.id === editingAttachmentId) ?? null,
         [editingAttachmentId, textAttachments],
     );
-    const codexMode = agentConfig.mode === "codex";
-    const knowledgeEnabled = Boolean(projectId && !codexMode);
+    const knowledgeEnabled = Boolean(projectId);
     const userKnowledgeSources = useKnowledgeStore((state) => state.userSources);
     const knowledgeMountPrefs = useKnowledgeStore((state) => state.mountPrefs);
     const loadKnowledgeSources = useKnowledgeStore((state) => state.loadSources);
-    const setKnowledgePreset = useKnowledgeStore((state) => state.setPreset);
+    const toggleKnowledgePreset = useKnowledgeStore((state) => state.togglePreset);
     const togglePinnedKnowledgeSource = useKnowledgeStore((state) => state.togglePinnedSource);
 
     const knowledgePref = projectId
-        ? knowledgeMountPrefs[projectId] ?? { autoSystem: true, preset: "auto" as const, pinnedSourceIds: [] }
+        ? knowledgeMountPrefs[projectId] ?? { autoSystem: true, presets: [], pinnedSourceIds: [] }
         : null;
 
     const pinnedKnowledgeSources = useMemo(() => {
@@ -141,8 +152,8 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
         void loadKnowledgeSources().catch(() => undefined);
     }, [knowledgeEnabled, knowledgePref?.pinnedSourceIds.length, loadKnowledgeSources, userKnowledgeSources.length]);
 
-    const showKnowledgePresetTag = Boolean(knowledgeEnabled && knowledgePref?.autoSystem && knowledgePref.preset !== "auto");
-    const showKnowledgeMountStrip = showKnowledgePresetTag || pinnedKnowledgeSources.length > 0;
+    const activeKnowledgePresets = knowledgeEnabled && knowledgePref?.autoSystem ? knowledgePref.presets : [];
+    const showKnowledgeMountStrip = activeKnowledgePresets.length > 0 || pinnedKnowledgeSources.length > 0;
     const textSelection = resolveCanvasAgentTextSelection(agentConfig, effectiveConfig);
     const thinking = resolveCanvasAgentThinkingLevel({ agentConfig, effectiveConfig, sessionThinkingLevel });
     const thinkingLabels: Record<string, string> = { off: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大" };
@@ -150,8 +161,8 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
     const thinkingOptions = thinkingLevels.map((level) => ({ value: level, label: thinkingLabels[level] || level }));
     const textModelConfig = useMemo(() => ({ ...effectiveConfig, ...textSelection }), [effectiveConfig, textSelection.activeChannelId, textSelection.model, textSelection.textChannelId]);
     const contextDisplay = useMemo(
-        () => codexMode ? buildCodexContextUsageDisplay(contextUsage) : buildApiContextUsageDisplay(apiContextUsage),
-        [codexMode, contextUsage, apiContextUsage],
+        () => buildApiContextUsageDisplay(apiContextUsage),
+        [apiContextUsage],
     );
     const contextPercent = contextUsagePercent(contextDisplay);
     const contextTooltip = contextDisplay.mode === "none" || contextDisplay.mode === "invalidated"
@@ -177,7 +188,7 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
         });
     }, [pendingReferences, references, selectedImageReferences]);
     const effectiveInspectableNodeIds = inspectableImageNodeIds ?? [];
-    const showVisualQaButton = Boolean(!codexMode && onTriggerVisualQa && effectiveInspectableNodeIds.length > 0);
+    const showVisualQaButton = Boolean(onTriggerVisualQa && effectiveInspectableNodeIds.length > 0);
     const showContextRing = contextDisplay.mode !== "none";
     const handlePasteCapture = (event: ReactClipboardEvent<HTMLDivElement>) => {
         const clipboard = event.clipboardData;
@@ -210,7 +221,7 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
                 className={`rounded-xl border px-3 pb-2.5 pt-2.5 transition-colors ${colorTheme === "dark" ? "" : CANVAS_GLASS_BACKDROP_CLASS}`}
                 style={{
                     ...surfaceStyle,
-                    background: colorTheme === "dark" ? "#141418" : surfaceStyle.background,
+                    background: colorTheme === "dark" ? "#16161a" : surfaceStyle.background,
                     borderColor: colorTheme === "dark" ? "rgba(255, 255, 255, 0.085)" : theme.node.stroke,
                 }}
                 onPasteCapture={handlePasteCapture}
@@ -256,26 +267,30 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
                 ) : null}
                 {showKnowledgeMountStrip && projectId && knowledgePref ? (
                     <div className="mb-2 flex flex-wrap gap-1.5" aria-label="已挂载的知识库">
-                        {showKnowledgePresetTag ? (
-                            <span
-                                className="inline-flex h-[21px] items-center gap-1 rounded-[6px] border px-1.5 text-[11px]"
-                                style={{
-                                    borderColor: colorTheme === "dark" ? "rgba(255, 255, 255, 0.095)" : "rgba(24, 24, 27, 0.085)",
-                                    background: colorTheme === "dark" ? "rgba(255, 255, 255, 0.042)" : "rgba(24, 24, 27, 0.036)",
-                                    color: theme.node.muted,
-                                }}
-                            >
-                                <span>{knowledgePresetLabel(knowledgePref.preset)}</span>
-                                <button
-                                    type="button"
-                                    aria-label={`取消场景 ${knowledgePresetLabel(knowledgePref.preset)}`}
-                                    className="cursor-pointer opacity-60 transition-opacity hover:opacity-100"
-                                    onClick={() => setKnowledgePreset(projectId, "auto")}
+                        {activeKnowledgePresets.map((preset) => {
+                            const label = knowledgePresetLabel(preset);
+                            return (
+                                <span
+                                    key={preset}
+                                    className="inline-flex h-[21px] items-center gap-1 rounded-[6px] border px-1.5 text-[11px]"
+                                    style={{
+                                        borderColor: colorTheme === "dark" ? "rgba(255, 255, 255, 0.095)" : "rgba(24, 24, 27, 0.085)",
+                                        background: colorTheme === "dark" ? "rgba(255, 255, 255, 0.042)" : "rgba(24, 24, 27, 0.036)",
+                                        color: theme.node.muted,
+                                    }}
                                 >
-                                    ×
-                                </button>
-                            </span>
-                        ) : null}
+                                    <span>{label}</span>
+                                    <button
+                                        type="button"
+                                        aria-label={`取消场景 ${label}`}
+                                        className="cursor-pointer opacity-60 transition-opacity hover:opacity-100"
+                                        onClick={() => toggleKnowledgePreset(projectId, preset)}
+                                    >
+                                        ×
+                                    </button>
+                                </span>
+                            );
+                        })}
                         {pinnedKnowledgeSources.map((source) => (
                             <span
                                 key={source.id}
@@ -328,8 +343,9 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
                     placeholderClassName="!left-0.5 !top-0"
                 />
                 <div className="@container mt-2 flex items-center justify-between gap-2">
-                    <div className={`flex min-w-0 flex-1 items-center gap-1${codexMode ? " @max-[340px]:gap-px @max-[340px]:[&_.ant-btn]:!size-[30px] @max-[340px]:[&_.ant-btn]:!min-w-[30px] @max-[340px]:[&_.ant-btn]:!px-0 @max-[340px]:[&_.ant-btn]:!justify-center" : ""}`}>
+                    <div className="flex min-w-0 flex-1 items-center gap-1">
                         {permissionControl}
+                        {bridgeControl}
                         <Dropdown
                             trigger={["click"]}
                             menu={{
@@ -363,6 +379,9 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
                             <CanvasEcommerceBriefPopover
                                 projectId={projectId}
                                 selectedImageReferences={effectiveSelectedImageReferences}
+                                selectedProductCards={selectedProductCards}
+                                selectedCharacterCards={selectedCharacterCards}
+                                permissionMode={permissionMode}
                                 disabled={isRunning}
                                 onSubmitBrief={(briefPrompt, refIds) =>
                                     onSubmitQuickPrompt
@@ -395,29 +414,26 @@ export const CanvasAssistantComposer = memo(function CanvasAssistantComposer({
                                 </Button>
                             </Tooltip>
                         ) : null}
-                        {codexControls}
-                        {!codexMode ? (
-                            <CanvasModelThinkingMenu
-                                config={textModelConfig}
-                                value={textSelection.model}
-                                channelId={textSelection.textChannelId}
-                                thinkingOptions={thinkingOptions}
-                                thinkingValue={thinking.level}
-                                thinkingDisabled={isRunning || !thinking.capability.supports}
-                                disabled={isRunning}
-                                onThinkingChange={(key) => {
-                                    writeCanvasAgentThinkingPreference(thinking.model, key);
-                                    onAgentConfigChange({ textThinkingLevel: key });
-                                }}
-                                onModelChange={(model, nextChannelId) => {
-                                    const nextThinking = resolveCanvasAgentThinkingLevel({
-                                        agentConfig: { textModel: model, textChannelId: nextChannelId || "", textThinkingLevel: undefined },
-                                        effectiveConfig,
-                                    });
-                                    onAgentConfigChange({ textModel: model, textChannelId: nextChannelId || "", textThinkingLevel: nextThinking.level });
-                                }}
-                            />
-                        ) : null}
+                        <CanvasModelThinkingMenu
+                            config={textModelConfig}
+                            value={textSelection.model}
+                            channelId={textSelection.textChannelId}
+                            thinkingOptions={thinkingOptions}
+                            thinkingValue={thinking.level}
+                            thinkingDisabled={isRunning || !thinking.capability.supports}
+                            disabled={isRunning}
+                            onThinkingChange={(key) => {
+                                writeCanvasAgentThinkingPreference(thinking.model, key);
+                                onAgentConfigChange({ textThinkingLevel: key });
+                            }}
+                            onModelChange={(model, nextChannelId) => {
+                                const nextThinking = resolveCanvasAgentThinkingLevel({
+                                    agentConfig: { textModel: model, textChannelId: nextChannelId || "", textThinkingLevel: undefined },
+                                    effectiveConfig,
+                                });
+                                onAgentConfigChange({ textModel: model, textChannelId: nextChannelId || "", textThinkingLevel: nextThinking.level });
+                            }}
+                        />
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                         {showContextRing ? (

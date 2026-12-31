@@ -3,7 +3,7 @@ import { Dropdown, Modal, Segmented } from "antd";
 import { canRetryGeneration, summarizeBatch } from "../../generation/domain/batch";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
-import { Camera, ChevronDown, ChevronRight, Download, FastForward, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, RefreshCw, Scissors, Settings2, SlidersHorizontal, Sparkles, Upload, Video, Volume2, Wrench, AudioLines } from "lucide-react";
+import { BookmarkPlus, Camera, ChevronDown, ChevronRight, Download, FastForward, Image as ImageIcon, Images, Info, Layers, Maximize2, Music2, Pencil, RefreshCw, Scissors, Settings2, SlidersHorizontal, Sparkles, Upload, Video, Volume2, Wrench, AudioLines } from "lucide-react";
 
 import { type CanvasColorTheme, canvasGlassFrostedSurface, CANVAS_GLASS_FROSTED_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/shared/lib/image-utils";
@@ -25,14 +25,15 @@ import {
     type ImageNodeActionToolId,
     type ImageToolbarSubmenuTool,
 } from "./canvas-image-toolbar-tools";
-import { placeCanvasNodeToolbar, observeCanvasOverlayBounds, canvasNodePanelBounds, subscribeCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
-import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview } from "@/features/canvas/viewport/live";
+import { placeCanvasNodeToolbar, observeCanvasOverlayBounds, type CanvasOverlayBounds } from "@/features/canvas/lib/canvas-overlay-layout";
+import { getCanvasLiveViewport, subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview } from "@/features/canvas/viewport/live";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
 import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 import { nodeToolAvailability, nodeToolCommand } from "./canvas-tool-commands";
 import { CanvasNodeToolbarMoreMenu, type CanvasNodeMoreMenuHandlers, type CanvasNodeOverflowMenuItem } from "./canvas-node-more-menu";
 import {
     generationEntryOnPrimaryToolbar,
+    isAnchorCardNode,
     primaryToolbarDownload,
     primaryToolbarPreview,
     shouldShowGenerationToolbarButton,
@@ -90,6 +91,12 @@ type CanvasNodeHoverToolbarProps = {
     onDepthVideo?: (node: CanvasNodeData) => void;
     onDownloadSubtitles?: (node: CanvasNodeData) => void;
     onOpenMediaVersions?: (node: CanvasNodeData) => void;
+    onEditAnchorCard?: (node: CanvasNodeData) => void;
+    onUploadAnchorCardImage?: (node: CanvasNodeData) => void;
+    onSaveAnchorCardToLibrary?: (node: CanvasNodeData) => void;
+    onSyncAnchorCardFromLibrary?: (node: CanvasNodeData) => void;
+    onConvertImageToCharacterCard?: (node: CanvasNodeData) => void;
+    onConvertImageToProductCard?: (node: CanvasNodeData) => void;
     imageToolReasons?: Partial<Record<ImageNodeActionToolId, string>>;
     /** 仅测试或临时回滚浮动条时使用。 */
     enabled?: boolean;
@@ -277,6 +284,12 @@ export function CanvasNodeHoverToolbar({
     onDepthVideo,
     onDownloadSubtitles,
     onOpenMediaVersions,
+    onEditAnchorCard,
+    onUploadAnchorCardImage,
+    onSaveAnchorCardToLibrary,
+    onSyncAnchorCardFromLibrary,
+    onConvertImageToCharacterCard,
+    onConvertImageToProductCard,
     imageToolReasons = {},
 }: CanvasNodeHoverToolbarProps) {
     const isPanorama = isPanoramaNodeType(node?.type);
@@ -307,7 +320,10 @@ export function CanvasNodeHoverToolbar({
         const hasVideo = isVideo && hasSource;
         const hasAudio = isAudio && hasSource;
         const isText = node.type === CanvasNodeType.Text;
-        const editableText = isText && node.metadata?.workflowKind !== "character";
+        const editableText = isText;
+        const hasTextContent = Boolean(isText && node.metadata?.content?.trim());
+        const isAnchorCard = isAnchorCardNode(node);
+        const hasSourceCardId = Boolean(node.metadata?.sourceCardId?.trim());
         const isConfig = node.type === CanvasNodeType.Config;
         const showGenerationToolbarEntry = shouldShowGenerationToolbarButton(node);
         const batch = node.metadata?.isBatchRoot ? summarizeBatch(node, nodes) : undefined;
@@ -327,11 +343,12 @@ export function CanvasNodeHoverToolbar({
                 !NODE_MORE_MENU_PRIMARY_IDS.has(tool.id),
         );
 
-        const videoTools: ToolbarTool[] = isVideo ? [
+        // 仅在视频节点已有视频源时展示视频后处理工具（与图片 hasImage / 音频 hasAudio 保持一致），避免空节点露出整排无效操作。
+        const videoTools: ToolbarTool[] = hasVideo ? [
             ...(onExtractVideoFrames ? [{ id: "frames", title: videoToolReasons.frames || "提取一个或多个视频画面", label: "提取画面", icon: <Images className="size-4" />, onClick: () => onExtractVideoFrames(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
             ...(onExtendVideo ? [{ id: "extend", title: videoToolReasons.frames || "自动提取尾帧并在右侧创建续写视频节点", label: "延长视频", icon: <FastForward className="size-4" />, onClick: () => onExtendVideo(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
             ...(onTrimVideoSegment ? [{ id: "segment", title: videoToolReasons.segment || "选择用于生成的参考片段", label: "参考片段", icon: <Scissors className="size-4" />, onClick: () => onTrimVideoSegment(node), disabled: Boolean(videoToolReasons.segment), disabledReason: videoToolReasons.segment }] : []),
-            ...(onExtractVideoAudioSample ? [{ id: "audioSample", title: "按起止时间从视频提取声音样本（WAV），用于配音或音色参考", label: "提取声音样本", icon: <AudioLines className="size-4" />, onClick: () => onExtractVideoAudioSample(node) }] : []),
+            ...(onExtractVideoAudioSample ? [{ id: "audioSample", title: videoToolReasons.frames || "按起止时间从视频提取声音样本（WAV），用于配音或音色参考", label: "提取声音样本", icon: <AudioLines className="size-4" />, onClick: () => onExtractVideoAudioSample(node), disabled: Boolean(videoToolReasons.frames), disabledReason: videoToolReasons.frames }] : []),
             ...(onEnhanceVideo ? [{ id: "enhance", title: videoToolReasons.enhance || "画质增强：提升视频分辨率与细节，生成新视频节点", label: "画质增强", icon: <Sparkles className="size-4" />, onClick: () => onEnhanceVideo(node), disabled: Boolean(videoToolReasons.enhance), disabledReason: videoToolReasons.enhance }] : []),
             ...(onDepthVideo ? [{ id: "depth", title: videoToolReasons.depth || "生成逐帧相对深度视频，用于动作与运镜参考", label: "相对深度", icon: <Layers className="size-4" />, onClick: () => onDepthVideo(node), disabled: Boolean(videoToolReasons.depth), disabledReason: videoToolReasons.depth }] : []),
         ] : [];
@@ -342,9 +359,13 @@ export function CanvasNodeHoverToolbar({
             ...(hasVideo ? [{ id: "extractAudio", title: "分离音频", label: "分离音频", icon: <Music2 />, onClick: () => onExtractAudio(node) }] : []),
             ...(hasAudio ? [{ id: "separateAudio", title: "在本机分离人声和伴奏，保留原音频", label: "人声 / 伴奏", icon: <AudioLines />, onClick: () => onSeparateAudio(node) }] : []),
             ...(hasAudio ? [{ id: "trimAudio", title: "截取音频", label: "截取", icon: <Scissors />, onClick: () => onTrimAudio(node) }] : []),
+            ...(isAnchorCard && onEditAnchorCard ? [{ id: "editAnchorCard", title: "编辑卡片详细档案", label: "编辑档案", icon: <Pencil />, onClick: () => onEditAnchorCard(node) }] : []),
+            ...(isAnchorCard && onUploadAnchorCardImage ? [{ id: "uploadAnchorCardImage", title: node.type === CanvasNodeType.Character ? "为当前选中服装上传或替换定妆照" : "上传新的商品实拍图并参与生成", label: "上传图片", icon: <Upload />, onClick: () => onUploadAnchorCardImage(node) }] : []),
+            ...(isAnchorCard && onSaveAnchorCardToLibrary ? [{ id: "saveAnchorCardToLibrary", title: hasSourceCardId ? "将当前卡片更新至跨画布卡库" : "将当前卡片存入跨画布卡库", label: hasSourceCardId ? "更新卡库" : "存入卡库", icon: <BookmarkPlus />, onClick: () => onSaveAnchorCardToLibrary(node) }] : []),
+            ...(isAnchorCard && hasSourceCardId && onSyncAnchorCardFromLibrary ? [{ id: "syncAnchorCardFromLibrary", title: "从卡库拉取最新版本覆盖当前画布快照", label: "同步最新", icon: <RefreshCw />, priority: "secondary" as const, onClick: () => onSyncAnchorCardFromLibrary(node) }] : []),
             ...(editableText ? [{ id: "editText", title: "放大编辑文本", label: "放大编辑", icon: <Maximize2 />, onClick: () => onOpenTextEditor(node) }] : []),
-            ...(editableText ? [{ id: "generateImage", title: "用文本生图", label: "生图", icon: <ImageIcon />, onClick: () => onGenerateImage(node) }] : []),
-            ...(editableText && onGenerateAudio ? [{ id: "generateAudio", title: "用文本生成语音朗读", label: "转语音", icon: <Volume2 />, onClick: () => onGenerateAudio(node) }] : []),
+            ...(hasTextContent ? [{ id: "generateImage", title: "用文本生图", label: "生图", icon: <ImageIcon />, onClick: () => onGenerateImage(node) }] : []),
+            ...(hasTextContent && onGenerateAudio ? [{ id: "generateAudio", title: "用文本生成语音朗读", label: "转语音", icon: <Volume2 />, onClick: () => onGenerateAudio(node) }] : []),
             ...(showGenerationToolbarEntry ? [{
                 id: "config",
                 title: isText ? "调用文本模型生成内容" : isConfig ? "生成配置" : isAudio ? "输入台词并配置音色生成音频" : "生成设置",
@@ -428,14 +449,35 @@ export function CanvasNodeHoverToolbar({
         const element = toolbarRef.current;
         if (!container || !element || !node) return;
         let bounds: CanvasOverlayBounds;
-        let size: { width: number; height: number };
         let liveViewport = getCanvasLiveViewport(container);
+        let liveDragOffset: { x: number; y: number } | null = null;
         let queued = false;
         let disposed = false;
         const update = () => {
             const visualNode = resizeMotion?.resolveNode(node) ?? node;
-            const { left, top } = placeCanvasNodeToolbar(visualNode, liveViewport, bounds, size, canvasNodePanelBounds(container));
+            const scale = Math.max(liveViewport.k, 0.05);
+            const nodeLeft = liveViewport.x + (visualNode.position.x + (liveDragOffset?.x || 0)) * scale;
+            const nodeTop = liveViewport.y + (visualNode.position.y + (liveDragOffset?.y || 0)) * scale;
+            const nodeRight = nodeLeft + visualNode.width * scale;
+            const nodeBottom = nodeTop + visualNode.height * scale;
+            const viewWidth = container.clientWidth;
+            const viewHeight = container.clientHeight;
+            const outOfView =
+                viewWidth > 0 &&
+                viewHeight > 0 &&
+                (nodeRight < 0 || nodeLeft > viewWidth || nodeBottom < 0 || nodeTop - 24 > viewHeight);
+            if (outOfView) {
+                element.style.visibility = "hidden";
+                element.style.pointerEvents = "none";
+                return;
+            }
+            if (element.style.visibility === "hidden") {
+                element.style.visibility = "";
+                element.style.pointerEvents = "";
+            }
+            const { left, top, placement } = placeCanvasNodeToolbar(visualNode, liveViewport, liveDragOffset);
             element.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+            if (element.dataset.placement !== placement) element.dataset.placement = placement;
         };
         const computeLevel = () => {
             const containerAvailable = bounds ? Math.max(120, bounds.right - bounds.left - 12) : Math.max(120, window.innerWidth - 32);
@@ -486,19 +528,22 @@ export function CanvasNodeHoverToolbar({
             computeLevel();
             schedule();
         });
-        size = element.getBoundingClientRect();
         computeLevel();
         update();
-        const observer = new ResizeObserver(([entry]) => {
-            size = entry.contentRect;
+        const observer = new ResizeObserver(() => {
             computeLevel();
             schedule();
         });
         observer.observe(element);
         window.addEventListener("resize", computeLevel);
-        const stopPanels = subscribeCanvasNodePanelBounds(container, schedule);
         const stopViewport = subscribeCanvasGraphicsViewportPreview(container, (next) => {
             liveViewport = next;
+            schedule();
+        });
+        const stopDrag = subscribeCanvasNodeDragPreview(container, (preview) => {
+            const nextOffset = preview?.nodeIds.has(node.id) ? { x: preview.x, y: preview.y } : null;
+            if (liveDragOffset?.x === nextOffset?.x && liveDragOffset?.y === nextOffset?.y) return;
+            liveDragOffset = nextOffset;
             schedule();
         });
         const stopResize = resizeMotion?.subscribeNode(node.id, schedule);
@@ -507,8 +552,8 @@ export function CanvasNodeHoverToolbar({
             window.removeEventListener("resize", computeLevel);
             observer.disconnect();
             stopBounds();
-            stopPanels();
             stopViewport();
+            stopDrag();
             stopResize?.();
         };
     }, [containerRef, node, resizeMotion]);
@@ -527,6 +572,11 @@ export function CanvasNodeHoverToolbar({
         onGenerationSettings: onToggleDialog,
         onOpenMediaVersions,
         onDownloadSubtitles,
+        onEditAnchorCard,
+        onSaveAnchorCardToLibrary,
+        onSyncAnchorCardFromLibrary,
+        onConvertImageToCharacterCard,
+        onConvertImageToProductCard,
     };
     const collapsedIdSet = new Set(overflowState.collapsedIds);
     const isCollapsed = (tool: HoverToolbarView) => tool.priority === "overflow" || collapsedIdSet.has(tool.id);
@@ -576,8 +626,7 @@ export function CanvasNodeHoverToolbar({
                         title="人像表情、人像质感、AI 打光与分解图层"
                         icon={<SlidersHorizontal aria-hidden="true" />}
                         groups={groupImageToolbarAdjustTools(imageAdjustSubmenuLocked)}
-                        widthClass="w-[340px]"
-                        columns={2}
+                        widthClass="w-[228px]"
                         colorTheme={colorTheme}
                         onOpen={() => onKeep(node.id)}
                     />
@@ -590,7 +639,6 @@ export function CanvasNodeHoverToolbar({
                         icon={<Camera aria-hidden="true" />}
                         groups={groupImageToolbarAngleTools(imageAngleSubmenuLocked)}
                         widthClass="w-[228px]"
-                        columns={1}
                         colorTheme={colorTheme}
                         onOpen={() => onKeep(node.id)}
                     />
@@ -602,8 +650,7 @@ export function CanvasNodeHoverToolbar({
                         title="裁剪、旋转、放大、标注、切图与查看大图"
                         icon={<Wrench aria-hidden="true" />}
                         groups={groupImageToolbarSubmenuTools(imageToolsSubmenuLocked)}
-                        widthClass="w-[392px]"
-                        columns={2}
+                        widthClass="w-[228px]"
                         colorTheme={colorTheme}
                         split={onQuickSplit ? { onQuickSplit: (params) => onQuickSplit(node, params), onOpenDialog: () => onSplit(node) } : undefined}
                         onOpen={() => onKeep(node.id)}
@@ -696,7 +743,6 @@ function ToolbarGroupedMenu({
     icon,
     groups,
     widthClass,
-    columns,
     colorTheme,
     split,
     onOpen,
@@ -707,7 +753,6 @@ function ToolbarGroupedMenu({
     icon: ReactNode;
     groups: { label: string; items: ImageToolbarSubmenuTool[] }[];
     widthClass: string;
-    columns: 1 | 2;
     colorTheme: CanvasColorTheme;
     split?: { onQuickSplit: (params: GridSplitSize) => void; onOpenDialog: () => void };
     onOpen: () => void;
@@ -755,10 +800,14 @@ function ToolbarGroupedMenu({
                         style={canvasGlassFrostedSurface(colorTheme)}
                         onMouseLeave={() => setHoveredDescription(null)}
                     >
-                        <div className={`grid ${columns === 2 ? "grid-cols-2 gap-x-3 gap-y-2.5" : "grid-cols-1 gap-y-2"} p-2.5`}>
-                            {groups.map((group) => (
-                                <div key={group.label} className="flex min-w-0 flex-col gap-1">
-                                    <div className="px-1.5 text-[11px] font-medium leading-5" style={{ color: panelTheme.node.muted }}>
+                        <div className="flex max-h-[min(68vh,460px)] flex-col gap-y-1.5 overflow-y-auto p-2">
+                            {groups.map((group, groupIndex) => (
+                                <div
+                                    key={group.label}
+                                    className={`flex min-w-0 flex-col gap-0.5 ${groupIndex > 0 ? "border-t pt-1.5" : ""}`}
+                                    style={groupIndex > 0 ? { borderColor: panelTheme.toolbar.border } : undefined}
+                                >
+                                    <div className="px-2 py-0.5 text-[11px] font-medium leading-4" style={{ color: panelTheme.node.muted }}>
                                         {group.label}
                                     </div>
                                     {group.items.map((item) => {
@@ -768,7 +817,7 @@ function ToolbarGroupedMenu({
                                             <button
                                                 key={item.id}
                                                 type="button"
-                                                className="group inline-flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13px] font-medium transition-colors duration-150 hover:bg-(--canvas-tool-hover) focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 disabled:cursor-not-allowed disabled:opacity-40"
+                                                className="group inline-flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12.5px] font-medium transition-colors duration-150 hover:bg-(--canvas-tool-hover) focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 disabled:cursor-not-allowed disabled:opacity-40"
                                                 style={isSplitTrigger && splitPanelOpen ? { background: panelTheme.toolbar.itemHover } : undefined}
                                                 aria-pressed={item.active}
                                                 aria-haspopup={isSplitTrigger ? "dialog" : undefined}
@@ -793,10 +842,9 @@ function ToolbarGroupedMenu({
                                             >
                                                 <span
                                                     aria-hidden="true"
-                                                    className="grid size-8 shrink-0 place-items-center rounded-lg transition-colors [&_svg]:size-[17px] [&_svg]:stroke-[1.75]"
+                                                    className="inline-flex size-4 shrink-0 items-center justify-center transition-colors [&_svg]:size-4 [&_svg]:stroke-[1.75]"
                                                     style={{
-                                                        background: item.active ? panelTheme.node.activeStroke : panelTheme.toolbar.itemHover,
-                                                        color: item.active ? panelTheme.node.panel : panelTheme.node.muted,
+                                                        color: item.active ? panelTheme.node.activeStroke : panelTheme.node.muted,
                                                     }}
                                                 >
                                                     {item.icon}

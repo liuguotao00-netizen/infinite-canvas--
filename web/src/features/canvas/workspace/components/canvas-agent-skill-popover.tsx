@@ -312,7 +312,7 @@ export function CanvasAgentSkillPopover({
             left: Math.max(margin, Math.min(window.innerWidth - width - margin, buttonRect.left)),
             bottom: window.innerHeight - buttonRect.top + gap,
             maxHeight: Math.max(260, buttonRect.top - margin * 2),
-            background: isDark ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.96)",
+            background: isDark ? "rgba(22, 22, 26, 0.96)" : "rgba(255, 255, 255, 0.96)",
             border: `1px solid ${borderColor}`,
             borderRadius: 16,
             boxShadow: isDark

@@ -1,3 +1,4 @@
+import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { catalogModelCostFor, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/shared/types/canvas";
 import { GENERATION_CONTRACT_VERSION, GENERATION_LIMITS, GENERATION_OPTION_FIELDS, type GenerationSpec, type ModelSelection, type Options, type ReferenceBinding } from "./generation-contract.generated";
@@ -180,11 +181,33 @@ function specFromConfig(mode: GenerationSpec["mode"], prompt: string, config: Ai
     return validateGenerationSpec({ version: GENERATION_CONTRACT_VERSION, mode, prompt, modelSelection: selectionForConfig(config), options, referenceBindings, textInputMode });
 }
 
-export function metadataFromConfig(mode: GenerationSpec["mode"], prompt: string, config: AiConfig): CanvasNodeMetadata {
+export type GenerationSpecExtras = {
+    referenceBindings?: ReferenceBinding[];
+    textInputMode?: GenerationSpec["textInputMode"];
+};
+
+export function metadataFromConfig(
+    mode: GenerationSpec["mode"],
+    prompt: string,
+    config: AiConfig,
+    specExtras?: GenerationSpecExtras,
+): CanvasNodeMetadata {
+    const workflowFieldValues =
+        config.workflowFieldValues &&
+        typeof config.workflowFieldValues === "object" &&
+        !Array.isArray(config.workflowFieldValues) &&
+        Object.keys(config.workflowFieldValues).length > 0
+            ? { ...config.workflowFieldValues }
+            : undefined;
     try {
-        return generationSpecMetadata(specFromConfig(mode, prompt, config, [], mode === "video" ? "prompt-only" : "append-sources"));
+        const referenceBindings = specExtras?.referenceBindings ?? [];
+        const textInputMode = specExtras?.textInputMode ?? (mode === "video" ? "prompt-only" : "append-sources");
+        return {
+            ...generationSpecMetadata(specFromConfig(mode, prompt, config, referenceBindings, textInputMode)),
+            ...(workflowFieldValues ? { workflowFieldValues } : {}),
+        };
     } catch {
-        return {};
+        return workflowFieldValues ? { workflowFieldValues } : {};
     }
 }
 
@@ -194,7 +217,12 @@ function generationSpecMetadata(spec: GenerationSpec): CanvasNodeMetadata {
         if (!(field.modes as readonly string[]).includes(spec.mode)) continue;
         const value = spec.options[field.name as keyof Options];
         if (value === undefined) continue;
-        result[field.node] = field.node === "count" ? value : String(value);
+        result[field.node] =
+            field.node === "count"
+                ? value
+                : field.node === "imageParameters"
+                  ? parseImageParameters(value)
+                  : String(value);
     }
     if (spec.modelSelection?.kind === "channel") {
         result.model = spec.modelSelection.modelKey;

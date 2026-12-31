@@ -30,7 +30,7 @@ import {
     type CanvasNodeData,
 } from "@/shared/types/canvas";
 
-import type { AssistantPanelMode, AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
+import type { AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
 import { isApiCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import {
     buildCanvasAgentRunInputFromRetryContext,
@@ -65,7 +65,6 @@ type SendApiMessageInput = {
 
 type UseAssistantApiRunnerOptions = {
     canvasId: string;
-    mode: AssistantPanelMode;
     activeSession: CanvasAssistantSession | null;
     resolvedActiveSessionId: string | null;
     panelStore: AssistantPanelStore;
@@ -106,7 +105,7 @@ function buildKnowledgeRunConfig(projectId: string, prompt: string): KnowledgeRu
     const pref = useKnowledgeStore.getState().getMountPref(projectId);
     return {
         autoSystem: pref.autoSystem,
-        preset: pref.preset,
+        presets: [...pref.presets],
         pinnedSourceIds: [...pref.pinnedSourceIds],
         mentionedSourceIds: extractPromptKnowledgeMentions(prompt),
     };
@@ -115,7 +114,6 @@ function buildKnowledgeRunConfig(projectId: string, prompt: string): KnowledgeRu
 export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
     const {
         canvasId,
-        mode,
         activeSession,
         resolvedActiveSessionId,
         panelStore,
@@ -268,7 +266,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
 
     // 刷新/重新打开后恢复未终态的服务端 Run，从 lastEventSeq 续放事件；卸载或切换时中止在途快照查询。
     useEffect(() => {
-        if (mode !== "api" || !activeSession || !isApiCanvasAgentSession(activeSession) || !activeSession.runId) return;
+        if (!activeSession || !isApiCanvasAgentSession(activeSession) || !activeSession.runId) return;
         const sessionId = activeSession.id;
         const runId = activeSession.runId;
         const assistant = activeSession.messages.find((message) => message.role === "assistant" && message.runId === runId);
@@ -295,7 +293,7 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
                 abort.abort(new DOMException("恢复查询已取消", "AbortError"));
             }
         };
-    }, [canvasId, mode, activeSession?.id, activeApiRunId, resolvedActiveSessionId, panelStore, sessionAbortsRef, setSessionAbort]);
+    }, [canvasId, activeSession?.id, activeApiRunId, resolvedActiveSessionId, panelStore, sessionAbortsRef, setSessionAbort]);
 
     const stopApiSessionLocal = useCallback((sessionId: string) => {
         panelStore.getState().clearEphemeralOverlay(sessionId);
@@ -490,7 +488,6 @@ export function useAssistantApiRunner(options: UseAssistantApiRunnerOptions) {
      * 与 sendMessage 共享 `sendingSessionIdsRef` 互斥锁，并在每个 await 后校验画布与会话作用域。
      */
     const reloadMessage = async (parentId: string | null, sourceId: string) => {
-        if (mode !== "api") throw new Error("仅创作 Agent 会话支持重新生成");
         const targetCanvasId = canvasIdRef.current;
         const currentId = activeSessionIdRef.current;
         const current = sessionsRef.current.find((item) => item.id === currentId);

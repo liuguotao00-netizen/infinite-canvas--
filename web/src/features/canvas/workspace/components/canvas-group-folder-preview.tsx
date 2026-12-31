@@ -1,5 +1,6 @@
 import { Folder, Image as ImageIcon } from "lucide-react";
 
+import { extractNodePrimaryVisual } from "@/features/canvas/editor/node-registry";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasGroupFolderStyle, type CanvasNodeData } from "@/shared/types/canvas";
@@ -14,11 +15,16 @@ type CanvasGroupFolderPreviewProps = {
 
 function FolderCoverTile({ node, className }: { node: CanvasNodeData; className?: string }) {
     const isVideo = node.type === CanvasNodeType.Video;
-    const localPreview = node.metadata?.previewContent?.trim() || "";
-    const resolvedSrc = useResourceAccessUrl(node.metadata?.storageKey, node.metadata?.content, {
-        variant: "original",
-        enabled: !isVideo && !localPreview,
-    });
+    const visual = !isVideo ? extractNodePrimaryVisual(node) : null;
+    const localPreview = (visual?.previewUrl || node.metadata?.previewContent || "").trim();
+    const resolvedSrc = useResourceAccessUrl(
+        visual?.storageKey ?? node.metadata?.storageKey,
+        visual?.content ?? node.metadata?.content,
+        {
+            variant: "original",
+            enabled: !isVideo && !localPreview,
+        },
+    );
     const imageSrc = localPreview || resolvedSrc;
 
     if (isVideo) {

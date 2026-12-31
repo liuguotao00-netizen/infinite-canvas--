@@ -34,12 +34,16 @@ export function prepareCanvasNodeForClipboard(node: CanvasNodeData, idMap: Reado
     const isMediaNode =
         node.type === CanvasNodeType.Image ||
         node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.MediaConversion ||
         node.type === CanvasNodeType.Video ||
         node.type === CanvasNodeType.Audio;
     // 未落库的本地临时 blob: URL 跨刷新或跨标签页必然失效；仅有此类瞬态内容时清空防裂图，持久化资源完整保留。
     if (isMediaNode && !metadata.storageKey && typeof metadata.content === "string" && metadata.content.startsWith("blob:")) {
         delete metadata.content;
         metadata.status = "idle";
+        if (node.type === CanvasNodeType.MediaConversion && metadata.mediaConversion) {
+            metadata.mediaConversion = { ...metadata.mediaConversion, status: "idle", errorMessage: undefined };
+        }
     }
     return {
         ...node,
@@ -56,8 +60,10 @@ export function isolateCopiedNodeMetadata(
 ): CanvasNodeMetadata {
     const clearMedia = options.clearMediaResult === true;
     const stripEditMask = clearMedia || options.stripEditMask === true;
+    // 深拷贝嵌套对象（锚点卡、调色、图片参数、导演台项目等），防止新旧节点共享可变引用。
+    const clonedSource = node.metadata ? structuredClone(node.metadata) : {};
     const metadata = resetGenerationTaskMetadata(
-        { ...(node.metadata || {}) },
+        clonedSource,
         clearMedia ? "idle" : node.metadata?.content || node.metadata?.storageKey ? "success" : "idle",
     );
     const isMediaNode =

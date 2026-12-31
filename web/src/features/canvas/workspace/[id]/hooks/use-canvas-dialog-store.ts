@@ -33,6 +33,9 @@ export function useCanvasDialogStore() {
     const [videoSegmentDialog, setVideoSegmentDialog] = useState<{ nodeId: string; mode: CanvasVideoSegmentDialogMode } | null>(null);
     const [videoEnhanceNodeId, setVideoEnhanceNodeId] = useState<string | null>(null);
     const [videoDepthNodeId, setVideoDepthNodeId] = useState<string | null>(null);
+    const [anchorCardEditorNodeId, setAnchorCardEditorNodeId] = useState<string | null>(null);
+    const [anchorCardLibraryOpen, setAnchorCardLibraryOpen] = useState(false);
+    const [anchorCardLibraryTab, setAnchorCardLibraryTab] = useState<"character" | "product">("character");
 
     return {
         shareOpen,
@@ -93,6 +96,12 @@ export function useCanvasDialogStore() {
         setVideoEnhanceNodeId,
         videoDepthNodeId,
         setVideoDepthNodeId,
+        anchorCardEditorNodeId,
+        setAnchorCardEditorNodeId,
+        anchorCardLibraryOpen,
+        setAnchorCardLibraryOpen,
+        anchorCardLibraryTab,
+        setAnchorCardLibraryTab,
     } as const;
 }
 

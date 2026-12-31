@@ -8,11 +8,8 @@ import { normalizeAgentSuggestions } from "@/features/canvas/lib/canvas-agent-su
 import { validateStoredContextUsage } from "@/features/canvas/lib/context-usage";
 import type {
     ApiCanvasAssistantSession,
-    CanvasAgentContextUsage,
-    CanvasAgentState,
     CanvasAssistantMessage,
     CanvasAssistantSession,
-    CodexCanvasAssistantSession,
 } from "@/shared/types/canvas";
 import {
     sessionCleanupLedger,
@@ -24,51 +21,8 @@ import {
 
 export { projectSessionForStorage };
 
-function defaultAgentState(): CanvasAgentState {
-    return {
-        phase: "intake",
-        approvedNodeIds: [],
-        referenceNodeIds: [],
-        pendingTaskIds: [],
-        completedTaskIds: [],
-    };
-}
-
-function normalizeAgentState(raw: unknown): CanvasAgentState {
-    if (!raw || typeof raw !== "object") return defaultAgentState();
-    const source = raw as Partial<CanvasAgentState>;
-    return {
-        phase: source.phase || "intake",
-        brief: source.brief,
-        targetDurationSeconds: source.targetDurationSeconds,
-        approvedPlan: source.approvedPlan,
-        approvedNodeIds: Array.isArray(source.approvedNodeIds) ? source.approvedNodeIds.filter((id): id is string => typeof id === "string") : [],
-        referenceNodeIds: Array.isArray(source.referenceNodeIds) ? source.referenceNodeIds.filter((id): id is string => typeof id === "string") : [],
-        pendingTaskIds: Array.isArray(source.pendingTaskIds) ? source.pendingTaskIds.filter((id): id is string => typeof id === "string") : [],
-        completedTaskIds: Array.isArray(source.completedTaskIds) ? source.completedTaskIds.filter((id): id is string => typeof id === "string") : [],
-    };
-}
-
 export function isApiCanvasAgentSession(session: CanvasAssistantSession | null | undefined): session is ApiCanvasAssistantSession {
-    return Boolean(session) && (session as CanvasAssistantSession).provider !== "codex";
-}
-
-export function isCodexCanvasAgentSession(session: CanvasAssistantSession | null | undefined): session is CodexCanvasAssistantSession {
-    return Boolean(session) && (session as CanvasAssistantSession).provider === "codex";
-}
-
-function validateCodexContextUsage(raw: unknown): CanvasAgentContextUsage | undefined {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-    const source = raw as Record<string, unknown>;
-    if (!Object.keys(source).every((key) => ["tokens", "contextWindow", "threadId"].includes(key))) return undefined;
-    if (typeof source.tokens !== "number" || !Number.isSafeInteger(source.tokens) || source.tokens < 0) return undefined;
-    if (source.contextWindow !== undefined && source.contextWindow !== null && (typeof source.contextWindow !== "number" || !Number.isSafeInteger(source.contextWindow) || source.contextWindow <= 0)) return undefined;
-    if (source.threadId !== undefined && typeof source.threadId !== "string") return undefined;
-    return {
-        tokens: source.tokens,
-        ...(source.contextWindow !== undefined ? { contextWindow: source.contextWindow as number | null } : {}),
-        ...(source.threadId !== undefined ? { threadId: source.threadId as string } : {}),
-    };
+    return Boolean(session) && session?.provider === "api";
 }
 
 /** 每次新建或删除重置会话均生成全新 UUID，禁止复用已删除的 conversationId。 */
@@ -82,75 +36,54 @@ export function createApiCanvasAgentSession(id = createConversationId()): ApiCan
     return { id, provider: "api", uiSchema: 3, title: "新对话", messages: [], lastEventSeq: 0, createdAt: now, updatedAt: now };
 }
 
-export function createCodexCanvasAgentSession(id = createConversationId()): CodexCanvasAssistantSession {
-    const now = new Date().toISOString();
-    return { id, provider: "codex", title: "新对话", messages: [], agentState: defaultAgentState(), createdAt: now, updatedAt: now };
-}
-
-/** 会话投影规范化：API 会话硬切丢弃旧协议状态字段；Codex 会话只保留其专属字段。 */
+/** 会话投影规范化：仅接受新版 API 会话（uiSchema === 3），硬切丢弃旧协议或旧本地双轨会话。 */
 export function normalizeAssistantSessions(raw: unknown[]): CanvasAssistantSession[] {
     const result: CanvasAssistantSession[] = [];
     raw.forEach((item) => {
         if (!item || typeof item !== "object") return;
         const source = item as Record<string, unknown>;
-        // 不对旧浏览器循环的协议状态构造新的可续聊身份。
-        if ((source.provider !== "api" && source.provider !== "codex") || typeof source.id !== "string" || !source.id.trim() || !Array.isArray(source.messages)) return;
-        if (source.provider === "api" && source.uiSchema !== 3) return;
-        if ("protocolMessages" in source || "contextCheckpoint" in source || "jsonToolFallbackMode" in source || (source.provider === "api" && ("agentState" in source || "codexThreadId" in source))) return;
+        if (source.provider !== "api" || source.uiSchema !== 3 || typeof source.id !== "string" || !source.id.trim() || !Array.isArray(source.messages)) return;
+        if ("protocolMessages" in source || "contextCheckpoint" in source || "jsonToolFallbackMode" in source || "agentState" in source) return;
         const id = source.id;
         const title = typeof source.title === "string" && source.title ? source.title : "新对话";
         const messages = (source.messages as CanvasAssistantMessage[]).map((message) => {
             if (message?.suggestions === undefined) return message;
             const suggestions = message.role === "assistant" && message.status === "success"
-                ? normalizeAgentSuggestions(message.suggestions) : undefined;
+                ? normalizeAgentSuggestions(message.suggestions)
+                : undefined;
             return { ...message, suggestions };
         });
         const pinnedSkillIds = Array.isArray(source.pinnedSkillIds)
-            ? Array.from(new Set(source.pinnedSkillIds.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean)))
+            ? Array.from(new Set(source.pinnedSkillIds.map((entry) => (typeof entry === "string" ? entry.trim() : "")).filter(Boolean)))
             : undefined;
         const createdAt = typeof source.createdAt === "string" ? source.createdAt : new Date().toISOString();
         const updatedAt = typeof source.updatedAt === "string" ? source.updatedAt : createdAt;
-        const base = { id, title, messages, ...(pinnedSkillIds?.length ? { pinnedSkillIds } : {}), createdAt, updatedAt };
-        if (source.provider === "codex") {
-            const contextUsage = validateCodexContextUsage(source.contextUsage);
-            const session: CodexCanvasAssistantSession = {
-                ...base,
-                provider: "codex",
-                ...(contextUsage ? { contextUsage } : {}),
-                ...(typeof source.codexThreadId === "string" && source.codexThreadId ? { codexThreadId: source.codexThreadId } : {}),
-                ...(typeof source.codexServiceId === "string" && source.codexServiceId ? { codexServiceId: source.codexServiceId } : {}),
-                ...(typeof source.codexModel === "string" && source.codexModel ? { codexModel: source.codexModel } : {}),
-                ...(typeof source.codexEffort === "string" && source.codexEffort ? { codexEffort: source.codexEffort } : {}),
-                agentState: normalizeAgentState(source.agentState),
-            };
-            result.push(session);
-            return;
-        }
-        // API 用量只接受新版双范围结构；旧 {tokens, contextWindow} 与不合法记录直接丢弃，不影响消息。
         const contextUsage = validateStoredContextUsage(source.contextUsage);
-        const retryContexts = normalizeRetryContexts(source.retryContexts, messages as CanvasAssistantMessage[]);
+        const retryContexts = normalizeRetryContexts(source.retryContexts, messages);
         const session: ApiCanvasAssistantSession = {
-            ...base,
+            id,
             provider: "api",
             uiSchema: 3,
+            title,
+            messages,
+            ...(pinnedSkillIds?.length ? { pinnedSkillIds } : {}),
             ...(contextUsage ? { contextUsage } : {}),
             ...(typeof source.runId === "string" && source.runId ? { runId: source.runId } : {}),
             lastEventSeq: typeof source.lastEventSeq === "number" && source.lastEventSeq > 0 ? source.lastEventSeq : 0,
             ...(typeof source.thinkingLevel === "string" && source.thinkingLevel ? { thinkingLevel: source.thinkingLevel } : {}),
             ...(retryContexts ? { retryContexts } : {}),
+            createdAt,
+            updatedAt,
         };
         result.push(session);
     });
     return result;
 }
 
-type CanvasAgentSessionProvider = SessionCleanupProvider;
-
 type RemovedSessionTarget = {
     sessionId: string;
-    provider: CanvasAgentSessionProvider;
+    provider: SessionCleanupProvider;
     title: string;
-    codexThread?: { threadId: string; serviceId?: string };
 };
 
 type RemovedSessionTargets = {
@@ -158,23 +91,16 @@ type RemovedSessionTargets = {
     targets: RemovedSessionTarget[];
 };
 
-/** 收集当前模式下被删除会话需要清理的平台会话与 Codex 线程目标；只处理明确传入且存在于当前模式的会话。 */
-export function collectRemovedSessionTargets(sessions: CanvasAssistantSession[], ids: string[], mode: CanvasAgentSessionProvider): RemovedSessionTargets {
+/** 收集被删除会话需要清理的平台会话目标；只处理明确传入且存在于当前列表的会话。 */
+export function collectRemovedSessionTargets(sessions: CanvasAssistantSession[], ids: string[]): RemovedSessionTargets {
     const wanted = new Set(ids);
     const targets = sessions
-        .filter((session) => (isCodexCanvasAgentSession(session) ? "codex" : "api") === mode && wanted.has(session.id))
-        .map((session) => {
-            const provider: CanvasAgentSessionProvider = isCodexCanvasAgentSession(session) ? "codex" : "api";
-            const codexThread = isCodexCanvasAgentSession(session) && session.codexThreadId
-                ? { threadId: session.codexThreadId, ...(session.codexServiceId ? { serviceId: session.codexServiceId } : {}) }
-                : undefined;
-            return {
-                sessionId: session.id,
-                provider,
-                title: session.title || "新对话",
-                ...(codexThread ? { codexThread } : {}),
-            };
-        });
+        .filter((session) => session.provider === "api" && wanted.has(session.id))
+        .map((session) => ({
+            sessionId: session.id,
+            provider: "api" as const,
+            title: session.title || "新对话",
+        }));
     return { sessionIds: targets.map((target) => target.sessionId), targets };
 }
 
@@ -182,7 +108,7 @@ export type SessionCleanupFailureStage = SessionCleanupLedgerStage;
 
 export type SessionCleanupFailure = {
     sessionId: string;
-    provider: CanvasAgentSessionProvider;
+    provider: SessionCleanupProvider;
     title: string;
     stage: SessionCleanupFailureStage;
     targetId: string;
@@ -191,10 +117,9 @@ export type SessionCleanupFailure = {
 
 type SessionCleanupEntryResult = {
     sessionId: string;
-    provider: CanvasAgentSessionProvider;
+    provider: SessionCleanupProvider;
     title: string;
     platform: { status: "deleted" | "failed"; sessionId: string; error?: string };
-    codex: { status: "archived" | "failed" | "skipped"; threadId?: string; error?: string };
     removed: boolean;
 };
 
@@ -214,9 +139,7 @@ function initialLedgerEntry(projectId: string, target: RemovedSessionTarget): Se
         sessionId: target.sessionId,
         provider: target.provider,
         title: target.title,
-        ...(target.codexThread ? { codexThread: target.codexThread } : {}),
         platformDeleted: false,
-        codexArchive: "pending",
         failureStage: null,
         failureMessage: "",
         updatedAt: new Date().toISOString(),
@@ -228,20 +151,17 @@ function ledgerEntryToTarget(entry: SessionCleanupLedgerEntry): RemovedSessionTa
         sessionId: entry.sessionId,
         provider: entry.provider,
         title: entry.title,
-        ...(entry.codexThread ? { codexThread: entry.codexThread } : {}),
     };
 }
 
 /**
- * 逐会话清理平台会话与 Codex 线程，分别记录每一步真实结果：
- * 平台会话清理是基础步骤（幂等），成功后若为 Codex 会话且已绑定线程再归档原线程；
+ * 逐会话清理平台会话并记录真实结果：
  * 传入持久化台账时先落台账再执行，刷新/重启/双窗口重试只补做未完成步骤，完整成功后清除台账；
- * 任一必需步骤失败都保留该会话（removed=false）并返回明确失败阶段，调用方仅移除成功项、保留失败项可重试。
+ * 失败则保留该会话（removed=false）并返回明确失败阶段，调用方仅移除成功项、保留失败项可重试。
  */
 export async function cleanupRemovedSessions(options: {
     targets: RemovedSessionTargets;
     projectId: string;
-    archiveCodex: (threadId: string, serviceId?: string) => Promise<void>;
     deleteApiConversation: (projectId: string, conversationId: string) => Promise<void>;
     ledger?: SessionCleanupLedger | null;
 }): Promise<SessionCleanupResult> {
@@ -278,7 +198,14 @@ export async function cleanupRemovedSessions(options: {
             } catch (error) {
                 const message = cleanupErrorMessage(error, "平台会话清理失败");
                 platform = { status: "failed", sessionId: target.sessionId, error: message };
-                failures.push({ sessionId: target.sessionId, provider: target.provider, title: target.title, stage: "platform_delete", targetId: target.sessionId, message });
+                failures.push({
+                    sessionId: target.sessionId,
+                    provider: target.provider,
+                    title: target.title,
+                    stage: "platform_delete",
+                    targetId: target.sessionId,
+                    message,
+                });
                 if (entry) {
                     entry.failureStage = "platform_delete";
                     entry.failureMessage = message;
@@ -286,76 +213,37 @@ export async function cleanupRemovedSessions(options: {
                 }
             }
         }
-        let codex: SessionCleanupEntryResult["codex"] = { status: "skipped" };
-        if (platform.status === "deleted") {
-            const needsArchive = target.provider === "codex" && Boolean(target.codexThread);
-            if (!needsArchive) {
-                codex = { status: "skipped" };
-                if (entry && entry.codexArchive !== "skipped") {
-                    entry.codexArchive = "skipped";
-                    entry.failureStage = null;
-                    entry.failureMessage = "";
-                    await persistEntry();
-                }
-            } else if (entry?.codexArchive === "archived") {
-                codex = { status: "archived", threadId: target.codexThread?.threadId };
-            } else if (target.codexThread) {
-                try {
-                    await options.archiveCodex(target.codexThread.threadId, target.codexThread.serviceId);
-                    codex = { status: "archived", threadId: target.codexThread.threadId };
-                    if (entry) {
-                        entry.codexArchive = "archived";
-                        entry.failureStage = null;
-                        entry.failureMessage = "";
-                        await persistEntry();
-                    }
-                } catch (error) {
-                    const message = cleanupErrorMessage(error, "Codex 线程归档失败");
-                    codex = { status: "failed", threadId: target.codexThread.threadId, error: message };
-                    failures.push({ sessionId: target.sessionId, provider: target.provider, title: target.title, stage: "codex_archive", targetId: target.codexThread.threadId, message });
-                    if (entry) {
-                        entry.codexArchive = "failed";
-                        entry.failureStage = "codex_archive";
-                        entry.failureMessage = message;
-                        await persistEntry();
-                    }
-                }
-            }
-        }
-        const removed = platform.status === "deleted" && codex.status !== "failed";
+        const removed = platform.status === "deleted";
         if (removed) {
             removedSessionIds.push(target.sessionId);
             if (ledger) await ledger.remove(options.projectId, target.sessionId);
         }
-        results.push({ sessionId: target.sessionId, provider: target.provider, title: target.title, platform, codex, removed });
+        results.push({ sessionId: target.sessionId, provider: target.provider, title: target.title, platform, removed });
     }
     return { removedSessionIds, failures, results };
 }
 
 const emptySessionCleanupResult = (): SessionCleanupResult => ({ removedSessionIds: [], failures: [], results: [] });
 
-/** 带在途去重的删除执行器：重复点击/并发调用同一会话只发起一次远端清理，完成后释放占用；台账命中时只重试未完成步骤。 */
+/** 带在途去重的删除执行器：重复点击/并发调用同一会话只发起一次远端清理，完成后释放占用。 */
 export async function executeRemovedSessionCleanup(options: {
     sessions: CanvasAssistantSession[];
     ids: string[];
-    mode: CanvasAgentSessionProvider;
     projectId: string;
     inFlight: Set<string>;
-    archiveCodex: (threadId: string, serviceId?: string) => Promise<void>;
     deleteApiConversation: (projectId: string, conversationId: string) => Promise<void>;
     ledger?: SessionCleanupLedger;
 }): Promise<{ attempted: boolean; result: SessionCleanupResult }> {
     const ledger = options.ledger ?? sessionCleanupLedger;
     const uniqueIds = Array.from(new Set(options.ids.filter((id) => typeof id === "string" && id.trim())));
     const runnableIds = uniqueIds.filter((id) => !options.inFlight.has(id));
-    const targets = collectRemovedSessionTargets(options.sessions, runnableIds, options.mode);
-    // 已有会话目标在首个 await 前同步占用在途集合，保证重复点击并发调用只发起一次远端清理。
+    const targets = collectRemovedSessionTargets(options.sessions, runnableIds);
     const claimedIds = new Set<string>(targets.sessionIds);
     for (const id of claimedIds) options.inFlight.add(id);
     try {
-        // 本地会话已不在列表但台账里仍有未完成清理时，按台账保存的线程归属继续收尾。
-        const pendingEntries = (await ledger.list(options.projectId)).filter((entry) => entry.provider === options.mode
-            && runnableIds.includes(entry.sessionId) && !targets.sessionIds.includes(entry.sessionId) && !options.inFlight.has(entry.sessionId));
+        const pendingEntries = (await ledger.list(options.projectId)).filter(
+            (entry) => runnableIds.includes(entry.sessionId) && !targets.sessionIds.includes(entry.sessionId) && !options.inFlight.has(entry.sessionId),
+        );
         for (const entry of pendingEntries) {
             targets.sessionIds.push(entry.sessionId);
             targets.targets.push(ledgerEntryToTarget(entry));
@@ -366,7 +254,6 @@ export async function executeRemovedSessionCleanup(options: {
         const result = await cleanupRemovedSessions({
             targets,
             projectId: options.projectId,
-            archiveCodex: options.archiveCodex,
             deleteApiConversation: options.deleteApiConversation,
             ledger,
         });
@@ -379,14 +266,12 @@ export async function executeRemovedSessionCleanup(options: {
 /** 刷新/重启/双窗口后恢复所有未完成台账：只重试未完成步骤，完整成功后清理台账条目。 */
 export async function executePendingSessionCleanups(options: {
     projectId: string;
-    provider?: SessionCleanupProvider;
     inFlight: Set<string>;
-    archiveCodex: (threadId: string, serviceId?: string) => Promise<void>;
     deleteApiConversation: (projectId: string, conversationId: string) => Promise<void>;
     ledger?: SessionCleanupLedger;
 }): Promise<{ attempted: boolean; result: SessionCleanupResult }> {
     const ledger = options.ledger ?? sessionCleanupLedger;
-    const entries = (await ledger.list(options.projectId)).filter((entry) => (!options.provider || entry.provider === options.provider) && !options.inFlight.has(entry.sessionId));
+    const entries = (await ledger.list(options.projectId)).filter((entry) => !options.inFlight.has(entry.sessionId));
     if (!entries.length) return { attempted: false, result: emptySessionCleanupResult() };
     const targets: RemovedSessionTargets = {
         sessionIds: entries.map((entry) => entry.sessionId),
@@ -397,7 +282,6 @@ export async function executePendingSessionCleanups(options: {
         const result = await cleanupRemovedSessions({
             targets,
             projectId: options.projectId,
-            archiveCodex: options.archiveCodex,
             deleteApiConversation: options.deleteApiConversation,
             ledger,
         });
@@ -407,24 +291,22 @@ export async function executePendingSessionCleanups(options: {
     }
 }
 
-/** 删除成功后更新会话列表：只移除已成功项；当前会话被删时切到同模式有效会话，否则创建空白会话。 */
+/** 删除成功后更新会话列表：只移除已成功项；当前会话被删时切到有效会话，否则创建空白会话。 */
 export function nextSessionsAfterRemoval(
     sessions: CanvasAssistantSession[],
     activeSessionId: string | null,
-    mode: CanvasAgentSessionProvider,
     removedSessionIds: string[],
     createBlank: () => CanvasAssistantSession,
 ): { sessions: CanvasAssistantSession[]; activeSessionId: string } {
     const removed = new Set(removedSessionIds);
     const remaining = sessions.filter((session) => !removed.has(session.id));
-    const sameMode = (session: CanvasAssistantSession) => (isCodexCanvasAgentSession(session) ? "codex" : "api") === mode;
     if (activeSessionId && remaining.some((session) => session.id === activeSessionId)) {
         return { sessions: remaining, activeSessionId };
     }
-    const nextActive = remaining.find(sameMode);
+    const nextActive = remaining[0];
     if (nextActive) return { sessions: remaining, activeSessionId: nextActive.id };
     const blank = createBlank();
-    return { sessions: [blank, ...remaining], activeSessionId: blank.id };
+    return { sessions: [blank], activeSessionId: blank.id };
 }
 
 export function validateSessionTitle(raw: string): { ok: true; title: string } | { ok: false; message: string } {
@@ -433,7 +315,7 @@ export function validateSessionTitle(raw: string): { ok: true; title: string } |
     return { ok: true, title };
 }
 
-/** 重命名只更新标题与 updatedAt，不改会话 ID/线程 ID；持久化失败时回滚原标题并抛出可展示错误。 */
+/** 重命名只更新标题与 updatedAt，不改会话 ID；持久化失败时回滚原标题并抛出可展示错误。 */
 export async function persistSessionRename(input: {
     title: string;
     currentTitle: string;

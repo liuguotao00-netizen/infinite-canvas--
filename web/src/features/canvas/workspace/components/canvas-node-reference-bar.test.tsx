@@ -1,4 +1,4 @@
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
@@ -197,5 +197,39 @@ describe("CanvasNodeReferenceBar", () => {
 
         unmount();
         expect(releaseDecoderSpy).toHaveBeenCalledWith(videoEl);
+    });
+
+    test("左侧指针按钮一键进入画布点选参考，右侧 + 号菜单仅展示上传本地文件与从素材库选择且不重复显示画布选择", () => {
+        const onStartSelection = vi.fn();
+        const onUploadFiles = vi.fn();
+        const onOpenAssetPicker = vi.fn();
+        const { container } = render(
+            <CanvasNodeReferenceBar
+                nodeId="target-node"
+                connectedNodes={[]}
+                onStartSelection={onStartSelection}
+                onUploadFiles={onUploadFiles}
+                onOpenAssetPicker={onOpenAssetPicker}
+            />,
+        );
+
+        const pickerBtn = screen.getByRole("button", { name: "从画布选择参考节点" });
+        fireEvent.click(pickerBtn);
+        expect(onStartSelection).toHaveBeenCalledWith("target-node");
+
+        const addBtn = screen.getByRole("button", { name: "添加参考输入" });
+        fireEvent.click(addBtn);
+
+        expect(screen.getByText("上传本地文件")).toBeTruthy();
+        expect(screen.getByText("从素材库选择")).toBeTruthy();
+        expect(screen.queryByText(/从画布选择/)).toBeNull();
+
+        const fileInput = container.querySelector('input[data-reference-upload-input="target-node"]') as HTMLInputElement;
+        const imgFile = new File(["png"], "ref.png", { type: "image/png" });
+        fireEvent.change(fileInput, { target: { files: [imgFile] } });
+        expect(onUploadFiles).toHaveBeenCalledWith("target-node", [imgFile]);
+
+        fireEvent.click(screen.getByText("从素材库选择"));
+        expect(onOpenAssetPicker).toHaveBeenCalledWith("target-node");
     });
 });

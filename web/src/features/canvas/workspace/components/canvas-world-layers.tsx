@@ -78,6 +78,8 @@ type CanvasWorldLayersProps = {
     onUpdateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onNodeTitleChange: (nodeId: string, title: string) => void;
     onToggleGroupCollapsed?: (groupId: string) => void;
+    onOpenStackFocus?: (stackId: string) => void;
+    onConvertNoteToText?: (noteId: string) => void;
     onChangeGroupAccentColor?: (groupId: string, color: CanvasGroupAccentColor) => void;
     onChangeGroupFolderStyle?: (groupId: string, style: CanvasGroupFolderStyle) => void;
     onToggleBatch: (nodeId: string) => void;
@@ -89,6 +91,8 @@ type CanvasWorldLayersProps = {
     onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
     onOpenMediaVersions: (node: CanvasNodeData) => void;
     onOpenTextEditor: (node: CanvasNodeData) => void;
+    onEditAnchorCard?: (node: CanvasNodeData) => void;
+    anchorCardRemoteRevisions?: Readonly<Record<string, number>>;
     onSelectReference: (nodeId: string) => void;
     onNodeContextMenu: (event: ReactMouseEvent, nodeId: string) => void;
     onRemoveNode?: (nodeId: string) => void;
@@ -170,6 +174,8 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
     );
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => handlersRef.current.onNodeTitleChange(nodeId, title), []);
     const handleToggleGroupCollapsed = useCallback((groupId: string) => handlersRef.current.onToggleGroupCollapsed?.(groupId), []);
+    const handleOpenStackFocus = useCallback((stackId: string) => handlersRef.current.onOpenStackFocus?.(stackId), []);
+    const handleConvertNoteToText = useCallback((noteId: string) => handlersRef.current.onConvertNoteToText?.(noteId), []);
     const handleChangeGroupAccentColor = useCallback((groupId: string, color: CanvasGroupAccentColor) => handlersRef.current.onChangeGroupAccentColor?.(groupId, color), []);
     const handleChangeGroupFolderStyle = useCallback((groupId: string, style: CanvasGroupFolderStyle) => handlersRef.current.onChangeGroupFolderStyle?.(groupId, style), []);
     const handleToggleBatch = useCallback((nodeId: string) => handlersRef.current.onToggleBatch(nodeId), []);
@@ -184,6 +190,7 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
     const handleExportPanoramaFourViews = useCallback((node: CanvasNodeData, views: PanoramaFourViewItem[]) => handlersRef.current.onExportPanoramaFourViews?.(node, views), []);
     const handleOpenMediaVersions = useCallback((node: CanvasNodeData) => handlersRef.current.onOpenMediaVersions(node), []);
     const handleOpenTextEditor = useCallback((node: CanvasNodeData) => handlersRef.current.onOpenTextEditor(node), []);
+    const handleEditAnchorCard = useCallback((node: CanvasNodeData) => handlersRef.current.onEditAnchorCard?.(node), []);
     const handleSelectReference = useCallback((nodeId: string) => handlersRef.current.onSelectReference(nodeId), []);
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => handlersRef.current.onNodeContextMenu(event, nodeId), []);
     const handleRemoveNode = useCallback((nodeId: string) => handlersRef.current.onRemoveNode?.(nodeId), []);
@@ -418,6 +425,8 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         onUpdateNodeMetadata={props.onUpdateNodeMetadata ? handleUpdateNodeMetadata : undefined}
                         onTitleChange={handleNodeTitleChange}
                         onToggleGroupCollapsed={handleToggleGroupCollapsed}
+                        onOpenStackFocus={props.onOpenStackFocus ? handleOpenStackFocus : undefined}
+                        onConvertNoteToText={props.onConvertNoteToText ? handleConvertNoteToText : undefined}
                         onChangeGroupAccentColor={handleChangeGroupAccentColor}
                         onChangeGroupFolderStyle={props.onChangeGroupFolderStyle ? handleChangeGroupFolderStyle : undefined}
                         onToggleBatch={handleToggleBatch}
@@ -429,6 +438,12 @@ function CanvasWorldLayersImpl(props: CanvasWorldLayersProps) {
                         onExportPanoramaFourViews={props.onExportPanoramaFourViews ? handleExportPanoramaFourViews : undefined}
                         onOpenMediaVersions={handleOpenMediaVersions}
                         onOpenTextEditor={handleOpenTextEditor}
+                        onEditAnchorCard={props.onEditAnchorCard ? handleEditAnchorCard : undefined}
+                        anchorCardRemoteRevision={
+                            node.metadata?.sourceCardId
+                                ? props.anchorCardRemoteRevisions?.[node.metadata.sourceCardId]
+                                : undefined
+                        }
                         onSelectReference={handleSelectReference}
                         onContextMenu={handleNodeContextMenu}
                     />

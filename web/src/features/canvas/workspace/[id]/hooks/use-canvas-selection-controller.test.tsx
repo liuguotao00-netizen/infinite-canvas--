@@ -154,6 +154,32 @@ describe("useCanvasSelectionController (W5-05 & W2-C1)", () => {
         expect(single.setDialogNodeId).toHaveBeenLastCalledWith("locked-img");
     });
 
+    test("单击角色卡、商品卡及其他无底部生成面板节点（含锁定态）不打开底部生图面板", () => {
+        for (const type of [
+            CanvasNodeType.Character,
+            CanvasNodeType.Product,
+            CanvasNodeType.ColorGrade,
+            CanvasNodeType.MediaConversion,
+            CanvasNodeType.Director,
+            CanvasNodeType.Group,
+        ]) {
+            const node = makeNode(`node-${type}`, type);
+            const normal = setupController([node]);
+            act(() => {
+                normal.result.current.handleNodeMouseDown(pointerEvent(), node.id);
+                normal.interaction.pointer("up", { pointerId: 1, x: 120, y: 120 });
+            });
+            expect(normal.setDialogNodeId).toHaveBeenLastCalledWith(null);
+
+            const lockedNode = makeNode(`locked-${type}`, type, { locked: true });
+            const locked = setupController([lockedNode]);
+            act(() => {
+                locked.result.current.handleNodeMouseDown(pointerEvent(), lockedNode.id);
+            });
+            expect(locked.setDialogNodeId).toHaveBeenLastCalledWith(null);
+        }
+    });
+
     test("setPointerCapture 抛错时容错降级，不卡死 InteractionCoordinator 租约", () => {
         const { result, interaction } = setupController([makeNode("n1")]);
         const target = document.createElement("div");

@@ -9,7 +9,7 @@ import type { AiConfig } from "@/shared/lib/model-config-pure";
 import type { CanvasConnection, CanvasGenerationMode as CanvasNodeGenerationMode, CanvasNodeData } from "@/shared/types/canvas";
 
 import type { CanvasNodeTaskRun } from "./canvas-generation-task-types";
-import type { NodeGenerationContext } from "./components/canvas-node-generation";
+import type { NodeGenerationContext } from "./canvas-generation-context";
 
 /** 画布生成执行器宿主契约，独立成纯类型文件以断除 use-canvas-generation-executor 与各 executor 的互引环。 */
 export type CanvasGenerationHost = {

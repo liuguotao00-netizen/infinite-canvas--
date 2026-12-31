@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ConnectionHandle, type Position } from "@/shared/types/canvas";
+import { type CanvasConnection, type CanvasNodeData, type ConnectionHandle, type Position } from "@/shared/types/canvas";
+import { isGroupHidingChildren } from "../lib/canvas-stack";
 import type { EditorDocument } from "../editor/document";
 import type { InteractionCoordinator, PointerSample } from "../interaction/coordinator";
 import { connectionPolicy } from "./policy";
@@ -32,7 +33,7 @@ function visibleConnectionHitNodes(nodes: readonly CanvasNodeData[]): CanvasNode
     const collapsedGroups = new Set<string>();
     for (const node of nodes) {
         if (node.metadata?.isBatchRoot && !node.metadata.imageBatchExpanded) collapsedBatchRoots.add(node.id);
-        if (node.type === CanvasNodeType.Group && node.metadata?.collapsed) collapsedGroups.add(node.id);
+        if (isGroupHidingChildren(node)) collapsedGroups.add(node.id);
     }
     return nodes.filter((node) => {
         if (node.metadata?.batchRootId && collapsedBatchRoots.has(node.metadata.batchRootId)) return false;

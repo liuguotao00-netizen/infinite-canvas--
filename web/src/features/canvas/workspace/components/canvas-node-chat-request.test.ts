@@ -9,7 +9,7 @@ vi.mock("@/shared/api/generation-task/generation-task", async () => {
 import { requestImageQuestion } from "@/shared/api/image";
 import { defaultConfig } from "@/shared/lib/model-config-pure";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
-import { buildNodeChatMessages, buildNodeGenerationContext } from "./canvas-node-generation";
+import { buildNodeChatMessages, buildNodeGenerationContext } from "../canvas-generation-context";
 
 beforeEach(() => {
     runCanvasTextTask.mockReset();

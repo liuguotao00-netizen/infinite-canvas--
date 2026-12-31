@@ -33,7 +33,7 @@ type CanvasInteractionOptions = {
     enabled?: boolean;
     /** 未物化空白草稿在服务端尚无画布记录，为 true 时禁用 work/actions 查询与轮询。 */
     isDraftProject?: boolean;
-    /** API 会话消息：供审批投影恢复使用；Codex 不传。 */
+    /** API 会话消息：供审批投影恢复使用。 */
     messages?: readonly CanvasAssistantMessage[];
 };
 

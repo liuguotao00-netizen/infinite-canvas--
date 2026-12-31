@@ -1,5 +1,6 @@
 import { canonicalGenerationMetadata, readNodeGenerationSpec } from "@/features/canvas/lib/generation-contract";
 import { GENERATION_OPTION_FIELDS } from "@/features/canvas/lib/generation-contract.generated";
+import { normalizeCharacterCardData } from "@/shared/lib/anchor-cards";
 import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { resolvedMediaConfig } from "@/shared/lib/media-settings";
 import { resolveCompatibleModel, resolveModelGenerationDefaults } from "@/shared/lib/model-selection";
@@ -43,16 +44,42 @@ export function buildGenerationConfig(global: AiConfig, node: CanvasNodeData | u
         ...(mode === "image" && meta.size ? { imageSize: meta.size } : {}),
         ...(mode === "video" && meta.seconds ? { videoSeconds: meta.seconds } : {}),
     }) || preferred : preferred;
-    const config = { ...routing, model, count };
+    const workflowFieldValues =
+        meta.workflowFieldValues && typeof meta.workflowFieldValues === "object" && !Array.isArray(meta.workflowFieldValues)
+            ? meta.workflowFieldValues
+            : undefined;
+    const config = { ...routing, model, count, ...(workflowFieldValues ? { workflowFieldValues } : {}) };
     if (mode === "text") return config;
-    if (mode === "audio") return {
-        ...config,
-        audioVoice: meta.audioVoice || global.audioVoice || defaultConfig.audioVoice,
-        audioFormat: meta.audioFormat || global.audioFormat || defaultConfig.audioFormat,
-        audioSpeed: meta.audioSpeed || global.audioSpeed || defaultConfig.audioSpeed,
-        audioInstructions: meta.audioInstructions || global.audioInstructions || defaultConfig.audioInstructions,
-        audioMode: meta.audioMode || global.audioMode || defaultConfig.audioMode,
-    };
+    if (mode === "audio") {
+        // P0-18：角色卡连入音频节点时，有绑定声音样本或显式参考音频则默认走 unified_edit，纯预设音色时自动继承角色卡 voiceId。
+        let upstreamCharacterVoiceId = "";
+        let upstreamHasVoiceSample = false;
+        for (const upstream of inputs) {
+            if (upstream.type !== CanvasNodeType.Character) continue;
+            const card = normalizeCharacterCardData(upstream.metadata?.characterCard);
+            if (!upstreamCharacterVoiceId && card.voiceId) upstreamCharacterVoiceId = card.voiceId;
+            if (card.voiceSampleResourceKey || card.voiceSampleUrl) upstreamHasVoiceSample = true;
+        }
+        const hasAudioSampleRef = Boolean(meta.referenceAudioNodeId || upstreamHasVoiceSample);
+        const resolvedAudioMode =
+            meta.audioMode
+            || (hasAudioSampleRef ? "unified_edit" : undefined)
+            || global.audioMode
+            || defaultConfig.audioMode;
+        const resolvedAudioVoice =
+            meta.audioVoice
+            || (resolvedAudioMode !== "unified_edit" && upstreamCharacterVoiceId ? upstreamCharacterVoiceId : "")
+            || global.audioVoice
+            || defaultConfig.audioVoice;
+        return {
+            ...config,
+            audioVoice: resolvedAudioVoice,
+            audioFormat: meta.audioFormat || global.audioFormat || defaultConfig.audioFormat,
+            audioSpeed: meta.audioSpeed || global.audioSpeed || defaultConfig.audioSpeed,
+            audioInstructions: meta.audioInstructions || global.audioInstructions || defaultConfig.audioInstructions,
+            audioMode: resolvedAudioMode,
+        };
+    }
     if (mode === "video") {
         const defaults = resolveModelGenerationDefaults(config, model, mode, {
             size: meta.size || global.videoSize || global.size,
@@ -84,26 +111,45 @@ export function buildGenerationConfig(global: AiConfig, node: CanvasNodeData | u
             videoGenerateAudio: defaults.videoGenerateAudio ?? meta.generateAudio ?? global.videoGenerateAudio ?? defaultConfig.videoGenerateAudio,
             videoCharacterOrientation: meta.characterOrientation || global.videoCharacterOrientation || defaultConfig.videoCharacterOrientation,
             videoWatermark: defaults.videoWatermark ?? meta.watermark ?? global.videoWatermark ?? defaultConfig.videoWatermark,
+            videoPromptExtend: meta.videoPromptExtend ?? global.videoPromptExtend ?? defaultConfig.videoPromptExtend,
+            videoOutputFormat: meta.videoOutputFormat ?? global.videoOutputFormat ?? defaultConfig.videoOutputFormat,
+            videoCameraFixed: meta.videoCameraFixed ?? global.videoCameraFixed ?? defaultConfig.videoCameraFixed,
+            videoReturnLastFrame: meta.videoReturnLastFrame ?? global.videoReturnLastFrame ?? defaultConfig.videoReturnLastFrame,
             fpsBand: meta.fpsBand || global.fpsBand,
         }, mode);
     }
     const panorama = node.type === CanvasNodeType.Panorama;
-    const imageParameters = typeof meta.imageParameters === "string" ? meta.imageParameters || undefined : JSON.stringify(meta.imageParameters);
+    const nodeImageParameters = parseImageParameters(meta.imageParameters);
+    const hasNodeImageParameters = Object.keys(nodeImageParameters).length > 0;
+    const globalImageParameters = parseImageParameters(global.imageParameters);
     const defaults = resolveModelGenerationDefaults(config, model, "image", {
         size: panorama ? PANORAMA_IMAGE_SIZE : meta.size,
-        imageResolution: meta.imageResolution, imageParameters, quality: meta.quality,
-        transparentBackground: meta.transparentBackground, count,
+        imageResolution: meta.imageResolution,
+        ...(hasNodeImageParameters ? { imageParameters: nodeImageParameters } : {}),
+        quality: meta.quality,
+        transparentBackground: meta.transparentBackground,
+        count,
     }, {
         size: panorama ? PANORAMA_IMAGE_SIZE : defaultConfig.size,
-        imageResolution: defaultConfig.imageResolution, quality: defaultConfig.quality,
-        imageParameters: JSON.stringify(global.imageParameters || {}), transparentBackground: global.imageParameters?.transparentBackground, count,
+        imageResolution: defaultConfig.imageResolution,
+        quality: defaultConfig.quality,
+        imageParameters: globalImageParameters,
+        transparentBackground:
+            globalImageParameters.transparentBackground !== undefined
+                ? String(globalImageParameters.transparentBackground)
+                : undefined,
+        count,
     });
-    const parameters = parseImageParameters(defaults.imageParameters ?? imageParameters ?? global.imageParameters);
+    const parameters = parseImageParameters(
+        defaults.imageParameters ?? (hasNodeImageParameters ? nodeImageParameters : globalImageParameters),
+    );
     const result = {
-        ...config, count: defaults.count ?? count,
+        ...config,
+        count: defaults.count ?? count,
         quality: defaults.quality ?? meta.quality ?? defaultConfig.quality,
         imageResolution: defaults.imageResolution ?? meta.imageResolution ?? defaultConfig.imageResolution ?? "",
-        imageParameters: Object.fromEntries(Object.entries(parameters).map(([key, value]) => [key, String(value)])),
+        // 保持强类型 ImageParameterValue（string | number | boolean），禁止 String(value) 污染布尔与整数参数。
+        imageParameters: parameters,
         size: panorama ? PANORAMA_IMAGE_SIZE : defaults.size ?? meta.size ?? defaultConfig.size,
     };
     const ratio = referenceRatio({ ...node, metadata: meta }, inputs);

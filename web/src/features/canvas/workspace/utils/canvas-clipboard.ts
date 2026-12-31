@@ -1,5 +1,6 @@
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle, prepareCanvasNodeForClipboard } from "@/features/canvas/lib/canvas-node-copy";
 import { CONFIG_REFERENCE_PATTERN } from "@/features/canvas/lib/canvas-prompt-tokens";
+import { getCanvasHiddenNodeIds } from "@/features/canvas/lib/canvas-selection";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 
 export type CanvasClipboard = {
@@ -94,7 +95,11 @@ export function buildPastedCanvasNodes(
         return { pastedNodes: [], nextConnections: [], unresolvedReferences: [`待粘贴内容超过 ${CANVAS_CLIPBOARD_MAX_ITEMS} 条，请拆小选区后重试`] };
     }
     if (!clipboard.nodes.length) return { pastedNodes: [], nextConnections: [], unresolvedReferences: [] };
-    const bounds = clipboard.nodes.reduce(
+    // 排除 Stack 与折叠组内部保留历史远端坐标的隐藏成员，仅按可见顶层节点计算包围盒中心偏移 (dx, dy)。
+    const hiddenClipboardIds = getCanvasHiddenNodeIds(clipboard.nodes);
+    const visibleBoundsNodes = clipboard.nodes.filter((node) => !hiddenClipboardIds.has(node.id));
+    const boundsSource = visibleBoundsNodes.length ? visibleBoundsNodes : clipboard.nodes;
+    const bounds = boundsSource.reduce(
         (acc, node) => ({
             left: Math.min(acc.left, node.position.x),
             top: Math.min(acc.top, node.position.y),
@@ -147,11 +152,25 @@ export function buildPastedCanvasNodes(
         const isMediaNode =
             node.type === CanvasNodeType.Image ||
             node.type === CanvasNodeType.Panorama ||
+            node.type === CanvasNodeType.MediaConversion ||
             node.type === CanvasNodeType.Video ||
             node.type === CanvasNodeType.Audio;
         if (isMediaNode && !next.storageKey && typeof next.content === "string" && next.content.startsWith("blob:")) {
             delete next.content;
             next.status = "idle";
+            if (node.type === CanvasNodeType.MediaConversion && next.mediaConversion) {
+                next.mediaConversion = { ...next.mediaConversion, status: "idle", errorMessage: undefined };
+            }
+        }
+        // 清理预处理节点中携带瞬态 blob: 的结果或过时状态，避免跨画布粘贴产生裂图。
+        if (node.type === CanvasNodeType.MediaConversion && next.mediaConversion) {
+            const conv = next.mediaConversion as Record<string, unknown>;
+            if (typeof conv.resultUrl === "string" && conv.resultUrl.startsWith("blob:")) {
+                delete conv.resultUrl;
+            }
+            if (!next.storageKey && !next.content && next.mediaConversion.status === "completed") {
+                next.mediaConversion = { ...next.mediaConversion, status: "idle" };
+            }
         }
         for (const key of ["groupId", "firstFrameNodeId", "lastFrameNodeId", "referenceAudioNodeId"] as const) {
             const reference = next[key];
@@ -161,6 +180,9 @@ export function buildPastedCanvasNodes(
             if (mapped) (next as Record<string, unknown>)[key] = mapped;
             else {
                 delete (next as Record<string, unknown>)[key];
+                if (key === "firstFrameNodeId") delete next.firstFrameSlotId;
+                if (key === "lastFrameNodeId") delete next.lastFrameSlotId;
+                if (key === "referenceAudioNodeId") delete next.referenceAudioSlot;
                 const label: Record<typeof key, string> = {
                     groupId: "所属分组",
                     firstFrameNodeId: "首帧引用",
@@ -168,6 +190,34 @@ export function buildPastedCanvasNodes(
                     referenceAudioNodeId: "参考音频引用",
                 };
                 noteUnresolved(node, `的${label[key]}来自选区外，已移除`);
+            }
+        }
+        // P1-29：按 idMap 重映射或清理音频多角色配音绑定中的旧节点引用，杜绝跨画布粘贴遗留幽灵 ID。
+        if (Array.isArray(next.audioVoiceBindings) && next.audioVoiceBindings.length > 0) {
+            const remappedBindings: Array<{ characterNodeId: string; audioNodeId: string }> = [];
+            let droppedBindings = 0;
+            for (const binding of next.audioVoiceBindings) {
+                if (!binding) continue;
+                const mappedChar = resolveMappedRef(binding.characterNodeId, true);
+                const mappedAudio = resolveMappedRef(binding.audioNodeId, true);
+                if (mappedChar && mappedAudio) {
+                    remappedBindings.push({ characterNodeId: mappedChar, audioNodeId: mappedAudio });
+                } else {
+                    droppedBindings += 1;
+                }
+            }
+            if (remappedBindings.length > 0) next.audioVoiceBindings = remappedBindings;
+            else delete next.audioVoiceBindings;
+            if (droppedBindings > 0) {
+                noteUnresolved(node, "的角色音色绑定指向选区外节点，已移除");
+            }
+        }
+        // P1-29：重映射或清理 3D 导演台项目中的上游画布节点引用。
+        if (next.directorProject && typeof next.directorProject === "object") {
+            const remappedDirector = remapDirectorProjectNodeRefs(next.directorProject, (refId) => resolveMappedRef(refId, true));
+            next.directorProject = remappedDirector.value;
+            if (remappedDirector.removedCount > 0) {
+                noteUnresolved(node, "的 3D 导演台场景引用来自选区外，已清理");
             }
         }
         const composerContent = next.composerContent;
@@ -245,6 +295,35 @@ export function buildPastedCanvasNodes(
     }
 
     return { pastedNodes, nextConnections, unresolvedReferences };
+}
+
+const DIRECTOR_NODE_REF_KEYS = new Set(["sourceNodeId", "panoramaNodeId", "backdropNodeId", "nodeId"]);
+
+/** 递归重映射或清理 3D 导演台项目中的画布节点 ID 引用。 */
+function remapDirectorProjectNodeRefs(
+    raw: unknown,
+    resolveRef: (nodeId: string) => string | undefined,
+): { value: unknown; removedCount: number } {
+    let removedCount = 0;
+    const visit = (value: unknown): unknown => {
+        if (Array.isArray(value)) return value.map(visit);
+        if (!value || typeof value !== "object") return value;
+        const next: Record<string, unknown> = {};
+        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+            if (DIRECTOR_NODE_REF_KEYS.has(key) && typeof entry === "string" && entry.trim()) {
+                const mapped = resolveRef(entry.trim());
+                if (mapped) {
+                    next[key] = mapped;
+                } else {
+                    removedCount += 1;
+                }
+                continue;
+            }
+            next[key] = visit(entry);
+        }
+        return next;
+    };
+    return { value: visit(structuredClone(raw)), removedCount };
 }
 
 type ClipboardUrlMedia = { kind: "image" | "video" | "share"; url: string };

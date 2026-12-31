@@ -1,7 +1,8 @@
 import type { GenerationSpec, ReferenceBinding } from "@/features/canvas/lib/generation-contract.generated";
-import type { CanvasNodeData } from "@/shared/types/canvas";
+import type { CanvasConnection, CanvasNodeData } from "@/shared/types/canvas";
 import { CanvasNodeType } from "@/shared/types/canvas";
-import { canvasNodeMediaIdentity } from "@/features/canvas/lib/canvas-node-asset";
+import { canvasNodeMediaIdentity, normalizeCanvasMediaResourceKey } from "@/features/canvas/lib/canvas-node-asset";
+import { readBakedColorGradeMedia, resolveColorGradeUpstreamVisual } from "./node-input-expansion";
 
 type EffectiveInputKind = "image" | "video" | "audio" | "text";
 type EffectiveInputRole = ReferenceBinding["role"];
@@ -10,6 +11,8 @@ type EffectiveInputResolution = ReferenceBinding["resolution"];
 /** 候选资源：来自连线、@ 引用或显式配置，不等于最终有效输入。 */
 export type EffectiveInputCandidate = {
     nodeId?: string;
+    /** 节点内结构化槽位标识（如商品卡图片 ID 或 `"character-voice"`），配合真实 nodeId 替代 `::` 伪 ID。 */
+    slotId?: string;
     /** 稳定资源身份，例如 resource:<id>；临时地址不构成身份。 */
     resourceId?: string;
     kind: EffectiveInputKind;
@@ -37,6 +40,7 @@ export type EffectiveInput = {
     resolution: EffectiveInputResolution;
     origin: "binding" | "mention" | "connection";
     nodeId?: string;
+    slotId?: string;
     resourceId?: string;
     title?: string;
     storageKey?: string;
@@ -93,8 +97,11 @@ function nodeText(node: CanvasNodeData) {
     return trimmed || undefined;
 }
 
-/** 将画布节点投影为候选资源；主媒体身份取稳定资源键，不把标签或临时 URL 当作身份。 */
-export function effectiveInputCandidateFromNode(node: CanvasNodeData): EffectiveInputCandidate | undefined {
+/** 将画布节点投影为候选资源；主媒体身份取稳定资源键，支持 MediaConversion 主图与 ColorGrade 烘焙/上游结果。 */
+export function effectiveInputCandidateFromNode(
+    node: CanvasNodeData,
+    context?: { allNodes?: readonly CanvasNodeData[]; connections?: readonly CanvasConnection[] },
+): EffectiveInputCandidate | undefined {
     if (node.type === CanvasNodeType.Text) {
         const text = nodeText(node);
         if (!text) return undefined;
@@ -111,6 +118,37 @@ export function effectiveInputCandidateFromNode(node: CanvasNodeData): Effective
         node.type === CanvasNodeType.MediaConversion
     ) {
         return mediaCandidate(node, "image");
+    }
+    if (node.type === CanvasNodeType.ColorGrade) {
+        const baked = readBakedColorGradeMedia(node);
+        if (baked) {
+            const resourceId = normalizeCanvasMediaResourceKey(baked.storageKey || baked.content);
+            return {
+                nodeId: node.id,
+                kind: "image",
+                ...(resourceId ? { resourceId } : {}),
+                ...(baked.storageKey ? { storageKey: baked.storageKey } : {}),
+                ...(baked.content ? { url: baked.content, ...(baked.content.startsWith("data:") ? { dataUrl: baked.content } : {}) } : {}),
+                title: node.title,
+                naturalWidth: node.metadata?.naturalWidth,
+                naturalHeight: node.metadata?.naturalHeight,
+            };
+        }
+        if (context?.allNodes?.length && context?.connections?.length) {
+            const upstream = resolveColorGradeUpstreamVisual(node, context.allNodes, context.connections);
+            if (upstream) {
+                const url = upstream.visual.content || upstream.visual.previewUrl || "";
+                const resourceId = normalizeCanvasMediaResourceKey(upstream.visual.storageKey || url);
+                return {
+                    nodeId: node.id,
+                    kind: "image",
+                    ...(resourceId ? { resourceId } : {}),
+                    ...(upstream.visual.storageKey ? { storageKey: upstream.visual.storageKey } : {}),
+                    ...(url ? { url } : {}),
+                    title: node.title,
+                };
+            }
+        }
     }
     return undefined;
 }
@@ -151,12 +189,19 @@ function hasPayload(candidate: EffectiveInputCandidate) {
     return candidate.kind === "text" ? Boolean(candidate.text?.trim()) : Boolean(candidate.url?.trim() || candidate.storageKey?.trim() || candidate.dataUrl?.trim());
 }
 
-function resolveRole(candidate: EffectiveInputCandidate, binding: ReferenceBinding | undefined, firstFrameNodeId?: string, lastFrameNodeId?: string): EffectiveInputRole {
+function resolveRole(
+    candidate: EffectiveInputCandidate,
+    binding: ReferenceBinding | undefined,
+    firstFrameNodeId?: string,
+    lastFrameNodeId?: string,
+    firstFrameSlotId?: string,
+    lastFrameSlotId?: string,
+): EffectiveInputRole {
     if (binding) return binding.role;
     if (candidate.role) return candidate.role;
     if (candidate.kind === "image" && candidate.nodeId) {
-        if (candidate.nodeId === firstFrameNodeId) return "first-frame";
-        if (candidate.nodeId === lastFrameNodeId) return "last-frame";
+        if (candidate.nodeId === firstFrameNodeId && (!firstFrameSlotId || candidate.slotId === firstFrameSlotId)) return "first-frame";
+        if (candidate.nodeId === lastFrameNodeId && (!lastFrameSlotId || candidate.slotId === lastFrameSlotId)) return "last-frame";
     }
     return candidate.kind === "text" ? "source-text" : "reference";
 }
@@ -201,10 +246,32 @@ function scanMentions(prompt: string, candidates: readonly EffectiveInputCandida
     return { mentions, unresolved, hasExplicit: mentions.length > 0 || unresolved.length > 0 };
 }
 
-function matchingCandidate(candidates: readonly EffectiveInputCandidate[], binding: ReferenceBinding) {
+type RuntimeReferenceBinding = ReferenceBinding & { slotId?: string };
+
+function matchingCandidate(candidates: readonly EffectiveInputCandidate[], binding: RuntimeReferenceBinding) {
     const resourceId = normalizeResourceId(binding.resourceId);
+    if (binding.nodeId && binding.slotId) {
+        const exactSlot = candidates.find(
+            (candidate) =>
+                candidate.nodeId === binding.nodeId &&
+                candidate.slotId === binding.slotId &&
+                candidate.kind === binding.mediaType,
+        );
+        if (exactSlot) return exactSlot;
+    }
+    if (binding.nodeId && resourceId) {
+        const exactResource = candidates.find(
+            (candidate) =>
+                candidate.nodeId === binding.nodeId &&
+                candidate.kind === binding.mediaType &&
+                normalizeResourceId(candidate.resourceId || candidate.storageKey) === resourceId,
+        );
+        if (exactResource) return exactResource;
+    }
     return candidates.find((candidate) => {
-        if (binding.nodeId && candidate.nodeId === binding.nodeId) return true;
+        if (binding.nodeId && candidate.nodeId === binding.nodeId) {
+            if (!binding.mediaType || candidate.kind === binding.mediaType) return true;
+        }
         if (resourceId && normalizeResourceId(candidate.resourceId || candidate.storageKey) === resourceId) return true;
         return false;
     });
@@ -222,6 +289,7 @@ function buildEffectiveInput(
         resolution: input.resolution,
         origin: input.origin,
         ...(candidate.nodeId ? { nodeId: candidate.nodeId } : {}),
+        ...(candidate.slotId ? { slotId: candidate.slotId } : {}),
         ...(stableResourceKey(candidate) ? { resourceId: stableResourceKey(candidate) } : {}),
         ...(candidate.title ? { title: candidate.title } : {}),
         ...(candidate.storageKey ? { storageKey: candidate.storageKey } : {}),
@@ -235,7 +303,8 @@ function buildEffectiveInput(
 }
 
 function identityOf(input: EffectiveInput) {
-    return input.resourceId || input.storageKey || input.nodeId || input.bindingId;
+    const base = input.resourceId || input.storageKey || input.nodeId || input.bindingId;
+    return input.slotId ? `${base}#${input.slotId}` : base;
 }
 
 function countsOf(references: readonly EffectiveInput[]): EffectiveInputCounts {
@@ -249,7 +318,9 @@ type ResolveGenerationInputsInput = {
     candidates: readonly EffectiveInputCandidate[];
     spec?: GenerationSpec;
     firstFrameNodeId?: string;
+    firstFrameSlotId?: string;
     lastFrameNodeId?: string;
+    lastFrameSlotId?: string;
     videoReferenceMode?: "all" | "text" | "frames";
 };
 
@@ -328,7 +399,14 @@ export function resolveGenerationInputs(input: ResolveGenerationInputsInput): Re
             for (const candidate of candidates) selected.push({ candidate, origin: "connection" });
         }
         selected.forEach(({ candidate, origin }, index) => {
-            const role = resolveRole(candidate, undefined, input.firstFrameNodeId, input.lastFrameNodeId);
+            const role = resolveRole(
+                candidate,
+                undefined,
+                input.firstFrameNodeId,
+                input.lastFrameNodeId,
+                input.firstFrameSlotId,
+                input.lastFrameSlotId,
+            );
             if (!roleAllowed(candidate.kind, role)) {
                 issues.push({ code: "invalid-role", message: `第 ${index + 1} 个引用的角色与资源类型不匹配`, ...(candidate.nodeId ? { nodeId: candidate.nodeId } : {}) });
                 return;

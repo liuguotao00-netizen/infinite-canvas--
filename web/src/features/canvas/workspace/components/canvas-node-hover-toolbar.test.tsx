@@ -268,6 +268,30 @@ test("图片主工具条平铺区域标注、标注编辑与文字编辑且不�
     cleanup();
 });
 
+test("空视频节点仅保留上传视频与更多操作，不展示依赖视频源的后处理按钮", () => {
+    const emptyVideo = node(CanvasNodeType.Video, {});
+    renderToolbar(emptyVideo, [emptyVideo], {
+        onExtractVideoFrames: vi.fn(),
+        onExtendVideo: vi.fn(),
+        onTrimVideoSegment: vi.fn(),
+        onExtractVideoAudioSample: vi.fn(),
+        onEnhanceVideo: vi.fn(),
+        onDepthVideo: vi.fn(),
+    });
+    expect(screen.getByRole("button", { name: "上传视频" })).toBeInTheDocument();
+    for (const id of ["frames", "extend", "segment", "audioSample", "enhance", "depth"]) {
+        expect(document.querySelector(`[data-hover-toolbar-item="${id}"]`)).toBeNull();
+    }
+    cleanup();
+
+    const emptyText = node(CanvasNodeType.Text, { content: "   " });
+    renderToolbar(emptyText, [emptyText], { onGenerateAudio: vi.fn() });
+    expect(document.querySelector('[data-hover-toolbar-item="editText"]')).not.toBeNull();
+    expect(document.querySelector('[data-hover-toolbar-item="generateImage"]')).toBeNull();
+    expect(document.querySelector('[data-hover-toolbar-item="generateAudio"]')).toBeNull();
+    cleanup();
+});
+
 test("视频节点悬停提供截帧/片段/增强/深度/字幕入口，禁用时显示能力或锁定原因", () => {
     const video = node(CanvasNodeType.Video, { storageKey: "resource:v1", content: "https://cdn.example/v.mp4", durationMs: 5000 });
     const onExtractVideoFrames = vi.fn();
@@ -505,5 +529,102 @@ test("工具菜单传入 onQuickSplit 时，点击切图展开快捷宫格拆分
     fireEvent.click(screen.getByTitle("按行列切分图片"));
     fireEvent.click(screen.getByRole("button", { name: "自由分割线…" }));
     expect(onSplit).toHaveBeenCalledWith(image);
+    cleanup();
+});
+
+test("角色卡与商品卡显示专属悬浮工具条与 ⋯ 菜单，并支持图片在 ⋯ 一键转为锚点卡", () => {
+    const onEditAnchorCard = vi.fn();
+    const onSaveAnchorCardToLibrary = vi.fn();
+    const onSyncAnchorCardFromLibrary = vi.fn();
+    const onViewImage = vi.fn();
+
+    // 1. 角色卡（有定妆照、未入库）：显示编辑档案、存入卡库、预览，不显示同步最新与生成按钮
+    const character = node(CanvasNodeType.Character, {
+        characterCard: {
+            name: "林岚",
+            selectedOutfitId: "o1",
+            outfits: [{ id: "o1", label: "默认造型", storageKey: "resource:char-1" }],
+        },
+    });
+    renderToolbar(character, [character], {
+        onEditAnchorCard,
+        onSaveAnchorCardToLibrary,
+        onSyncAnchorCardFromLibrary,
+        onViewImage,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "编辑卡片详细档案" }));
+    expect(onEditAnchorCard).toHaveBeenCalledWith(character);
+    fireEvent.click(screen.getByRole("button", { name: "将当前卡片存入跨画布卡库" }));
+    expect(onSaveAnchorCardToLibrary).toHaveBeenCalledWith(character);
+    expect(screen.queryByRole("button", { name: "从卡库拉取最新版本覆盖当前画布快照" })).toBeNull();
+    // P0-19：有激活主图的角色卡支持直接全屏预览
+    fireEvent.click(screen.getByRole("button", { name: "全屏预览" }));
+    expect(onViewImage).toHaveBeenCalledWith(character);
+    cleanup();
+
+    // 2. 商品卡（已入库、无图）：显示编辑档案、更新卡库、同步最新，无预览；⋯ 含档案与卡库分组且无保存到素材库
+    const product = node(CanvasNodeType.Product, {
+        sourceCardId: "card-prod-1",
+        sourceCardRevision: 2,
+        productCard: {
+            name: "便携咖啡机",
+            sellingPoints: ["30秒萃取"],
+            activeImageIds: [],
+            images: [],
+        },
+    });
+    renderToolbar(product, [product], {
+        onEditAnchorCard,
+        onSaveAnchorCardToLibrary,
+        onSyncAnchorCardFromLibrary,
+    });
+    expect(screen.queryByRole("button", { name: "全屏预览" })).toBeNull();
+    const updateBtn = screen.getByRole("button", { name: "将当前卡片更新至跨画布卡库" });
+    expect(updateBtn.textContent).toContain("更新卡库");
+    const syncBtn = screen.getByRole("button", { name: "从卡库拉取最新版本覆盖当前画布快照" });
+    expect(syncBtn.textContent).toContain("同步最新");
+    fireEvent.click(syncBtn);
+    expect(onSyncAnchorCardFromLibrary).toHaveBeenCalledWith(product);
+    fireEvent.click(screen.getByRole("button", { name: "节点更多操作" }));
+    expect(screen.getByText("档案与卡库")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "同步卡库最新" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "保存到素材库" })).toBeNull();
+    cleanup();
+
+    // 3. 锁定商品卡：写操作按钮禁用
+    const lockedProduct = node(CanvasNodeType.Product, {
+        locked: true,
+        sourceCardId: "card-prod-1",
+        productCard: {
+            name: "便携咖啡机",
+            sellingPoints: [],
+            activeImageIds: [],
+            images: [],
+        },
+    });
+    renderToolbar(lockedProduct, [lockedProduct], {
+        onEditAnchorCard,
+        onSaveAnchorCardToLibrary,
+        onSyncAnchorCardFromLibrary,
+    });
+    expect(screen.getByRole("button", { name: "编辑卡片详细档案" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "将当前卡片更新至跨画布卡库" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "从卡库拉取最新版本覆盖当前画布快照" })).toBeDisabled();
+    cleanup();
+
+    // 4. 普通有图图片节点在 ⋯ 菜单露出「转为角色卡」「转为商品卡」
+    const image = node(CanvasNodeType.Image, { storageKey: "resource:img-1", content: "https://cdn.example/p.png" });
+    const onConvertImageToCharacterCard = vi.fn();
+    const onConvertImageToProductCard = vi.fn();
+    renderToolbar(image, [image], {
+        onConvertImageToCharacterCard,
+        onConvertImageToProductCard,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "节点更多操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "转为角色卡" }));
+    expect(onConvertImageToCharacterCard).toHaveBeenCalledWith(image);
+    fireEvent.click(screen.getByRole("button", { name: "节点更多操作" }));
+    fireEvent.click(screen.getByRole("button", { name: "转为商品卡" }));
+    expect(onConvertImageToProductCard).toHaveBeenCalledWith(image);
     cleanup();
 });

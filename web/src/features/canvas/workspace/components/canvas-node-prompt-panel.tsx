@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ArrowUp, Clapperboard, LoaderCircle, Maximize2, Plus, Square, X } from "lucide-react";
+import { ArrowLeftRight, ArrowUp, Clapperboard, LoaderCircle, Maximize2, Square, X } from "lucide-react";
 import { Button, InputNumber, Modal, Popover, Segmented, Tooltip } from "antd";
 
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
+import { WorkflowCustomFieldsPopover } from "@/shared/components/workbench/workflow-custom-fields-popover";
 import {
     videoDraftCapabilityFor,
     videoDraftSupportsReferenceOnly,
@@ -12,7 +13,9 @@ import {
 import { canvasModelSelectionPatch, modelRequestOptions, type ModelRequirements } from "@/shared/lib/model-selection";
 import { validateVideoInput } from "@/shared/lib/video-input-plan";
 import { canvasGlassFrostedSurface, CANVAS_GLASS_BACKDROP_CLASS, canvasThemes } from "@/shared/lib/canvas-theme";
-import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { CreditSymbol } from "@/shared/constant/credits";
 import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
@@ -37,7 +40,11 @@ import { CanvasCameraControl } from "./canvas-camera-control";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput, type CanvasPromptChipInputActions } from "../shared/canvas-prompt-chip-input";
-import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import {
+    CanvasNodeReferenceBar,
+    CanvasReferenceAddMenuButton,
+    CanvasReferencePickerButton,
+} from "./canvas-node-reference-bar";
 import {
     PromptFontSizeControl,
     PromptHeightResizeHandle,
@@ -45,14 +52,21 @@ import {
     useCanvasPromptFontSize,
 } from "./canvas-node-prompt-resize";
 import { CanvasPromptReferenceTools } from "./canvas-prompt-reference-tools";
-import { CanvasVideoSettingsPopover, FrameReferenceTile, type CanvasVideoFrameOption, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
+import {
+    CanvasVideoSettingsPopover,
+    findMatchedFrameOption,
+    frameOptionSelectionKey,
+    FrameReferenceTile,
+    type CanvasVideoFrameOption,
+    type CanvasVideoResourceOption,
+} from "./canvas-video-settings-popover";
 import {
     CanvasVideoDraftActions,
     isUpgradeableVideoDraftNode,
     type CanvasVideoDraftActionMode,
 } from "./canvas-video-draft-actions";
 import { CanvasImageLayerControls } from "./canvas-image-layer-controls";
-import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/shared/types/canvas";
 import { isCanvasImageNodeType, isPanoramaNodeType } from "../utils/canvas-panorama";
 import { canvasVideoOperation, canvasVideoReferenceMode, videoMediaMentionIssue, videoReferenceOperation } from "../utils/canvas-video-reference-mode";
 import { planCanvasVideoPanelInput } from "../canvas-video-request";
@@ -77,12 +91,16 @@ type CanvasNodePromptPanelProps = {
     onStop: (nodeId: string) => void;
     mentionReferences?: CanvasResourceReference[];
     connectedNodes?: CanvasNodeData[];
+    allNodes?: readonly CanvasNodeData[];
+    connections?: readonly CanvasConnection[];
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     movableReferenceIds?: ReadonlySet<string>;
     onMoveReference?: (nodeId: string, movedId: string, targetId: string) => void;
     onReplaceReferenceWithNode?: (targetNodeId: string, oldSourceId: string, newSourceId: string) => void;
     onReplaceReferenceWithFile?: (targetNodeId: string, oldSourceId: string, file: File) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
+    onUploadReferenceFiles?: (nodeId: string, files: File[]) => void;
+    onOpenReferenceAssetPicker?: (nodeId: string) => void;
     videoFrameOptions?: CanvasVideoFrameOption[];
     videoResourceOptions?: CanvasVideoResourceOption[];
     onImageSettingsOpenChange?: (open: boolean) => void;
@@ -91,7 +109,7 @@ type CanvasNodePromptPanelProps = {
     onClose?: () => void;
 };
 
-export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onReplaceReferenceWithNode, onReplaceReferenceWithFile, onStartReferenceSelection, onImageSettingsOpenChange, onUpgradeVideoDraft, onCompactPanelWidthChange, onClose }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = EMPTY_MENTION_REFERENCES, connectedNodes = EMPTY_CONNECTED_NODES, allNodes, connections, videoFrameOptions = EMPTY_VIDEO_FRAME_OPTIONS, videoResourceOptions = EMPTY_VIDEO_RESOURCE_OPTIONS, onDisconnectReference, movableReferenceIds, onMoveReference, onReplaceReferenceWithNode, onReplaceReferenceWithFile, onStartReferenceSelection, onUploadReferenceFiles, onOpenReferenceAssetPicker, onImageSettingsOpenChange, onUpgradeVideoDraft, onCompactPanelWidthChange, onClose }: CanvasNodePromptPanelProps) {
     const subscribedRunning = useIsCanvasNodeRunning(projectId, node.id);
     const effectiveRunning = isRunning ?? subscribedRunning;
     const globalConfig = useEffectiveConfig();
@@ -322,13 +340,30 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
         () => extractReferencedMediaNodeIds(prompt, mentionReferences),
         [mentionReferences, prompt],
     );
-    const frameNodeIds = [node.metadata?.firstFrameNodeId, node.metadata?.lastFrameNodeId].filter((id): id is string => Boolean(id));
+    const firstFrameOption = findMatchedFrameOption(videoFrameOptions, node.metadata?.firstFrameNodeId, node.metadata?.firstFrameSlotId);
+    const lastFrameOption = findMatchedFrameOption(videoFrameOptions, node.metadata?.lastFrameNodeId, node.metadata?.lastFrameSlotId);
+    const frameNodeIds = [firstFrameOption?.nodeId, lastFrameOption?.nodeId].filter((id): id is string => Boolean(id));
     const videoMentionIssue =
         mode === "video" && (videoReferenceModeValue === "text" || videoReferenceModeValue === "frames")
         && mediaMentionIds.some((id) => videoReferenceModeValue === "text" || !frameNodeIds.includes(id))
             ? videoMediaMentionIssue(videoReferenceModeValue === "frames" ? "frames" : "text")
             : "";
     const videoDraftMode = mode === "video" && config.videoMode === "draft";
+    const workflowChannelId =
+        mode === "image"
+            ? config.imageChannelId
+            : mode === "video"
+              ? config.videoChannelId
+              : mode === "audio"
+                ? config.audioChannelId || config.activeChannelId
+                : config.textChannelId;
+    const workflowModel =
+        mode !== "text" && isWorkflowProviderProtocol(catalogModelProtocol(config, config.model, workflowChannelId));
+    const customWorkflowFields = useMemo(() => {
+        if (!workflowModel) return [];
+        const cost = catalogModelCostFor(config, config.model, workflowChannelId);
+        return getCustomExposedWorkflowFields(cost?.capabilityConfig);
+    }, [config, workflowChannelId, workflowModel]);
     const hasEffectiveVideoReference = mode === "video" && imageCount + videoCount + audioCount > 0;
     const canDraftReferenceOnly =
         videoDraftMode &&
@@ -338,6 +373,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
         !videoMentionIssue &&
         !videoLimitIssue &&
         (node.metadata?.status === "stopped" ||
+            workflowModel ||
             Boolean(prompt.trim()) ||
             canDraftReferenceOnly ||
             (isPortraitTexture && (hasImageContent || connectedNodes.length > 0 || mentionReferences.length > 0)) ||
@@ -354,19 +390,33 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
             ...(nextProfile?.ratios?.length && !nextProfile.ratios.includes(config.size) ? { size: nextProfile.defaultRatio } : {}),
             ...(next === "frames" ? {
                 firstFrameNodeId: videoFrameOptions[0]?.nodeId,
+                ...(videoFrameOptions[0]?.slotId ? { firstFrameSlotId: videoFrameOptions[0].slotId } : { firstFrameSlotId: undefined }),
                 lastFrameNodeId: videoFrameOptions[1]?.nodeId,
+                ...(videoFrameOptions[1]?.slotId ? { lastFrameSlotId: videoFrameOptions[1].slotId } : { lastFrameSlotId: undefined }),
             } : {
                 firstFrameNodeId: undefined,
+                firstFrameSlotId: undefined,
                 lastFrameNodeId: undefined,
+                lastFrameSlotId: undefined,
             }),
         });
     };
 
-    const setFrameNode = (patch: { first?: string; last?: string }) => {
-        onConfigChange(node.id, {
-            ...(patch.first !== undefined ? { firstFrameNodeId: patch.first || undefined } : {}),
-            ...(patch.last !== undefined ? { lastFrameNodeId: patch.last || undefined } : {}),
-        });
+    const setFrameNode = (patch: { first?: CanvasVideoFrameOption | null; last?: CanvasVideoFrameOption | null }) => {
+        const nextPatch: Partial<CanvasNodeMetadata> = {};
+        if (patch.first !== undefined) {
+            nextPatch.firstFrameNodeId = patch.first?.nodeId || undefined;
+            if (patch.first?.slotId || node.metadata?.firstFrameSlotId) {
+                nextPatch.firstFrameSlotId = patch.first?.slotId || undefined;
+            }
+        }
+        if (patch.last !== undefined) {
+            nextPatch.lastFrameNodeId = patch.last?.nodeId || undefined;
+            if (patch.last?.slotId || node.metadata?.lastFrameSlotId) {
+                nextPatch.lastFrameSlotId = patch.last?.slotId || undefined;
+            }
+        }
+        onConfigChange(node.id, nextPatch);
     };
 
     const submit = (closeExpandedOnSubmit = false) => {
@@ -390,7 +440,8 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
     const panelIconButtonClass = "!h-[30px] !w-[30px] !min-w-[30px] shrink-0 !rounded-full !bg-transparent !p-0";
     const settingsPillClass = "!h-8 !max-w-[172px] !shrink-0 !justify-start !rounded-full !bg-transparent !px-2.5 !text-[12.5px] hover:!bg-[rgb(24_24_27/0.055)] dark:hover:!bg-[rgb(255_255_255/0.07)]";
     const modelPickerPillClass = "!h-8 !max-w-[188px] !min-w-0 !shrink-0 !text-[12.5px]";
-    const frameValue = (id?: string) => (id && videoFrameOptions.some((item) => item.nodeId === id) ? id : "");
+    const firstFrameKey = firstFrameOption ? frameOptionSelectionKey(firstFrameOption) : "";
+    const lastFrameKey = lastFrameOption ? frameOptionSelectionKey(lastFrameOption) : "";
 
     if (showCompactDraftFinalCard) {
         return (
@@ -412,9 +463,11 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
         ? "描述想生成的全景，或上传/连接图片作为参考"
         : isPortraitTexture
           ? "可补充额外人像细节要求，或直接按左上角「人像质感」预设生成"
-          : canDraftReferenceOnly
-            ? "描述要生成的视频内容（可留空，直接按参考素材生成样片）"
-            : promptPlaceholder(mode, hasImageContent, hasTextContent);
+          : workflowModel
+            ? "可选补充提示词，或调整下方「工作流参数」后直接生成"
+            : canDraftReferenceOnly
+              ? "描述要生成的视频内容（可留空，直接按参考素材生成样片）"
+              : promptPlaceholder(mode, hasImageContent, hasTextContent);
 
     const textGenerationCount = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(node.metadata?.count || config.count) || 1))));
 
@@ -438,6 +491,14 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                                 onOpenChange={inExpandedModal ? undefined : onImageSettingsOpenChange}
                                 showSize={!isPanorama}
                             />
+                            {workflowModel && customWorkflowFields.length > 0 ? (
+                                <WorkflowCustomFieldsPopover
+                                    fields={customWorkflowFields}
+                                    values={node.metadata?.workflowFieldValues}
+                                    placement={inExpandedModal ? "topRight" : "topLeft"}
+                                    onChange={(workflowFieldValues) => onConfigChange(node.id, { workflowFieldValues })}
+                                />
+                            ) : null}
                             {node.metadata?.imageLayerGroup ? <CanvasImageLayerControls node={node} onChange={(patch) => onConfigChange(node.id, patch)} /> : null}
                         </>
                     ) : mode === "video" ? (
@@ -458,11 +519,27 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                                 />
                             ) : null}
                             <CanvasVideoSettingsPopover config={config} operation={videoOperation} placement={inExpandedModal ? "topRight" : "topLeft"} buttonClassName={settingsPillClass} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            {workflowModel && customWorkflowFields.length > 0 ? (
+                                <WorkflowCustomFieldsPopover
+                                    fields={customWorkflowFields}
+                                    values={node.metadata?.workflowFieldValues}
+                                    placement={inExpandedModal ? "topRight" : "topLeft"}
+                                    onChange={(workflowFieldValues) => onConfigChange(node.id, { workflowFieldValues })}
+                                />
+                            ) : null}
                         </>
                     ) : mode === "audio" ? (
                         <>
                             <ModelPicker canvasPill className={modelPickerPillClass} config={config} value={config.model} channelId={config.audioChannelId || config.activeChannelId} onChange={(model, channelId) => onConfigChange(node.id, { model, channelId })} capability="audio" showSelectedPrice={false} onMissingConfig={() => openConfigDialog(true)} />
                             <CanvasAudioSettingsPopover config={config} placement={inExpandedModal ? "topRight" : "topLeft"} resourceOptions={videoResourceOptions} metadata={node.metadata} onMetadataChange={(patch) => onConfigChange(node.id, patch)} buttonClassName={settingsPillClass} onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            {workflowModel && customWorkflowFields.length > 0 ? (
+                                <WorkflowCustomFieldsPopover
+                                    fields={customWorkflowFields}
+                                    values={node.metadata?.workflowFieldValues}
+                                    placement={inExpandedModal ? "topRight" : "topLeft"}
+                                    onChange={(workflowFieldValues) => onConfigChange(node.id, { workflowFieldValues })}
+                                />
+                            ) : null}
                         </>
                     ) : (
                         <>
@@ -535,88 +612,81 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
     const promptPanelBody = (
         <div
             data-canvas-no-zoom
-            className="relative pt-9"
+            className="relative"
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            {/* 顶部左上角向左微斜探头参考卡片轨道：置于毛玻璃面板同级外层并预留顶部缓冲，彻底杜绝裁切 */}
-            <div className="absolute left-4 top-2 z-20 flex items-end gap-2">
-                {showVideoFrameTiles ? (
-                    <div className="flex items-end gap-1.5">
-                        <FrameReferenceTile label="首帧" value={frameValue(node.metadata?.firstFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ first: value || "" })} />
-                        <Tooltip title="互换首尾帧">
-                            <button
-                                type="button"
-                                aria-label="互换首尾帧"
-                                disabled={generating || (!frameValue(node.metadata?.firstFrameNodeId) && !frameValue(node.metadata?.lastFrameNodeId))}
-                                className="mb-2.5 grid size-6 shrink-0 cursor-pointer place-items-center rounded-full border transition-all duration-150 hover:scale-105 disabled:cursor-not-allowed disabled:opacity-40"
-                                style={{
-                                    borderColor: theme.toolbar.border,
-                                    color: theme.node.muted,
-                                    background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
-                                }}
-                                onClick={() =>
-                                    setFrameNode({
-                                        first: frameValue(node.metadata?.lastFrameNodeId),
-                                        last: frameValue(node.metadata?.firstFrameNodeId),
-                                    })
-                                }
-                            >
-                                <ArrowLeftRight className="size-3" />
-                            </button>
-                        </Tooltip>
-                        <FrameReferenceTile label="尾帧" value={frameValue(node.metadata?.lastFrameNodeId)} options={videoFrameOptions} theme={theme} onChange={(value) => setFrameNode({ last: value || "" })} />
-                        <button
-                            type="button"
-                            className="mb-0.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[12px] border-[1.5px] border-dashed transition-all duration-150 hover:-translate-y-0.5 hover:border-solid"
-                            style={{
-                                borderColor: theme.toolbar.border,
-                                color: theme.node.muted,
-                                background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
-                                boxShadow: colorTheme === "dark" ? "0 6px 16px rgba(0, 0, 0, 0.32)" : "0 6px 16px rgba(15, 23, 42, 0.08)",
-                            }}
-                            title="从画布选择参考节点"
-                            onClick={() => onStartReferenceSelection?.(node.id)}
-                        >
-                            <Plus className="size-4" />
-                        </button>
-                    </div>
-                ) : (
-                    <CanvasNodeReferenceBar
-                        variant="peek"
-                        nodeId={node.id}
-                        connectedNodes={connectedNodes}
-                        onDisconnect={onDisconnectReference}
-                        onInsertReference={handleInsertReference}
-                        movableIds={movableReferenceIds}
-                        onMove={onMoveReference}
-                        onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
-                        onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
-                        onStartSelection={onStartReferenceSelection}
-                    />
-                )}
-                {isPortraitTexture ? (
-                    <div className="mb-1 flex items-center">
-                        <CanvasPortraitTexturePopover
-                            value={node.metadata?.portraitTexture}
-                            placement="topLeft"
-                            onChange={(portraitTexture) => onConfigChange(node.id, { portraitTexture })}
-                        />
-                    </div>
-                ) : null}
-            </div>
         <div
-            className={`relative rounded-[22px] border px-4 pb-3 pt-4 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
+            className={`relative rounded-[22px] border px-3.5 pb-3 pt-3 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`}
             style={{
                 ...canvasGlassFrostedSurface(colorTheme),
-                background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
                 boxShadow: colorTheme === "dark"
                     ? "0 24px 56px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.07)"
                     : "0 20px 48px rgba(15, 23, 42, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.96)",
             }}
         >
-            <div className="absolute right-3 top-3 z-10 flex items-center gap-0.5">
+            {/* 面板内部顶行：左侧 [鼠标箭头画布点选] + [参考缩略图 / 首尾帧] + [+ 上传或素材库]，右侧面板工具按钮 */}
+            <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {showVideoFrameTiles ? (
+                        <div className="flex items-center gap-1.5">
+                            <CanvasReferencePickerButton nodeId={node.id} onStartSelection={onStartReferenceSelection} />
+                            <FrameReferenceTile label="首帧" value={firstFrameKey} options={videoFrameOptions} theme={theme} onChange={(option) => setFrameNode({ first: option })} />
+                            <Tooltip title="互换首尾帧">
+                                <button
+                                    type="button"
+                                    aria-label="互换首尾帧"
+                                    disabled={generating || (!firstFrameOption && !lastFrameOption)}
+                                    className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-full border transition-all duration-150 hover:scale-105 disabled:cursor-not-allowed disabled:opacity-40"
+                                    style={{
+                                        borderColor: theme.toolbar.border,
+                                        color: theme.node.muted,
+                                        background: colorTheme === "dark" ? "rgba(22, 22, 26, 0.74)" : "rgba(255, 255, 255, 0.78)",
+                                    }}
+                                    onClick={() =>
+                                        setFrameNode({
+                                            first: lastFrameOption ?? null,
+                                            last: firstFrameOption ?? null,
+                                        })
+                                    }
+                                >
+                                    <ArrowLeftRight className="size-3" />
+                                </button>
+                            </Tooltip>
+                            <FrameReferenceTile label="尾帧" value={lastFrameKey} options={videoFrameOptions} theme={theme} onChange={(option) => setFrameNode({ last: option })} />
+                            <CanvasReferenceAddMenuButton
+                                nodeId={node.id}
+                                onUploadFiles={onUploadReferenceFiles}
+                                onOpenAssetPicker={onOpenReferenceAssetPicker}
+                            />
+                        </div>
+                    ) : (
+                        <CanvasNodeReferenceBar
+                            nodeId={node.id}
+                            connectedNodes={connectedNodes}
+                            allNodes={allNodes}
+                            connections={connections}
+                            onDisconnect={onDisconnectReference}
+                            onInsertReference={handleInsertReference}
+                            movableIds={movableReferenceIds}
+                            onMove={onMoveReference}
+                            onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
+                            onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
+                            onStartSelection={onStartReferenceSelection}
+                            onUploadFiles={onUploadReferenceFiles}
+                            onOpenAssetPicker={onOpenReferenceAssetPicker}
+                        />
+                    )}
+                    {isPortraitTexture ? (
+                        <CanvasPortraitTexturePopover
+                            value={node.metadata?.portraitTexture}
+                            placement="topLeft"
+                            onChange={(portraitTexture) => onConfigChange(node.id, { portraitTexture })}
+                        />
+                    ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
                 {mode === "video" ? (
                     <Popover
                         trigger="click"
@@ -629,7 +699,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                                 className="w-[228px] rounded-xl border p-2 shadow-xl"
                                 data-canvas-no-zoom
                                 style={{
-                                    background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.96)" : "rgba(255, 255, 255, 0.98)",
+                                    background: colorTheme === "dark" ? "rgba(22, 22, 26, 0.97)" : "rgba(255, 255, 255, 0.98)",
                                     borderColor: theme.toolbar.border,
                                     color: theme.node.text,
                                 }}
@@ -690,6 +760,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                         <Button type="text" className={panelIconButtonClass} style={{ color: theme.node.muted }} icon={<X className="size-3.5" />} onClick={onClose} aria-label="关闭" />
                     </Tooltip>
                 ) : null}
+                </div>
             </div>
             <CanvasPromptChipInput
                 value={prompt}
@@ -698,7 +769,7 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                 autoLinkEnabled={autoLinkEnabled}
                 onChange={updatePrompt}
                 onSubmit={() => submit(false)}
-                className="mt-4 w-full resize-none overflow-y-auto rounded-xl px-1 py-1 leading-relaxed outline-none"
+                className="w-full resize-none overflow-y-auto rounded-xl px-1 py-1 leading-relaxed outline-none"
                 style={{ background: "transparent", color: theme.node.text, height: compactEditorHeight, fontSize }}
                 placeholder={effectivePlaceholder}
             />
@@ -755,10 +826,12 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                             />
                         </div>
                     ) : null}
-                    <div className="shrink-0">
+                    <div className="mb-2 shrink-0">
                         <CanvasNodeReferenceBar
                             nodeId={node.id}
                             connectedNodes={connectedNodes}
+                            allNodes={allNodes}
+                            connections={connections}
                             onDisconnect={onDisconnectReference}
                             onInsertReference={handleInsertReference}
                             movableIds={movableReferenceIds}
@@ -766,6 +839,8 @@ export function CanvasNodePromptPanel({ node, projectId = "", isRunning, onPromp
                             onReplaceReferenceWithNode={onReplaceReferenceWithNode ? (oldId, newId) => onReplaceReferenceWithNode(node.id, oldId, newId) : undefined}
                             onReplaceReferenceWithFile={onReplaceReferenceWithFile ? (oldId, file) => onReplaceReferenceWithFile(node.id, oldId, file) : undefined}
                             onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }}
+                            onUploadFiles={onUploadReferenceFiles}
+                            onOpenAssetPicker={onOpenReferenceAssetPicker ? (nodeId) => { setExpanded(false); onOpenReferenceAssetPicker(nodeId); } : undefined}
                         />
                     </div>
                     <CanvasPromptChipInput

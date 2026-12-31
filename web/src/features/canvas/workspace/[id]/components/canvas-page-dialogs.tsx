@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Button, Modal } from "antd";
 
 import { useCanvasNode } from "@/features/canvas";
@@ -21,6 +22,7 @@ import { CanvasNodeAnnotationDialog } from "../../components/canvas-node-annotat
 import { CanvasNodeSplitDialog } from "../../components/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog } from "../../components/canvas-node-upscale-dialog";
 import { CanvasPanoramaConfigModal } from "../../components/canvas-panorama-config-modal";
+import { extractNodePrimaryVisual } from "@/features/canvas/editor/node-registry";
 import { FullscreenPreview } from "../../components/canvas-fullscreen-preview";
 import { CanvasHistoryDrawer } from "../../components/canvas-history-drawer";
 import { CanvasNodeSearchModal } from "../../components/canvas-node-search-modal";
@@ -29,17 +31,22 @@ import { CanvasPoseLibraryModal } from "../../components/canvas-pose-library-mod
 import { CanvasDrawingEditorModal } from "../../components/canvas-drawing-editor-modal";
 import { CanvasCollageDialog } from "../../components/canvas-collage-dialog";
 import { CanvasVideoMergeDialog } from "../../components/canvas-video-merge-dialog";
+import { CanvasAnchorCardLibraryModal } from "../../components/canvas-anchor-card-library-modal";
 import { resolvePanoramaSourceNode } from "../../utils/canvas-panorama";
-import { AssetPickerModal } from "@/features/assets";
+import {
+    normalizeCharacterCardData,
+    normalizeProductCardData,
+} from "@/features/canvas/lib/canvas-anchor-cards";
+import { AssetPickerModal, CharacterCardEditorModal, ProductCardEditorModal, type AnchorCardCanvasMediaOption } from "@/features/assets";
 import { useMediaDialogNode } from "../hooks/use-media-dialog-node";
 import type { CanvasPageModel } from "../canvas-page-model";
 
 /** CanvasPageDialogs：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
-    const { state, renderData, nodeActions, nodeLayout, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, imageRegionEdit, imageAnnotation, extraTools, videoMerge } = view;
-    const { message, assetInsertPositionRef, openConfigDialog, effectiveConfig, currentProject, nodes, nodesRef, setNodes, setSelectedNodeIds, clearConfirmOpen, setClearConfirmOpen, assetPickerOpen, setAssetPickerOpen, assetPickerTab, setInfoNodeId, setCropNodeId, setOutpaintNodeId, setAudioTrimNodeId, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, trimmingAudio, audioStemNodeId, setSplitNodeId, setUpscaleNodeId, setPanoramaConfigNodeId, regionEditNodeId, annotationDialog, setAnnotationDialog, setPreviewNodeId, setMediaVersionNodeId, setTextEditorNodeId, setVideoFrameNodeId, videoSegmentDialog, setVideoSegmentDialog, setVideoEnhanceNodeId, setVideoDepthNodeId } = state;
+    const { state, renderData, nodeActions, nodeLayout, imports, audioTrim, audioStem, mediaActions, video, imageEdit, imageTextEdit, imageLayerDecomposition, imageRegionEdit, imageAnnotation, extraTools, videoMerge, anchorCards } = view;
+    const { message, assetInsertPositionRef, assetLinkTargetNodeIdRef, openConfigDialog, effectiveConfig, currentProject, nodes, nodesRef, selectedNodeIds, setNodes, setSelectedNodeIds, clearConfirmOpen, setClearConfirmOpen, assetPickerOpen, setAssetPickerOpen, assetPickerTab, setInfoNodeId, setCropNodeId, setOutpaintNodeId, setAudioTrimNodeId, audioTrimStart, setAudioTrimStart, audioTrimEnd, setAudioTrimEnd, trimmingAudio, audioStemNodeId, setSplitNodeId, setUpscaleNodeId, setPanoramaConfigNodeId, regionEditNodeId, annotationDialog, setAnnotationDialog, setPreviewNodeId, setMediaVersionNodeId, setTextEditorNodeId, setAnchorCardEditorNodeId, anchorCardLibraryOpen, setAnchorCardLibraryOpen, anchorCardLibraryTab, setVideoFrameNodeId, videoSegmentDialog, setVideoSegmentDialog, setVideoEnhanceNodeId, setVideoDepthNodeId } = state;
     const { getBatchGroupNodes } = mediaActions;
-    const { infoNode, audioTrimNode, audioTrimTooShort, previewNode, mediaVersionNode, textEditorNode } = renderData;
+    const { infoNode, audioTrimNode, audioTrimTooShort, previewNode, mediaVersionNode, textEditorNode, anchorCardEditorNode } = renderData;
     const cropNode = useMediaDialogNode(renderData.cropNode, message, view.media);
     const outpaintNode = useMediaDialogNode(renderData.outpaintNode, message, view.media);
     const splitNode = useMediaDialogNode(renderData.splitNode, message, view.media);
@@ -59,6 +66,63 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
     const { extractAudio } = audioTrim;
     const { downloadNodeImage } = mediaActions;
     const { cropImageNode, outpaintImageNode, splitImageNode, upscaleImageNode, createPanoramaFromImageNode } = imageEdit;
+
+    // 为角色卡 Studio 提供当前画布内可直接点选绑定的图片与音频节点（复用节点自定义标题）。
+    const isEditingCharacter = anchorCardEditorNode?.type === CanvasNodeType.Character;
+    const canvasImageOptions = useMemo<AnchorCardCanvasMediaOption[]>(() => {
+        if (!isEditingCharacter) return [];
+        return nodes
+            .filter(
+                (item) =>
+                    (item.type === CanvasNodeType.Image || item.type === CanvasNodeType.Panorama) &&
+                    Boolean(item.metadata?.storageKey || item.metadata?.content || item.metadata?.previewContent),
+            )
+            .map((item) => ({
+                id: item.id,
+                title: item.title || "画布图片",
+                storageKey: item.metadata?.storageKey,
+                previewUrl: item.metadata?.content || item.metadata?.previewContent,
+            }));
+    }, [isEditingCharacter, nodes]);
+
+    const canvasAudioOptions = useMemo<AnchorCardCanvasMediaOption[]>(() => {
+        if (!isEditingCharacter) return [];
+        return nodes
+            .filter((item) => item.type === CanvasNodeType.Audio && Boolean(item.metadata?.storageKey || item.metadata?.content))
+            .map((item) => ({
+                id: item.id,
+                title: item.title || "画布音频",
+                storageKey: item.metadata?.storageKey,
+                previewUrl: item.metadata?.content,
+                durationMs: item.metadata?.durationMs,
+            }));
+    }, [isEditingCharacter, nodes]);
+
+    // 对齐影策：打开角色卡弹窗时自动检测当前画布选区中的图片/音频节点，支持一键打包为角色卡。
+    const selectedImageForCharacterPack = useMemo(
+        () =>
+            anchorCardLibraryOpen
+                ? nodes.find(
+                      (item) =>
+                          selectedNodeIds.has(item.id) &&
+                          item.type === CanvasNodeType.Image &&
+                          Boolean(item.metadata?.storageKey || item.metadata?.content || item.metadata?.previewContent),
+                  )
+                : undefined,
+        [anchorCardLibraryOpen, nodes, selectedNodeIds],
+    );
+    const selectedAudioForCharacterPack = useMemo(
+        () =>
+            anchorCardLibraryOpen
+                ? nodes.find(
+                      (item) =>
+                          selectedNodeIds.has(item.id) &&
+                          item.type === CanvasNodeType.Audio &&
+                          Boolean(item.metadata?.storageKey || item.metadata?.content),
+                  )
+                : undefined,
+        [anchorCardLibraryOpen, nodes, selectedNodeIds],
+    );
 
     return (
         <>
@@ -319,15 +383,24 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                     ? resolvePanoramaSourceNode(activeItemNode, nodes, state.connections)
                     : null;
                 const mediaSourceNode = resolvedPanorama?.sourceNode ?? activeItemNode;
-                if (!(mediaSourceNode.metadata?.content || mediaSourceNode.metadata?.storageKey || mediaSourceNode.metadata?.previewContent)) {
+                // P0-19：统一通过 L1 注册表提取主视觉图，支持锚点卡（角色卡/商品卡）展示首张激活图。
+                const primaryVisual = extractNodePrimaryVisual(mediaSourceNode);
+                const previewSrc =
+                    primaryVisual?.content ||
+                    primaryVisual?.previewUrl ||
+                    mediaSourceNode.metadata?.content ||
+                    mediaSourceNode.metadata?.previewContent ||
+                    "";
+                const previewStorageKey = primaryVisual?.storageKey ?? mediaSourceNode.metadata?.storageKey;
+                if (!previewSrc && !previewStorageKey) {
                     return null;
                 }
                 const currentIndex = group.findIndex((n) => n.id === activeItemNode.id);
                 return (
                     <FullscreenPreview
-                        src={mediaSourceNode.metadata?.content || mediaSourceNode.metadata?.previewContent || ""}
-                        storageKey={mediaSourceNode.metadata?.storageKey}
-                        alt={activeItemNode.title || mediaSourceNode.title || "图片"}
+                        src={previewSrc}
+                        storageKey={previewStorageKey}
+                        alt={primaryVisual?.label || activeItemNode.title || mediaSourceNode.title || "图片"}
                         isVideo={activeItemNode.type === CanvasNodeType.Video}
                         isPanorama={activeItemNode.type === CanvasNodeType.Panorama}
                         proxyGeneratedPanorama={activeItemNode.type === CanvasNodeType.Panorama && Boolean(mediaSourceNode.metadata?.taskId) && !mediaSourceNode.metadata?.storageKey}
@@ -389,7 +462,7 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                 <p className="text-sm opacity-60">这会删除当前画布上的所有节点和连线。</p>
             </Modal>
 
-            <AssetPickerModal open={assetPickerOpen} defaultTab={assetPickerTab} onInsert={handleAssetInsert} onClose={() => { assetInsertPositionRef.current = null; setAssetPickerOpen(false); }} />
+            <AssetPickerModal open={assetPickerOpen} defaultTab={assetPickerTab} onInsert={handleAssetInsert} onClose={() => { assetInsertPositionRef.current = null; assetLinkTargetNodeIdRef.current = null; setAssetPickerOpen(false); }} />
 
             <CanvasHistoryDrawer
                 canvasId={state.projectId}
@@ -405,7 +478,8 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                 projectId={state.projectId}
                 nodes={nodes}
                 onSelectNode={(nodeId) => {
-                    nodeLayout.focusNode(nodeId);
+                    const resolved = view.stackActions.resolveFocusTargetForNode(nodeId);
+                    nodeLayout.focusNode(resolved.focusNodeId);
                 }}
                 onClose={() => extraTools.setSearchOpen(false)}
             />
@@ -452,6 +526,127 @@ export function CanvasPageDialogs({ view }: { view: CanvasPageModel }) {
                 onClose={videoMerge.close}
                 onCancelMerge={videoMerge.cancelMerge}
                 onConfirm={videoMerge.startMerge}
+            />
+
+            {anchorCardEditorNode?.type === CanvasNodeType.Character ? (
+                <CharacterCardEditorModal
+                    open
+                    value={normalizeCharacterCardData({
+                        ...anchorCardEditorNode.metadata?.characterCard,
+                        name: anchorCardEditorNode.metadata?.characterCard?.name || anchorCardEditorNode.title,
+                    })}
+                    title={`编辑角色卡 · ${anchorCardEditorNode.title || "角色卡"}`}
+                    readOnly={Boolean(anchorCardEditorNode.metadata?.locked)}
+                    saving={anchorCards.savingCard}
+                    voices={anchorCards.userVoices}
+                    canvasImages={canvasImageOptions}
+                    canvasAudios={canvasAudioOptions}
+                    sourceCardId={anchorCardEditorNode.metadata?.sourceCardId}
+                    sourceCardRevision={anchorCardEditorNode.metadata?.sourceCardRevision}
+                    remoteRevision={
+                        anchorCardEditorNode.metadata?.sourceCardId
+                            ? anchorCards.remoteRevisionById[anchorCardEditorNode.metadata.sourceCardId]
+                            : undefined
+                    }
+                    onClose={() => setAnchorCardEditorNodeId(null)}
+                    onSubmit={(next) => {
+                        anchorCards.saveAnchorCardNodeData(anchorCardEditorNode.id, next);
+                        setAnchorCardEditorNodeId(null);
+                    }}
+                    onUploadImage={anchorCards.uploadAnchorCardImage}
+                    onUploadAudio={anchorCards.uploadAnchorCardAudio}
+                    onSaveToLibrary={async (current) => {
+                        anchorCards.saveAnchorCardNodeData(anchorCardEditorNode.id, current);
+                        await anchorCards.saveNodeAnchorCardToLibrary(anchorCardEditorNode, current);
+                    }}
+                    onSyncFromLibrary={
+                        anchorCardEditorNode.metadata?.sourceCardId
+                            ? async () => {
+                                await anchorCards.syncNodeAnchorCardFromLibrary(anchorCardEditorNode);
+                            }
+                            : undefined
+                    }
+                />
+            ) : null}
+
+            {anchorCardEditorNode?.type === CanvasNodeType.Product ? (
+                <ProductCardEditorModal
+                    open
+                    value={normalizeProductCardData({
+                        ...anchorCardEditorNode.metadata?.productCard,
+                        name: anchorCardEditorNode.metadata?.productCard?.name || anchorCardEditorNode.title,
+                    })}
+                    title={`编辑商品卡 · ${anchorCardEditorNode.title || "商品卡"}`}
+                    readOnly={Boolean(anchorCardEditorNode.metadata?.locked)}
+                    saving={anchorCards.savingCard}
+                    analyzing={anchorCards.analyzingProduct}
+                    removingBgImageId={anchorCards.removingBgImageId}
+                    sourceCardId={anchorCardEditorNode.metadata?.sourceCardId}
+                    sourceCardRevision={anchorCardEditorNode.metadata?.sourceCardRevision}
+                    remoteRevision={
+                        anchorCardEditorNode.metadata?.sourceCardId
+                            ? anchorCards.remoteRevisionById[anchorCardEditorNode.metadata.sourceCardId]
+                            : undefined
+                    }
+                    onClose={() => setAnchorCardEditorNodeId(null)}
+                    onSubmit={(next) => {
+                        anchorCards.saveAnchorCardNodeData(anchorCardEditorNode.id, next);
+                        setAnchorCardEditorNodeId(null);
+                    }}
+                    onUploadImage={anchorCards.uploadAnchorCardImage}
+                    onRemoveBackgroundToCutout={anchorCards.removeProductImageBackgroundToCutout}
+                    onAnalyzeImages={anchorCards.analyzeProductCardNodeImages}
+                    onSaveToLibrary={async (current) => {
+                        anchorCards.saveAnchorCardNodeData(anchorCardEditorNode.id, current);
+                        await anchorCards.saveNodeAnchorCardToLibrary(anchorCardEditorNode, current);
+                    }}
+                    onSyncFromLibrary={
+                        anchorCardEditorNode.metadata?.sourceCardId
+                            ? async () => {
+                                await anchorCards.syncNodeAnchorCardFromLibrary(anchorCardEditorNode);
+                            }
+                            : undefined
+                    }
+                />
+            ) : null}
+
+            <CanvasAnchorCardLibraryModal
+                open={anchorCardLibraryOpen}
+                defaultKind={anchorCardLibraryTab}
+                characterCards={anchorCards.characterCards}
+                productCards={anchorCards.productCards}
+                loading={anchorCards.libraryLoading}
+                selectedImageNode={selectedImageForCharacterPack}
+                selectedAudioNode={selectedAudioForCharacterPack}
+                onClose={() => {
+                    assetInsertPositionRef.current = null;
+                    setAnchorCardLibraryOpen(false);
+                }}
+                onRefresh={() => void anchorCards.refreshAnchorCardLibrary()}
+                onCreateNew={(kind) => {
+                    const pos = assetInsertPositionRef.current || undefined;
+                    assetInsertPositionRef.current = null;
+                    setAnchorCardLibraryOpen(false);
+                    anchorCards.createAnchorCardNode(
+                        kind === "character" ? CanvasNodeType.Character : CanvasNodeType.Product,
+                        pos,
+                    );
+                }}
+                onQuickCreateCharacter={async (options) => {
+                    const pos = assetInsertPositionRef.current || undefined;
+                    assetInsertPositionRef.current = null;
+                    await anchorCards.quickCreateCharacterCard({ ...options, position: pos });
+                }}
+                onInsertCharacter={(record) => {
+                    const pos = assetInsertPositionRef.current || undefined;
+                    assetInsertPositionRef.current = null;
+                    anchorCards.insertCharacterCardFromLibrary(record, pos);
+                }}
+                onInsertProduct={(record) => {
+                    const pos = assetInsertPositionRef.current || undefined;
+                    assetInsertPositionRef.current = null;
+                    anchorCards.insertProductCardFromLibrary(record, pos);
+                }}
             />
         </>
     );

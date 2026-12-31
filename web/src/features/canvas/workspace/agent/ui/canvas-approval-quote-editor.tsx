@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Check, Film, Image as ImageIcon, Music2, RotateCcw } from "lucide-react";
 
 import { ContractAudioSettingsPanel, type ContractAudioSettingKey } from "@/shared/components/workbench/contract-audio-settings-panel";
-import { ContractVideoSettingsPanel } from "@/shared/components/workbench/contract-video-settings-panel";
+import { ContractVideoSettingsPanel, type VideoSettingKey } from "@/shared/components/workbench/contract-video-settings-panel";
 import { ImageSettingsPanel } from "@/shared/components/workbench/image-settings-panel";
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
@@ -209,7 +209,7 @@ export function CanvasApprovalQuoteEditor({
     };
 
     const handleVideoConfigChange = (
-        key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "fpsBand",
+        key: VideoSettingKey,
         value: string,
     ) => {
         if (key === "size") {

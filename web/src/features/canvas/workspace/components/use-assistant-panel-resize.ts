@@ -1,36 +1,24 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
-import {
-    AGENT_DOCK_MIN_VIEWPORT,
-    clampAgentFloatingBounds,
-    defaultAgentFloatingBounds,
-    readAgentPanelDockPreference,
-    resolveEffectiveAgentDockMode,
-    writeAgentPanelDockPreference,
-    type AgentFloatingBounds,
-    type AgentPanelDockMode,
-} from "../agent/core/agent-panel-dock";
 import type { AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
 
 const PANEL_MOTION_MS = 500;
 
 type UseAssistantPanelResizeOptions = {
     panelStore: AssistantPanelStore;
-    width: number;
     onWidthChange: (width: number) => void;
     onCollapseStart: () => void;
     onCollapse: () => void;
 };
 
 /**
- * 助手面板尺寸与双形态布局 Hook（右侧停靠 + 自由浮动）：
+ * 助手面板尺寸与全屏放大布局 Hook（右侧停靠 ↔ 全屏居中放大 + 画布预览窗）：
  * - 停靠态：拖左边缘改宽与平滑收起；
- * - 浮动态：拖顶栏移动位置、拖右下角调尺寸、窗口缩放自动 clamp 回视口内；
+ * - 全屏态：进入全屏自动打开可拖拽画布预览窗，退出全屏自动还原右侧停靠；
  * - 卸载时自动清理收起定时器与全局指针监听，杜绝内存与光标样式泄漏。
  */
 export function useAssistantPanelResize({
     panelStore,
-    width,
     onWidthChange,
     onCollapseStart,
     onCollapse,
@@ -38,30 +26,11 @@ export function useAssistantPanelResize({
     const collapseTimerRef = useRef<number | null>(null);
     const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
-    const [dockPreference, setDockPreference] = useState<AgentPanelDockMode>(() => readAgentPanelDockPreference());
-    const [viewportSize, setViewportSize] = useState(() => ({
-        width: typeof window === "undefined" ? 1440 : window.innerWidth,
-        height: typeof window === "undefined" ? 900 : window.innerHeight,
-    }));
-    const [floatingBounds, setFloatingBounds] = useState<AgentFloatingBounds>(() =>
-        defaultAgentFloatingBounds(
-            typeof window === "undefined" ? 1440 : window.innerWidth,
-            typeof window === "undefined" ? 900 : window.innerHeight,
-            width,
-        ),
-    );
+    const [isExpanded, setIsExpanded] = useState(false);
+    const [previewOpen, setPreviewOpen] = useState(false);
 
     useEffect(() => {
-        if (typeof window === "undefined") return;
-        const onResize = () => {
-            const nextWidth = window.innerWidth;
-            const nextHeight = window.innerHeight;
-            setViewportSize({ width: nextWidth, height: nextHeight });
-            setFloatingBounds((prev) => clampAgentFloatingBounds(prev, nextWidth, nextHeight));
-        };
-        window.addEventListener("resize", onResize);
         return () => {
-            window.removeEventListener("resize", onResize);
             if (collapseTimerRef.current !== null) {
                 window.clearTimeout(collapseTimerRef.current);
                 collapseTimerRef.current = null;
@@ -71,19 +40,26 @@ export function useAssistantPanelResize({
         };
     }, []);
 
-    const canDock = viewportSize.width >= AGENT_DOCK_MIN_VIEWPORT;
-    const isFloating = resolveEffectiveAgentDockMode(dockPreference, viewportSize.width) === "floating";
-
-    const toggleDockMode = useCallback(() => {
-        setDockPreference((current) => {
-            const next: AgentPanelDockMode = current === "floating" ? "docked" : "floating";
-            writeAgentPanelDockPreference(next);
-            if (next === "floating") {
-                setFloatingBounds(defaultAgentFloatingBounds(window.innerWidth, window.innerHeight, width));
-            }
+    const toggleExpanded = useCallback(() => {
+        setIsExpanded((current) => {
+            const next = !current;
+            setPreviewOpen(next);
             return next;
         });
-    }, [width]);
+    }, []);
+
+    const exitExpanded = useCallback(() => {
+        setIsExpanded(false);
+        setPreviewOpen(false);
+    }, []);
+
+    const openPreview = useCallback(() => {
+        setPreviewOpen(true);
+    }, []);
+
+    const closePreview = useCallback(() => {
+        setPreviewOpen(false);
+    }, []);
 
     const startResize = useCallback(
         (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -132,97 +108,12 @@ export function useAssistantPanelResize({
         [onWidthChange, panelStore],
     );
 
-    const startFloatingMove = useCallback(
-        (event: ReactPointerEvent<HTMLDivElement>) => {
-            if (!isFloating || event.button !== 0) return;
-            const target = event.target as HTMLElement | null;
-            if (target?.closest("button,input,textarea,a,[role='button']")) return;
-            event.preventDefault();
-            activeDragCleanupRef.current?.();
-            const originX = event.clientX;
-            const originY = event.clientY;
-            const initial = floatingBounds;
-
-            const onMove = (moveEvent: PointerEvent) => {
-                setFloatingBounds(
-                    clampAgentFloatingBounds(
-                        {
-                            ...initial,
-                            x: initial.x + (moveEvent.clientX - originX),
-                            y: initial.y + (moveEvent.clientY - originY),
-                        },
-                        window.innerWidth,
-                        window.innerHeight,
-                    ),
-                );
-            };
-
-            const cleanup = () => {
-                document.body.style.userSelect = "";
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", cleanup);
-                window.removeEventListener("pointercancel", cleanup);
-                if (activeDragCleanupRef.current === cleanup) activeDragCleanupRef.current = null;
-            };
-
-            activeDragCleanupRef.current = cleanup;
-            document.body.style.userSelect = "none";
-            window.addEventListener("pointermove", onMove);
-            window.addEventListener("pointerup", cleanup);
-            window.addEventListener("pointercancel", cleanup);
-        },
-        [floatingBounds, isFloating],
-    );
-
-    const startFloatingResize = useCallback(
-        (event: ReactPointerEvent<HTMLButtonElement>) => {
-            if (!isFloating || event.button !== 0) return;
-            event.preventDefault();
-            event.stopPropagation();
-            activeDragCleanupRef.current?.();
-            const originX = event.clientX;
-            const originY = event.clientY;
-            const initial = floatingBounds;
-
-            const onMove = (moveEvent: PointerEvent) => {
-                setFloatingBounds(
-                    clampAgentFloatingBounds(
-                        {
-                            ...initial,
-                            width: initial.width + (moveEvent.clientX - originX),
-                            height: initial.height + (moveEvent.clientY - originY),
-                        },
-                        window.innerWidth,
-                        window.innerHeight,
-                    ),
-                );
-            };
-
-            const cleanup = () => {
-                document.body.style.cursor = "";
-                document.body.style.userSelect = "";
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", cleanup);
-                window.removeEventListener("pointercancel", cleanup);
-                if (activeDragCleanupRef.current === cleanup) activeDragCleanupRef.current = null;
-            };
-
-            activeDragCleanupRef.current = cleanup;
-            document.body.style.cursor = "nwse-resize";
-            document.body.style.userSelect = "none";
-            window.addEventListener("pointermove", onMove);
-            window.addEventListener("pointerup", cleanup);
-            window.addEventListener("pointercancel", cleanup);
-        },
-        [floatingBounds, isFloating],
-    );
-
     const collapse = useCallback(() => {
+        if (collapseTimerRef.current !== null) return;
         panelStore.getState().setClosing(true);
+        setIsExpanded(false);
+        setPreviewOpen(false);
         onCollapseStart();
-        if (collapseTimerRef.current !== null) {
-            window.clearTimeout(collapseTimerRef.current);
-        }
         collapseTimerRef.current = window.setTimeout(() => {
             collapseTimerRef.current = null;
             onCollapse();
@@ -230,13 +121,13 @@ export function useAssistantPanelResize({
     }, [onCollapse, onCollapseStart, panelStore]);
 
     return {
+        isExpanded,
+        previewOpen,
+        toggleExpanded,
+        exitExpanded,
+        openPreview,
+        closePreview,
         startResize,
         collapse,
-        canDock,
-        isFloating,
-        floatingBounds,
-        toggleDockMode,
-        startFloatingMove,
-        startFloatingResize,
     };
 }

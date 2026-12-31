@@ -488,4 +488,109 @@ describe("CanvasInteractionApproval 批量媒体审批卡", () => {
         fireEvent.click(screen.getByRole("button", { name: "定位目标节点" }));
         expect(onFocusNode).toHaveBeenCalledWith("node-1");
     });
+
+    it("渲染 stage=bridge 本机设备操作审批卡：展示操作预览并强制禁用「本会话自动允许」", () => {
+        const waiting: NonNullable<CanvasAgentWork["waiting"]> = {
+            id: "w-bridge-1",
+            runtime: "api",
+            kind: "approval",
+            runId: "run-br",
+            callId: "call-br",
+            tool: "bridge_submit_job",
+            formId: "ap-br",
+            formVersion: 1,
+            status: "waiting",
+            canResume: false,
+        };
+        const bridgeCard: ActionCard = {
+            intent: {
+                projectId: "p1",
+                conversationId: "c1",
+                runtime: "api",
+                runId: "run-br",
+                callId: "call-br",
+                tool: "bridge_submit_job",
+                stage: "bridge",
+                version: 1,
+                digest: "digest-br",
+                revision: 2,
+                command: JSON.stringify({
+                    action: "submit",
+                    callHash: "sha256:abc123",
+                    jobInput: {
+                        deviceId: "dev-mac-1",
+                        command: "mcp.call",
+                        summary: "调用本地 Blender 渲染产品主图",
+                        timeoutSec: 180,
+                    },
+                    preview: {
+                        kind: "bridge",
+                        title: "提交本机 Bridge 任务 · mcp.call",
+                        description: "该操作将在你绑定的本地电脑上执行受控命令，请确认设备与参数无误。",
+                        items: [
+                            {
+                                operation: "mcp.call",
+                                summary: "调用本地 Blender 渲染产品主图",
+                                details: { deviceId: "dev-mac-1", timeoutSec: 180 },
+                            },
+                        ],
+                    },
+                }),
+            },
+            approval: { approvalId: "ap-br", state: "pending", expiresAt: "2030-01-01T00:00:00Z" },
+            attempt: { state: "waiting" },
+        };
+
+        const resolution = resolveCanvasInteraction({
+            scope: { account: "u1", projectId: "p1", conversationId: "c1", runtime: "api" },
+            work: { version: 3, waiting },
+            actions: [bridgeCard],
+            run: {
+                runId: "run-br",
+                projectId: "p1",
+                conversationId: "c1",
+                waitingCall: {
+                    waitingCallId: "w-bridge-1",
+                    runtime: "api",
+                    kind: "approval",
+                    callId: "call-br",
+                    tool: "bridge_submit_job",
+                    formId: "ap-br",
+                    formVersion: 1,
+                    status: "waiting",
+                },
+                toolEvents: [
+                    {
+                        id: "call-br",
+                        name: "bridge_submit_job",
+                        status: "pending",
+                        pendingCode: "waiting_approval",
+                        approvalId: "ap-br",
+                        waitingCallId: "w-bridge-1",
+                        formVersion: 1,
+                    },
+                ],
+            },
+            now: Date.parse("2026-01-01T00:00:00Z"),
+        });
+
+        const onDecide = vi.fn();
+        render(
+            <CanvasInteractionApproval
+                model={resolution.pending!}
+                projectId="p1"
+                pending={false}
+                onDecide={onDecide}
+                onRequote={vi.fn().mockResolvedValue(undefined)}
+                onAllowSessionAuto={vi.fn().mockResolvedValue(undefined)}
+            />,
+        );
+
+        expect(screen.getByText("提交本机 Bridge 任务 · mcp.call")).toBeTruthy();
+        expect(screen.getByText("调用本地 Blender 渲染产品主图")).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "本会话自动允许" })).toBeNull();
+
+        fireEvent.click(screen.getByRole("button", { name: "批准本机执行" }));
+        expect(onDecide).toHaveBeenCalledWith(resolution.pending, "approved");
+    });
 });

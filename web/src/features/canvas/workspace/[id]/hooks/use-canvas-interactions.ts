@@ -86,6 +86,7 @@ type CanvasImportActions = ReturnType<typeof useCanvasImports>;
 type CanvasInteractionsExtras = {
     viewport: Pick<CanvasViewportActions, "screenToCanvas" | "getCanvasCenter" | "zoomCanvasIn" | "zoomCanvasOut" | "zoomToActualSize" | "fitCanvasContent" | "fitCanvasSelection">;
     nodeActions: Pick<CanvasNodeActions, "deleteNodes" | "deleteConnection" | "createGroupFromSelection" | "deselectCanvas"> & Partial<Pick<CanvasNodeActions, "duplicateNode">>;
+    stackActions?: { createStackFromSelection: () => string | null };
     editor: CanvasEditor;
     imports: Pick<CanvasImportActions, "createImageFileNode" | "createVideoFileNode">;
     extraTools?: Pick<CanvasExtraToolsModel, "setSearchOpen" | "toggleFocusMode" | "startBatchConnect" | "handleEscapePriority">;
@@ -100,6 +101,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
     const { message, navigate, historyPausedRef, containerRef, rafRef, nodeDraggingRef, alignmentContextRef, dragRef, cleanupAssetImages, createProject, renameProject, currentProject, isDraftProject, nodesRef, setNodes, setConnections, setChatSessions, setActiveChatId, setAgentConfig, setSelectedNodeIds, setAgentReferenceNodeClick, selectedConnectionId, setSelectedConnectionId, connectionStyle, setHoveredNodeId, setNodeStackOrder, setSelectionBox, setContextMenu, setNodeCreatePosition, setToolbarNodeId, nodeImageSettingsOpen, setDialogNodeId, setInfoNodeId, setCropNodeId, setTitleEditing, titleDraft, setTitleDraft, setIsNodeDragging, setDropTargetGroupId, cancelInteractionMode, referencePickerNodeId, resolvedAgentConfig, connectionsRef, selectedNodeIdsRef, viewportRef, selectionBoxRef, projectId, commitProjectPatch, agentPanel, setAgentPanel, setAssistantMounted, setShortcutsOpen } = page;
     const { screenToCanvas, getCanvasCenter, zoomCanvasIn, zoomCanvasOut, zoomToActualSize, fitCanvasContent, fitCanvasSelection } = extras.viewport;
     const { deleteNodes, deleteConnection, createGroupFromSelection, deselectCanvas, duplicateNode } = extras.nodeActions;
+    const stackActions = extras.stackActions;
     const { editor, spatialIndexRef, nodeByIdRef, connectionSpatialIndexRef, visibleConnectionsByIdRef } = extras;
     const { createImageFileNode, createVideoFileNode } = extras.imports;
     const extraTools = extras.extraTools;
@@ -154,6 +156,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
                 createGroup: () => {
                     createGroupFromSelection();
                 },
+                createStack: stackActions ? () => { stackActions.createStackFromSelection(); } : undefined,
                 deleteConnection: () => {
                     if (selectedConnectionId) deleteConnection(selectedConnectionId);
                 },
@@ -174,7 +177,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
                       }
                     : undefined,
             }),
-        [createGroupFromSelection, deleteConnection, duplicateNode, editor, extraTools, fitCanvasContent, fitCanvasSelection, openShortcutsModal, saveCanvasNow, selectedConnectionId, setAgentPanel, setAssistantMounted, setShortcutsOpen, toggleAgentPanel, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
+        [createGroupFromSelection, deleteConnection, duplicateNode, editor, extraTools, fitCanvasContent, fitCanvasSelection, openShortcutsModal, saveCanvasNow, selectedConnectionId, setAgentPanel, setAssistantMounted, setShortcutsOpen, stackActions, toggleAgentPanel, zoomCanvasIn, zoomCanvasOut, zoomToActualSize],
     );
 
     const { clipboardRef, copyNodesToClipboard, copySelectedNodes, pasteCopiedNodes } = useCanvasClipboard({
@@ -266,6 +269,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         historyPausedRef,
         viewportRef,
         nodesRef,
+        connectionsRef,
         spatialIndexRef,
         nodeByIdRef,
         selectedNodeIdsRef,
@@ -283,6 +287,7 @@ export function useCanvasInteractions(page: CanvasInteractionsDeps, extras: Canv
         setSelectionBox,
         onDeselect: deselectCanvas,
         onNodeBringToFront: bringNodeToFront,
+        onWarning: (text) => message.warning(text),
         screenToCanvas,
     });
 

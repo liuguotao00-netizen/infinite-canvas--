@@ -35,7 +35,8 @@ export function CanvasAgentKnowledgePopover({
     const mountPrefs = useKnowledgeStore((state) => state.mountPrefs);
     const loadSources = useKnowledgeStore((state) => state.loadSources);
     const setAutoSystem = useKnowledgeStore((state) => state.setAutoSystem);
-    const setPreset = useKnowledgeStore((state) => state.setPreset);
+    const setPresets = useKnowledgeStore((state) => state.setPresets);
+    const togglePreset = useKnowledgeStore((state) => state.togglePreset);
     const togglePinnedSource = useKnowledgeStore((state) => state.togglePinnedSource);
     const app = App.useApp();
     const message = app.message && typeof app.message.error === "function" ? app.message : staticMessage;
@@ -46,7 +47,7 @@ export function CanvasAgentKnowledgePopover({
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
     const [query, setQuery] = useState("");
 
-    const pref = mountPrefs[projectId] ?? { autoSystem: true, preset: "auto" as const, pinnedSourceIds: [] };
+    const pref = mountPrefs[projectId] ?? { autoSystem: true, presets: [], pinnedSourceIds: [] };
     const pinnedSet = useMemo(() => new Set(pref.pinnedSourceIds), [pref.pinnedSourceIds]);
 
     const activeSources = useMemo(
@@ -106,13 +107,16 @@ export function CanvasAgentKnowledgePopover({
         return pref.pinnedSourceIds.filter((id) => activeSourceIds.has(id)).length;
     }, [activeSourceIds, activeSources.length, pref.pinnedSourceIds]);
 
-    const hasCustomPreset = pref.autoSystem && pref.preset !== "auto";
-    const badgeCount = effectivePinnedCount + (hasCustomPreset ? 1 : 0);
+    const badgeCount = effectivePinnedCount + (pref.autoSystem ? pref.presets.length : 0);
 
     const tooltipText = useMemo(() => {
         const parts: string[] = [];
         if (pref.autoSystem) {
-            parts.push(pref.preset === "auto" ? "系统知识库：智能自动" : `场景：${knowledgePresetLabel(pref.preset)}`);
+            parts.push(
+                pref.presets.length === 0
+                    ? "系统知识库：智能自动"
+                    : `场景：${pref.presets.map(knowledgePresetLabel).join("、")}`,
+            );
         } else {
             parts.push("系统知识库已暂停");
         }
@@ -123,7 +127,7 @@ export function CanvasAgentKnowledgePopover({
             parts.push(names.length ? `已挂载：${names.join("、")}` : `已挂载 ${effectivePinnedCount} 份知识库`);
         }
         return parts.join(" · ");
-    }, [activeSources, effectivePinnedCount, pref.autoSystem, pref.pinnedSourceIds, pref.preset]);
+    }, [activeSources, effectivePinnedCount, pref.autoSystem, pref.pinnedSourceIds, pref.presets]);
 
     const hairline = isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(15, 23, 42, 0.08)";
     const borderStrong = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.22)";
@@ -201,11 +205,35 @@ export function CanvasAgentKnowledgePopover({
                     </span>
                 </button>
 
-                {/* 快捷场景行（总开关关闭时自动收起，零置灰残影） */}
+                {/* 快捷场景行（支持多选切换，空选即智能自动；总开关关闭时自动收起） */}
                 {pref.autoSystem ? (
                     <div className="grid grid-cols-4 gap-1 px-1 pb-1 pt-0.5">
+                        {(() => {
+                            const isAuto = pref.presets.length === 0;
+                            return (
+                                <button
+                                    type="button"
+                                    aria-pressed={isAuto}
+                                    className="inline-flex h-7 cursor-pointer items-center justify-center rounded-[7px] px-1 text-[12px] leading-[18px] transition-colors"
+                                    style={{
+                                        background: isAuto ? activeSoftBg : "transparent",
+                                        color: isAuto ? theme.node.text : theme.node.muted,
+                                        fontWeight: isAuto ? 500 : 400,
+                                    }}
+                                    onMouseEnter={(event) => {
+                                        if (!isAuto) event.currentTarget.style.background = hoverBg;
+                                    }}
+                                    onMouseLeave={(event) => {
+                                        if (!isAuto) event.currentTarget.style.background = "transparent";
+                                    }}
+                                    onClick={() => setPresets(projectId, [])}
+                                >
+                                    智能自动
+                                </button>
+                            );
+                        })()}
                         {KNOWLEDGE_PRESET_OPTIONS.map((option) => {
-                            const active = pref.preset === option.value;
+                            const active = pref.presets.includes(option.value);
                             return (
                                 <button
                                     key={option.value}
@@ -223,7 +251,7 @@ export function CanvasAgentKnowledgePopover({
                                     onMouseLeave={(event) => {
                                         if (!active) event.currentTarget.style.background = "transparent";
                                     }}
-                                    onClick={() => setPreset(projectId, option.value)}
+                                    onClick={() => togglePreset(projectId, option.value)}
                                 >
                                     {option.label}
                                 </button>

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { App, Input, Modal } from "antd";
 import { Check, Compass, Copy, Globe, Image as ImageIcon, PenLine, Plus, Search, X } from "lucide-react";
 
+import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
+import { extractNodePrimaryVisual } from "@/features/canvas/editor/node-registry";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
-import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import type { CanvasNodeData } from "@/shared/types/canvas";
 import { buildPanoramaPrompt, type PanoramaProjection } from "../utils/canvas-panorama";
 
 type PanoramaSourceMode = "ai" | "image";
@@ -60,16 +62,19 @@ export function CanvasPanoramaConfigModal({
 
     const allReferences = useMemo<PanoramaReferenceItem[]>(() => {
         const list: PanoramaReferenceItem[] = [];
+        // 统一消费 L1 注册表 extractNodePrimaryVisual，支持从普通图、全景图、预处理与角色卡/商品卡选取参考图。
         nodes.forEach((node) => {
-            if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Panorama && node.type !== CanvasNodeType.MediaConversion) {
-                return;
-            }
-            const url = node.metadata?.content || node.metadata?.previewContent;
+            const visual = extractNodePrimaryVisual(node);
+            if (!visual) return;
+            const resId = resourceIdFromStorageKey(visual.storageKey);
+            const url = resId
+                ? resourceFileUrl(resId, undefined, { proxy: true })
+                : visual.content || visual.previewUrl || "";
             if (!url) return;
             list.push({
                 id: node.id,
                 url,
-                label: (node.title || "").trim() || `图${list.length + 1}`,
+                label: (node.title || visual.label || "").trim() || `图${list.length + 1}`,
                 color: REF_COLORS[list.length % REF_COLORS.length],
             });
         });

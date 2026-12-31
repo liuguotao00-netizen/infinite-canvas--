@@ -166,3 +166,73 @@ test("placeConnectedNode 贴边防重叠顺排：避开非 Group 可见节点（
     expect(placed.position.x).toBe(196);
     expect(placed.position.y).toBe(224);
 });
+
+test("角色卡与商品卡连线矩阵：禁连入，放行视觉/视频/导演台/文本，商品卡禁连音频而角色卡允许连音频", () => {
+    const charNode: CanvasNodeData = {
+        ...node("char", Type.Character, 0),
+        metadata: {
+            characterCard: {
+                name: "主角",
+                selectedOutfitId: "o1",
+                outfits: [{ id: "o1", label: "默认", storageKey: "resource:char-1" }],
+            },
+        },
+    };
+    const prodNode: CanvasNodeData = {
+        ...node("prod", Type.Product, 0),
+        metadata: {
+            productCard: {
+                name: "保温杯",
+                sellingPoints: ["轻盈"],
+                activeImageIds: ["p1"],
+                images: [{ id: "p1", angle: "front", storageKey: "resource:prod-1" }],
+            },
+        },
+    };
+    const nodes = [
+        charNode,
+        prodNode,
+        node("img", Type.Image, 200),
+        node("pano", Type.Panorama, 200),
+        node("vid", Type.Video, 200),
+        node("txt", Type.Text, 200),
+        node("cfg", Type.Config, 200),
+        node("dir", Type.Director, 200),
+        node("aud", Type.Audio, 200),
+        node("cg", Type.ColorGrade, 200),
+        node("mc", Type.MediaConversion, 200),
+    ];
+    const graph = { nodes, connections: [] };
+
+    // 禁止任何节点连入角色卡或商品卡
+    for (const targetId of ["char", "prod"]) {
+        expect(connectionPolicy(graph, { nodeId: "img", handleType: "source" }, targetId)).toContain("不能连入");
+        expect(connectionPolicy(graph, { nodeId: "txt", handleType: "source" }, targetId)).toContain("不能连入");
+        expect(connectionPolicy(graph, { nodeId: "cfg", handleType: "source" }, targetId)).toContain("不能连入");
+    }
+    expect(connectionPolicy(graph, { nodeId: "char", handleType: "source" }, "prod")).toContain("不能连入");
+
+    // 角色卡可连入图片/全景/视频/文本/配置/导演台/音频/调色/预处理
+    for (const targetId of ["img", "pano", "vid", "txt", "cfg", "dir", "aud", "cg", "mc"]) {
+        expect(connectionPolicy(graph, { nodeId: "char", handleType: "source" }, targetId)).toEqual({
+            fromNodeId: "char",
+            toNodeId: targetId,
+        });
+    }
+
+    // 商品卡可连入图片/全景/视频/文本/配置/导演台/调色/预处理，但禁止连入音频
+    for (const targetId of ["img", "pano", "vid", "txt", "cfg", "dir", "cg", "mc"]) {
+        expect(connectionPolicy(graph, { nodeId: "prod", handleType: "source" }, targetId)).toEqual({
+            fromNodeId: "prod",
+            toNodeId: targetId,
+        });
+    }
+    expect(connectionPolicy(graph, { nodeId: "prod", handleType: "source" }, "aud")).toContain("商品卡");
+
+    // 反向从目标节点拉线到角色卡/商品卡也按真实源->目标方向校验
+    expect(connectionPolicy(graph, { nodeId: "dir", handleType: "target" }, "prod")).toEqual({
+        fromNodeId: "prod",
+        toNodeId: "dir",
+    });
+    expect(connectionPolicy(graph, { nodeId: "aud", handleType: "target" }, "prod")).toContain("商品卡");
+});

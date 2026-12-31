@@ -7,9 +7,10 @@ import { isMimoVoiceCloneModel } from "@/shared/lib/mimo-tts";
 import { audioReferenceCapacity } from "@/shared/lib/model-selection";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { configIncludesModelCapability, type AiConfig } from "@/shared/lib/model-config-pure";
+import { normalizeAudioSlotRef } from "@/features/canvas/generation/domain/node-input-expansion";
 import type { CanvasNodeMetadata } from "@/shared/types/canvas";
 import { CanvasSettingsPopover, type CanvasSettingsPlacement } from "./canvas-settings-popover";
-import { ResourceSinglePicker, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
+import { ResourceSinglePicker, resourceOptionSelectionKey, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
 
 export type CanvasAudioSettingKey = ContractAudioSettingKey;
 
@@ -23,7 +24,7 @@ type CanvasAudioSettingsPopoverProps = {
     placement?: CanvasSettingsPlacement;
 };
 
-/** 画布音频生成设置弹层：复用统一锚定跟随 `CanvasSettingsPopover`。 */
+/** 画布音频生成设置弹层：复用统一锚定跟随 `CanvasSettingsPopover`，透传完整 resourceOptions 与结构化 referenceAudioSlot。 */
 export function CanvasAudioSettingsPopover({
     config,
     onConfigChange,
@@ -35,7 +36,11 @@ export function CanvasAudioSettingsPopover({
 }: CanvasAudioSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const audioOptions = useMemo(() => resourceOptions.filter((item) => item.kind === "audio"), [resourceOptions]);
-    const selectedAudioNodeId = validSelectedAudioNodeId(metadata?.referenceAudioNodeId, audioOptions);
+    const selectedAudioOption = useMemo(
+        () => resolveSelectedAudioOption(metadata?.referenceAudioNodeId, metadata?.referenceAudioSlot, audioOptions),
+        [audioOptions, metadata?.referenceAudioNodeId, metadata?.referenceAudioSlot],
+    );
+    const selectedAudioKey = selectedAudioOption ? resourceOptionSelectionKey(selectedAudioOption) : "";
     const model = config.model || config.audioModel || "";
 
     if (!model || !configIncludesModelCapability(config, model, "audio")) return null;
@@ -43,7 +48,7 @@ export function CanvasAudioSettingsPopover({
     return (
         <CanvasSettingsPopover
             ariaLabel="音频生成设置"
-            summary={audioSettingsSummary(config, selectedAudioNodeId, audioOptions)}
+            summary={audioSettingsSummary(config, selectedAudioOption, audioOptions)}
             width={356}
             placement={placement}
             buttonClassName={
@@ -55,12 +60,17 @@ export function CanvasAudioSettingsPopover({
                 {needsPrimaryAudioReference(model, config, audioOptions.length) ? (
                     <ResourceSinglePicker
                         label="参考音频"
-                        value={selectedAudioNodeId}
+                        value={selectedAudioKey}
                         options={audioOptions}
                         placeholder="请选择音频节点"
                         emptyText={audioOptions.length ? "请选择已连接音频" : "暂无已连接音频节点"}
                         theme={theme}
-                        onChange={(value) => onMetadataChange?.({ referenceAudioNodeId: value || undefined })}
+                        onChange={(option) =>
+                            onMetadataChange?.({
+                                referenceAudioNodeId: option?.nodeId || undefined,
+                                referenceAudioSlot: option?.audioSlot,
+                            })
+                        }
                     />
                 ) : null}
                 <ContractAudioSettingsPanel
@@ -70,7 +80,8 @@ export function CanvasAudioSettingsPopover({
                     showTitle={false}
                     className="space-y-4"
                     referenceAudioLabels={audioOptions.map((item) => item.label)}
-                    references={audioOptions.map((item) => ({ nodeId: item.nodeId, kind: item.kind, label: item.label }))}
+                    // P0-18：传入完整 resourceOptions（含角色卡/参考图与参考音频），保证多角色配音绑定面板正常展示。
+                    references={resourceOptions.map((item) => ({ nodeId: item.nodeId, kind: item.kind, label: item.label }))}
                     onBindingsChange={(bindings) => onMetadataChange?.({ audioVoiceBindings: bindings })}
                 />
             </div>
@@ -78,9 +89,19 @@ export function CanvasAudioSettingsPopover({
     );
 }
 
-function validSelectedAudioNodeId(value: string | undefined, options: CanvasVideoResourceOption[]) {
-    if (value && options.some((item) => item.nodeId === value)) return value;
-    return options.length === 1 ? options[0].nodeId : "";
+function resolveSelectedAudioOption(
+    rawNodeId: string | undefined,
+    explicitSlot: CanvasNodeMetadata["referenceAudioSlot"],
+    options: CanvasVideoResourceOption[],
+): CanvasVideoResourceOption | undefined {
+    const parsed = normalizeAudioSlotRef(rawNodeId, explicitSlot);
+    if (parsed) {
+        const exact = options.find((item) => item.nodeId === parsed.nodeId && item.audioSlot === parsed.slot);
+        if (exact) return exact;
+        const fallback = options.find((item) => item.nodeId === parsed.nodeId);
+        if (fallback) return fallback;
+    }
+    return options.length === 1 ? options[0] : undefined;
 }
 
 function needsPrimaryAudioReference(model: string, config: AiConfig, audioCount: number) {
@@ -88,10 +109,10 @@ function needsPrimaryAudioReference(model: string, config: AiConfig, audioCount:
     return isMimoVoiceCloneModel(model) || (config.audioMode === "unified_edit" && audioReferenceCapacity(config, model) > 0);
 }
 
-function audioSettingsSummary(config: AiConfig, selectedAudioNodeId: string, audioOptions: CanvasVideoResourceOption[]) {
+function audioSettingsSummary(config: AiConfig, selectedAudioOption: CanvasVideoResourceOption | undefined, audioOptions: CanvasVideoResourceOption[]) {
     const model = config.model || config.audioModel || "";
-    if (needsPrimaryAudioReference(model, config, audioOptions.length) && selectedAudioNodeId) {
-        return `${audioOptions.find((item) => item.nodeId === selectedAudioNodeId)?.label || "参考音频"} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
+    if (needsPrimaryAudioReference(model, config, audioOptions.length) && selectedAudioOption) {
+        return `${selectedAudioOption.label || "参考音频"} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
     }
     return `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
 }

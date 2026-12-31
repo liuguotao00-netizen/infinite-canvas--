@@ -3,6 +3,7 @@ import type { CanvasEditor } from "@/features/canvas/editor/canvas-editor";
 import type { PendingConnectionCreate } from "@/features/canvas/connection/draft";
 import { applyCanvasConnectionDraft } from "@/features/canvas/viewport/live";
 import { latchCanvasConnectionApproach } from "@/features/canvas/lib/canvas-connection-tilt";
+import { nodeSupportsBottomPanel } from "@/features/canvas/editor/node-registry";
 import { CanvasNodeType, type CanvasConnection, type ConnectionHandle, type Position } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import { createCanvasNode } from "../../utils/canvas-node-helpers";
@@ -123,7 +124,7 @@ export function useCanvasConnection(page: Host, editor: CanvasEditor, screenToCa
         const reason = editor.connection.create(pending, node);
         if (reason) return page.message.warning(reason);
         editor.select([node.id]);
-        if (![CanvasNodeType.Text, CanvasNodeType.Audio, CanvasNodeType.Director].includes(type)) page.setDialogNodeId(node.id);
+        page.setDialogNodeId(nodeSupportsBottomPanel(type) && type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio ? node.id : null);
     };
     const connectionDisabledReason = (type: CanvasNodeType, pending: PendingConnectionCreate) => editor.connection.reason(pending.connection, candidate(type, pending, "__candidate__"));
     return { handleConnectStart, handleReconnectStart, createConnectedNode, connectionDisabledReason };

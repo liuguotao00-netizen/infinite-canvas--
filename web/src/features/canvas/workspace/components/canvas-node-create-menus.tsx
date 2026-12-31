@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Tooltip } from "antd";
-import { Images, PenTool, PersonStanding, Upload, X } from "lucide-react";
+import { BookUser, Images, PenTool, PersonStanding, Upload, X } from "lucide-react";
 
 import { CANVAS_GLASS_BACKDROP_CLASS, canvasGlassFrostedSurface, canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
@@ -24,9 +24,12 @@ const MENU_WIDTH = 268;
 
 const COMPACT_NODE_HINTS: Partial<Record<CanvasNodeType, string>> = {
     [CanvasNodeType.Text]: "文案 / 剧本",
+    [CanvasNodeType.Note]: "批注 / 灵感备注",
     [CanvasNodeType.Image]: "文生 / 图生",
     [CanvasNodeType.Video]: "动态镜头",
     [CanvasNodeType.Audio]: "旁白 / 音效",
+    [CanvasNodeType.Character]: "角色 / 换装 / 音色",
+    [CanvasNodeType.Product]: "商品图 / 比例 / 卖点",
     [CanvasNodeType.Panorama]: "360° 全景",
     [CanvasNodeType.ColorGrade]: "无损调色",
     [CanvasNodeType.Config]: "批量参数",
@@ -39,6 +42,11 @@ const GENERATE_NODE_TYPES = new Set<CanvasNodeType>([
     CanvasNodeType.Image,
     CanvasNodeType.Video,
     CanvasNodeType.Audio,
+]);
+
+const ANCHOR_CARD_NODE_TYPES = new Set<CanvasNodeType>([
+    CanvasNodeType.Character,
+    CanvasNodeType.Product,
 ]);
 
 function renderCreateMenuIcon(type: CanvasNodeType) {
@@ -252,17 +260,19 @@ export function ConnectionCreateOption({
     );
 }
 
-/** 复用的「生成 / 工具 / 资源」分组添加节点清单（供双击画布菜单与左侧悬浮栏 `+` 入口共用，零双轨）。 */
+/** 复用的「生成 / 资产卡 / 工具 / 资源」分组添加节点清单（供双击画布菜单与左侧悬浮栏 `+` 入口共用，零双轨）。 */
 export function NodeCreateMenuList({
     onCreate,
     onUpload,
     onOpenAssetLibrary,
+    onOpenAnchorCardLibrary,
     onOpenPoseLibrary,
     onOpenDrawingBoard,
 }: {
     onCreate: (type: CanvasNodeType) => void;
     onUpload: () => void;
     onOpenAssetLibrary: () => void;
+    onOpenAnchorCardLibrary?: () => void;
     onOpenPoseLibrary?: () => void;
     onOpenDrawingBoard?: () => void;
 }) {
@@ -272,7 +282,10 @@ export function NodeCreateMenuList({
         ...CANVAS_GENERATE_SUBMENU_SPECS,
         ...CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => GENERATE_NODE_TYPES.has(spec.type)),
     ];
-    const toolSpecs = CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => !GENERATE_NODE_TYPES.has(spec.type));
+    const anchorCardSpecs = CANVAS_TOP_LEVEL_CREATE_SPECS.filter((spec) => ANCHOR_CARD_NODE_TYPES.has(spec.type));
+    const toolSpecs = CANVAS_TOP_LEVEL_CREATE_SPECS.filter(
+        (spec) => !GENERATE_NODE_TYPES.has(spec.type) && !ANCHOR_CARD_NODE_TYPES.has(spec.type),
+    );
 
     return (
         <div className="flex flex-col gap-0.5">
@@ -287,6 +300,31 @@ export function NodeCreateMenuList({
                     onClick={() => onCreate(spec.type)}
                 />
             ))}
+            {anchorCardSpecs.length || onOpenAnchorCardLibrary ? (
+                <>
+                    <MenuDivider color={theme.node.stroke} />
+                    <MenuSectionLabel label="资产卡" color={theme.node.faint} />
+                    {anchorCardSpecs.map((spec) => (
+                        <ConnectionCreateOption
+                            key={spec.type}
+                            theme={theme}
+                            icon={renderCreateMenuIcon(spec.type)}
+                            title={spec.createMenu.title}
+                            description={compactHintFor(spec)}
+                            onClick={() => onCreate(spec.type)}
+                        />
+                    ))}
+                    {onOpenAnchorCardLibrary ? (
+                        <ConnectionCreateOption
+                            theme={theme}
+                            icon={<BookUser className="size-[14px]" strokeWidth={1.8} />}
+                            title="从卡库插入"
+                            description="角色 / 商品卡库"
+                            onClick={onOpenAnchorCardLibrary}
+                        />
+                    ) : null}
+                </>
+            ) : null}
             {toolSpecs.length || onOpenDrawingBoard ? (
                 <>
                     <MenuDivider color={theme.node.stroke} />
@@ -341,13 +379,14 @@ export function NodeCreateMenuList({
     );
 }
 
-/** 画布「添加节点」菜单（Linear 极简紧凑单列：彻底取消二级 hover 子菜单，按生成/工具/资源分组一键直达）。 */
+/** 画布「添加节点」菜单（Linear 极简紧凑单列：彻底取消二级 hover 子菜单，按生成/资产卡/工具/资源分组一键直达）。 */
 export function NodeCreateMenu({
     position,
     containerRef,
     onCreate,
     onUpload,
     onOpenAssetLibrary,
+    onOpenAnchorCardLibrary,
     onOpenPoseLibrary,
     onOpenDrawingBoard,
     onClose,
@@ -357,6 +396,7 @@ export function NodeCreateMenu({
     onCreate: (type: CanvasNodeType) => void;
     onUpload: () => void;
     onOpenAssetLibrary: () => void;
+    onOpenAnchorCardLibrary?: () => void;
     onOpenPoseLibrary?: () => void;
     onOpenDrawingBoard?: () => void;
     onClose: () => void;
@@ -454,6 +494,7 @@ export function NodeCreateMenu({
                 onCreate={onCreate}
                 onUpload={onUpload}
                 onOpenAssetLibrary={onOpenAssetLibrary}
+                onOpenAnchorCardLibrary={onOpenAnchorCardLibrary}
                 onOpenPoseLibrary={onOpenPoseLibrary}
                 onOpenDrawingBoard={onOpenDrawingBoard}
             />

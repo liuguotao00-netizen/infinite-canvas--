@@ -1,7 +1,7 @@
 /**
- * 图片智能扩图（Outpainting）与一键去背景 L1 纯域模块（零 React / 零 DOM）：
+ * 图片智能扩图（Outpainting）L1 纯域模块（零 React / 零 DOM）：
  * - 统一收口目标画幅预设、四向扩展几何计算、扩展后像素尺寸与原图落点矩形；
- * - 生成规范化的扩图与去背景提示词，供前端 L2 适配器与生成用例单源复用。
+ * - 生成规范化的扩图提示词，供前端 L2 适配器与生成用例单源复用。
  */
 
 export type OutpaintAspectPreset = "free" | "16:9" | "9:16" | "4:3" | "3:4" | "1:1" | "21:9";
@@ -144,9 +144,4 @@ export function buildOutpaintPrompt(params: CanvasImageOutpaintParams): string {
     ]
         .filter(Boolean)
         .join("\n");
-}
-
-/** 一键独立去背景规范提示词（与图层分解透明前景契约保持同源口径）。 */
-export function buildRemoveBackgroundPrompt(): string {
-    return "移除图片背景，完整保留画面主体轮廓、细节与自然边缘，输出真实透明背景（alpha=0）的 PNG，保持原图构图、位置与比例不变，不要裁切、不要居中重排、不要用棋盘格或纯色背景冒充透明。";
 }

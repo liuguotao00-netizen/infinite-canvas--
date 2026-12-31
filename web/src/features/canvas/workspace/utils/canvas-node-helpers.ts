@@ -139,7 +139,7 @@ import { CanvasNodeType } from "@/shared/types/canvas";
 import { isCanvasImageNodeType } from "@/features/canvas/workspace/utils/canvas-panorama";
 import type { UploadedFile } from "@/shared/media/file-storage";
 import type { UploadedImage } from "@/shared/media/image-storage";
-import type { NodeGenerationInput } from "@/features/canvas/workspace/components/canvas-node-generation";
+import type { NodeGenerationInput } from "@/features/canvas/workspace/canvas-generation-context";
 
 export function audioExtension(mimeType?: string) {
     if (mimeType?.includes("wav")) return "wav";

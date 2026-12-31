@@ -1,4 +1,5 @@
 import { CanvasNodeType, type CanvasNodeData, type CanvasProject } from "@/shared/types/canvas";
+import { STACK_MIN_COUNT, isStackGroupNode } from "../lib/canvas-stack";
 import type { CanvasDocumentPatch } from "../services/canvas-document-commands";
 
 /** 锁定只改 locked；未发生状态转换时不生成历史。 */
@@ -61,14 +62,29 @@ export function planNodeDeletion(project: CanvasProject, ids: ReadonlySet<string
         if (children.some((child) => protectedIds.has(child))) continue;
         removed.add(id);
         for (const child of children) if (byId.has(child)) removed.add(child);
+        if (isStackGroupNode(node)) {
+            for (const member of project.nodes) {
+                if (member.type !== CanvasNodeType.Group && member.metadata?.groupId === node.id && !protectedIds.has(member.id)) {
+                    removed.add(member.id);
+                }
+            }
+        }
     }
     if (!removed.size) return null;
     for (const node of project.nodes) {
         const children = node.metadata?.batchChildIds;
         if (node.metadata?.isBatchRoot && children?.length && !protectedIds.has(node.id) && children.every((id) => removed.has(id))) removed.add(node.id);
+        if (isStackGroupNode(node) && !protectedIds.has(node.id) && !removed.has(node.id)) {
+            const remainingCount = project.nodes.filter(
+                (member) => member.type !== CanvasNodeType.Group && member.metadata?.groupId === node.id && !removed.has(member.id),
+            ).length;
+            if (remainingCount < STACK_MIN_COUNT) removed.add(node.id);
+        }
     }
     const nodes = project.nodes.filter((node) => !removed.has(node.id)).map((node) => {
-        const ungrouped = node.metadata?.groupId && removed.has(node.metadata.groupId) ? { ...node, metadata: { ...node.metadata, groupId: undefined } } : node;
+        const ungrouped = node.metadata?.groupId && removed.has(node.metadata.groupId)
+            ? { ...node, metadata: { ...node.metadata, groupId: undefined, stackOrder: undefined } }
+            : node;
         return repairBatch(ungrouped, byId, removed);
     });
     const connections = project.connections.filter((edge) => !removed.has(edge.fromNodeId) && !removed.has(edge.toNodeId));

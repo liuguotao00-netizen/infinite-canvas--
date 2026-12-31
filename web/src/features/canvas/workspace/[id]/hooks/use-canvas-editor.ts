@@ -39,7 +39,7 @@ import { appendMediaRecipeStep, createDerivedMediaRecipe } from "../../../media/
 import { formatVideoFrameTime, planVideoFrameGridLayout } from "../../../media/domain/video-frame";
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { CanvasNodeType } from "@/shared/types/canvas";
-import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";
+import { NODE_DEFAULT_SIZE, nodeSupportsBottomPanel } from "@/features/canvas/editor/node-registry";
 import { audioMetadata } from "../../utils/canvas-node-helpers";
 import { historyPorts } from "./use-canvas-history";
 import type { CanvasPageState } from "./use-canvas-page-state";
@@ -119,7 +119,7 @@ export function useCanvasEditor(page: CanvasPageState) {
                 },
             },
             history: historyPorts(projectId, latest),
-            settings: (node) => latest.current.setDialogNodeId((id) => id === node.id ? null : node.id),
+            settings: (node) => latest.current.setDialogNodeId((id) => (!nodeSupportsBottomPanel(node.type) ? null : id === node.id ? null : node.id)),
             preview: (node) => latest.current.setPreviewNodeId(node.id),
         });
         const unbind = bindInteractions(editor.interaction);

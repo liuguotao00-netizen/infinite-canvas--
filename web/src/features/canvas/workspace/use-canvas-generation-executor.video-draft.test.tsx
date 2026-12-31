@@ -40,8 +40,8 @@ vi.mock("@/shared/auth/auth-session", () => ({
     refreshCurrentUser: vi.fn(async () => undefined),
 }));
 
-vi.mock("./components/canvas-node-generation", async () => {
-    const actual = await vi.importActual<typeof import("./components/canvas-node-generation")>("./components/canvas-node-generation");
+vi.mock("./canvas-generation-context", async () => {
+    const actual = await vi.importActual<typeof import("./canvas-generation-context")>("./canvas-generation-context");
     return {
         ...actual,
         hydrateNodeGenerationContext: (...args: unknown[]) => mocks.hydrateNodeGenerationContext(...args),

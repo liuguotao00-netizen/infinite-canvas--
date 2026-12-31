@@ -6,7 +6,8 @@ import { ModelPicker } from "@/shared/components/workbench/model-picker";
 import { resolveVideoOperation } from "@/shared/lib/catalog-capability";
 import { canvasModelSelectionPatch, modelRequestOptions } from "@/shared/lib/model-selection";
 import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
-import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 import { useConfigStore, useEffectiveConfig } from "@/shared/stores/use-config-store";
 import { buildGenerationConfig } from "../../generation/domain/config";
 import { coalesceCanvasImageConfigChange } from "../image-config-change";
@@ -18,6 +19,7 @@ import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasCameraControl } from "./canvas-camera-control";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover, type CanvasVideoFrameOption, type CanvasVideoResourceOption } from "./canvas-video-settings-popover";
+import { WorkflowCustomFieldsPopover } from "@/shared/components/workbench/workflow-custom-fields-popover";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/shared/types/canvas";
 import { useIsCanvasNodeRunning } from "../[id]/hooks/use-canvas-generation-store";
 
@@ -80,6 +82,11 @@ export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning,
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean(node.metadata?.composerContent?.trim());
     const workflowModel = mode !== "text" && isWorkflowProviderProtocol(catalogModelProtocol(config, config.model, modelChannelId(config, mode)));
+    const customWorkflowFields = useMemo(() => {
+        if (!workflowModel) return [];
+        const cost = catalogModelCostFor(config, config.model, modelChannelId(config, mode));
+        return getCustomExposedWorkflowFields(cost?.capabilityConfig);
+    }, [config, mode, workflowModel]);
     const canGenerate = workflowModel || hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
 
     return (
@@ -143,6 +150,13 @@ export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning,
                     <Settings2 className="size-3.5" />
                     组装提示词
                 </button>
+                {workflowModel && customWorkflowFields.length > 0 ? (
+                    <WorkflowCustomFieldsPopover
+                        fields={customWorkflowFields}
+                        values={node.metadata?.workflowFieldValues}
+                        onChange={(workflowFieldValues) => onConfigChange(node.id, { workflowFieldValues })}
+                    />
+                ) : null}
             </div>
 
             <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" ? "grid-cols-[minmax(0,1fr)_148px_92px]" : mode === "video" || mode === "audio" ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
@@ -171,7 +185,7 @@ export function CanvasConfigNodePanel({ node, inputs, projectId = "", isRunning,
                     fullWidth
                 />
                 {mode === "video" ? (
-                    <CanvasVideoSettingsPopover config={config} operation={videoOperation} placement="topRight" buttonClassName="!h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} lastFrameNodeId={node.metadata?.lastFrameNodeId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                    <CanvasVideoSettingsPopover config={config} operation={videoOperation} placement="topRight" buttonClassName="!h-10 !w-full !justify-start !rounded-lg !px-2" frameOptions={videoFrameOptions} resourceOptions={videoResourceOptions} metadata={node.metadata} firstFrameNodeId={node.metadata?.firstFrameNodeId} firstFrameSlotId={node.metadata?.firstFrameSlotId} lastFrameNodeId={node.metadata?.lastFrameNodeId} lastFrameSlotId={node.metadata?.lastFrameSlotId} onFrameChange={(patch) => onConfigChange(node.id, patch)} onMetadataChange={(patch) => onConfigChange(node.id, patch)} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
                     <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName="!h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={handleImageConfigChange} />
                 ) : mode === "audio" ? (

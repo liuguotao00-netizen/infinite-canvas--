@@ -1,4 +1,5 @@
 import { CanvasNodeType, type CanvasNodeData, type ConnectionHandle, type Position } from "@/shared/types/canvas";
+import { isGroupHidingChildren } from "../lib/canvas-stack";
 
 export type PendingConnectionCreate = { connection: ConnectionHandle; position: Position; quick: boolean };
 export type CanvasConnectionDraft = ConnectionHandle & { worldX: number; worldY: number; targetNodeId: string | null };
@@ -34,7 +35,7 @@ function visiblePlacementObstacles(existingNodes: readonly CanvasNodeData[], sel
     const collapsedGroups = new Set<string>();
     for (const item of existingNodes) {
         if (item.metadata?.isBatchRoot && !item.metadata.imageBatchExpanded) collapsedBatchRoots.add(item.id);
-        if (item.type === CanvasNodeType.Group && item.metadata?.collapsed) collapsedGroups.add(item.id);
+        if (isGroupHidingChildren(item)) collapsedGroups.add(item.id);
     }
     return existingNodes.filter((item) => {
         if (item.id === selfId || item.type === CanvasNodeType.Group) return false;

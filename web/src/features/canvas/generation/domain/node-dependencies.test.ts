@@ -153,3 +153,30 @@ test("后端 effectiveinput.BuildNodeInputSnapshot 产出的快照与前端依�
     });
     expect(analysis.changedNodeIds).toEqual([]);
 });
+
+test("workflowFieldValues 变更会触发生成参数失效，恢复原值后回归 current", () => {
+    const wfNode = imageNode("wf-1", {
+        status: "success",
+        storageKey: "resource:wf-out-1",
+        content: "/api/resources/wf-out-1/file",
+        model: "wf-model",
+        channelId: "ch-1",
+        composerContent: "测试工作流",
+        workflowFieldValues: { "field:3:steps": 20, "field:3:cfg": 7 },
+    });
+    const stamped = stampNodeInputSnapshot([wfNode], [wfNode], [], "wf-1");
+    expect(analyzeProjectDependencyImpact(stamped, []).changedNodeIds).toEqual([]);
+
+    const edited = [
+        {
+            ...stamped[0],
+            metadata: {
+                ...stamped[0].metadata,
+                workflowFieldValues: { "field:3:steps": 30, "field:3:cfg": 7 },
+            },
+        },
+    ];
+    const impact = analyzeProjectDependencyImpact(edited, []);
+    expect(impact.changedNodeIds).toEqual(["wf-1"]);
+    expect(impact.impacts.find((item) => item.nodeId === "wf-1")?.changes[0]?.message).toContain("生成参数已变化");
+});

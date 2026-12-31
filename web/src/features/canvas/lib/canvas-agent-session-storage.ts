@@ -1,7 +1,6 @@
 import type {
     CanvasAgentRetryContext,
     CanvasAgentRetryMediaSelection,
-    CanvasAgentState,
     CanvasAssistantMessage,
     CanvasAssistantSession,
     CanvasProject,
@@ -98,16 +97,6 @@ export function normalizeRetryContexts(
     return Object.keys(result).length ? result : undefined;
 }
 
-function defaultAgentState(): CanvasAgentState {
-    return {
-        phase: "intake",
-        approvedNodeIds: [],
-        referenceNodeIds: [],
-        pendingTaskIds: [],
-        completedTaskIds: [],
-    };
-}
-
 /** 临时流式思考段 ID 前缀：落盘投影必须剔除，杜绝半截非持久化思考污染本地/云端存储。 */
 const EPHEMERAL_REASONING_PREFIX = "ephemeral-reasoning-";
 
@@ -120,24 +109,6 @@ const EPHEMERAL_REASONING_PREFIX = "ephemeral-reasoning-";
  * - 过滤掉 `activityTimeline` 中以 `ephemeral-reasoning-` 开头的临时思考段。
  */
 export function projectSessionForStorage(session: CanvasAssistantSession): CanvasAssistantSession {
-    if (session.provider === "codex") {
-        const pinnedSkillIds = sanitizePinnedSkillIds(session.pinnedSkillIds);
-        return {
-            id: session.id,
-            provider: "codex",
-            title: session.title,
-            messages: session.messages,
-            ...(pinnedSkillIds.length ? { pinnedSkillIds } : {}),
-            ...(session.contextUsage ? { contextUsage: session.contextUsage } : {}),
-            ...(session.codexThreadId ? { codexThreadId: session.codexThreadId } : {}),
-            ...(session.codexServiceId ? { codexServiceId: session.codexServiceId } : {}),
-            ...(session.codexModel ? { codexModel: session.codexModel } : {}),
-            ...(session.codexEffort ? { codexEffort: session.codexEffort } : {}),
-            agentState: session.agentState || defaultAgentState(),
-            createdAt: session.createdAt,
-            updatedAt: session.updatedAt,
-        };
-    }
     const retryContexts = session.retryContexts ? normalizeRetryContexts(session.retryContexts, session.messages) : undefined;
     let messagesChanged = false;
     const persistedMessages = session.messages.map((message) => {

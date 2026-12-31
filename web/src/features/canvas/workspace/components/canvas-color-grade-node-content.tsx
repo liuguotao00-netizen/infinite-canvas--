@@ -2,7 +2,8 @@ import { useCallback, useMemo } from "react";
 import { Palette, RotateCcw } from "lucide-react";
 
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
-import { CanvasNodeType, type CanvasColorGrade } from "@/shared/types/canvas";
+import type { CanvasColorGrade } from "@/shared/types/canvas";
+import { extractNodePrimaryVisual } from "../../editor/node-registry";
 import {
     COLOR_GRADE_PRESETS,
     colorGradeCssFilter,
@@ -10,6 +11,7 @@ import {
     isNeutralColorGrade,
     normalizeColorGrade,
 } from "../../media/domain/color-grade";
+import { CanvasEmptyNodePlaceholder } from "./canvas-node-media-content";
 import type { NodeContentRendererProps } from "./canvas-node-types";
 
 const SLIDERS: Array<{ key: "brightness" | "contrast" | "saturate" | "hueRotate" | "sepia"; label: string; min: number; max: number; unit: string }> = [
@@ -33,28 +35,23 @@ export function ColorGradeNodeContent({
     connectedNodes = [],
     onUpdateNodeMetadata,
 }: NodeContentRendererProps) {
-    const sourceNode = useMemo(() => {
+    // P0-17：统一调用 L1 注册表 extractNodePrimaryVisual，支持普通图、全景图、预处理图及角色卡/商品卡实时调色。
+    const sourceVisual = useMemo(() => {
         for (const candidate of connectedNodes) {
-            if (
-                candidate.type !== CanvasNodeType.Image &&
-                candidate.type !== CanvasNodeType.Panorama &&
-                candidate.type !== CanvasNodeType.MediaConversion
-            ) {
-                continue;
-            }
-            if (candidate.metadata?.content || candidate.metadata?.storageKey || candidate.metadata?.previewContent) {
-                return candidate;
+            const visual = extractNodePrimaryVisual(candidate);
+            if (visual && (visual.content || visual.previewUrl || visual.storageKey)) {
+                return visual;
             }
         }
         return null;
     }, [connectedNodes]);
 
     const grade = normalizeColorGrade(node.metadata?.colorGrade);
-    const storageKey = sourceNode?.metadata?.storageKey;
+    const storageKey = sourceVisual?.storageKey;
     const resourceId = resourceIdFromStorageKey(storageKey);
     const previewUrl = resourceId
         ? resourceFileUrl(resourceId, undefined, { proxy: true })
-        : sourceNode?.metadata?.content || sourceNode?.metadata?.previewContent || "";
+        : sourceVisual?.content || sourceVisual?.previewUrl || "";
 
     const editable = !readOnly && !node.metadata?.locked && Boolean(onUpdateNodeMetadata);
 
@@ -67,17 +64,12 @@ export function ColorGradeNodeContent({
     );
 
     if (!previewUrl) {
-        return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.muted }}>
-                <Palette className="size-5 opacity-60" />
-                <span className="text-xs">连接一张图片即可实时调色</span>
-            </div>
-        );
+        return <CanvasEmptyNodePlaceholder icon={Palette} hint="连接图片开始调色" theme={theme} />;
     }
 
     return (
         <div className="flex h-full w-full flex-col overflow-hidden" style={{ background: theme.node.fill }}>
-            <div className="relative min-h-0 flex-1 overflow-hidden bg-black/20">
+            <div className="relative min-h-0 flex-1 overflow-hidden" style={{ background: theme.toolbar.itemHover }}>
                 <img
                     src={previewUrl}
                     alt={node.title || "调色"}
@@ -86,7 +78,14 @@ export function ColorGradeNodeContent({
                     style={{ filter: colorGradeCssFilter(grade) }}
                 />
                 {isNeutralColorGrade(grade) ? (
-                    <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/55 px-2 py-0.5 text-[11px] text-white/90 backdrop-blur">
+                    <span
+                        className="pointer-events-none absolute left-2 top-2 rounded-md border px-2 py-0.5 text-[11px] backdrop-blur"
+                        style={{
+                            background: theme.toolbar.panel,
+                            borderColor: theme.toolbar.border,
+                            color: theme.node.text,
+                        }}
+                    >
                         未调色
                     </span>
                 ) : null}

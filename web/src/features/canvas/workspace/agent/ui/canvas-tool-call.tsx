@@ -6,6 +6,7 @@ import {
     Film,
     GitBranch,
     Image as ImageIcon,
+    Laptop,
     Pencil,
     RotateCcw,
     Search,
@@ -50,6 +51,7 @@ export function canvasToolLabel(name: string) {
 
 function canvasToolIcon(name: string) {
     const iconClass = "size-3.5 shrink-0";
+    if (name.startsWith("bridge_")) return <Laptop className={iconClass} />;
     if (name === "generate_image" || name === "edit_image") return <ImageIcon className={iconClass} />;
     if (name === "generate_video") return <Film className={iconClass} />;
     if (name === "generate_audio") return <Volume2 className={iconClass} />;
@@ -57,16 +59,16 @@ function canvasToolIcon(name: string) {
     if (name.includes("memory")) return <Brain className={iconClass} />;
     if (name.includes("connection")) return <GitBranch className={iconClass} />;
     if (name.startsWith("delete_")) return <Trash2 className={iconClass} />;
-    if (name === "skill_search" || name.startsWith("get_") || name.startsWith("list_") || name.startsWith("search_") || name.startsWith("preflight_") || name.startsWith("read_")) {
+    if (name === "skill_search" || name === "anchor_card_search" || name.startsWith("get_") || name.startsWith("list_") || name.startsWith("search_") || name.startsWith("preflight_") || name.startsWith("read_")) {
         return <Search className={iconClass} />;
     }
-    if (name.startsWith("create_") || name.startsWith("update_") || name.startsWith("batch_") || name.includes("layout")) {
+    if (name.startsWith("create_") || name.startsWith("update_") || name.startsWith("upsert_") || name === "place_anchor_card" || name.startsWith("batch_") || name.includes("layout")) {
         return <Pencil className={iconClass} />;
     }
     return <Wrench className={iconClass} />;
 }
 
-/** API 和 Codex 共用业务投影；尝试顺序由 projectActivity 决定，画布单步撤销归口至本组件行内操作区。 */
+/** 工具调用卡片：尝试顺序由 projectActivity 决定，画布单步撤销归口至本组件行内操作区。 */
 export function CanvasToolCall({
     event,
     attempts,

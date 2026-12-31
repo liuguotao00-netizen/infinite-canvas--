@@ -6,7 +6,12 @@ import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { previewUrlFor } from "@/shared/media/image-storage";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
+import {
+    CANVAS_NODE_REGISTRY,
+    extractNodePrimaryVisual,
+    extractNodeSearchableText,
+} from "@/features/canvas/editor/node-registry";
+import { findOwnerStack, isStackGroupNode } from "@/features/canvas/lib/canvas-stack";
 import { setCanvasAgentHoverHighlight } from "../shared/canvas-agent-hover-highlight";
 import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 import { getCanvasNodeIcon } from "./canvas-node-icons";
@@ -45,12 +50,11 @@ function readableNodeTitle(rawTitle: string | undefined, typeLabel: string): str
 }
 
 function extractNodeSnippet(node: CanvasNodeData): string {
+    const registryText = extractNodeSearchableText(node);
+    if (registryText) return registryText.replace(/\s+/g, " ");
     const meta = node.metadata;
     if (!meta) return "";
     const candidates = [
-        node.type === CanvasNodeType.Text ? meta.content : undefined,
-        meta.prompt,
-        meta.composerContent,
         meta.generationSpec?.prompt,
         meta.originalFileName && !UUID_FILE_NAME_PATTERN.test(meta.originalFileName) ? meta.originalFileName : undefined,
     ];
@@ -94,15 +98,18 @@ function scoreCandidate(candidate: SearchCandidate, rawQuery: string): number {
 
 const FILTER_TABS: ReadonlyArray<{ key: "all" | CanvasNodeType; label: string }> = [
     { key: "all", label: "全部" },
+    { key: CanvasNodeType.Character, label: "角色卡" },
+    { key: CanvasNodeType.Product, label: "商品卡" },
     { key: CanvasNodeType.Image, label: "图片" },
     { key: CanvasNodeType.Video, label: "视频" },
     { key: CanvasNodeType.Text, label: "文本" },
+    { key: CanvasNodeType.Note, label: "便笺" },
     { key: CanvasNodeType.Audio, label: "音频" },
 ];
 
 /**
  * 搜索结果节点缩略图：
- * - 图片/全景节点渲染本地预览或受控访问缩略图；
+ * - 统一通过 L1 注册表 extractNodePrimaryVisual 覆盖图片、全景图、预处理、角色卡与商品卡；
  * - 视频节点复用 CanvasVideoPosterThumb（零常驻 <video> 解码器）；
  * - 其它类型或加载失败时回退为语义色图标方块。
  */
@@ -117,20 +124,17 @@ function SearchNodeThumb({
     colorTheme: "light" | "dark";
     borderColor: string;
 }) {
-    const isImage = node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama;
+    const visual = extractNodePrimaryVisual(node);
+    const hasVisual = Boolean(visual);
     const isVideo = node.type === CanvasNodeType.Video;
     const meta = node.metadata;
-    const rawPreviewSource = isImage
-        ? (typeof meta?.previewContent === "string" && meta.previewContent.trim())
-            || (typeof meta?.content === "string" && meta.content.trim())
-            || ""
-        : "";
-    const localPreview = isImage && projectId
+    const rawPreviewSource = visual?.previewUrl || visual?.content || "";
+    const localPreview = hasVisual && projectId && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama)
         ? previewUrlFor(`canvas-node:${projectId}:${node.id}`, rawPreviewSource) || rawPreviewSource
         : rawPreviewSource;
-    const imageUrl = useResourceAccessUrl(meta?.storageKey, localPreview, {
+    const imageUrl = useResourceAccessUrl(visual?.storageKey, localPreview, {
         variant: "original",
-        enabled: isImage && Boolean(meta?.storageKey || localPreview),
+        enabled: hasVisual && Boolean(visual?.storageKey || localPreview),
     });
     const [failedUrl, setFailedUrl] = useState("");
     const Icon = getCanvasNodeIcon(node.type);
@@ -145,7 +149,7 @@ function SearchNodeThumb({
         </span>
     );
 
-    if (isImage && imageUrl && failedUrl !== imageUrl) {
+    if (hasVisual && imageUrl && failedUrl !== imageUrl) {
         return (
             <img
                 src={imageUrl}
@@ -193,7 +197,9 @@ export function CanvasNodeSearchModal({ open, projectId, nodes, onSelectNode, on
     const candidates = useMemo<SearchCandidate[]>(
         () =>
             nodes.map((node) => {
-                const typeLabel = CANVAS_NODE_REGISTRY[node.type]?.shortLabel ?? String(node.type);
+                const typeLabel = isStackGroupNode(node)
+                    ? "堆叠"
+                    : CANVAS_NODE_REGISTRY[node.type]?.shortLabel ?? String(node.type);
                 const title = readableNodeTitle(node.title, typeLabel);
                 const model = (node.metadata?.model || node.metadata?.logicalModelId || "").trim();
                 const snippet = extractNodeSnippet(node);
@@ -415,6 +421,14 @@ export function CanvasNodeSearchModal({ open, projectId, nodes, onSelectNode, on
                                                 >
                                                     {item.typeLabel}
                                                 </span>
+                                                {findOwnerStack(nodes, item.node.id) ? (
+                                                    <span
+                                                        className="shrink-0 rounded px-1.5 py-[1px] text-[10px] font-medium leading-tight"
+                                                        style={{ background: surfaceBg, color: theme.node.muted }}
+                                                    >
+                                                        在堆叠中
+                                                    </span>
+                                                ) : null}
                                                 {item.model ? (
                                                     <span className="truncate text-[11px]" style={{ color: theme.node.faint }}>
                                                         {item.model}

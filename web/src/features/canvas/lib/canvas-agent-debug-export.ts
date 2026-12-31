@@ -17,7 +17,6 @@ const MAX_RECURSION_DEPTH = 12;
 type AgentDebugExportInput = {
     canvasId: string;
     isDraftProject?: boolean;
-    mode: "api" | "codex";
     isRunning: boolean;
     cameraFollowEnabled: boolean;
     agentConfig: CanvasAgentConfig;
@@ -26,12 +25,6 @@ type AgentDebugExportInput = {
     sessions: readonly CanvasAssistantSession[];
     nodes: readonly CanvasNodeData[];
     selectedNodeIds: ReadonlySet<string>;
-    codexSummary?: {
-        status?: string;
-        model?: string;
-        effort?: string;
-        pendingConfirmations?: number;
-    };
 };
 
 function sanitizeHttpUrl(rawUrl: string): string {
@@ -199,7 +192,7 @@ export function buildAgentDebugExport(input: AgentDebugExportInput): Record<stri
         schemaVersion: 1,
         exportedAt: new Date().toISOString(),
         runtime: {
-            mode: input.mode,
+            mode: "api",
             isRunning: input.isRunning,
             isDraftProject: Boolean(input.isDraftProject),
             cameraFollowEnabled: input.cameraFollowEnabled,
@@ -220,10 +213,9 @@ export function buildAgentDebugExport(input: AgentDebugExportInput): Record<stri
                 title: input.activeSession.title,
                 createdAt: input.activeSession.createdAt,
                 updatedAt: input.activeSession.updatedAt,
-                thinkingLevel: input.activeSession.provider === "api" ? input.activeSession.thinkingLevel : undefined,
-                runId: input.activeSession.provider === "api" ? input.activeSession.runId : undefined,
-                lastEventSeq: input.activeSession.provider === "api" ? input.activeSession.lastEventSeq : undefined,
-                codexThreadId: input.activeSession.provider === "codex" ? input.activeSession.codexThreadId : undefined,
+                thinkingLevel: input.activeSession.thinkingLevel,
+                runId: input.activeSession.runId,
+                lastEventSeq: input.activeSession.lastEventSeq,
                 contextUsage: input.activeSession.contextUsage,
                 messageCount: input.displayedMessages.length,
                 messages: input.displayedMessages.map(summarizeMessage),
@@ -236,7 +228,6 @@ export function buildAgentDebugExport(input: AgentDebugExportInput): Record<stri
             messageCount: session.messages.length,
             updatedAt: session.updatedAt,
         })),
-        ...(input.codexSummary ? { codex: input.codexSummary } : {}),
     };
 
     return redactValue(rawSnapshot, 0, new WeakSet<object>()) as Record<string, unknown>;

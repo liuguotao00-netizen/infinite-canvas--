@@ -33,6 +33,8 @@ import { CANVAS_AGENT_GENERATED_TOOL_SCHEMAS } from "../canvas-agent-tool-schema
 import { buildCanvasAgentSuggestions, toAssistantThreadMessages, type CanvasApprovalPartBinding, type CanvasRunStatusData } from "../core/assistant-ui-adapter";
 import { createCanvasApprovalAdapter, type CreatedCanvasApprovalAdapter } from "../core/assistant-ui-approval-adapter";
 import { useCanvasInteraction } from "../hooks/use-canvas-interaction";
+import { useMemoryCandidates } from "../hooks/use-memory-candidates";
+import { CanvasMemoryCandidateCard } from "./canvas-memory-candidate-card";
 
 function appendText(message: AppendMessage) {
     return message.content
@@ -79,7 +81,7 @@ function CanvasAssistantPartRegistrations() {
 }
 
 const IDENTITY_CONVERT_MESSAGE = (message: ThreadMessageLike) => message;
-const FALLBACK_EMPTY_PANEL_STORE = createAssistantPanelStore("api");
+const FALLBACK_EMPTY_PANEL_STORE = createAssistantPanelStore();
 
 /** 仅在末尾流式消息叠加纯内存 overlay；未命中或其余历史消息 100% 保持原引用不变。 */
 function applyEphemeralOverlay(
@@ -156,6 +158,13 @@ export function CanvasAssistantApiChat({
         enabled: view === "chat",
         isDraftProject,
         messages,
+    });
+    const memoryCandidates = useMemoryCandidates({
+        userId: account,
+        projectId,
+        isDraftProject,
+        enabled: view === "chat" && agentRuntime === "api",
+        isRunning,
     });
     const interactionRef = useRef(interaction);
     interactionRef.current = interaction;
@@ -313,6 +322,15 @@ export function CanvasAssistantApiChat({
                         <ThreadPrimitive.Root className="relative flex min-h-0 flex-1 flex-col">
                             <CanvasThreadBody conversationId={conversationId} isRunning={isRunning} />
                             <CanvasInteractionCard controller={interaction} onDecide={handleDecide} onResync={interaction.resync} onFocusNode={onFocusNode} />
+                            {!isRunning && !hasPendingInteraction ? (
+                                <CanvasMemoryCandidateCard
+                                    candidates={memoryCandidates.candidates}
+                                    busy={memoryCandidates.busy}
+                                    error={memoryCandidates.error}
+                                    onConfirm={memoryCandidates.confirm}
+                                    onDismiss={memoryCandidates.dismiss}
+                                />
+                            ) : null}
                         </ThreadPrimitive.Root>
                         {composer}
                     </div>

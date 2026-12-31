@@ -1,29 +1,61 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { FileText, Image as ImageIcon, Music2, Video as VideoIcon, X } from "lucide-react";
 
-import { ContractVideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/shared/components/workbench/contract-video-settings-panel";
+import { ContractVideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel, type VideoSettingKey } from "@/shared/components/workbench/contract-video-settings-panel";
 import { ResourceImage } from "@/shared/components/media/resource-media";
 import { CanvasVideoPosterThumb } from "../shared/canvas-video-poster-thumb";
 import { canvasThemes, CANVAS_GLASS_BACKDROP_CLASS } from "@/shared/lib/canvas-theme";
 import { catalogVideoCapability, videoSupportsFrameReferences } from "@/shared/lib/catalog-capability";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { configIncludesModelCapability, type AiConfig } from "@/shared/lib/model-config-pure";
+import { normalizeFrameSlotRef } from "@/features/canvas/generation/domain/node-input-expansion";
 import type { CanvasNodeMetadata } from "@/shared/types/canvas";
 import { CanvasSettingsPopover, type CanvasSettingsPlacement } from "./canvas-settings-popover";
 
-export type CanvasVideoFrameOption = { nodeId: string; label: string; previewUrl?: string; storageKey?: string };
-export type CanvasVideoResourceOption = { nodeId: string; kind: "text" | "image" | "video" | "audio"; label: string; previewUrl?: string; storageKey?: string; text?: string };
+export type CanvasVideoFrameOption = { nodeId: string; slotId?: string; label: string; previewUrl?: string; storageKey?: string };
+export type CanvasVideoResourceOption = {
+    nodeId: string;
+    slotId?: string;
+    audioSlot?: "character-voice";
+    kind: "text" | "image" | "video" | "audio" | "character";
+    label: string;
+    previewUrl?: string;
+    storageKey?: string;
+    text?: string;
+};
+
+/** 仅用于下拉框选项高亮的瞬态键（绝不写入持久化 metadata）。 */
+export function frameOptionSelectionKey(option: { nodeId: string; slotId?: string }): string {
+    return option.slotId ? `${option.nodeId}#${option.slotId}` : option.nodeId;
+}
+
+/** 根据持久化 (nodeId, slotId) 定位当前匹配的首尾帧选项。 */
+export function findMatchedFrameOption(
+    options: readonly CanvasVideoFrameOption[],
+    rawNodeId?: string,
+    explicitSlotId?: string,
+): CanvasVideoFrameOption | undefined {
+    const parsed = normalizeFrameSlotRef(rawNodeId, explicitSlotId);
+    if (!parsed) return undefined;
+    if (parsed.slotId) {
+        const exact = options.find((item) => item.nodeId === parsed.nodeId && item.slotId === parsed.slotId);
+        if (exact) return exact;
+    }
+    return options.find((item) => item.nodeId === parsed.nodeId);
+}
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
     operation?: string;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "fpsBand" | "videoCharacterOrientation", value: string) => void;
+    onConfigChange: (key: VideoSettingKey | "videoCharacterOrientation", value: string) => void;
     frameOptions?: CanvasVideoFrameOption[];
     resourceOptions?: CanvasVideoResourceOption[];
     metadata?: CanvasNodeMetadata;
     firstFrameNodeId?: string;
+    firstFrameSlotId?: string;
     lastFrameNodeId?: string;
-    onFrameChange?: (patch: { firstFrameNodeId?: string; lastFrameNodeId?: string }) => void;
+    lastFrameSlotId?: string;
+    onFrameChange?: (patch: { firstFrameNodeId?: string; firstFrameSlotId?: string; lastFrameNodeId?: string; lastFrameSlotId?: string }) => void;
     onMetadataChange?: (patch: Partial<CanvasNodeMetadata>) => void;
     buttonClassName?: string;
     buttonIcon?: ReactNode;
@@ -32,14 +64,21 @@ type CanvasVideoSettingsPopoverProps = {
 };
 
 /** 画布视频生成设置弹层：复用统一锚定跟随 `CanvasSettingsPopover`。 */
-export function CanvasVideoSettingsPopover({ config, operation, onConfigChange, frameOptions = [], firstFrameNodeId, lastFrameNodeId, onFrameChange, buttonClassName, buttonIcon, placement = "topLeft", visualOnly = false }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, operation, onConfigChange, frameOptions = [], metadata, firstFrameNodeId, firstFrameSlotId, lastFrameNodeId, lastFrameSlotId, onFrameChange, buttonClassName, buttonIcon, placement = "topLeft", visualOnly = false }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const model = config.model || config.videoModel || "";
     const hasValidVideoModel = Boolean(model && configIncludesModelCapability(config, model, "video"));
     const frameReferencesEnabled = hasValidVideoModel && videoSupportsFrameReferences(catalogVideoCapability(config, model, config.videoChannelId));
-    const optionIds = useMemo(() => new Set(frameOptions.map((item) => item.nodeId)), [frameOptions]);
-    const firstFrameValue = firstFrameNodeId && optionIds.has(firstFrameNodeId) ? firstFrameNodeId : "";
-    const lastFrameValue = lastFrameNodeId && optionIds.has(lastFrameNodeId) ? lastFrameNodeId : "";
+    const firstMatched = useMemo(
+        () => findMatchedFrameOption(frameOptions, firstFrameNodeId, firstFrameSlotId ?? metadata?.firstFrameSlotId),
+        [firstFrameNodeId, firstFrameSlotId, frameOptions, metadata?.firstFrameSlotId],
+    );
+    const lastMatched = useMemo(
+        () => findMatchedFrameOption(frameOptions, lastFrameNodeId, lastFrameSlotId ?? metadata?.lastFrameSlotId),
+        [frameOptions, lastFrameNodeId, lastFrameSlotId, metadata?.lastFrameSlotId],
+    );
+    const firstFrameValue = firstMatched ? frameOptionSelectionKey(firstMatched) : "";
+    const lastFrameValue = lastMatched ? frameOptionSelectionKey(lastMatched) : "";
 
     if (!hasValidVideoModel) return null;
 
@@ -64,8 +103,26 @@ export function CanvasVideoSettingsPopover({ config, operation, onConfigChange, 
                 {!visualOnly && frameReferencesEnabled ? (
                     <CanvasSettingGroup title="首尾帧" color={theme.node.muted}>
                         <div className="grid gap-2 rounded-xl border p-2.5" style={{ borderColor: theme.node.stroke }}>
-                            <FrameReferencePicker label="首帧" value={firstFrameValue} options={frameOptions} theme={theme} onChange={(value) => onFrameChange?.({ firstFrameNodeId: value || undefined })} />
-                            <FrameReferencePicker label="尾帧" value={lastFrameValue} options={frameOptions} theme={theme} onChange={(value) => onFrameChange?.({ lastFrameNodeId: value || undefined })} />
+                            <FrameReferencePicker
+                                label="首帧"
+                                value={firstFrameValue}
+                                options={frameOptions}
+                                theme={theme}
+                                onChange={(option) => onFrameChange?.({
+                                    firstFrameNodeId: option?.nodeId || undefined,
+                                    firstFrameSlotId: option?.slotId || undefined,
+                                })}
+                            />
+                            <FrameReferencePicker
+                                label="尾帧"
+                                value={lastFrameValue}
+                                options={frameOptions}
+                                theme={theme}
+                                onChange={(option) => onFrameChange?.({
+                                    lastFrameNodeId: option?.nodeId || undefined,
+                                    lastFrameSlotId: option?.slotId || undefined,
+                                })}
+                            />
                         </div>
                     </CanvasSettingGroup>
                 ) : null}
@@ -79,11 +136,11 @@ function CanvasSettingGroup({ title, color, children }: { title: string; color: 
     return <div className="space-y-2.5"><div className="text-xs font-medium" style={{ color }}>{title}</div>{children}</div>;
 }
 
-function FrameReferencePicker({ label, value, options, theme, onChange }: { label: string; value: string; options: CanvasVideoFrameOption[]; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onChange: (value: string) => void }) {
+function FrameReferencePicker({ label, value, options, theme, onChange }: { label: string; value: string; options: CanvasVideoFrameOption[]; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onChange: (option: CanvasVideoFrameOption | null) => void }) {
     const [open, setOpen] = useState(false);
-    const selected = options.find((item) => item.nodeId === value);
-    const items = [{ nodeId: "", label: "不指定" }, ...options];
-    return <div className="relative grid gap-1.5 text-xs" style={{ color: theme.node.muted }}><div>{label}</div><button type="button" className="flex h-12 w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-xl border px-2 text-left transition hover:opacity-90" style={{ background: theme.node.fill, borderColor: open ? theme.toolbar.activeText : theme.node.stroke, color: theme.node.text }} onClick={() => setOpen((current) => !current)}><FramePreview option={selected} /><span className="min-w-0 flex-1 overflow-hidden"><span className="block truncate font-medium">{selected?.label || "不指定"}</span><span className="block truncate opacity-55">{selected ? "已连接图片节点" : options.length ? "点击选择已连接图片" : "暂无已连接图片"}</span></span>{selected ? <ClearButton onClick={() => onChange("")} /> : null}</button>{open ? <PickerMenu items={items} value={value} theme={theme} renderPreview={(item) => <FramePreview option={item.nodeId ? item : undefined} />} renderTitle={(item) => item.label} renderSubtitle={(item) => (item.nodeId ? "已连接图片节点" : "不使用首尾帧图片")} onSelect={(nodeId) => { onChange(nodeId); setOpen(false); }} /> : null}</div>;
+    const selected = options.find((item) => frameOptionSelectionKey(item) === value);
+    const items = [{ nodeId: "", label: "不指定" } as CanvasVideoFrameOption, ...options];
+    return <div className="relative grid gap-1.5 text-xs" style={{ color: theme.node.muted }}><div>{label}</div><button type="button" className="flex h-12 w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-xl border px-2 text-left transition hover:opacity-90" style={{ background: theme.node.fill, borderColor: open ? theme.toolbar.activeText : theme.node.stroke, color: theme.node.text }} onClick={() => setOpen((current) => !current)}><FramePreview option={selected} theme={theme} /><span className="min-w-0 flex-1 overflow-hidden"><span className="block truncate font-medium">{selected?.label || "不指定"}</span><span className="block truncate opacity-55">{selected ? "已连接图片节点" : options.length ? "点击选择已连接图片" : "暂无已连接图片"}</span></span>{selected ? <ClearButton onClick={() => onChange(null)} /> : null}</button>{open ? <PickerMenu items={items} value={value} getKey={(item) => (item.nodeId ? frameOptionSelectionKey(item) : "")} theme={theme} renderPreview={(item) => <FramePreview option={item.nodeId ? item : undefined} theme={theme} />} renderTitle={(item) => item.label} renderSubtitle={(item) => (item.nodeId ? "已连接图片节点" : "不使用首尾帧图片")} onSelect={(item) => { onChange(item.nodeId ? item : null); setOpen(false); }} /> : null}</div>;
 }
 
 /** 视频首尾帧探头缩略槽：在节点输入栏左上顶沿以向左微斜卡片呈现「首帧 / 尾帧」，悬停或展开时摆正上浮。 */
@@ -98,12 +155,12 @@ export function FrameReferenceTile({
     value: string;
     options: CanvasVideoFrameOption[];
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
-    onChange: (value: string) => void;
+    onChange: (option: CanvasVideoFrameOption | null) => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const [open, setOpen] = useState(false);
-    const selected = options.find((item) => item.nodeId === value);
-    const items = [{ nodeId: "", label: "不指定" }, ...options];
+    const selected = options.find((item) => frameOptionSelectionKey(item) === value);
+    const items = [{ nodeId: "", label: "不指定" } as CanvasVideoFrameOption, ...options];
 
     return (
         <div className="relative shrink-0">
@@ -160,7 +217,7 @@ export function FrameReferenceTile({
                             onClick={(event) => {
                                 event.preventDefault();
                                 event.stopPropagation();
-                                onChange("");
+                                onChange(null);
                                 setOpen(false);
                             }}
                             className="absolute right-0.5 top-0.5 grid size-4 place-items-center rounded-full bg-black/80 text-white opacity-0 transition-opacity group-hover:opacity-100"
@@ -175,12 +232,13 @@ export function FrameReferenceTile({
                     <PickerMenu
                         items={items}
                         value={value}
+                        getKey={(item) => (item.nodeId ? frameOptionSelectionKey(item) : "")}
                         theme={theme}
-                        renderPreview={(item) => <FramePreview option={item.nodeId ? item : undefined} />}
+                        renderPreview={(item) => <FramePreview option={item.nodeId ? item : undefined} theme={theme} />}
                         renderTitle={(item) => item.label}
                         renderSubtitle={(item) => (item.nodeId ? "已连接图片节点" : "不使用首尾帧图片")}
-                        onSelect={(nodeId) => {
-                            onChange(nodeId);
+                        onSelect={(item) => {
+                            onChange(item.nodeId ? item : null);
                             setOpen(false);
                         }}
                     />
@@ -190,20 +248,27 @@ export function FrameReferenceTile({
     );
 }
 
-export function ResourceSinglePicker({ label, value, options, placeholder, emptyText, theme, onChange }: { label?: string; value: string; options: CanvasVideoResourceOption[]; placeholder: string; emptyText: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onChange: (value: string) => void }) {
+/** 仅用于音频/素材下拉框选项高亮的瞬态键（绝不写入持久化 metadata）。 */
+export function resourceOptionSelectionKey(option: { nodeId: string; slotId?: string; audioSlot?: string }): string {
+    if (option.audioSlot) return `${option.nodeId}#${option.audioSlot}`;
+    if (option.slotId) return `${option.nodeId}#${option.slotId}`;
+    return option.nodeId;
+}
+
+export function ResourceSinglePicker({ label, value, options, placeholder, emptyText, theme, onChange }: { label?: string; value: string; options: CanvasVideoResourceOption[]; placeholder: string; emptyText: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onChange: (option: CanvasVideoResourceOption | null) => void }) {
     const [open, setOpen] = useState(false);
-    const selected = options.find((item) => item.nodeId === value);
-    const items = [{ nodeId: "", kind: "text" as const, label: placeholder }, ...options];
-    return <div className="relative grid gap-1.5 text-xs" style={{ color: theme.node.muted }}>{label ? <div>{label}</div> : null}<button type="button" className="flex h-14 w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-xl border px-2 text-left transition hover:opacity-90" style={{ background: theme.node.fill, borderColor: open ? theme.toolbar.activeText : theme.node.stroke, color: theme.node.text }} onClick={() => setOpen((current) => !current)}><ResourcePreview option={selected} theme={theme} /><span className="min-w-0 flex-1 overflow-hidden"><span className="block truncate font-medium">{selected ? optionTitle(selected) : placeholder}</span><span className="block truncate opacity-55">{selected ? optionSubtitle(selected) : emptyText}</span></span>{selected ? <ClearButton onClick={() => onChange("")} /> : null}</button>{open ? <PickerMenu items={items} value={value} theme={theme} renderPreview={(item) => <ResourcePreview option={item.nodeId ? item : undefined} theme={theme} />} renderTitle={(item) => (item.nodeId ? optionTitle(item) : placeholder)} renderSubtitle={(item) => (item.nodeId ? optionSubtitle(item) : emptyText)} onSelect={(nodeId) => { onChange(nodeId); setOpen(false); }} /> : null}</div>;
+    const selected = options.find((item) => resourceOptionSelectionKey(item) === value);
+    const items = [{ nodeId: "", kind: "text" as const, label: placeholder } as CanvasVideoResourceOption, ...options];
+    return <div className="relative grid gap-1.5 text-xs" style={{ color: theme.node.muted }}>{label ? <div>{label}</div> : null}<button type="button" className="flex h-14 w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-xl border px-2 text-left transition hover:opacity-90" style={{ background: theme.node.fill, borderColor: open ? theme.toolbar.activeText : theme.node.stroke, color: theme.node.text }} onClick={() => setOpen((current) => !current)}><ResourcePreview option={selected} theme={theme} /><span className="min-w-0 flex-1 overflow-hidden"><span className="block truncate font-medium">{selected ? optionTitle(selected) : placeholder}</span><span className="block truncate opacity-55">{selected ? optionSubtitle(selected) : emptyText}</span></span>{selected ? <ClearButton onClick={() => onChange(null)} /> : null}</button>{open ? <PickerMenu items={items} value={value} getKey={(item) => (item.nodeId ? resourceOptionSelectionKey(item) : "")} theme={theme} renderPreview={(item) => <ResourcePreview option={item.nodeId ? item : undefined} theme={theme} />} renderTitle={(item) => (item.nodeId ? optionTitle(item) : placeholder)} renderSubtitle={(item) => (item.nodeId ? optionSubtitle(item) : emptyText)} onSelect={(item) => { onChange(item.nodeId ? item : null); setOpen(false); }} /> : null}</div>;
 }
 
-function PickerMenu<T extends { nodeId: string }>({ items, value, theme, renderPreview, renderTitle, renderSubtitle, onSelect }: { items: T[]; value: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; renderPreview: (item: T) => ReactNode; renderTitle: (item: T) => ReactNode; renderSubtitle: (item: T) => ReactNode; onSelect: (nodeId: string) => void }) {
-    return <div className={`absolute left-0 right-0 top-[calc(100%+6px)] z-[1300] max-h-56 overflow-y-auto rounded-xl border p-1 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.node.text }}>{items.map((item) => { const active = item.nodeId === value; return <button key={item.nodeId || "empty"} type="button" className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition" style={{ background: active ? theme.toolbar.activeBg : "transparent", color: active ? theme.toolbar.activeText : theme.node.text }} onClick={() => onSelect(item.nodeId)}>{renderPreview(item)}<span className="min-w-0 flex-1"><span className="block truncate font-medium">{renderTitle(item)}</span><span className="block truncate opacity-65">{renderSubtitle(item)}</span></span></button>; })}</div>;
+function PickerMenu<T extends { nodeId: string }>({ items, value, getKey, theme, renderPreview, renderTitle, renderSubtitle, onSelect }: { items: T[]; value: string; getKey: (item: T) => string; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; renderPreview: (item: T) => ReactNode; renderTitle: (item: T) => ReactNode; renderSubtitle: (item: T) => ReactNode; onSelect: (item: T) => void }) {
+    return <div className={`absolute left-0 right-0 top-[calc(100%+6px)] z-[1300] max-h-56 overflow-y-auto rounded-xl border p-1 shadow-2xl ${CANVAS_GLASS_BACKDROP_CLASS}`} style={{ background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.node.text }}>{items.map((item) => { const key = getKey(item); const active = key === value; return <button key={key || "empty"} type="button" className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition" style={{ background: active ? theme.toolbar.activeBg : "transparent", color: active ? theme.toolbar.activeText : theme.node.text }} onClick={() => onSelect(item)}>{renderPreview(item)}<span className="min-w-0 flex-1"><span className="block truncate font-medium">{renderTitle(item)}</span><span className="block truncate opacity-65">{renderSubtitle(item)}</span></span></button>; })}</div>;
 }
 
-function FramePreview({ option }: { option?: CanvasVideoFrameOption }) {
+function FramePreview({ option, theme }: { option?: CanvasVideoFrameOption; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
     if (option?.previewUrl) return <ResourceImage storageKey={option.storageKey} src={option.previewUrl} alt="" className="size-9 shrink-0 rounded-md object-cover" />;
-    return <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-white/10"><ImageIcon className="size-4 opacity-55" /></span>;
+    return <span className="flex size-9 shrink-0 items-center justify-center rounded-md" style={{ background: theme.node.fill }}><ImageIcon className="size-4 opacity-55" /></span>;
 }
 
 function ResourcePreview({ option, theme, small = false }: { option?: CanvasVideoResourceOption; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; small?: boolean }) {

@@ -215,6 +215,12 @@ export function useCanvasShortcuts({
                 return;
             }
 
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && key === "s" && selectedNodeIdsRef.current.size >= 2) {
+                event.preventDefault();
+                editor.tools.run("createStack");
+                return;
+            }
+
             if (isModifierShortcut && !event.altKey && !event.shiftKey && key === "d") {
                 if (selectedNodeIdsRef.current.size === 1) {
                     event.preventDefault();

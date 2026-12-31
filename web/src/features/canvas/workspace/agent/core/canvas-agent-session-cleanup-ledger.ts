@@ -1,20 +1,17 @@
 import { createIdbStore } from "@/shared/lib/idb-store";
 import { createScopedIdbStore } from "@/shared/lib/scoped-idb-store";
 
-/** 会话清理步骤状态：平台会话删除与 Codex 线程归档分别持久化，刷新/重启/双窗口只重试未完成步骤。 */
-export type SessionCleanupProvider = "api" | "codex";
-type SessionCleanupCodexState = "pending" | "archived" | "skipped" | "failed";
-export type SessionCleanupLedgerStage = "platform_delete" | "codex_archive";
+/** 会话清理步骤状态：持久化平台会话删除台账，刷新/重启/双窗口只重试未完成步骤。 */
+export type SessionCleanupProvider = "api";
+export type SessionCleanupLedgerStage = "platform_delete";
 
 export type SessionCleanupLedgerEntry = {
     projectId: string;
-    /** 平台会话与本地会话的唯一统一标识（不再维护冗余 conversationId 双字段）。 */
+    /** 平台会话与本地会话的唯一统一标识。 */
     sessionId: string;
     provider: SessionCleanupProvider;
     title: string;
-    codexThread?: { threadId: string; serviceId?: string };
     platformDeleted: boolean;
-    codexArchive: SessionCleanupCodexState;
     failureStage: SessionCleanupLedgerStage | null;
     failureMessage: string;
     updatedAt: string;
@@ -43,10 +40,12 @@ function ledgerKey(projectId: string, sessionId: string) {
 function isLedgerEntry(value: unknown): value is SessionCleanupLedgerEntry {
     if (!value || typeof value !== "object") return false;
     const entry = value as Partial<SessionCleanupLedgerEntry>;
-    return typeof entry.projectId === "string" && typeof entry.sessionId === "string"
-        && (entry.provider === "api" || entry.provider === "codex")
-        && typeof entry.platformDeleted === "boolean"
-        && ["pending", "archived", "skipped", "failed"].includes(String(entry.codexArchive));
+    return (
+        typeof entry.projectId === "string" &&
+        typeof entry.sessionId === "string" &&
+        entry.provider === "api" &&
+        typeof entry.platformDeleted === "boolean"
+    );
 }
 
 /**

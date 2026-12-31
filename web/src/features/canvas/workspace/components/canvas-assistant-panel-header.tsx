@@ -1,30 +1,24 @@
-import { useEffect, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { Dropdown } from "antd";
-import { Bot, Check, ChevronDown, History, PanelRight, PanelRightClose, PictureInPicture2, PlugZap, Plus, Settings2 } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { History, Map as MapIcon, Maximize2, Minimize2, PanelRightClose, Plus, Settings2 } from "lucide-react";
 
 import { TooltipIconButton } from "@/features/canvas/workspace/assistant-ui/elements/tooltip-icon-button";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import type { CanvasAssistantSession } from "@/shared/types/canvas";
-import type { AssistantPanelMode, AssistantPanelView } from "../agent/hooks/assistant-panel-store";
+import type { AssistantPanelView } from "../agent/hooks/assistant-panel-store";
 import { validateSessionTitle } from "../agent/core/canvas-agent-session";
 
 type CanvasAssistantPanelHeaderProps = {
     colorTheme: "light" | "dark";
-    mode: AssistantPanelMode;
     view: AssistantPanelView;
-    showCodexConnection: boolean;
     activeSession: CanvasAssistantSession | null;
     resolvedActiveSessionId: string | null;
-    isRunning: boolean;
     hasMessages: boolean;
-    isFloating?: boolean;
-    canDock?: boolean;
+    isExpanded?: boolean;
+    previewOpen?: boolean;
     iconButtonStyle: CSSProperties;
-    onSwitchMode: () => void;
-    onToggleDockMode?: () => void;
-    onHeaderPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+    onToggleExpanded?: () => void;
+    onOpenPreview?: () => void;
     onRenameSession: (sessionId: string, title: string) => Promise<void>;
-    onOpenConnect: () => void;
     onToggleHistory: () => void;
     onNewChat: () => void;
     onOpenSettings: () => void;
@@ -32,24 +26,19 @@ type CanvasAssistantPanelHeaderProps = {
     onRenameError: (message: string) => void;
 };
 
-/** 助手面板顶部栏：模式切换、会话标题行内编辑与视图/设置/收起快捷入口。 */
+/** 助手面板顶部栏：极简会话标题（支持点击行内重命名）与历史/新建/设置/全屏/收起操作入口。 */
 export function CanvasAssistantPanelHeader({
     colorTheme,
-    mode,
     view,
-    showCodexConnection,
     activeSession,
     resolvedActiveSessionId,
-    isRunning,
     hasMessages,
-    isFloating = false,
-    canDock = true,
+    isExpanded = false,
+    previewOpen = false,
     iconButtonStyle,
-    onSwitchMode,
-    onToggleDockMode,
-    onHeaderPointerDown,
+    onToggleExpanded,
+    onOpenPreview,
     onRenameSession,
-    onOpenConnect,
     onToggleHistory,
     onNewChat,
     onOpenSettings,
@@ -63,16 +52,14 @@ export function CanvasAssistantPanelHeader({
 
     useEffect(() => {
         setTitleEditing(false);
-    }, [resolvedActiveSessionId, view, mode]);
+    }, [resolvedActiveSessionId, view]);
 
     const activeTitle = view === "history"
         ? "历史会话"
-        : showCodexConnection
-            ? "连接外部 Agent"
-            : (activeSession?.title?.trim() || "新对话");
+        : (activeSession?.title?.trim() || "新对话");
 
     const startInlineTitleEdit = () => {
-        if (view !== "chat" || showCodexConnection || !activeSession) return;
+        if (view !== "chat" || !activeSession) return;
         setTitleDraft(activeSession.title || "");
         setTitleEditing(true);
     };
@@ -102,61 +89,10 @@ export function CanvasAssistantPanelHeader({
 
     return (
         <div
-            className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5 ${isFloating ? "cursor-grab active:cursor-grabbing" : ""}`}
+            className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3.5"
             style={{ borderColor: colorTheme === "dark" ? "rgba(255, 255, 255, 0.08)" : theme.node.stroke }}
-            onPointerDown={onHeaderPointerDown}
         >
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <Dropdown
-                    trigger={["click"]}
-                    disabled={isRunning}
-                    menu={{
-                        selectedKeys: [mode],
-                        items: [
-                            {
-                                key: "api",
-                                label: (
-                                    <div className="flex min-w-[196px] items-start justify-between gap-3 py-0.5 text-xs">
-                                        <div>
-                                            <div className="font-medium">创作 Agent</div>
-                                            <div className="mt-0.5 text-[11px] opacity-60">内置画布编排与图视频生成</div>
-                                        </div>
-                                        {mode !== "codex" ? <Check className="mt-0.5 size-3.5 shrink-0" /> : null}
-                                    </div>
-                                ),
-                            },
-                            {
-                                key: "codex",
-                                label: (
-                                    <div className="flex min-w-[196px] items-start justify-between gap-3 py-0.5 text-xs">
-                                        <div>
-                                            <div className="font-medium">外部 Agent</div>
-                                            <div className="mt-0.5 text-[11px] opacity-60">连接本地 Codex / MCP 协作</div>
-                                        </div>
-                                        {mode === "codex" ? <Check className="mt-0.5 size-3.5 shrink-0" /> : null}
-                                    </div>
-                                ),
-                            },
-                        ],
-                        onClick: ({ key }) => {
-                            if ((key === "codex") !== (mode === "codex")) onSwitchMode();
-                        },
-                    }}
-                >
-                    <button
-                        type="button"
-                        disabled={isRunning}
-                        aria-label={mode === "codex" ? "当前模式：外部 Agent，点击切换" : "当前模式：创作 Agent，点击切换"}
-                        title={mode === "codex" ? "外部 Agent（点击切换）" : "创作 Agent（点击切换）"}
-                        className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors hover:bg-foreground/[0.06] disabled:cursor-not-allowed disabled:opacity-45"
-                        style={{ color: theme.node.muted }}
-                    >
-                        <Bot className="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>{mode === "codex" ? "外部 Agent" : "创作 Agent"}</span>
-                        <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
-                    </button>
-                </Dropdown>
-                <span className="h-3.5 w-px shrink-0" style={{ background: theme.node.stroke }} aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                     {titleEditing ? (
                         <input
@@ -178,7 +114,7 @@ export function CanvasAssistantPanelHeader({
                             className="h-7 w-full rounded-md border bg-transparent px-2 text-sm font-medium outline-none"
                             style={{ borderColor: theme.node.stroke, color: theme.node.text }}
                         />
-                    ) : view === "chat" && !showCodexConnection && activeSession ? (
+                    ) : view === "chat" && activeSession ? (
                         <button
                             type="button"
                             onClick={startInlineTitleEdit}
@@ -197,11 +133,6 @@ export function CanvasAssistantPanelHeader({
                 </div>
             </div>
             <div className="flex shrink-0 items-center gap-0.5">
-                {mode === "codex" ? (
-                    <TooltipIconButton tooltip="连接教程" side="bottom" style={iconButtonStyle} disabled={isRunning} onClick={onOpenConnect}>
-                        <PlugZap className="size-4" />
-                    </TooltipIconButton>
-                ) : null}
                 <TooltipIconButton tooltip={view === "history" ? "返回对话" : "历史记录"} side="bottom" style={iconButtonStyle} onClick={onToggleHistory}>
                     <History className="size-4" />
                 </TooltipIconButton>
@@ -217,14 +148,24 @@ export function CanvasAssistantPanelHeader({
                 <TooltipIconButton tooltip="Agent 设置" side="bottom" style={iconButtonStyle} onClick={onOpenSettings}>
                     <Settings2 className="size-4" />
                 </TooltipIconButton>
-                {onToggleDockMode && canDock ? (
+                {isExpanded && !previewOpen && onOpenPreview ? (
                     <TooltipIconButton
-                        tooltip={isFloating ? "停靠到右侧" : "切换为浮动窗口"}
+                        tooltip="显示画布预览"
                         side="bottom"
                         style={iconButtonStyle}
-                        onClick={onToggleDockMode}
+                        onClick={onOpenPreview}
                     >
-                        {isFloating ? <PanelRight className="size-4" /> : <PictureInPicture2 className="size-4" />}
+                        <MapIcon className="size-4" />
+                    </TooltipIconButton>
+                ) : null}
+                {onToggleExpanded ? (
+                    <TooltipIconButton
+                        tooltip={isExpanded ? "停靠到右侧" : "放大全屏并预览画布"}
+                        side="bottom"
+                        style={iconButtonStyle}
+                        onClick={onToggleExpanded}
+                    >
+                        {isExpanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
                     </TooltipIconButton>
                 ) : null}
                 <TooltipIconButton tooltip="收起对话" side="bottom" style={iconButtonStyle} onClick={onCollapse}>

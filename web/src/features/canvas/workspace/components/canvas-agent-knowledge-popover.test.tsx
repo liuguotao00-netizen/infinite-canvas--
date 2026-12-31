@@ -73,11 +73,23 @@ describe("CanvasAgentKnowledgePopover（方案 C 快捷场景 + Linear 极简单
         const panel = document.querySelector<HTMLElement>('[data-canvas-knowledge-popover="true"]');
         expect(panel).toBeTruthy();
 
-        // 1. 系统知识库默认开启，支持切换场景胶囊
+        // 1. 系统知识库默认开启，「智能自动」默认高亮；支持同时多选「电商主图 + 详情长图」
         const sysSwitch = within(panel!).getByRole("switch", { name: "系统知识库" });
         expect(sysSwitch.getAttribute("aria-checked")).toBe("true");
-        fireEvent.click(within(panel!).getByRole("button", { name: "电商主图" }));
-        expect(useKnowledgeStore.getState().getMountPref("proj-1").preset).toBe("ecommerce_main");
+        const autoBtn = within(panel!).getByRole("button", { name: "智能自动" });
+        expect(autoBtn.getAttribute("aria-pressed")).toBe("true");
+
+        const mainBtn = within(panel!).getByRole("button", { name: "电商主图" });
+        const detailBtn = within(panel!).getByRole("button", { name: "详情长图" });
+        fireEvent.click(mainBtn);
+        fireEvent.click(detailBtn);
+        expect(useKnowledgeStore.getState().getMountPref("proj-1").presets).toEqual([
+            "ecommerce_main",
+            "ecommerce_detail",
+        ]);
+        expect(mainBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(detailBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(autoBtn.getAttribute("aria-pressed")).toBe("false");
 
         // 2. 勾选固定挂载到当前画布（绝不触发 onInsertKnowledge 写入输入框正文）
         const viRow = within(panel!).getByRole("checkbox", { name: /声学品牌 VI 手册/ });
@@ -86,8 +98,14 @@ describe("CanvasAgentKnowledgePopover（方案 C 快捷场景 + Linear 极简单
         expect(useKnowledgeStore.getState().getMountPref("proj-1").pinnedSourceIds).toEqual(["kb-vi"]);
         expect(onInsertKnowledge).not.toHaveBeenCalled();
 
-        // 角标计数 = 1（非自动场景） + 1（固定知识库） = 2
-        expect(trigger.textContent).toContain("2");
+        // 角标计数 = 2（两个已选场景） + 1（固定知识库） = 3
+        expect(trigger.textContent).toContain("3");
+
+        // 点击「智能自动」一键清空 presets 为 []，角标退回 1（仅固定知识库）
+        fireEvent.click(autoBtn);
+        expect(useKnowledgeStore.getState().getMountPref("proj-1").presets).toEqual([]);
+        expect(autoBtn.getAttribute("aria-pressed")).toBe("true");
+        expect(trigger.textContent).toContain("1");
 
         // 3. 搜索过滤单列
         const searchInput = within(panel!).getByPlaceholderText("搜索知识库...");

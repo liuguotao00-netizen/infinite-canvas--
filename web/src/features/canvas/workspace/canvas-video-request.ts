@@ -4,7 +4,7 @@ import type { ReferenceImage } from "@/shared/types/image";
 import { buildVideoRequestSnapshot, type VideoRequestSnapshot, type VideoSnapshotIssue } from "@/shared/lib/video-request-snapshot";
 import { planVideoInput, type VideoInputPlan, type VideoInputRefs } from "@/shared/lib/video-input-plan";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
-import type { NodeGenerationContext } from "./components/canvas-node-generation";
+import type { NodeGenerationContext } from "./canvas-generation-context";
 import { canvasVideoOperation } from "./utils/canvas-video-reference-mode";
 
 type CanvasVideoSnapshotResult = {

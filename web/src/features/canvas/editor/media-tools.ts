@@ -1,20 +1,20 @@
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { nodeMediaPayload } from "../media/domain/media";
+import { extractNodePrimaryVisual, getNodeSpec } from "./node-registry";
 
-/** FullscreenPreview 只支持图片、全景图和视频。音频由节点播放器处理。 */
+/** FullscreenPreview 只支持具备视觉源或视频源的节点（含锚点卡激活主图）；音频由节点播放器处理。 */
 export function nodeMediaTools(node: CanvasNodeData) {
-    const image = node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama;
-    const video = node.type === CanvasNodeType.Video;
-    const audio = node.type === CanvasNodeType.Audio;
-    const config = node.type === CanvasNodeType.Config;
-    const text = node.type === CanvasNodeType.Text && node.metadata?.workflowKind !== "character";
+    const spec = getNodeSpec(node.type);
     const editable = !node.metadata?.locked && !node.metadata?.fileUpload;
-    const hasSource = nodeMediaPayload(node);
+    const hasVisual = Boolean(extractNodePrimaryVisual(node));
+    const hasSource = hasVisual || nodeMediaPayload(node);
+    const isGeneratable = spec.capabilities.generationEntry !== "none";
+    const isText = node.type === CanvasNodeType.Text;
     return {
         hasSource,
-        preview: hasSource && !audio,
-        // 可编辑文本通过“文本生成”打开生成设置；锁定/角色卡不提供该入口。
-        settings: image || video || audio || config || (text && editable),
+        preview: hasSource && spec.capabilities.preview,
+        // 可编辑文本通过“文本生成”打开生成设置；角色卡/商品卡通过专属档案弹窗编辑，不提供通用生成设置。
+        settings: isGeneratable && (!isText || editable),
         editable,
     };
 }

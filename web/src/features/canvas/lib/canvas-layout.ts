@@ -299,6 +299,38 @@ function layoutCanvasGraph(nodes: CanvasNodeData[], connections: CanvasConnectio
 
 
 /**
+ * P2-7：与后端 internal/shared/canvaslayout/flow.go 1:1 对齐的跨组边投影：
+ * 当连线端点指向某个分组内部子节点且该父组本身处于当前候选集合时，将端点提升映射为对应父组 ID，
+ * 使跨组派生分镜/套图保持紧贴源分组右侧排版，不再被误判为孤立节点。
+ */
+function projectCrossGroupEdges(
+    byId: ReadonlyMap<string, CanvasNodeData>,
+    candidateIds: ReadonlySet<string>,
+    connections: readonly CanvasConnection[],
+): CanvasConnection[] {
+    if (!connections.length) return [];
+    const resolveEndpoint = (id: string): string => {
+        if (candidateIds.has(id)) return id;
+        const node = byId.get(id);
+        const groupId = node?.metadata?.groupId;
+        if (groupId && candidateIds.has(groupId)) return groupId;
+        return id;
+    };
+    const projected: CanvasConnection[] = [];
+    for (const conn of connections) {
+        const fromNodeId = resolveEndpoint(conn.fromNodeId);
+        const toNodeId = resolveEndpoint(conn.toNodeId);
+        if (fromNodeId === toNodeId || !candidateIds.has(fromNodeId) || !candidateIds.has(toNodeId)) continue;
+        projected.push(
+            fromNodeId === conn.fromNodeId && toNodeId === conn.toNodeId
+                ? conn
+                : { ...conn, fromNodeId, toNodeId },
+        );
+    }
+    return projected;
+}
+
+/**
  * 统一的障碍避让与分组跟随排布核心（与后端 internal/shared/canvaslayout/layout.go 1:1 对齐）：
  * - 锁定节点以及包含任意锁定子节点的 Group 整体固定原地并作为避让障碍；
  * - 不含锁定子节点的自由 Group 允许随图/泳道规则参与排布，其未锁定且未显式参与排布的子节点同步跟随平移；
@@ -363,7 +395,7 @@ function layoutCanvasWithObstacles(nodes: CanvasNodeData[], connections: CanvasC
         obstacleRects.push(canvasNodeBounds(node));
     }
 
-    const positions = layoutCanvasGraph(candidates, connections, obstacleRects);
+    const positions = layoutCanvasGraph(candidates, projectCrossGroupEdges(byId, candidateIds, connections), obstacleRects);
 
     // 自由分组发生位移时，其未锁定且未显式参与排布的子节点同步跟随平移。
     for (const group of candidates) {

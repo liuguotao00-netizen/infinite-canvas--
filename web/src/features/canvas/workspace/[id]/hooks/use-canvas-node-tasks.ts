@@ -4,6 +4,7 @@ import { stopCanvasTask } from "@/shared/api/canvas-tasks";
 import { canvasActiveTasksQueryKey } from "../use-canvas-active-tasks";
 import { useCanvasGenerationExecutor } from "../../use-canvas-generation-executor";
 import type { CompositeEmotionPort } from "../../canvas-image-emotion";
+import type { ColorGradeBakePort } from "../../../generation/domain/node-input-expansion";
 import { canvasStoredTaskCompleted, canvasTaskMediaURL, restoreVideoDraftAfterUpgradeFailure } from "../../canvas-generation-task-sync";
 import { setCanvasNodeTaskProgress } from "./use-canvas-generation-store";
 import { generationTaskFailedStatus } from "@/shared/lib/generation-task-status";
@@ -39,7 +40,13 @@ type CanvasNodeTasksDeps = Pick<CanvasPageState,
 > & Partial<Pick<CanvasPageState, "setEmotionNodeId">>;
 
 /** 节点生成任务编排：提交/记住任务、判定活动、停止任务并挂载生成执行器。 */
-export function useCanvasNodeTasks(page: CanvasNodeTasksDeps, options?: { compositeEmotion?: CompositeEmotionPort }) {
+export function useCanvasNodeTasks(
+    page: CanvasNodeTasksDeps,
+    options?: {
+        compositeEmotion?: CompositeEmotionPort;
+        bakeColorGrade?: ColorGradeBakePort;
+    },
+) {
     const { message, historyCommitTimerRef, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setRunningNodeId, setDialogNodeId, setAngleNodeId, setLightingNodeId, setEmotionNodeId, connectionsRef, generationRuntime, runningRequestRef, nodeTaskRunsRef, projectId } = page;
     const taskSetNodes = useCallback<typeof setNodes>((update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setNodes(update)), [setNodes]);
     const taskSetConnections = useCallback<typeof setConnections>((update) => runWithCanvasChangeOrigin({ kind: "task" }, () => setConnections(update)), [setConnections]);
@@ -197,6 +204,7 @@ export function useCanvasNodeTasks(page: CanvasNodeTasksDeps, options?: { compos
         handleStopNode,
         rememberNodeTask,
         compositeEmotion: options?.compositeEmotion,
+        bakeColorGrade: options?.bakeColorGrade,
     });
 
     // 运行中任务统一轮询：周期调用运行时同步入口（shared/generation-runtime 状态机/版本/ACK）。

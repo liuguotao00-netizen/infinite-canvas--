@@ -15,10 +15,10 @@ import { createCanvasNode, imageMetadata } from "../../utils/canvas-node-helpers
 import type { PanoramaConfigConfirmPayload } from "../../components/canvas-panorama-config-modal";
 import { PANORAMA_IMAGE_SIZE } from "../../utils/canvas-panorama";
 import { canvasNodePrompt } from "../../utils/canvas-resource-references";
-import { defaultImageLayerBackgroundRemovalModel } from "../../../media/domain/image-layer-plan";
+import { buildSharedRemoveBackgroundPrompt } from "@/shared/lib/image-reference-prompt";
+import { selectTransparentBackgroundRemovalModel } from "@/shared/lib/model-image-capability";
 import {
     buildOutpaintPrompt,
-    buildRemoveBackgroundPrompt,
     computeOutpaintLayout,
 } from "../../../media/domain/image-outpaint";
 import type { CanvasOutpaintConfirmPayload } from "../../components/canvas-node-outpaint-dialog";
@@ -362,12 +362,12 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
                 return;
             }
             const sourceNode = nodesRef.current.find((item) => item.id === node.id) ?? node;
-            const model = defaultImageLayerBackgroundRemovalModel(effectiveConfig) || effectiveConfig.imageModel || effectiveConfig.model;
+            const model = selectTransparentBackgroundRemovalModel(effectiveConfig) || effectiveConfig.imageModel || effectiveConfig.model;
             if (!model) {
                 message.warning("当前暂无可用的去背景或图片编辑模型，请先配置模型");
                 return;
             }
-            const prompt = buildRemoveBackgroundPrompt();
+            const prompt = buildSharedRemoveBackgroundPrompt();
             const childId = nanoid();
             const child: CanvasNodeData = {
                 id: childId,
@@ -382,6 +382,8 @@ export function useCanvasImageEditActions(page: CanvasImageEditDeps, { editor, m
                     model,
                     size: sourceNode.metadata?.size || effectiveConfig.size,
                     count: 1,
+                    transparentBackground: "true",
+                    imageOutputFormat: "png",
                     manualTitle: true,
                 },
             };

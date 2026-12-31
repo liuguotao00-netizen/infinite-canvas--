@@ -140,6 +140,13 @@ export function buildImageGenerationMetadata(
     const contentRefs = references.filter((item) => item.role !== "mask");
     const effectiveMask = mask || references.find((item) => item.role === "mask");
     const persistedMaskUrl = effectiveMask ? referenceUrl(effectiveMask) : undefined;
+    const workflowFieldValues =
+        config.workflowFieldValues &&
+        typeof config.workflowFieldValues === "object" &&
+        !Array.isArray(config.workflowFieldValues) &&
+        Object.keys(config.workflowFieldValues).length > 0
+            ? { ...config.workflowFieldValues }
+            : undefined;
     const metadata: CanvasNodeMetadata = {
         generationType: type,
         model: config.model,
@@ -150,6 +157,7 @@ export function buildImageGenerationMetadata(
         count,
         references: contentRefs.map(referenceUrl).filter((url): url is string => Boolean(url)),
         ...(persistedMaskUrl ? { mask: persistedMaskUrl } : {}),
+        ...(workflowFieldValues ? { workflowFieldValues } : {}),
     };
     return metadata;
 }

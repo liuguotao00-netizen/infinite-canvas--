@@ -369,7 +369,6 @@ export function CanvasSessionHistory({
 
 const STAGE_LABELS: Record<SessionCleanupFailureStage, string> = {
     platform_delete: "平台会话清理",
-    codex_archive: "Codex 线程归档",
 };
 
 type CanvasSessionDeleteModalProps = {

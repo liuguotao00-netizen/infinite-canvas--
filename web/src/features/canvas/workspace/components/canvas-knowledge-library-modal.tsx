@@ -64,7 +64,7 @@ export function CanvasKnowledgeLibraryModal({
 
     const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string | null>(null);
 
-    const pref = mountPrefs[projectId] ?? { autoSystem: true, preset: "auto" as const, pinnedSourceIds: [] };
+    const pref = mountPrefs[projectId] ?? { autoSystem: true, presets: [], pinnedSourceIds: [] };
     const pinnedSet = useMemo(() => new Set(pref.pinnedSourceIds), [pref.pinnedSourceIds]);
 
     const currentSource = useMemo(() => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect } from "react";
 import { canvasEditLeases } from "../../../services/canvas-edit-leases";
 import { subscribeCanvasDocumentChanges } from "../../../services/canvas-document-commands";
+import { collectReferencedDrawingIds, pruneOrphanCanvasDrawings } from "../../../lib/canvas-drawing-storage";
 import { collectImageStorageKeys } from "@/shared/media/image-storage";
 import type { CanvasEditor } from "../../../editor/canvas-editor";
 import type { CanvasPageState } from "./use-canvas-page-state";
@@ -27,14 +28,20 @@ export function historyPorts(projectId: string, latest: { current: CanvasPageSta
             current.historyRef.current = snapshot;
             current.setHistoryState({ canUndo: snapshot.past.length > 0, canRedo: snapshot.future.length > 0 });
             const scheduleCleanup = () => {
-                if (typeof current.cleanupAssetImages !== "function") return;
-                current.cleanupAssetImages({
-                    extra: {
-                        history: current.historyRef.current,
-                        tasks: Array.from(current.nodeTaskRunsRef.current.values()),
-                        nodes: current.nodesRef.current,
-                    },
-                });
+                if (typeof current.cleanupAssetImages === "function") {
+                    current.cleanupAssetImages({
+                        extra: {
+                            history: current.historyRef.current,
+                            tasks: Array.from(current.nodeTaskRunsRef.current.values()),
+                            nodes: current.nodesRef.current,
+                        },
+                    });
+                }
+                const protectedDrawingIds = collectReferencedDrawingIds([
+                    current.nodesRef.current,
+                    current.historyRef.current,
+                ]);
+                void pruneOrphanCanvasDrawings(projectId, protectedDrawingIds);
             };
             // 历史淘汰、清空未来栈、撤销/重做都会改变仍受保护的资源集合；异步复核并回收无引用本地媒体。
             if (current.historyCleanupTimerRef) {
@@ -78,7 +85,9 @@ export function useCanvasHistory(page: Pick<CanvasPageState, "historyRef" | "nod
         collectImageStorageKeys([historyRef.current, Array.from(nodeTaskRunsRef.current.values())], new Set(), undefined, storageKeys).forEach((key) => storageKeys.set(key, key));
         const usedKeys = collectImageStorageKeys(nodesRef.current, new Set(), storageKeys);
         if (Array.from(storageKeys.values()).some((key) => !usedKeys.has(key))) cleanupAssetImages({ nodes: nodesRef.current }, storageKeys);
-    }, [cleanupAssetImages, historyCleanupTimerRef, historyRef, nodeTaskRunsRef, nodesRef]);
+        // 会话卸载时历史栈已释放，仅保留当前节点仍引用的涂鸦文档，安全回收孤儿本地涂鸦。
+        void pruneOrphanCanvasDrawings(editor.projectId, collectReferencedDrawingIds(nodesRef.current));
+    }, [cleanupAssetImages, editor.projectId, historyCleanupTimerRef, historyRef, nodeTaskRunsRef, nodesRef]);
 
     const undoCanvas = useCallback(() => editor.tools.run("undo"), [editor]);
     const redoCanvas = useCallback(() => editor.tools.run("redo"), [editor]);

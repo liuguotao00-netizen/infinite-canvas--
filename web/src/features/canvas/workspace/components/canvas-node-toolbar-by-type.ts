@@ -11,17 +11,23 @@
  * | Config      | 生成配置                               | 生成配置不在 ⋯ |
  * | Director    | 无媒体条                               | 节点管理 + 移除 |
  * | Group       | 无媒体条                               | 节点管理 + 移除 |
- * | Text(角色)  | 无编辑/生图                            | 节点信息为主 |
+ * | Character   | 编辑档案、存入/更新卡库、同步最新       | 编辑档案、存入/更新卡库、同步最新、节点管理 + 移除 |
+ * | Product     | 编辑档案、存入/更新卡库、同步最新       | 编辑档案、存入/更新卡库、同步最新、节点管理 + 移除 |
  */
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 
 function isEditableCanvasText(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.Text && node.metadata?.workflowKind !== "character";
+    return node.type === CanvasNodeType.Text;
 }
 
-/** 文本 / Config / Audio：生成入口在主工具条（角色卡文本特例不展示生成入口）。 */
+/** 判断是否为一等锚点卡节点（角色卡 / 商品卡）。 */
+export function isAnchorCardNode(node: CanvasNodeData) {
+    return node.type === CanvasNodeType.Character || node.type === CanvasNodeType.Product;
+}
+
+/** 文本 / Config / Audio：生成入口在主工具条。 */
 export function generationEntryOnPrimaryToolbar(node: CanvasNodeData) {
     if (CANVAS_NODE_REGISTRY[node.type].capabilities.generationEntry !== "primary-toolbar") return false;
     return node.type === CanvasNodeType.Text ? isEditableCanvasText(node) : true;

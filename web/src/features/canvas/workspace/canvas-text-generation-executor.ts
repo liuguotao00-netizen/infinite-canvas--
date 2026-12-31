@@ -4,8 +4,8 @@ import { requestImageQuestion } from "@/shared/api/image";
 import { refreshCurrentUser } from "@/shared/auth/auth-session";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 
-import { buildNodeChatMessages } from "./components/canvas-node-generation";
-import type { NodeGenerationContext } from "./components/canvas-node-generation";
+import { buildNodeChatMessages } from "./canvas-generation-context";
+import type { NodeGenerationContext } from "./canvas-generation-context";
 import { getGenerationCount } from "./canvas-generation-task-sync";
 import type { CanvasGenerationHost, CanvasGenerationRun } from "./canvas-generation-executor-types";
 import { NODE_DEFAULT_SIZE } from "@/features/canvas/editor/node-registry";

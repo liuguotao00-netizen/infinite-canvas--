@@ -22,7 +22,8 @@ import { useThemeStore } from "@/shared/stores/use-theme-store";
 
 
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
-import { CANVAS_NODE_FILTER_OPTIONS, CANVAS_NODE_REGISTRY } from "@/features/canvas/editor/node-registry";
+import { CANVAS_NODE_FILTER_OPTIONS, CANVAS_NODE_REGISTRY, extractNodeSearchableText } from "@/features/canvas/editor/node-registry";
+import { getAnchorCardActiveImages } from "@/features/canvas/lib/canvas-anchor-cards";
 import { canvasNodePrompt } from "../utils/canvas-resource-references";
 import type { InsertAssetPayload } from "@/features/assets";
 
@@ -71,17 +72,27 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
     const [failed, setFailed] = useState(false);
     const Icon = getCanvasNodeIcon(node.type);
     const isImageLike = node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Panorama;
+    const isAnchorCard = node.type === CanvasNodeType.Character || node.type === CanvasNodeType.Product;
+    const anchorCover = isAnchorCard ? getAnchorCardActiveImages(node)[0] : undefined;
     // 优先使用已生成的本地轻量缩略图缓存（previewUrlFor / previewContent），避免大画布打开侧栏时批量拉取原图。
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
-    const previewKey = node.metadata?.storageKey?.trim() || node.metadata?.content?.trim() || "";
+    const previewKey = isAnchorCard
+        ? (anchorCover?.storageKey?.trim() || anchorCover?.previewUrl?.trim() || "")
+        : (node.metadata?.storageKey?.trim() || node.metadata?.content?.trim() || "");
     const localPreview = isImageLike
         ? previewUrlFor(previewKey, node.metadata?.previewContent) || node.metadata?.previewContent || ""
-        : "";
-    const fallbackMediaSource = isImageLike ? node.metadata?.content : undefined;
-    const remoteMediaSource = useResourceAccessUrl(node.metadata?.storageKey, fallbackMediaSource, {
-        variant: "original",
-        enabled: isImageLike && !localPreview,
-    });
+        : isAnchorCard
+            ? previewUrlFor(previewKey, anchorCover?.previewUrl) || ""
+            : "";
+    const fallbackMediaSource = isImageLike ? node.metadata?.content : isAnchorCard ? anchorCover?.previewUrl : undefined;
+    const remoteMediaSource = useResourceAccessUrl(
+        isAnchorCard ? anchorCover?.storageKey : node.metadata?.storageKey,
+        fallbackMediaSource,
+        {
+            variant: "original",
+            enabled: (isImageLike || isAnchorCard) && !localPreview && Boolean(anchorCover?.storageKey || anchorCover?.previewUrl || isImageLike),
+        },
+    );
     const mediaSource = localPreview || remoteMediaSource;
     useEffect(() => {
         setFailed(false);
@@ -114,7 +125,7 @@ function CanvasNodeListThumbnail({ node, theme }: { node: CanvasNodeData; theme:
         );
     }
 
-    if (isImageLike && mediaSource && !failed) {
+    if ((isImageLike || isAnchorCard) && mediaSource && !failed) {
         return (
             <img
                 src={mediaSource}
@@ -236,7 +247,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, theme }: { nodes:
         const query = keyword.trim().toLowerCase();
         return nodes.filter((node) => {
             if (typeFilter !== "all" && node.type !== typeFilter) return false;
-            return !query || [node.title, CANVAS_NODE_REGISTRY[node.type]?.label, node.metadata?.content, canvasNodePrompt(node)].filter(Boolean).join(" ").toLowerCase().includes(query);
+            return !query || [node.title, CANVAS_NODE_REGISTRY[node.type]?.label, extractNodeSearchableText(node)].filter(Boolean).join(" ").toLowerCase().includes(query);
         });
     }, [keyword, nodes, typeFilter]);
     const treeRows = useMemo(() => {

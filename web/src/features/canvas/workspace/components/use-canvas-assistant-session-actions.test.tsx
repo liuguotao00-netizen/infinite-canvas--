@@ -23,7 +23,7 @@ vi.mock("@/features/canvas", () => ({
 
 describe("useCanvasAssistantSessionActions 流式打字机与落盘零双拼隔离", () => {
     it("agent_delta 推送时内存态保留实时递增 text 与 reasoning，经过 projectSessionForStorage 落盘恢复再收 message_end 零双拼", () => {
-        const panelStore = createAssistantPanelStore("api");
+        const panelStore = createAssistantPanelStore();
         const baseSession = createApiCanvasAgentSession("sess-stream");
         baseSession.runId = "run-1";
         baseSession.messages = [
@@ -39,7 +39,6 @@ describe("useCanvasAssistantSessionActions 流式打字机与落盘零双拼隔�
         const { result } = renderHook(() => useCanvasAssistantSessionActions({
             panelStore,
             appMessage: { warning: vi.fn() },
-            mode: "api",
             activeSession: sessionsRef.current[0] || null,
             sessionsRef,
             activeSessionIdRef,

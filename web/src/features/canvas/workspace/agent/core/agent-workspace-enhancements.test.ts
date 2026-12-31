@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    AGENT_DOCK_MIN_VIEWPORT,
-    clampAgentFloatingBounds,
-    defaultAgentFloatingBounds,
-    resolveEffectiveAgentDockMode,
+    AGENT_PREVIEW_WIDTH,
+    clampAgentPreviewPosition,
 } from "./agent-panel-dock";
 import {
     AGENT_LONG_TEXT_PASTE_CHARS,
@@ -14,24 +12,11 @@ import {
     updateAgentTextAttachment,
 } from "./agent-composer-attachments";
 
-describe("agent-panel-dock（停靠与自由浮动纯域几何）", () => {
-    it("窄屏强制浮动，宽屏尊重用户偏好", () => {
-        expect(resolveEffectiveAgentDockMode("docked", AGENT_DOCK_MIN_VIEWPORT - 1)).toBe("floating");
-        expect(resolveEffectiveAgentDockMode("docked", AGENT_DOCK_MIN_VIEWPORT)).toBe("docked");
-        expect(resolveEffectiveAgentDockMode("floating", 1440)).toBe("floating");
-    });
-
-    it("默认浮动与拖拽越界坐标始终被夹紧在当前视口可见区", () => {
-        const defaults = defaultAgentFloatingBounds(1440, 900, 420);
-        expect(defaults.x).toBeGreaterThanOrEqual(16);
-        expect(defaults.y).toBeGreaterThanOrEqual(64);
-        expect(defaults.x + defaults.width).toBeLessThanOrEqual(1440 - 16);
-
-        const clamped = clampAgentFloatingBounds({ x: 9999, y: -200, width: 1200, height: 1500 }, 1280, 720);
-        expect(clamped.x).toBeGreaterThanOrEqual(16);
-        expect(clamped.y).toBeGreaterThanOrEqual(16);
-        expect(clamped.x + clamped.width).toBeLessThanOrEqual(1280 - 16);
-        expect(clamped.y + clamped.height).toBeLessThanOrEqual(720 - 16);
+describe("agent-panel-dock（全屏态画布预览窗纯域几何）", () => {
+    it("拖拽越界坐标始终夹紧在当前视口安全区内", () => {
+        const clamped = clampAgentPreviewPosition({ x: 9999, y: -200 }, 1280, 720);
+        expect(clamped.x).toBe(1280 - AGENT_PREVIEW_WIDTH - 24);
+        expect(clamped.y).toBe(64);
     });
 });
 

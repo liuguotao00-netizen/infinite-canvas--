@@ -12,11 +12,33 @@ export function resolveUpscaleSize(width: number, height: number, targetLongEdge
     return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
+function isImageMediaNode(node: CanvasNodeData): boolean {
+    if (
+        node.type === CanvasNodeType.Image ||
+        node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.MediaConversion
+    ) {
+        return true;
+    }
+    if (node.type === CanvasNodeType.ColorGrade) {
+        const extra = (node.metadata || {}) as Record<string, unknown>;
+        return Boolean(
+            node.metadata?.storageKey?.trim() ||
+                node.metadata?.content?.trim() ||
+                (typeof extra.resultDataUrl === "string" && extra.resultDataUrl.trim()),
+        );
+    }
+    return false;
+}
+
 /** 原件标识与临时显示地址分开传递，不将短期地址回写画布。 */
 export function mediaSource(node: CanvasNodeData) {
     const storageKey = node.metadata?.storageKey?.trim();
-    const content = node.metadata?.content?.trim();
-    const kind = node.type === CanvasNodeType.Panorama || node.type === CanvasNodeType.MediaConversion ? CanvasNodeType.Image : node.type;
+    const extra = (node.metadata || {}) as Record<string, unknown>;
+    const content =
+        node.metadata?.content?.trim() ||
+        (node.type === CanvasNodeType.ColorGrade && typeof extra.resultDataUrl === "string" ? extra.resultDataUrl.trim() : "");
+    const kind = isImageMediaNode(node) ? CanvasNodeType.Image : node.type;
     if ((!storageKey && !content) || (kind !== CanvasNodeType.Image && kind !== CanvasNodeType.Video && kind !== CanvasNodeType.Audio)) throw new Error("节点没有可读取的媒体");
     return { kind, storageKey, content, mimeType: node.metadata?.mimeType };
 }
@@ -25,10 +47,16 @@ export type MediaSource = ReturnType<typeof mediaSource>;
 
 /** 节点是否有可供预览/操作引用的媒体载荷：图片/视频允许纯 previewContent，音频必须有可播放原件。 */
 export function nodeMediaPayload(node: CanvasNodeData): boolean {
-    const kind = node.type === CanvasNodeType.Panorama || node.type === CanvasNodeType.MediaConversion ? CanvasNodeType.Image : node.type;
+    const kind = isImageMediaNode(node) ? CanvasNodeType.Image : node.type;
     const metadata = node.metadata;
     if (kind === CanvasNodeType.Image || kind === CanvasNodeType.Video) {
-        return Boolean(metadata?.content?.trim() || metadata?.storageKey?.trim() || metadata?.previewContent?.trim());
+        const extra = (metadata || {}) as Record<string, unknown>;
+        return Boolean(
+            metadata?.content?.trim() ||
+                metadata?.storageKey?.trim() ||
+                metadata?.previewContent?.trim() ||
+                (node.type === CanvasNodeType.ColorGrade && typeof extra.resultDataUrl === "string" && extra.resultDataUrl.trim()),
+        );
     }
     if (kind === CanvasNodeType.Audio) return Boolean(metadata?.content?.trim() || metadata?.storageKey?.trim());
     return false;

@@ -83,7 +83,13 @@ export function normalizeCanvasMediaResourceKey(value?: string): string | undefi
 }
 
 function isCanvasMediaNodeType(type: CanvasNodeTypeId | string): boolean {
-    return type === CanvasNodeType.Image || type === CanvasNodeType.Video || type === CanvasNodeType.Audio || type === CanvasNodeType.Panorama;
+    return (
+        type === CanvasNodeType.Image ||
+        type === CanvasNodeType.Video ||
+        type === CanvasNodeType.Audio ||
+        type === CanvasNodeType.Panorama ||
+        type === CanvasNodeType.MediaConversion
+    );
 }
 
 type CanvasNodeMediaIdentity = {
@@ -148,19 +154,30 @@ export function canvasNodeOutputIndex(node: CanvasNodeData): number {
     return 0;
 }
 
-function isPanoramaCanvasNode(node: CanvasNodeData): boolean {
-    return node.type === CanvasNodeType.Panorama;
+function isImageLikeAssetNode(node: CanvasNodeData): boolean {
+    return (
+        node.type === CanvasNodeType.Image ||
+        node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.MediaConversion ||
+        node.type === CanvasNodeType.ColorGrade
+    );
 }
 
 export function canvasNodeToAsset(node: CanvasNodeData, options: CanvasNodeAssetOptions): NewAsset | null {
     const content = node.metadata?.content?.trim() || "";
     const storageKey = node.metadata?.storageKey?.trim() || undefined;
-    const extra = (node.metadata || {}) as Record<string, unknown>;
+    const extra = (metadataOrEmpty(node.metadata)) as Record<string, unknown>;
     const extraUrl = typeof extra.url === "string" ? extra.url : "";
-    const extraDataUrl = typeof extra.dataUrl === "string" ? extra.dataUrl : "";
+    const extraDataUrl = typeof extra.dataUrl === "string" ? extra.dataUrl : typeof extra.resultDataUrl === "string" ? extra.resultDataUrl : "";
     const extraResourceKey = typeof extra.resourceKey === "string" ? extra.resourceKey : undefined;
-    const isMedia = isCanvasMediaNodeType(node.type);
-    const identity = canvasNodeMediaIdentity(node);
+    const isBakedColorGrade = node.type === CanvasNodeType.ColorGrade && Boolean(storageKey || content || extraDataUrl);
+    const isMedia = isCanvasMediaNodeType(node.type) || isBakedColorGrade;
+    const identity = isBakedColorGrade
+        ? (() => {
+              const key = normalizeCanvasMediaResourceKey(storageKey || extraResourceKey || content);
+              return { media: true, resourceKey: key, ephemeral: !key && Boolean(content || extraDataUrl) };
+          })()
+        : canvasNodeMediaIdentity(node);
 
     // 文本素材必须直接携带正文；媒体则必须具有稳定资源身份（临时 blob/data 预览不登记为正式素材）。
     if (node.type === CanvasNodeType.Text && !content) return null;
@@ -193,7 +210,7 @@ export function canvasNodeToAsset(node: CanvasNodeData, options: CanvasNodeAsset
     });
     const base = {
         title,
-        coverUrl: node.type === CanvasNodeType.Image || isPanoramaCanvasNode(node) ? content : "",
+        coverUrl: isImageLikeAssetNode(node) ? content || extraDataUrl : "",
         tags: node.metadata?.assetTags || [],
         category: canvasNodeAssetCategory(node),
         status: "confirmed" as const,
@@ -205,7 +222,7 @@ export function canvasNodeToAsset(node: CanvasNodeData, options: CanvasNodeAsset
     if (node.type === CanvasNodeType.Text) {
         return { ...base, kind: "text", data: { content } };
     }
-    if (node.type === CanvasNodeType.Image || isPanoramaCanvasNode(node)) {
+    if (isImageLikeAssetNode(node)) {
         const dataUrl = storageKey ? "" : content || extraDataUrl || "";
         return {
             ...base,
@@ -321,7 +338,18 @@ export function sameAssetResource(asset: Asset, node: CanvasNodeData, taskId?: s
     return true;
 }
 
-/** 收集节点引用的显式素材 ID 与稳定资源键，供同步/恢复预检先核实并匹配既有素材。 */
+function addNormalizedResourceKey(resourceKeys: Set<string>, value?: string) {
+    const key = normalizeCanvasMediaResourceKey(value);
+    if (key) resourceKeys.add(key);
+}
+
+function addResourcePrefixedPreviewKey(resourceKeys: Set<string>, value?: string) {
+    const raw = value?.trim();
+    if (!raw || !raw.startsWith("resource:")) return;
+    addNormalizedResourceKey(resourceKeys, raw);
+}
+
+/** 收集节点引用的显式素材 ID 与稳定资源键（含角色卡/商品卡嵌套媒体），供同步/恢复预检先核实并匹配既有素材。 */
 export function collectCanvasMediaReferenceSets(nodes: readonly CanvasNodeData[]) {
     const assetIds = new Set<string>();
     const resourceKeys = new Set<string>();
@@ -330,12 +358,32 @@ export function collectCanvasMediaReferenceSets(nodes: readonly CanvasNodeData[]
         if (id) assetIds.add(id);
         const identity = canvasNodeMediaIdentity(node);
         if (identity.media && identity.resourceKey && !identity.ephemeral) resourceKeys.add(identity.resourceKey);
+
+        const characterCard = node.metadata?.characterCard;
+        if (characterCard) {
+            addNormalizedResourceKey(resourceKeys, characterCard.voiceSampleResourceKey);
+            addResourcePrefixedPreviewKey(resourceKeys, characterCard.voiceSampleUrl);
+            for (const outfit of characterCard.outfits || []) {
+                addNormalizedResourceKey(resourceKeys, outfit.storageKey);
+                addResourcePrefixedPreviewKey(resourceKeys, outfit.previewUrl);
+            }
+        }
+
+        const productCard = node.metadata?.productCard;
+        if (productCard) {
+            for (const image of productCard.images || []) {
+                addNormalizedResourceKey(resourceKeys, image.storageKey);
+                addResourcePrefixedPreviewKey(resourceKeys, image.previewUrl);
+            }
+        }
     }
     return { assetIds, resourceKeys };
 }
 
-export function declaredCanvasNodeAssetCategory(node: CanvasNodeData): AssetCategory | undefined {    if (node.metadata?.assetCategory) return node.metadata.assetCategory;
-    if (node.metadata?.workflowKind === "character") return "character";
+export function declaredCanvasNodeAssetCategory(node: CanvasNodeData): AssetCategory | undefined {
+    if (node.metadata?.assetCategory) return node.metadata.assetCategory;
+    if (node.type === CanvasNodeType.Character) return "character";
+    if (node.type === CanvasNodeType.Product) return "product";
     if (node.metadata?.workflowKind === "scene") return "environment";
     if (node.metadata?.workflowKind === "styleboard") return "material";
     return undefined;
@@ -348,8 +396,19 @@ function canvasNodeAssetCategory(node: CanvasNodeData): AssetCategory {
     return "other";
 }
 
+function metadataOrEmpty(metadata: CanvasNodeData["metadata"]) {
+    return metadata || {};
+}
+
 function canvasAssetFallbackTitle(type: CanvasNodeTypeId) {
-    if (type === CanvasNodeType.Image || type === CanvasNodeType.Panorama) return "画布图片";
+    if (
+        type === CanvasNodeType.Image ||
+        type === CanvasNodeType.Panorama ||
+        type === CanvasNodeType.MediaConversion ||
+        type === CanvasNodeType.ColorGrade
+    ) {
+        return "画布图片";
+    }
     if (type === CanvasNodeType.Video) return "画布视频";
     if (type === CanvasNodeType.Audio) return "画布音频";
     return "画布文本";

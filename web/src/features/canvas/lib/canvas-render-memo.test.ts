@@ -10,7 +10,7 @@ import {
     sameVideoFrameOptions,
     sameVideoResourceOptions,
 } from "@/features/canvas/lib/canvas-render-memo";
-import type { NodeGenerationInput } from "@/features/canvas/workspace/components/canvas-node-generation";
+import type { NodeGenerationInput } from "@/features/canvas/workspace/canvas-generation-context";
 import type { CanvasVideoFrameOption, CanvasVideoResourceOption } from "@/features/canvas/workspace/components/canvas-video-settings-popover";
 import type { CanvasResourceReference } from "@/features/canvas/workspace/utils/canvas-resource-references";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";

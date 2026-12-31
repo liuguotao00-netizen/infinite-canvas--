@@ -146,6 +146,7 @@ function makeStageView(batchConnectActive: boolean) {
             activeNodeId: null,
             batchChildCountById: new Map(),
             groupChildCountById: new Map(),
+            stackMembersById: new Map(),
             batchMotionById: new Map(),
             relatedHighlight: { nodeIds: new Set(), connectionIds: new Set() },
             visibleConnections: [],
@@ -172,6 +173,17 @@ function makeStageView(batchConnectActive: boolean) {
             handleNodePromptChange: noop,
             handleConfigNodeChange: noop,
             openTextEditor: noop,
+            convertNoteToText: noop,
+        },
+        stackActions: {
+            focusedStackId: null,
+            openStackFocus: noop,
+            closeStackFocus: noop,
+            createStackFromSelection: noop,
+            addNodesToStack: noop,
+            ungroupStack: noop,
+            setStackCover: noop,
+            removeMemberFromStack: noop,
         },
         nodeLayout: { handleNodeResize: noop, focusNode: noop },
         directorReference: {
@@ -179,6 +191,8 @@ function makeStageView(batchConnectActive: boolean) {
             moveNodeReference: noop,
             replaceNodeReferenceWithNode: noop,
             replaceNodeReferenceWithFile: noop,
+            addNodeReferenceWithFiles: noop,
+            openReferenceAssetPicker: noop,
             startNodeReferenceSelection: noop,
             selectNodeReference: noop,
         },
@@ -207,6 +221,11 @@ function makeStageView(batchConnectActive: boolean) {
             setHistoryOpen: noop,
             handlePanoramaCaptureCurrentView: noop,
             handlePanoramaExportFourViews: noop,
+        },
+        anchorCards: {
+            openAnchorCardEditor: noop,
+            openAnchorCardLibrary: noop,
+            remoteRevisionById: {},
         },
     } as unknown as CanvasPageModel;
 

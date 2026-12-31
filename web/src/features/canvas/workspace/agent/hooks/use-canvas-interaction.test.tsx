@@ -8,15 +8,9 @@ import type { CanvasAssistantMessage } from "@/shared/types/canvas";
 const api = vi.hoisted(() => ({
     acknowledgeAdviceStep: vi.fn(),
     answerAgentWork: vi.fn(),
-    claimCodexWaiting: vi.fn(),
-    completeCodexWaiting: vi.fn(),
-    createAgentWork: vi.fn(),
     decideAgentAction: vi.fn(),
     fetchAgentWork: vi.fn(),
     listAgentActions: vi.fn(),
-    proposePlatformAction: vi.fn(),
-    queryPlatformAction: vi.fn(),
-    releaseCodexWaiting: vi.fn(),
     requoteAgentAction: vi.fn(),
 }));
 

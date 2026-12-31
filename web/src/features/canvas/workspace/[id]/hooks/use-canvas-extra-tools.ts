@@ -16,6 +16,7 @@ import {
     serializeCanvasDrawingSnapshot,
 } from "../../../lib/canvas-drawing-storage";
 import { recordReplacedMediaVersion } from "../../../lib/canvas-media-versions";
+import { expandNodesWithStackMembers } from "../../../lib/canvas-stack";
 import { connectionPolicy } from "../../../connection/policy";
 import type { CanvasInteractionMode } from "../../../interaction/interaction-machine";
 import { getCanvasNodesBounds } from "../../../viewport/geometry";
@@ -79,11 +80,22 @@ function isValidImageNode(node: CanvasNodeData): boolean {
 }
 
 function isDownloadableMediaNode(node: CanvasNodeData): boolean {
+    const extra = (node.metadata || {}) as Record<string, unknown>;
+    const hasBakedColorGrade =
+        node.type === CanvasNodeType.ColorGrade &&
+        Boolean(
+            node.metadata?.content ||
+                node.metadata?.storageKey ||
+                node.metadata?.previewContent ||
+                (typeof extra.resultDataUrl === "string" && extra.resultDataUrl.trim()),
+        );
+    if (hasBakedColorGrade) return true;
     const hasMedia = Boolean(node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent);
     if (!hasMedia) return false;
     return (
         node.type === CanvasNodeType.Image ||
         node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.MediaConversion ||
         node.type === CanvasNodeType.Video ||
         node.type === CanvasNodeType.Audio
     );
@@ -655,12 +667,13 @@ export function useCanvasExtraTools(page: CanvasExtraToolsDeps, extras: CanvasEx
     const handleBatchDownloadSelectionMedia = useCallback(
         async (fallbackNode?: CanvasNodeData | null) => {
             const selectedNodes = nodesRef.current.filter((node) => selectedNodeIdsRef.current.has(node.id));
-            const targets =
+            const rawTargets =
                 selectedNodes.length >= 2 && (!fallbackNode || selectedNodeIdsRef.current.has(fallbackNode.id))
                     ? selectedNodes
                     : fallbackNode
                       ? [fallbackNode]
                       : selectedNodes;
+            const targets = expandNodesWithStackMembers(nodesRef.current, rawTargets);
             const downloadable = targets.filter(isDownloadableMediaNode);
             if (!downloadable.length) {
                 message.warning("当前选区没有可下载的媒体文件");

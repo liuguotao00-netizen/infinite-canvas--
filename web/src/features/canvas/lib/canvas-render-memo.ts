@@ -37,6 +37,7 @@ type NodeGenerationInputItem = {
 
 type CanvasVideoFrameOptionItem = {
     readonly nodeId: string;
+    readonly slotId?: string;
     readonly label: string;
     readonly previewUrl?: string;
     readonly storageKey?: string;
@@ -44,7 +45,9 @@ type CanvasVideoFrameOptionItem = {
 
 type CanvasVideoResourceOptionItem = {
     readonly nodeId: string;
-    readonly kind: "text" | "image" | "video" | "audio";
+    readonly slotId?: string;
+    readonly audioSlot?: "character-voice";
+    readonly kind: "text" | "image" | "video" | "audio" | "character";
     readonly label: string;
     readonly previewUrl?: string;
     readonly storageKey?: string;
@@ -307,6 +310,7 @@ export function sameVideoFrameOptions(
         if (a === b) continue;
         if (
             a.nodeId !== b.nodeId ||
+            a.slotId !== b.slotId ||
             a.label !== b.label ||
             a.previewUrl !== b.previewUrl ||
             a.storageKey !== b.storageKey
@@ -330,6 +334,8 @@ export function sameVideoResourceOptions(
         if (a === b) continue;
         if (
             a.nodeId !== b.nodeId ||
+            a.slotId !== b.slotId ||
+            a.audioSlot !== b.audioSlot ||
             a.kind !== b.kind ||
             a.label !== b.label ||
             a.previewUrl !== b.previewUrl ||

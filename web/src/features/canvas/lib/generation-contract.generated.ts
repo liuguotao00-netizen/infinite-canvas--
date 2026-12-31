@@ -15,6 +15,10 @@ export type Options = {
     resolution?: string;
     generateAudio?: boolean;
     watermark?: boolean;
+    promptExtend?: boolean;
+    videoOutputFormat?: string;
+    cameraFixed?: boolean;
+    returnLastFrame?: boolean;
     audioVoice?: string;
     audioMode?: string;
     audioFormat?: string;
@@ -136,6 +140,42 @@ export const GENERATION_OPTION_FIELDS = [
         "name": "watermark",
         "node": "watermark",
         "task": "videoWatermark"
+    },
+    {
+        "kind": "boolean",
+        "modes": [
+            "video"
+        ],
+        "name": "promptExtend",
+        "node": "videoPromptExtend",
+        "task": "videoPromptExtend"
+    },
+    {
+        "kind": "string",
+        "modes": [
+            "video"
+        ],
+        "name": "videoOutputFormat",
+        "node": "videoOutputFormat",
+        "task": "videoOutputFormat"
+    },
+    {
+        "kind": "boolean",
+        "modes": [
+            "video"
+        ],
+        "name": "cameraFixed",
+        "node": "videoCameraFixed",
+        "task": "videoCameraFixed"
+    },
+    {
+        "kind": "boolean",
+        "modes": [
+            "video"
+        ],
+        "name": "returnLastFrame",
+        "node": "videoReturnLastFrame",
+        "task": "videoReturnLastFrame"
     },
     {
         "kind": "string",

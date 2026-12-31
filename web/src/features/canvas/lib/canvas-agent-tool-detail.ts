@@ -34,6 +34,7 @@ const RECOGNIZED_ARG_KEYS = new Set([
     "voice", "path", "nodeId", "nodeIds", "sourceNodeIds", "referenceNodeIds", "fromNodeId", "toNodeId",
     "connectionId", "actions", "steps", "fields", "operations", "approvedNodeIds", "skillId", "workVersion",
     "preset", "domain", "sourceIds", "pinnedSourceIds", "mentionedSourceIds",
+    "deviceId", "command", "serverAlias", "toolName", "jobId", "waitSec", "timeoutSec", "summary", "reason", "outputFilename", "inputArtifactIds",
 ]);
 
 /** 知识库证据在 receipt.facts 中的结构化编码前缀（安全持久化进纯字符串数组，零原始 ID/凭据泄露）。 */

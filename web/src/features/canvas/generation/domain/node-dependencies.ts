@@ -1,5 +1,6 @@
 import { canonicalize } from "json-canonicalize";
 
+import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasGenerationInputSnapshot } from "@/shared/types/canvas";
 import { readNodeGenerationSpec } from "../../lib/generation-contract";
 import { nodeReferencedIds } from "../../lib/canvas-node-references";
@@ -12,10 +13,15 @@ function nodePrompt(node: CanvasNodeData) {
     return node.metadata?.panoramaSourcePrompt || node.metadata?.composerContent || node.metadata?.prompt || "";
 }
 
+function hasWorkflowFieldValues(value: Record<string, unknown> | undefined): value is Record<string, unknown> {
+    return Boolean(value && typeof value === "object" && Object.keys(value).length > 0);
+}
+
 function nodeGenerationContext(node: CanvasNodeData): GenerationInputSnapshotContext {
     const metadata = node.metadata;
     const model = metadata?.logicalModelId ? `logical:${metadata.logicalModelId}` : `${metadata?.model || ""}@${metadata?.channelId || ""}`;
-    const parameters = canonicalize([
+    const workflowFieldValues = metadata?.workflowFieldValues;
+    const tuple: unknown[] = [
         metadata?.size || "",
         metadata?.quality || "",
         metadata?.imageResolution || "",
@@ -24,7 +30,7 @@ function nodeGenerationContext(node: CanvasNodeData): GenerationInputSnapshotCon
         metadata?.generationMode || "",
         metadata?.generationType || "",
         metadata?.transparentBackground || "",
-        metadata?.imageParameters || "",
+        metadata?.imageParameters ? parseImageParameters(metadata.imageParameters) : "",
         metadata?.seconds || "",
         metadata?.vquality || "",
         metadata?.generateAudio || "",
@@ -35,7 +41,13 @@ function nodeGenerationContext(node: CanvasNodeData): GenerationInputSnapshotCon
         metadata?.audioInstructions || "",
         metadata?.audioMode || "",
         metadata?.generationSpec?.options || null,
-    ]);
+    ];
+    // 仅当存在非空工作流动态参数时追加至参数元组，既保证 workflowFieldValues 变更可被精确感知，
+    // 又保持普通节点 19 元素元组与后端 effectiveinput.BuildNodeInputSnapshot 逐字节一致。
+    if (hasWorkflowFieldValues(workflowFieldValues)) {
+        tuple.push(workflowFieldValues);
+    }
+    const parameters = canonicalize(tuple);
     return { prompt: nodePrompt(node).trim(), model, parameters };
 }
 
@@ -48,7 +60,7 @@ function resolveNodeGenerationInputs(nodes: readonly CanvasNodeData[], connectio
     const addNode = (candidateNode: CanvasNodeData | undefined) => {
         if (!candidateNode || seen.has(candidateNode.id)) return;
         seen.add(candidateNode.id);
-        const candidate = effectiveInputCandidateFromNode(candidateNode);
+        const candidate = effectiveInputCandidateFromNode(candidateNode, { allNodes: nodes, connections });
         if (candidate) candidates.push(candidate);
     };
     for (const connection of connections) {

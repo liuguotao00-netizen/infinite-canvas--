@@ -162,6 +162,26 @@ export type CanvasApprovalCommand = {
     channelId?: string;
     logicalModelId?: string;
     items?: CanvasApprovalBatchItem[];
+    action?: "submit" | "cancel" | string;
+    callHash?: string;
+    jobId?: string;
+    reason?: string;
+    jobInput?: {
+        deviceId?: string;
+        command?: string;
+        timeoutSec?: number;
+        summary?: string;
+        arguments?: Record<string, unknown>;
+        inputArtifactIds?: string[];
+        outputFilename?: string;
+    };
+    preview?: {
+        kind?: string;
+        title?: string;
+        description?: string;
+        callHash?: string;
+        items?: Array<{ operation?: string; summary?: string; details?: string[] }>;
+    };
 };
 
 const BATCH_MODE_LABELS: Record<"image" | "video" | "audio", string> = {
@@ -240,7 +260,50 @@ function batchApprovalPreviews(command: CanvasApprovalCommand | undefined): Canv
     });
 }
 
-function canvasApprovalPreviews(command: CanvasApprovalCommand | undefined, tool?: string): CanvasApprovalPreviewItem[] {
+function isBridgeApprovalCommand(stage?: string, tool?: string): boolean {
+    return stage === "bridge" || tool === "bridge_submit_job" || tool === "bridge_cancel_job";
+}
+
+function bridgeApprovalPreviews(command: CanvasApprovalCommand | undefined, tool?: string): CanvasApprovalPreviewItem[] {
+    const items = command?.preview?.items;
+    if (Array.isArray(items) && items.length > 0) {
+        return items.flatMap((item) => {
+            if (!item || typeof item !== "object") return [];
+            const label = typeof item.operation === "string" && item.operation.trim() ? item.operation.trim() : "本机操作";
+            const title = typeof item.summary === "string" && item.summary.trim()
+                ? item.summary.trim()
+                : (command?.preview?.title?.trim() || "本地设备任务");
+            const detail = Array.isArray(item.details)
+                ? item.details.filter((d): d is string => typeof d === "string" && d.trim().length > 0).join(" · ")
+                : "";
+            return [{ label, title, detail }];
+        });
+    }
+    if (command?.action === "cancel" || tool === "bridge_cancel_job" || command?.jobId) {
+        return [{
+            label: "取消任务",
+            title: command?.preview?.title?.trim() || (command?.jobId ? `本地任务 ${command.jobId}` : "取消本地设备任务"),
+            detail: typeof command?.reason === "string" && command.reason.trim() ? command.reason.trim() : "请求终止本机执行",
+        }];
+    }
+    if (command?.jobInput) {
+        const cmd = command.jobInput.command?.trim() || "本机命令";
+        const title = command.jobInput.summary?.trim() || command.preview?.title?.trim() || cmd;
+        const details: string[] = [];
+        if (command.jobInput.deviceId?.trim()) details.push(`设备 ${command.jobInput.deviceId.trim()}`);
+        if (typeof command.jobInput.timeoutSec === "number" && command.jobInput.timeoutSec > 0) details.push(`超时 ${command.jobInput.timeoutSec}s`);
+        return [{ label: cmd, title, detail: details.join(" · ") || "受控本地执行" }];
+    }
+    if (command?.preview?.title?.trim()) {
+        return [{ label: "本机操作", title: command.preview.title.trim(), detail: command.preview.description?.trim() || "" }];
+    }
+    return [];
+}
+
+function canvasApprovalPreviews(command: CanvasApprovalCommand | undefined, tool?: string, stage?: string): CanvasApprovalPreviewItem[] {
+    if (isBridgeApprovalCommand(stage, tool)) {
+        return bridgeApprovalPreviews(command, tool);
+    }
     if (isBatchApprovalCommand(command, tool)) {
         return batchApprovalPreviews(command);
     }
@@ -271,8 +334,14 @@ function canvasApprovalPreviews(command: CanvasApprovalCommand | undefined, tool
     });
 }
 
-function canvasApprovalCommandText(command: CanvasApprovalCommand | undefined, tool?: string) {
+function canvasApprovalCommandText(command: CanvasApprovalCommand | undefined, tool?: string, stage?: string) {
     if (!command) return undefined;
+    if (isBridgeApprovalCommand(stage, tool)) {
+        const desc = command.preview?.description?.trim();
+        if (desc) return desc;
+        const summary = command.jobInput?.summary?.trim() || command.preview?.title?.trim();
+        return summary || undefined;
+    }
     if (isBatchApprovalCommand(command, tool)) {
         const summary = typeof command.summary === "string" ? command.summary.trim() : "";
         if (summary) return summary;
@@ -389,7 +458,19 @@ function inScope(card: ActionCard, scope: CanvasApprovalScope) {
         && card.intent.conversationId === scope.conversationId;
 }
 
-function actionSummary(card: ActionCard, previews: CanvasApprovalPreviewItem[], quote: CanvasApprovalQuote | undefined, quoteMissing: boolean) {
+function actionSummary(
+    card: ActionCard,
+    command: CanvasApprovalCommand | undefined,
+    previews: CanvasApprovalPreviewItem[],
+    quote: CanvasApprovalQuote | undefined,
+    quoteMissing: boolean,
+) {
+    if (card.intent.stage === "bridge") {
+        const previewTitle = command?.preview?.title?.trim();
+        if (previewTitle) return previewTitle;
+        if (previews.length >= 1) return `${previews[0]!.label} · ${previews[0]!.title}`;
+        return "待确认本机设备操作";
+    }
     if (card.intent.stage === "media") {
         if (quote?.batch) {
             return quote.batch.summary
@@ -405,8 +486,8 @@ function actionSummary(card: ActionCard, previews: CanvasApprovalPreviewItem[], 
 
 function pendingModel(card: ActionCard, scope: CanvasApprovalScope, waiting: NonNullable<CanvasAgentWork["waiting"]>, now: number, identityAllowed: boolean): { model: CanvasApprovalCardModel; expired: boolean } {
     const command = parseCanvasApprovalCommand(card.intent.command);
-    const previews = canvasApprovalPreviews(command, card.intent.tool);
-    const commandText = canvasApprovalCommandText(command, card.intent.tool);
+    const previews = canvasApprovalPreviews(command, card.intent.tool, card.intent.stage);
+    const commandText = canvasApprovalCommandText(command, card.intent.tool, card.intent.stage);
     const isMedia = card.intent.stage === "media";
     const quoteResult = isMedia ? resolveCanvasApprovalQuote(command, card.intent.tool) : { missing: false };
     const quote = quoteResult.quote;
@@ -442,7 +523,7 @@ function pendingModel(card: ActionCard, scope: CanvasApprovalScope, waiting: Non
                 expiresAt: card.approval.expiresAt,
             } satisfies CanvasApprovalStageIdentity,
         } : {}),
-        summary: actionSummary(card, previews, quote, quoteMissing),
+        summary: actionSummary(card, command, previews, quote, quoteMissing),
         previews,
         ...(commandText ? { commandText } : {}),
         ...(quote ? { quote } : {}),
@@ -456,8 +537,8 @@ function pendingModel(card: ActionCard, scope: CanvasApprovalScope, waiting: Non
 
 function followUpModel(card: ActionCard, kind: Exclude<CanvasApprovalCardModel["kind"], "pending">): CanvasApprovalCardModel {
     const command = parseCanvasApprovalCommand(card.intent.command);
-    const previews = canvasApprovalPreviews(command, card.intent.tool);
-    const commandText = canvasApprovalCommandText(command, card.intent.tool);
+    const previews = canvasApprovalPreviews(command, card.intent.tool, card.intent.stage);
+    const commandText = canvasApprovalCommandText(command, card.intent.tool, card.intent.stage);
     const isMedia = card.intent.stage === "media";
     const quote = isMedia ? resolveCanvasApprovalQuote(command, card.intent.tool).quote : undefined;
     return {
@@ -465,7 +546,11 @@ function followUpModel(card: ActionCard, kind: Exclude<CanvasApprovalCardModel["
         kind,
         summary: kind === "resumable"
             ? "已批准，等待继续执行"
-            : (card.intent.stage === "canvas" ? "画布操作结果待核对" : "原任务交付待核对"),
+            : (card.intent.stage === "canvas"
+                ? "画布操作结果待核对"
+                : card.intent.stage === "bridge"
+                    ? "本机设备任务状态待核对"
+                    : "原任务交付待核对"),
         previews,
         ...(commandText ? { commandText } : {}),
         ...(quote ? { quote } : {}),

@@ -26,6 +26,7 @@ type CanvasFloatingNavProps = {
     onCreateNode?: (type: CanvasNodeType) => void;
     onUpload?: () => void;
     onOpenAssetLibrary?: () => void;
+    onOpenAnchorCardLibrary?: () => void;
     onOpenPoseLibrary?: () => void;
     onOpenDrawingBoard?: () => void;
 };
@@ -43,6 +44,7 @@ export function CanvasFloatingNav({
     onCreateNode,
     onUpload,
     onOpenAssetLibrary,
+    onOpenAnchorCardLibrary,
     onOpenPoseLibrary,
     onOpenDrawingBoard,
 }: CanvasFloatingNavProps) {
@@ -100,6 +102,14 @@ export function CanvasFloatingNav({
                                             setCreateMenuOpen(false);
                                             onOpenAssetLibrary?.();
                                         }}
+                                        onOpenAnchorCardLibrary={
+                                            onOpenAnchorCardLibrary
+                                                ? () => {
+                                                      setCreateMenuOpen(false);
+                                                      onOpenAnchorCardLibrary();
+                                                  }
+                                                : undefined
+                                        }
                                         onOpenPoseLibrary={
                                             onOpenPoseLibrary
                                                 ? () => {

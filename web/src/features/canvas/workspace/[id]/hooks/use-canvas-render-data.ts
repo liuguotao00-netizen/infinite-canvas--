@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useRef } from "react";
 
+import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
+import { extractNodeVisualList } from "@/features/canvas/editor/node-registry";
+import {
+    CHARACTER_VOICE_AUDIO_SLOT,
+    normalizeFrameSlotRef,
+    readBakedColorGradeMedia,
+    resolveColorGradeUpstreamVisual,
+} from "@/features/canvas/generation/domain/node-input-expansion";
 import {
     reuseCanvasReferenceList,
     reuseStableMapValues,
@@ -10,12 +18,12 @@ import {
     sameVideoFrameOptions,
     sameVideoResourceOptions,
 } from "@/features/canvas/lib/canvas-render-memo";
-import { buildNodeGenerationContext, buildNodeGenerationInputs, type NodeGenerationInput } from "../../components/canvas-node-generation";
+import { buildNodeGenerationContext, buildNodeGenerationInputs, type NodeGenerationInput } from "../../canvas-generation-context";
 import type { CanvasVideoFrameOption } from "../../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../../components/canvas-video-settings-popover";
 import type { CanvasDirectorPanorama } from "@/shared/types/canvas";
+import { getStackCoverMembers, isStackGroupNode } from "@/features/canvas/lib/canvas-stack";
 import { extractGroupFolderCoverNodes, getCanvasHiddenNodeIds, getHiddenNodeIdsByCollapsedGroups } from "../../utils/canvas-group";
-import { isCanvasImageNodeType } from "../../utils/canvas-panorama";
 import { filterCanvasDisplayConnections, persistCanvasHideNodeConnections } from "../../utils/canvas-connection-visibility";
 import { buildAllCanvasResourceReferences, buildNodeMentionReferences, canvasNodePrompt, getConnectedConfigResourceNodes, getContextResourceNodes, isCanvasReferenceNode } from "../../utils/canvas-resource-references";
 
@@ -41,6 +49,7 @@ type CanvasRenderDataDeps = Pick<CanvasPageState,
     | "toolbarNodeId"
     | "dialogNodeId"
     | "textEditorNodeId"
+    | "anchorCardEditorNodeId"
     | "openDirectorNodeId"
     | "infoNodeId"
     | "cropNodeId"
@@ -86,6 +95,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         toolbarNodeId,
         dialogNodeId,
         textEditorNodeId,
+        anchorCardEditorNodeId,
         openDirectorNodeId,
         infoNodeId,
         cropNodeId,
@@ -181,6 +191,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const mediaVersionNode = mediaVersionNodeId ? nodeById.get(mediaVersionNodeId) || null : null;
     const textEditorNode = textEditorNodeId ? nodeById.get(textEditorNodeId) || null : null;
+    const anchorCardEditorNode = anchorCardEditorNodeId ? nodeById.get(anchorCardEditorNodeId) || null : null;
     const openDirectorNode = openDirectorNodeId ? nodeById.get(openDirectorNodeId) || null : null;
     const videoFrameNode = videoFrameNodeId ? nodeById.get(videoFrameNodeId) || null : null;
     const videoSegmentNode = videoSegmentDialog ? nodeById.get(videoSegmentDialog.nodeId) || null : null;
@@ -215,10 +226,15 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         }
         const covers = new Map<string, CanvasNodeData[]>();
         for (const [groupId, children] of grouped) {
-            covers.set(groupId, extractGroupFolderCoverNodes(children));
+            const owner = nodeById.get(groupId);
+            if (isStackGroupNode(owner)) {
+                covers.set(groupId, getStackCoverMembers(nodes, groupId, 3));
+            } else {
+                covers.set(groupId, extractGroupFolderCoverNodes(children));
+            }
         }
         return covers;
-    }, [nodes]);
+    }, [nodeById, nodes]);
     const prevBatchMotionRef = useRef<Map<string, { x: number; y: number; index: number }>>(new Map());
     const batchMotionById = useMemo(() => {
         const map = new Map<string, { x: number; y: number; index: number }>();
@@ -291,17 +307,36 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         nodes.forEach((node) => {
             if (node.type === CanvasNodeType.Director) map.set(node.id, []);
         });
+        // P0-16：统一消费 L1 注册表 extractNodeVisualList，打通普通图、全景图、预处理图与角色卡/商品卡激活视觉图。
         connections.forEach((connection) => {
             const target = nodeById.get(connection.toNodeId);
             const source = nodeById.get(connection.fromNodeId);
-            if (target?.type !== CanvasNodeType.Director || !isCanvasImageNodeType(source?.type) || !source?.metadata?.content) return;
-            map.get(target.id)?.push({
-                edgeId: connection.id,
-                sourceNodeId: source.id,
-                imageUrl: source.metadata.content,
-                fileName: source.title || "画布图片.png",
-                projectionMode: source.metadata.panoramaProjection === "equirectangular" ? "equirectangular" : "backdrop",
-            });
+            if (target?.type !== CanvasNodeType.Director || !source) return;
+            const visuals = extractNodeVisualList(source);
+            if (!visuals.length) return;
+            const bucket = map.get(target.id);
+            if (!bucket) return;
+            for (const visual of visuals) {
+                const resId = resourceIdFromStorageKey(visual.storageKey);
+                const imageUrl = resId
+                    ? resourceFileUrl(resId, undefined, { proxy: true })
+                    : visual.content || visual.previewUrl || "";
+                if (!imageUrl) continue;
+                const displayName =
+                    visuals.length > 1 && visual.label
+                        ? `${source.title || "画布图片"} - ${visual.label}`
+                        : source.title || visual.label || "画布图片";
+                bucket.push({
+                    edgeId: visual.slotId ? `${connection.id}:${visual.slotId}` : connection.id,
+                    sourceNodeId: source.id,
+                    imageUrl,
+                    fileName: `${displayName}.png`,
+                    projectionMode:
+                        source.type === CanvasNodeType.Panorama && source.metadata?.panoramaProjection === "equirectangular"
+                            ? "equirectangular"
+                            : "backdrop",
+                });
+            }
         });
         return map;
     }, [connections, nodeById, nodes]);
@@ -330,7 +365,10 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
 
         const frameIds = new Set(node.type === CanvasNodeType.Config && node.metadata?.generationMode !== "video"
             ? []
-            : [node.metadata?.firstFrameNodeId, node.metadata?.lastFrameNodeId].filter(Boolean));
+            : [
+                normalizeFrameSlotRef(node.metadata?.firstFrameNodeId, node.metadata?.firstFrameSlotId)?.nodeId,
+                normalizeFrameSlotRef(node.metadata?.lastFrameNodeId, node.metadata?.lastFrameSlotId)?.nodeId,
+            ].filter(Boolean));
         const movableIds = new Set(connected.filter((item) => !frameIds.has(item.id)).map((item) => item.id));
         if (node.type === CanvasNodeType.Config) return { connected, movableIds };
         if (!frameIds.size || !connections.some((connection) => connection.toNodeId === node.id && connection.referenceOrder !== undefined)) {
@@ -343,7 +381,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         const numbered = [...inputs.map((item) => connected[positions.get(item.id)!]), ...connected.filter((item) => !used.has(item.id))];
         const mentions = reuseCanvasReferenceList(
             prevMediaReferenceMentionsRef.current,
-            buildAllCanvasResourceReferences(numbered)
+            buildAllCanvasResourceReferences(numbered, { allNodes: nodes, connections })
                 .map((item) => ({ ...item, id: item.label }))
                 .sort((left, right) => positions.get(left.nodeId)! - positions.get(right.nodeId)!),
         );
@@ -353,25 +391,52 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
 
     const connectedNodesByNodeId = useMemo(() => {
         const map = new Map<string, CanvasNodeData[]>();
+        const lookupContext = { allNodes: nodes, connections };
         connections.forEach((connection) => {
             const source = nodeById.get(connection.fromNodeId);
-            if (!source || !isCanvasReferenceNode(source)) return;
+            if (!source || !isCanvasReferenceNode(source, lookupContext)) return;
             const connected = map.get(connection.toNodeId);
             if (connected) connected.push(source);
             else map.set(connection.toNodeId, [source]);
         });
         return map;
-    }, [connections, nodeById]);
+    }, [connections, nodeById, nodes]);
     const referenceConnectedNodeIds = useMemo(() => new Set([referencePickerNodeId, ...(referencePickerNodeId ? connectedNodesByNodeId.get(referencePickerNodeId)?.map((node) => node.id) || [] : [])].filter((id): id is string => Boolean(id))), [connectedNodesByNodeId, referencePickerNodeId]);
     const prevVideoFrameOptionsRef = useRef<Map<string, CanvasVideoFrameOption[]>>(new Map());
     const videoFrameOptionsByNodeId = useMemo(() => {
         const map = new Map<string, CanvasVideoFrameOption[]>();
         nodes.forEach((node) => {
             if (node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Config) return;
+            // 全部输出真实 nodeId + 结构化 slotId，开放有效 ColorGrade 与 MediaConversion 作为视频首尾帧候选项。
             const options = connections.flatMap((connection) => {
                 if (connection.toNodeId !== node.id) return [];
-                const imageNode = nodeById.get(connection.fromNodeId);
-                return isCanvasImageNodeType(imageNode?.type) && imageNode?.metadata?.content ? [{ nodeId: imageNode.id, label: imageNode.title || "图片节点", previewUrl: imageNode.metadata.content, storageKey: imageNode.metadata.storageKey }] : [];
+                const source = nodeById.get(connection.fromNodeId);
+                if (!source) return [];
+                if (source.type === CanvasNodeType.ColorGrade) {
+                    const baked = readBakedColorGradeMedia(source);
+                    const upstream = resolveColorGradeUpstreamVisual(source, nodes, connections);
+                    if (!baked && !upstream) return [];
+                    return [{
+                        nodeId: source.id,
+                        label: source.title || "调色节点",
+                        previewUrl: baked?.previewUrl || baked?.content || upstream?.visual.previewUrl || upstream?.visual.content || "",
+                        storageKey: baked?.storageKey || upstream?.visual.storageKey,
+                    }];
+                }
+                const visuals = extractNodeVisualList(source);
+                if (!visuals.length) return [];
+                return visuals.map((visual) => ({
+                    nodeId: source.id,
+                    ...(visual.slotId ? { slotId: visual.slotId } : {}),
+                    label:
+                        source.type === CanvasNodeType.Character || source.type === CanvasNodeType.Product
+                            ? visual.label
+                                ? `${source.title || "卡片"} · ${visual.label}`
+                                : source.title || "卡片参考图"
+                            : source.title || "图片节点",
+                    previewUrl: visual.previewUrl || visual.content || "",
+                    storageKey: visual.storageKey,
+                }));
             });
             map.set(node.id, options);
         });
@@ -393,9 +458,64 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
                     const text = canvasNodePrompt(source);
                     return text.trim() ? [{ nodeId: source.id, kind: "text" as const, label, text }] : [];
                 }
-                if (isCanvasImageNodeType(source.type) && source.metadata?.content) return [{ nodeId: source.id, kind: "image" as const, label, previewUrl: source.metadata.content, storageKey: source.metadata.storageKey }];
-                if (source.type === CanvasNodeType.Video && source.metadata?.content) return [{ nodeId: source.id, kind: "video" as const, label, previewUrl: source.metadata.content, storageKey: source.metadata.storageKey }];
-                if (source.type === CanvasNodeType.Audio && source.metadata?.content) return [{ nodeId: source.id, kind: "audio" as const, label }];
+                if (source.type === CanvasNodeType.ColorGrade) {
+                    const baked = readBakedColorGradeMedia(source);
+                    const upstream = resolveColorGradeUpstreamVisual(source, nodes, connections);
+                    if (!baked && !upstream) return [];
+                    return [{
+                        nodeId: source.id,
+                        kind: "image" as const,
+                        label,
+                        previewUrl: baked?.previewUrl || baked?.content || upstream?.visual.previewUrl || upstream?.visual.content || "",
+                        storageKey: baked?.storageKey || upstream?.visual.storageKey,
+                    }];
+                }
+                if (source.type === CanvasNodeType.Character || source.type === CanvasNodeType.Product) {
+                    const visuals = extractNodeVisualList(source);
+                    const items: CanvasVideoResourceOption[] = visuals.map((visual) => ({
+                        nodeId: source.id,
+                        ...(visual.slotId ? { slotId: visual.slotId } : {}),
+                        kind: "image" as const,
+                        label: visual.label ? `${label} · ${visual.label}` : label,
+                        previewUrl: visual.previewUrl || visual.content || "",
+                        storageKey: visual.storageKey,
+                    }));
+                    // P0-18：角色卡连入音频/视频节点时，若无图也提供 character 角色项供多角色配音绑定，绑定音色走结构化 audioSlot。
+                    if (source.type === CanvasNodeType.Character) {
+                        if (!items.length) {
+                            items.push({ nodeId: source.id, kind: "character" as const, label });
+                        }
+                        if (source.metadata?.characterCard?.voiceSampleResourceKey || source.metadata?.characterCard?.voiceSampleUrl) {
+                            items.push({
+                                nodeId: source.id,
+                                audioSlot: CHARACTER_VOICE_AUDIO_SLOT,
+                                kind: "audio" as const,
+                                label: `${label} · 角色音色`,
+                            });
+                        }
+                    }
+                    if (!items.length) {
+                        const text = canvasNodePrompt(source);
+                        if (text.trim()) items.push({ nodeId: source.id, kind: "text" as const, label, text });
+                    }
+                    return items;
+                }
+                const standardVisual = extractNodeVisualList(source)[0];
+                if (standardVisual) {
+                    return [{
+                        nodeId: source.id,
+                        kind: "image" as const,
+                        label,
+                        previewUrl: standardVisual.previewUrl || standardVisual.content || "",
+                        storageKey: standardVisual.storageKey,
+                    }];
+                }
+                if (source.type === CanvasNodeType.Video && (source.metadata?.content || source.metadata?.storageKey)) {
+                    return [{ nodeId: source.id, kind: "video" as const, label, previewUrl: source.metadata.content, storageKey: source.metadata.storageKey }];
+                }
+                if (source.type === CanvasNodeType.Audio && (source.metadata?.content || source.metadata?.storageKey)) {
+                    return [{ nodeId: source.id, kind: "audio" as const, label }];
+                }
                 return [];
             });
             map.set(node.id, options);
@@ -439,6 +559,7 @@ export function useCanvasRenderData(page: CanvasRenderDataDeps) {
         previewNode,
         mediaVersionNode,
         textEditorNode,
+        anchorCardEditorNode,
         openDirectorNode,
         videoFrameNode,
         videoSegmentNode,

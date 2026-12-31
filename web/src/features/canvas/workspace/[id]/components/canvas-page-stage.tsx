@@ -14,11 +14,12 @@ import { CanvasConfigComposer } from "../../components/canvas-config-composer";
 import { CanvasNodeReferenceBar, CANVAS_NODE_DRAG_MIME } from "../../components/canvas-node-reference-bar";
 import { CanvasNodePromptPanel, type CanvasVideoFrameOption } from "../../components/canvas-node-prompt-panel";
 import type { CanvasVideoResourceOption } from "../../components/canvas-video-settings-popover";
-import type { NodeGenerationInput } from "../../components/canvas-node-generation";
+import type { NodeGenerationInput } from "../../canvas-generation-context";
 import type { CanvasResourceReference } from "../../utils/canvas-resource-references";
 import { CanvasDirectorNodePanel } from "../../components/canvas-director-node-panel";
 import { CanvasConfigNodePanel } from "../../components/canvas-config-node-panel";
 import { ConnectionCreateMenu, NodeCreateMenu } from "../../components/canvas-node-create-menus";
+import { nodeSupportsBottomPanel } from "@/features/canvas/editor/node-registry";
 import { saveRemoteUserDataNow } from "@/shared/runtime-bridge";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/shared/types/canvas";
 import { filterCanvasDisplayConnections } from "../../utils/canvas-connection-visibility";
@@ -33,8 +34,8 @@ const EMPTY_VIDEO_RESOURCE_OPTIONS: CanvasVideoResourceOption[] = [];
 
 /** CanvasPageStage：页面视图拆分组件，依赖通过 CanvasPageModel 显式注入。 */
 export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
-    const { state, tasks, history, renderData, viewport: viewportDomain, nodeActions, nodeLayout, directorReference, imports, interactions, extraTools } = view;
-    const { navigate, message, containerRef, assetInsertPositionRef, draggedAssetPayloadRef, currentProject, isDraftProject, theme, nodesRef, shareOpen, setShareOpen, nodes, viewport, canvasTool, size, selectedNodeIds, setSelectedNodeIds, selectedConnectionId, setSelectedConnectionId, reconnectingConnectionId, hoveredNodeId, setHoveredNodeId, connectingParams, connectionTargetNodeId, connectionApproach, pendingConnectionCreate, selectionBox, setContextMenu, nodeCreatePosition, setNodeCreatePosition, backgroundMode, connectionStyle, showImageInfo, hideNodeConnections, sidePanel, setSidePanel, sidePanelTab, shortcutsOpen, setShortcutsOpen, setAssetPickerOpen, setAssetPickerTab, setToolbarNodeId, setNodeImageSettingsOpen, dialogNodeId, setDialogNodeId, setOpenDirectorNodeId, previewNodeId, setPreviewNodeId, setMediaVersionNodeId, agentPanel, setAgentPanel, setAssistantMounted, titleEditing, setTitleEditing, titleDraft, setTitleDraft, historyState, collapsingBatchIds, openingBatchIds, dropTargetGroupId, nodeStackOrder, referencePickerNodeId, isNodeDragging, projectId, registerPendingConnectionMenuLeaveHandler } = state;
+    const { state, tasks, history, renderData, viewport: viewportDomain, nodeActions, stackActions, nodeLayout, directorReference, imports, interactions, extraTools, anchorCards } = view;
+    const { navigate, message, containerRef, assetInsertPositionRef, draggedAssetPayloadRef, currentProject, isDraftProject, theme, nodesRef, shareOpen, setShareOpen, nodes, connections, viewport, canvasTool, size, selectedNodeIds, setSelectedNodeIds, selectedConnectionId, setSelectedConnectionId, reconnectingConnectionId, hoveredNodeId, setHoveredNodeId, connectingParams, connectionTargetNodeId, connectionApproach, pendingConnectionCreate, selectionBox, setContextMenu, nodeCreatePosition, setNodeCreatePosition, backgroundMode, connectionStyle, showImageInfo, hideNodeConnections, sidePanel, setSidePanel, sidePanelTab, shortcutsOpen, setShortcutsOpen, setAssetPickerOpen, setAssetPickerTab, setToolbarNodeId, setNodeImageSettingsOpen, dialogNodeId, setDialogNodeId, setOpenDirectorNodeId, previewNodeId, setPreviewNodeId, setMediaVersionNodeId, agentPanel, setAgentPanel, setAssistantMounted, titleEditing, setTitleEditing, titleDraft, setTitleDraft, historyState, collapsingBatchIds, openingBatchIds, dropTargetGroupId, nodeStackOrder, referencePickerNodeId, isNodeDragging, projectId, registerPendingConnectionMenuLeaveHandler } = state;
 
     // 当 xstate 从 pendingConnectionMenu 被任意转换抢占或取消时，同步释放 InteractionCoordinator 的 connection-menu 租约，杜绝画布交互死锁。
     useLayoutEffect(() => {
@@ -48,9 +49,9 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
     const { undoCanvas, redoCanvas } = history;
     const { hiddenGroupChildIds, hiddenRenderNodeIds, visibleNodes, visibleNodeIds, nodeRenderLODById, queryGesturePreview, spatialIndex, nodeById, activeNodeId, batchChildCountById, groupChildCountById, groupCoverNodesById, batchMotionById, relatedHighlight, visibleConnections, configInputsById, mentionReferencesByNodeId, mediaReferencePanel, connectedNodesByNodeId, referenceConnectedNodeIds, videoFrameOptionsByNodeId, videoResourceOptionsByNodeId } = renderData;
     const { toggleSidePanelTab, getCanvasCenter } = viewportDomain;
-    const { createNode, deleteNodes, deselectCanvas, toggleGroupCollapsed, changeGroupAccentColor, changeGroupFolderStyle, toggleBatchExpanded, setBatchPrimary, handleNodeContentChange, handleNodeTitleChange, handleNodePromptChange, handleConfigNodeChange, openTextEditor } = nodeActions;
+    const { createNode, deleteNodes, deselectCanvas, toggleGroupCollapsed, changeGroupAccentColor, changeGroupFolderStyle, convertNoteToText, toggleBatchExpanded, setBatchPrimary, handleNodeContentChange, handleNodeTitleChange, handleNodePromptChange, handleConfigNodeChange, openTextEditor } = nodeActions;
     const { handleNodeResize, focusNode } = nodeLayout;
-    const { disconnectNodeReference, moveNodeReference, replaceNodeReferenceWithNode, replaceNodeReferenceWithFile, startNodeReferenceSelection, selectNodeReference } = directorReference;
+    const { disconnectNodeReference, moveNodeReference, replaceNodeReferenceWithNode, replaceNodeReferenceWithFile, addNodeReferenceWithFiles, openReferenceAssetPicker, startNodeReferenceSelection, selectNodeReference } = directorReference;
     const { handleUploadRequest, handleDrop, handleAssetInsert } = imports;
     const { createConnectedNode, createAndOpenProject, deleteCurrentProject, handleCanvasMouseDown, handleNodeMouseDown, handleSelectConnection, hitTestConnection, handleConnectStart, handleReconnectStart, startTitleEditing, finishTitleEditing, handleCanvasContextMenu, handleCanvasDoubleClick } = interactions;
     const filterConnections = useCallback((items: Parameters<typeof filterCanvasDisplayConnections>[0]) => {
@@ -182,8 +183,9 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         [deleteNodes],
     );
 
-    const renderPanel = useCallback((panelNode: CanvasNodeData) => (
-        panelNode.type === CanvasNodeType.Config ? (
+    const renderPanel = useCallback((panelNode: CanvasNodeData) => {
+        if (!nodeSupportsBottomPanel(panelNode.type)) return null;
+        return panelNode.type === CanvasNodeType.Config ? (
             <CanvasConfigComposer
                 value={panelNode.metadata?.composerContent ?? ""}
                 references={mediaReferencePanel?.mentions ?? mentionReferencesByNodeId.get(panelNode.id) ?? EMPTY_MENTION_REFERENCES}
@@ -193,20 +195,26 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 <CanvasNodeReferenceBar
                     nodeId={panelNode.id}
                     connectedNodes={mediaReferencePanel?.connected ?? connectedNodesByNodeId.get(panelNode.id) ?? EMPTY_CONNECTED_NODES}
+                    allNodes={nodes}
+                    connections={connections}
                     onDisconnect={disconnectNodeReference}
                     onStartSelection={startNodeReferenceSelection}
+                    onUploadFiles={(targetId, files) => void addNodeReferenceWithFiles(targetId, files)}
+                    onOpenAssetPicker={openReferenceAssetPicker}
                     movableIds={mediaReferencePanel?.movableIds}
                     onMove={moveNodeReference}
                     onReplaceReferenceWithNode={(oldId, newId) => replaceNodeReferenceWithNode(panelNode.id, oldId, newId)}
                     onReplaceReferenceWithFile={(oldId, file) => void replaceNodeReferenceWithFile(panelNode.id, oldId, file)}
                 />
             </CanvasConfigComposer>
-        ) : panelNode.type === CanvasNodeType.Director ? null : (
+        ) : (
             <CanvasNodePromptPanel
                 node={panelNode}
                 projectId={projectId}
                 mentionReferences={mediaReferencePanel?.mentions ?? mentionReferencesByNodeId.get(panelNode.id) ?? EMPTY_MENTION_REFERENCES}
                 connectedNodes={mediaReferencePanel?.connected ?? connectedNodesByNodeId.get(panelNode.id) ?? EMPTY_CONNECTED_NODES}
+                allNodes={nodes}
+                connections={connections}
                 movableReferenceIds={mediaReferencePanel?.movableIds}
                 onMoveReference={moveNodeReference}
                 onReplaceReferenceWithNode={replaceNodeReferenceWithNode}
@@ -222,6 +230,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 onStop={handleStopNode}
                 onDisconnectReference={disconnectNodeReference}
                 onStartReferenceSelection={startNodeReferenceSelection}
+                onUploadReferenceFiles={(targetId, files) => void addNodeReferenceWithFiles(targetId, files)}
+                onOpenReferenceAssetPicker={openReferenceAssetPicker}
                 onImageSettingsOpenChange={(open) => {
                     setNodeImageSettingsOpen(open);
                     if (open) setToolbarNodeId(null);
@@ -230,9 +240,11 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                 onCompactPanelWidthChange={setCompactPanelWidth}
                 onClose={() => setDialogNodeId(null)}
             />
-        )
-    ), [
+        );
+    }, [
+        addNodeReferenceWithFiles,
         connectedNodesByNodeId,
+        connections,
         disconnectNodeReference,
         executeGeneration,
         executeRetry,
@@ -242,6 +254,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
         mediaReferencePanel,
         mentionReferencesByNodeId,
         moveNodeReference,
+        nodes,
+        openReferenceAssetPicker,
         projectId,
         replaceNodeReferenceWithFile,
         replaceNodeReferenceWithNode,
@@ -398,12 +412,23 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                         activeTab={sidePanelTab}
                         panelOpen={sidePanel.open}
                         onSelectTab={toggleSidePanelTab}
-                        onCreateNode={(type) => createNode(type, getCanvasCenter())}
+                        onCreateNode={(type) => {
+                            if (type === CanvasNodeType.Character) {
+                                assetInsertPositionRef.current = getCanvasCenter();
+                                anchorCards.openAnchorCardLibrary("character");
+                                return;
+                            }
+                            createNode(type, getCanvasCenter());
+                        }}
                         onUpload={() => handleUploadRequest(undefined, getCanvasCenter())}
                         onOpenAssetLibrary={() => {
                             assetInsertPositionRef.current = getCanvasCenter();
                             setAssetPickerTab("library");
                             setAssetPickerOpen(true);
+                        }}
+                        onOpenAnchorCardLibrary={() => {
+                            assetInsertPositionRef.current = getCanvasCenter();
+                            anchorCards.openAnchorCardLibrary("character");
                         }}
                         onOpenPoseLibrary={() => {
                             assetInsertPositionRef.current = getCanvasCenter();
@@ -538,6 +563,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     onUpdateNodeMetadata={handleConfigNodeChange}
                     onNodeTitleChange={handleNodeTitleChange}
                     onToggleGroupCollapsed={toggleGroupCollapsed}
+                    onOpenStackFocus={stackActions.openStackFocus}
+                    onConvertNoteToText={convertNoteToText}
                     onChangeGroupAccentColor={changeGroupAccentColor}
                     onChangeGroupFolderStyle={changeGroupFolderStyle}
                     onToggleBatch={toggleBatchExpanded}
@@ -549,6 +576,8 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     onExportPanoramaFourViews={extraTools.handlePanoramaExportFourViews}
                     onOpenMediaVersions={handleOpenMediaVersions}
                     onOpenTextEditor={openTextEditor}
+                    onEditAnchorCard={anchorCards.openAnchorCardEditor}
+                    anchorCardRemoteRevisions={anchorCards.remoteRevisionById}
                     onSelectReference={selectNodeReference}
                     onNodeContextMenu={handleNodeContextMenu}
                     onRemoveNode={handleRemoveBrokenNode}
@@ -573,6 +602,12 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                     position={nodeCreatePosition}
                     containerRef={containerRef}
                     onCreate={(type) => {
+                        if (type === CanvasNodeType.Character) {
+                            assetInsertPositionRef.current = nodeCreatePosition;
+                            setNodeCreatePosition(null);
+                            anchorCards.openAnchorCardLibrary("character");
+                            return;
+                        }
                         createNode(type, nodeCreatePosition);
                         setNodeCreatePosition(null);
                     }}
@@ -585,6 +620,11 @@ export function CanvasPageStage({ view }: { view: CanvasPageModel }) {
                         setNodeCreatePosition(null);
                         setAssetPickerTab("library");
                         setAssetPickerOpen(true);
+                    }}
+                    onOpenAnchorCardLibrary={() => {
+                        assetInsertPositionRef.current = nodeCreatePosition;
+                        setNodeCreatePosition(null);
+                        anchorCards.openAnchorCardLibrary("character");
                     }}
                     onOpenPoseLibrary={() => {
                         assetInsertPositionRef.current = nodeCreatePosition;

@@ -87,9 +87,19 @@ type BatchDownloadOptions = {
 };
 
 function isDownloadableMediaNode(node: CanvasNodeData): boolean {
+    if (node.type === CanvasNodeType.ColorGrade) {
+        const extra = (node.metadata || {}) as Record<string, unknown>;
+        return Boolean(
+            node.metadata?.content ||
+                node.metadata?.storageKey ||
+                node.metadata?.previewContent ||
+                (typeof extra.resultDataUrl === "string" && extra.resultDataUrl.trim()),
+        );
+    }
     return (
         node.type === CanvasNodeType.Image ||
         node.type === CanvasNodeType.Panorama ||
+        node.type === CanvasNodeType.MediaConversion ||
         node.type === CanvasNodeType.Video ||
         node.type === CanvasNodeType.Audio
     );

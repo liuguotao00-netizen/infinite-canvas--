@@ -9,7 +9,7 @@ import { useThemeStore } from "@/shared/stores/use-theme-store";
 import type { CanvasAssistantSession } from "@/shared/types/canvas";
 
 import { reuseCanvasReferenceList } from "@/features/canvas/lib/canvas-render-memo";
-import { buildAllCanvasResourceReferences, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import { buildAssistantCanvasNodeReferences, type CanvasResourceReference } from "../utils/canvas-resource-references";
 import { createAssistantPanelStore, type AssistantPanelStore } from "../agent/hooks/assistant-panel-store";
 import { normalizeAssistantSessions } from "../agent/core/canvas-agent-session";
 import { createSession, nodeToReference } from "./canvas-assistant-helpers";
@@ -17,7 +17,7 @@ import type { CanvasAssistantPanelProps } from "./canvas-assistant-types";
 
 /**
  * 画布助手面板状态 Hook：
- * - 创建局部 Zustand `panelStore` 托管草稿/模式/视图/运行态/纯数据 Codex 确认队列；
+ * - 创建局部 Zustand `panelStore` 托管草稿/视图/运行态；
  * - 派生当前画布的会话、引用、节点索引与主题视图。
  */
 export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
@@ -28,19 +28,14 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const cleanupImages = useAssetStore((state) => state.cleanupImages);
     const { message: appMessage } = App.useApp();
-    const mode = agentConfig.mode || "api";
 
-    const [panelStore] = useState<AssistantPanelStore>(() => createAssistantPanelStore(mode));
-
-    useEffect(() => {
-        panelStore.getState().syncMode(mode);
-    }, [mode, panelStore]);
+    const [panelStore] = useState<AssistantPanelStore>(() => createAssistantPanelStore());
 
     const view = useStore(panelStore, (s) => s.view);
     const prompt = useStore(panelStore, (s) => s.prompt);
     const composerReferenceIds = useStore(panelStore, (s) => s.composerReferenceIds);
     const removedReferenceIds = useStore(panelStore, (s) => s.removedReferenceIds);
-    const lastSessionIds = useStore(panelStore, (s) => s.lastSessionIds);
+    const lastSessionId = useStore(panelStore, (s) => s.lastSessionId);
     const runningSessionIds = useStore(panelStore, (s) => s.runningSessionIds);
     const checkedChatIds = useStore(panelStore, (s) => s.checkedChatIds);
     const deleteChatIds = useStore(panelStore, (s) => s.deleteChatIds);
@@ -49,32 +44,27 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     const settingsOpen = useStore(panelStore, (s) => s.settingsOpen);
     const closing = useStore(panelStore, (s) => s.closing);
     const resizing = useStore(panelStore, (s) => s.resizing);
-    const codexConfirmations = useStore(panelStore, (s) => s.codexConfirmations);
 
     const sessionAbortsRef = useRef(new Map<string, AbortController>());
     const consumedInitialRequestRef = useRef<typeof initialRequest>(null);
     const consumedReferenceNodeClickVersionRef = useRef(0);
-    const [initialSession] = useState(() => createSession(mode));
+    const [initialSession] = useState(() => createSession());
 
     const normalizedSessions = useMemo(() => normalizeAssistantSessions(sessions), [sessions]);
-    const safeSessions = useMemo(
+    const visibleSessions = useMemo(
         () => (normalizedSessions.length ? normalizedSessions : [initialSession]),
         [initialSession, normalizedSessions],
     );
-    const visibleSessions = useMemo(
-        () => safeSessions.filter((session) => session.provider === mode),
-        [mode, safeSessions],
-    );
-    const activeInMode = visibleSessions.find((session) => session.id === activeSessionId)?.id;
-    const rememberedInMode = visibleSessions.find((session) => session.id === lastSessionIds[mode])?.id;
-    const resolvedActiveSessionId = activeInMode || rememberedInMode || visibleSessions[0]?.id || null;
-    const sessionsRef = useRef<CanvasAssistantSession[]>(safeSessions);
+    const activeMatched = visibleSessions.find((session) => session.id === activeSessionId)?.id;
+    const rememberedMatched = visibleSessions.find((session) => session.id === lastSessionId)?.id;
+    const resolvedActiveSessionId = activeMatched || rememberedMatched || visibleSessions[0]?.id || null;
+    const sessionsRef = useRef<CanvasAssistantSession[]>(visibleSessions);
     const activeSessionIdRef = useRef<string | null>(resolvedActiveSessionId);
 
     useLayoutEffect(() => {
-        sessionsRef.current = safeSessions;
+        sessionsRef.current = visibleSessions;
         activeSessionIdRef.current = resolvedActiveSessionId;
-    }, [resolvedActiveSessionId, safeSessions]);
+    }, [resolvedActiveSessionId, visibleSessions]);
 
     const isSessionRunning = useCallback(
         (sessionId: string | null | undefined) => panelStore.getState().isSessionRunning(sessionId),
@@ -101,7 +91,6 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
             for (const controller of sessionAbortsRef.current.values()) controller.abort();
             sessionAbortsRef.current.clear();
             panelStore.getState().resetRunningSessions();
-            panelStore.getState().clearCodexConfirmations();
         },
         [canvasId, panelStore],
     );
@@ -121,26 +110,27 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
 
     const prevResourceReferencesRef = useRef<CanvasResourceReference[] | undefined>(undefined);
     const resourceReferences = useMemo(() => {
-        const stable = reuseCanvasReferenceList(prevResourceReferencesRef.current, buildAllCanvasResourceReferences(nodes));
+        const stable = reuseCanvasReferenceList(
+            prevResourceReferencesRef.current,
+            buildAssistantCanvasNodeReferences(nodes, { allNodes: nodes, connections: props.connections ?? [] }),
+        );
         prevResourceReferencesRef.current = stable;
         return stable;
-    }, [nodes]);
+    }, [nodes, props.connections]);
     const resourceReferenceById = useMemo(() => new Map(resourceReferences.map((reference) => [reference.nodeId, reference])), [resourceReferences]);
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
-    const videoNodesRef = useRef(nodeById);
-    useLayoutEffect(() => {
-        videoNodesRef.current = nodeById;
-    }, [nodeById]);
 
     const resolveReferences = useCallback(
-        (ids: string[]) =>
-            ids.flatMap((id) => {
+        (ids: string[]) => {
+            const lookupContext = { allNodes: nodes, connections: props.connections ?? [] };
+            return ids.flatMap((id) => {
                 const node = nodeById.get(id);
                 const resource = resourceReferenceById.get(id);
-                const reference = node && resource ? nodeToReference(node, resource) : null;
+                const reference = node && resource ? nodeToReference(node, resource, lookupContext) : null;
                 return reference ? [reference] : [];
-            }),
-        [nodeById, resourceReferenceById],
+            });
+        },
+        [nodeById, nodes, props.connections, resourceReferenceById],
     );
     const composerReferences = useMemo(() => resolveReferences(composerReferenceIds), [composerReferenceIds, resolveReferences]);
     const prevPendingReferencesRef = useRef<CanvasResourceReference[] | undefined>(undefined);
@@ -148,8 +138,9 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
         const pendingClickNodeId = referenceNodeClick.version > consumedReferenceNodeClickVersionRef.current ? referenceNodeClick.nodeId : null;
         const nextPending = resourceReferences.filter(
             (reference) =>
-                selectedNodeIds.has(reference.nodeId)
-                && ((!composerReferenceIds.includes(reference.nodeId) && !removedReferenceIds.has(reference.nodeId)) || reference.nodeId === pendingClickNodeId),
+                selectedNodeIds.has(reference.nodeId) &&
+                ((!composerReferenceIds.includes(reference.nodeId) && !removedReferenceIds.has(reference.nodeId)) ||
+                    reference.nodeId === pendingClickNodeId),
         );
         const stable = reuseCanvasReferenceList(prevPendingReferencesRef.current, nextPending);
         prevPendingReferencesRef.current = stable;
@@ -157,7 +148,6 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
     }, [composerReferenceIds, referenceNodeClick, removedReferenceIds, resourceReferences, selectedNodeIds]);
 
     const iconButtonStyle = useMemo(() => ({ color: theme.node.muted }), [theme.node.muted]);
-
     const storeActions = panelStore.getState();
 
     return {
@@ -176,7 +166,6 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
         onPasteImage: props.onPasteImage,
         onOpenUpload: props.onOpenUpload,
         onOpenAssets: props.onOpenAssets,
-        getAgentContext: props.getAgentContext,
         onCollapseStart: props.onCollapseStart,
         onCollapse: props.onCollapse,
         initialRequest,
@@ -188,7 +177,6 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
         isAiConfigReady,
         cleanupImages,
         appMessage,
-        mode,
         sessionAbortsRef,
         runningSessionIds,
         isSessionRunning,
@@ -223,9 +211,8 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
         pinnedSkillIds,
         removedReferenceIds,
         setRemovedReferenceIds: storeActions.setRemovedReferenceIds,
-        codexConfirmations,
 
-        safeSessions,
+        safeSessions: visibleSessions,
         visibleSessions,
         resolvedActiveSessionId,
         sessionsRef,
@@ -237,7 +224,6 @@ export function useCanvasAssistantState(props: CanvasAssistantPanelProps) {
         selectedNodeKey,
         resourceReferences,
         nodeById,
-        videoNodesRef,
         resolveReferences,
         composerReferences,
         pendingReferences,

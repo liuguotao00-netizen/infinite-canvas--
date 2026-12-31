@@ -1,7 +1,8 @@
 import { useCallback, useRef } from "react";
 import { nanoid } from "nanoid";
 
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Position } from "@/shared/types/canvas";
+import { nodeSupportsBottomPanel } from "@/features/canvas/editor/node-registry";
+import { type CanvasConnection, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 import { cloneCanvasDrawing } from "@/features/canvas/lib/canvas-drawing-storage";
 import {
     buildCanvasClipboard,
@@ -123,7 +124,8 @@ export function useCanvasClipboard({
             setSelectedNodeIds(new Set(isolatedPastedNodes.map((node) => node.id)));
             setSelectedConnectionId(null);
             setContextMenu(null);
-            setDialogNodeId(isolatedPastedNodes[0]?.type === CanvasNodeType.Group ? null : isolatedPastedNodes[0]?.id || null);
+            const firstPasted = isolatedPastedNodes[0];
+            setDialogNodeId(firstPasted && nodeSupportsBottomPanel(firstPasted.type) ? firstPasted.id : null);
             if (unresolvedReferences.length) {
                 const shown = unresolvedReferences.slice(0, 3).join("；");
                 onWarning?.(`部分引用无法恢复：${shown}${unresolvedReferences.length > 3 ? ` 等 ${unresolvedReferences.length} 项` : ""}`);

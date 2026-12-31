@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useParams } from "react-router";
-import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Play, RefreshCw, Star, Video, VideoOff } from "lucide-react";
+import { ChevronRight, Image as ImageIcon, ImageOff, Maximize2, Music2, Pause, Play, Star, Video, VideoOff } from "lucide-react";
 import { canRetryGeneration } from "../../generation/domain/batch";
 import { resolveResourceDisplayUrl } from "@/shared/api/resource-access";
 import { ResourceVideo } from "@/shared/components/media/resource-media";
@@ -43,6 +43,20 @@ import type { CanvasNodeProps, NodeContentRendererProps } from "./canvas-node-ty
 
 
 
+/** 流动极光流体 + 极光扫面背景层（供生成中节点与成图柔焦显影衔接复用）。 */
+function CanvasAuroraBackdrop({ fading = false }: { fading?: boolean }) {
+    return (
+        <>
+            <div className={`canvas-node-aurora-layer ${fading ? "opacity-0" : "opacity-100"}`} aria-hidden="true">
+                <div className="canvas-node-aurora-blob canvas-node-aurora-blob--1" />
+                <div className="canvas-node-aurora-blob canvas-node-aurora-blob--2" />
+                <div className="canvas-node-aurora-blob canvas-node-aurora-blob--3" />
+            </div>
+            <div className={`canvas-node-aurora-sheen ${fading ? "opacity-0" : "opacity-100"}`} aria-hidden="true" />
+        </>
+    );
+}
+
 export function LoadingContent({ node, theme, now }: Pick<NodeContentRendererProps, "node" | "theme" | "now">) {
     const projectId = useParams<{ id: string }>().id ?? "";
     const startTimeRef = useRef(Date.now());
@@ -52,68 +66,69 @@ export function LoadingContent({ node, theme, now }: Pick<NodeContentRendererPro
     const elapsedMs = Math.max(0, currentNow - startedAt);
     const transientProgress = useCanvasNodeTaskProgress(projectId, node.id);
     const progress = Math.max(0, Math.min(100, Math.round(transientProgress ?? 0)));
-    const stopLabel = node.metadata?.status === "stopping" ? node.metadata.errorDetails ? "停止失败，请重试停止" : "正在停止" : "";
-
-    if (node.type === CanvasNodeType.Video) {
-        return (
-            <div className="flex h-full w-full flex-col justify-between overflow-hidden p-4" style={{ color: theme.node.text }}>
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
-                    <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-                    <div className="text-sm font-medium" style={{ color: theme.node.text }}>
-                        {stopLabel || (progress > 0 ? `生成中 ${progress}%` : "生成中")}
-                    </div>
-                    <span className="rounded-full px-2.5 py-0.5 text-xs tabular-nums" style={{ background: theme.toolbar.panel, color: theme.node.muted }}>
-                        {formatDuration(elapsedMs)}
-                    </span>
-                </div>
-                {progress > 0 ? (
-                    <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
-                            <span>进度</span>
-                            <span>{progress}%</span>
-                        </div>
-                        <div className="h-1.5 overflow-hidden rounded-full" style={{ background: theme.node.stroke }}>
-                            <div className="h-full rounded-full transition-all" style={{ width: `${progress}%`, background: theme.node.activeStroke }} />
-                        </div>
-                    </div>
-                ) : null}
-            </div>
-        );
-    }
+    const stopLabel = node.metadata?.status === "stopping" ? (node.metadata.errorDetails ? "停止失败，请重试停止" : "正在停止") : "";
+    const statusText = stopLabel || (progress > 0 ? `生成中 · ${progress}%` : "生成中");
 
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.text }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-xs font-medium">{stopLabel || (progress > 0 ? `生成中 ${progress}%` : "生成中")}</span>
-            <span className="rounded-full border px-2.5 py-0.5 text-xs tabular-nums" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
-                {formatDuration(elapsedMs)}
-            </span>
-            {progress > 0 ? (
-                <div className="h-1.5 w-28 overflow-hidden rounded-full" style={{ background: theme.node.stroke }}>
-                    <div className="h-full rounded-full transition-all" style={{ width: `${progress}%`, background: theme.node.activeStroke }} />
-                </div>
-            ) : null}
+        <div
+            className="relative h-full w-full overflow-hidden rounded-[inherit]"
+            style={{ background: theme.node.fill, color: theme.node.text }}
+        >
+            <CanvasAuroraBackdrop />
+            <div className="pointer-events-none absolute inset-x-[15px] bottom-[13px] z-[3] flex items-baseline justify-between gap-2.5">
+                <span className="canvas-node-shimmer-label truncate text-[12.5px] font-medium tracking-[0.015em]">
+                    {statusText}
+                </span>
+                <span className="shrink-0 text-[11px] tabular-nums opacity-45">
+                    {formatDuration(elapsedMs)}
+                </span>
+            </div>
         </div>
     );
 }
 
 export function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry">) {
+    const reasonText = node.metadata?.errorDetails?.trim() || "生成失败，可直接重新生成";
+    const retryable = canRetryGeneration(node);
     return (
-        <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-600 dark:text-red-300">{node.metadata?.errorDetails || "生成失败"}</div>
-            {canRetryGeneration(node) && <button
-                type="button"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
-                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    onRetry?.(node);
-                }}
-                onMouseDown={(event) => event.stopPropagation()}
-            >
-                <RefreshCw className="size-3.5" />
-                重试
-            </button>}
+        <div
+            className="relative flex h-full w-full flex-col justify-end overflow-hidden rounded-[inherit] p-4"
+            style={{ background: theme.node.fill, color: theme.node.text }}
+        >
+            <div className="canvas-node-error-glow" aria-hidden="true" />
+            <div className="relative z-[2] flex flex-col gap-2.5">
+                <div className="flex flex-col gap-1">
+                    <div className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-red-600 dark:text-red-300">
+                        <span className="size-[5px] shrink-0 rounded-full bg-current opacity-85" aria-hidden="true" />
+                        <span>生成失败</span>
+                    </div>
+                    <div
+                        className="line-clamp-2 text-[11.5px] leading-[1.5] opacity-55"
+                        title={reasonText}
+                    >
+                        {reasonText}
+                    </div>
+                </div>
+                {retryable ? (
+                    <div
+                        className="flex items-center justify-between gap-2 border-t pt-2"
+                        style={{ borderColor: theme.toolbar.border }}
+                    >
+                        <span className="text-[11px] opacity-40">可直接重试</span>
+                        <button
+                            type="button"
+                            className="cursor-pointer rounded-lg border-0 bg-black/[0.07] px-3 py-1 text-xs font-medium text-inherit transition-colors hover:bg-black/[0.12] dark:bg-white/[0.09] dark:hover:bg-white/[0.16]"
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onRetry?.(node);
+                            }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                        >
+                            重新生成
+                        </button>
+                    </div>
+                ) : null}
+            </div>
         </div>
     );
 }
@@ -197,6 +212,7 @@ export function ImageNodeContent(props: NodeContentRendererProps) {
             node={props.node}
             scale={props.scale}
             renderLOD={props.renderLOD}
+            revealOnMount={props.revealOnMount}
             isBatchRoot={props.isBatchRoot}
             batchCount={props.batchCount}
             batchExpanded={props.batchExpanded}
@@ -209,15 +225,41 @@ export function ImageNodeContent(props: NodeContentRendererProps) {
     );
 }
 
-export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchExpanded, batchOpening, batchRecovering, onToggleBatch }: NodeContentRendererProps) {
-    const content = (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
-            <div className="flex size-14 items-center justify-center rounded-2xl" style={{ background: theme.toolbar.activeBg }}>
-                <ImageIcon className="size-6 opacity-30" />
-            </div>
-            <span className="text-[10px] tracking-[0.18em] opacity-50">{node.type === CanvasNodeType.Panorama ? "空全景图节点" : "空图片节点"}</span>
+/** 画布空节点统一极简占位视图（方案 1：深邃 #16161a 基底 + 同源微彩氛围光 + 34px 细线图标 + 14px 精简引导，65% 缩放下依然大气清晰）。 */
+export function CanvasEmptyNodePlaceholder({
+    icon: Icon,
+    hint,
+    theme,
+}: {
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    hint: string;
+    theme: NodeContentRendererProps["theme"];
+}) {
+    const isDark = theme.canvas.background === "#09090b";
+    return (
+        <div
+            className="group/empty relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-[inherit] px-5 text-center select-none"
+            style={{
+                color: theme.node.text,
+                backgroundImage: isDark
+                    ? "radial-gradient(64% 60% at 14% 12%, rgba(99, 102, 241, 0.08) 0%, transparent 64%), radial-gradient(58% 54% at 86% 86%, rgba(56, 189, 248, 0.065) 0%, transparent 66%)"
+                    : "radial-gradient(64% 60% at 14% 12%, rgba(167, 139, 250, 0.11) 0%, transparent 64%), radial-gradient(58% 54% at 86% 86%, rgba(125, 211, 252, 0.11) 0%, transparent 66%)",
+            }}
+        >
+            <Icon
+                className="relative z-[1] size-[34px] opacity-35 transition-[opacity,transform] duration-200 group-hover/empty:-translate-y-0.5 group-hover/empty:opacity-75"
+                strokeWidth={1.35}
+            />
+            <span className="relative z-[1] text-[14px] font-normal tracking-[0.01em] opacity-45 transition-opacity duration-200 group-hover/empty:opacity-80">
+                {hint}
+            </span>
         </div>
     );
+}
+
+export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchExpanded, batchOpening, batchRecovering, onToggleBatch }: NodeContentRendererProps) {
+    const hint = node.type === CanvasNodeType.Panorama ? "添加或连线全景图" : "添加或生成图片";
+    const content = <CanvasEmptyNodePlaceholder icon={ImageIcon} hint={hint} theme={theme} />;
     if (isBatchRoot)
         return (
             <BatchFrame batchCount={batchCount} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
@@ -240,6 +282,7 @@ export function VideoNodeContent({
     isSelected,
     hoverPreviewAllowed = false,
     mediaActive,
+    revealOnMount = false,
     onMediaPlayRequest,
     onMediaDeactivate,
     onViewImage,
@@ -404,12 +447,7 @@ export function VideoNodeContent({
         return <CleanedMediaPlaceholder kind="video" theme={theme} />;
     }
     if (!rawContent && !hasVideoStorageKey && !videoSrc && !previewContent)
-        return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
-                <Video className="size-7 opacity-35" />
-                <span className="text-sm">空视频节点</span>
-            </div>
-        );
+        return <CanvasEmptyNodePlaceholder icon={Video} hint="添加或生成视频" theme={theme} />;
 
     const controlStyle = { background: theme.toolbar.glass, borderColor: theme.toolbar.glassBorder, color: theme.toolbar.item };
     const controlClassName = `absolute bottom-2 z-20 flex size-7 items-center justify-center rounded-full border opacity-90 ${CANVAS_GLASS_BACKDROP_CLASS} transition-opacity hover:opacity-100`;
@@ -529,7 +567,7 @@ export function VideoNodeContent({
                     alt={node.title}
                     draggable={false}
                     onError={() => handlePosterError(resolvedPosterUrl)}
-                    className="h-full w-full object-contain"
+                    className={`h-full w-full object-contain ${revealOnMount ? "canvas-node-media-reveal-once" : ""}`}
                 />
             ) : (
                 <div className="flex h-full w-full items-center justify-center">
@@ -592,13 +630,7 @@ export function VideoNodeContent({
 
 export function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
     const hasSource = Boolean(node.metadata?.storageKey?.trim() || node.metadata?.content?.trim());
-    if (!hasSource)
-        return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
-                <Music2 className="size-7 opacity-35" />
-                <span className="text-sm">空音频节点</span>
-            </div>
-        );
+    if (!hasSource) return <CanvasEmptyNodePlaceholder icon={Music2} hint="添加或合成音频" theme={theme} />;
     return (
         <div className="h-full w-full overflow-hidden rounded-[inherit]">
             <CanvasAudioPlayer node={node} theme={theme} />
@@ -610,6 +642,7 @@ export function ImageContent({
     node,
     scale,
     renderLOD,
+    revealOnMount = false,
     isBatchRoot,
     batchCount,
     batchExpanded,
@@ -623,6 +656,7 @@ export function ImageContent({
     node: CanvasNodeData;
     scale: number;
     renderLOD?: CanvasNodeRenderLOD;
+    revealOnMount?: boolean;
     isBatchRoot: boolean;
     batchCount: number;
     batchExpanded: boolean;
@@ -640,6 +674,10 @@ export function ImageContent({
     const storageKey = node.metadata?.storageKey;
     const { url: resolvedContent, missing: resourceMissing } = useResourceAccessState(storageKey, content);
     const [loadErrorSrc, setLoadErrorSrc] = useState("");
+    // 仅刚由生成态切入成图态时启用柔焦渐显：图片解码完成前保留流动极光雾幕，加载完成即丝滑显影并淡出雾幕。
+    const [revealActive, setRevealActive] = useState(revealOnMount);
+    const [revealed, setRevealed] = useState(!revealOnMount);
+    const imgRef = useRef<HTMLImageElement>(null);
     const previewKey = `canvas-node:${projectId}:${node.id}`;
     const previewSource = `${node.metadata?.primaryImageId || ""}:${node.metadata?.taskId || ""}:${storageKey || content}`;
     const hasNaturalSize = Boolean(node.metadata?.naturalWidth && node.metadata?.naturalHeight);
@@ -662,6 +700,23 @@ export function ImageContent({
           });
     const imageSource = useDisplayedImageSource(desiredSource, previewUrl, resolvedContent);
     const imageBroken = resourceMissing || (Boolean(imageSource) && loadErrorSrc === imageSource);
+
+    useEffect(() => {
+        if (!revealOnMount) return;
+        setRevealActive(true);
+        if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+            const frame = requestAnimationFrame(() => setRevealed(true));
+            return () => cancelAnimationFrame(frame);
+        }
+        setRevealed(false);
+    }, [revealOnMount]);
+
+    useEffect(() => {
+        if (!revealActive || !revealed) return;
+        const timer = window.setTimeout(() => setRevealActive(false), 1250);
+        return () => window.clearTimeout(timer);
+    }, [revealActive, revealed]);
+
     useEffect(() => {
         if (!desiredSource || resourceMissing || lockPreviewInLod) return;
         const controller = new AbortController();
@@ -669,27 +724,42 @@ export function ImageContent({
         return () => controller.abort();
     }, [desiredSource, lockPreviewInLod, resourceMissing]);
 
+    const revealClassName = revealActive
+        ? revealed
+            ? "canvas-node-media-reveal-active"
+            : "canvas-node-media-reveal-pending"
+        : "";
+
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
-            <div className="h-full w-full overflow-hidden rounded-[inherit]">
+            <div className="relative h-full w-full overflow-hidden rounded-[inherit]">
+                {revealActive && !imageBroken ? <CanvasAuroraBackdrop fading={revealed} /> : null}
                 {imageBroken ? (
                     <CleanedMediaPlaceholder kind="image" theme={theme} />
                 ) : (
                     media ?? (
                         <img
+                            ref={imgRef}
                             src={imageSource}
                             alt={node.title}
                             draggable={false}
                             onLoad={(event) => {
                                 const image = event.currentTarget;
                                 if (loadErrorSrc === imageSource) setLoadErrorSrc("");
+                                if (revealActive && !revealed) {
+                                    requestAnimationFrame(() => setRevealed(true));
+                                }
                                 if (imageSource === resolvedContent && image.currentSrc === image.src) onResize?.(node.id, image.naturalWidth, image.naturalHeight, undefined, node);
                             }}
                             onError={() => {
                                 if (imageSource) setLoadErrorSrc(imageSource);
+                                if (revealActive) {
+                                    setRevealed(true);
+                                    setRevealActive(false);
+                                }
                             }}
                             onDragStart={(event) => event.preventDefault()}
-                            className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
+                            className={`relative z-[2] pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"} ${revealClassName}`}
                         />
                     )
                 )}

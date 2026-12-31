@@ -13,6 +13,7 @@ import {
     type ModelCapability,
 } from "@/shared/lib/model-config-pure";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 import type { CanvasAgentRequoteInput } from "@/features/canvas/types/canvas-agent-work";
 
 export type ApprovalMediaCapability = Exclude<ModelCapability, "text">;
@@ -28,7 +29,7 @@ export type ApprovalDraftSettings = {
     imageResolution: string;
     quality: string;
     count: string;
-    imageParameters: Record<string, string>;
+    imageParameters: Record<string, ImageParameterValue>;
     imageOutputFormat: string;
     vquality: string;
     seconds: string;
@@ -104,21 +105,9 @@ export function deriveApprovalVideoOperation(
     return resolveVideoOperation(sourceCounts, mode);
 }
 
-/** 从审批提案参数提取扩展 imageParameters 字符串映射。 */
-export function parseApprovalImageParameters(raw: unknown): Record<string, string> {
-    if (!raw) return {};
-    if (typeof raw === "string") {
-        const parsed = parseImageParameters(raw);
-        return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, String(v)]));
-    }
-    if (typeof raw === "object" && !Array.isArray(raw)) {
-        const result: Record<string, string> = {};
-        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-            if (v !== undefined && v !== null && v !== "") result[k] = String(v);
-        }
-        return result;
-    }
-    return {};
+/** 从审批提案参数提取强类型扩展 imageParameters 映射（保留 boolean / number / string）。 */
+export function parseApprovalImageParameters(raw: unknown): Record<string, ImageParameterValue> {
+    return parseImageParameters(raw);
 }
 
 /** 构造供共享权威面板（Image / Video / Audio）消费的临时 AiConfig 视图（保证模型键恒为 string，杜绝 undefined）。 */

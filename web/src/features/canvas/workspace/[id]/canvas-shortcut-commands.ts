@@ -7,6 +7,7 @@ type ShortcutActions = {
     fitContent: () => void;
     fitSelection: () => void;
     createGroup: () => void;
+    createStack?: () => void;
     deleteConnection: () => void;
     searchNodes?: () => void;
     toggleFocusMode?: () => void;
@@ -54,6 +55,15 @@ export function registerCanvasShortcutCommands(tools: CanvasToolRegistry, action
             presentation: { label: "分组", priority: 50 },
             layout: { group: "edit", order: 50 },
         }),
+        ...(actions.createStack
+            ? [
+                  tools.register("createStack", () => run(actions.createStack!), {
+                      definition: { title: "堆叠选中节点", category: "edit", shortcut: "Shift+S" },
+                      presentation: { label: "堆叠", priority: 52 },
+                      layout: { group: "edit", order: 52 },
+                  }),
+              ]
+            : []),
         tools.register("deleteConnection", ({ ids }) => (ids.size ? null : run(actions.deleteConnection)), {
             definition: { title: "删除选中连线", category: "edit", shortcut: "Delete" },
             presentation: { label: "删除连线", priority: 60 },

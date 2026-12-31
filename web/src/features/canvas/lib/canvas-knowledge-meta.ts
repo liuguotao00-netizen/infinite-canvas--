@@ -4,7 +4,6 @@ export const KNOWLEDGE_PRESET_OPTIONS: ReadonlyArray<{
     value: KnowledgePreset;
     label: string;
 }> = [
-    { value: "auto", label: "智能自动" },
     { value: "ecommerce_main", label: "电商主图" },
     { value: "ecommerce_detail", label: "详情长图" },
     { value: "short_drama", label: "短剧分镜" },
@@ -12,7 +11,7 @@ export const KNOWLEDGE_PRESET_OPTIONS: ReadonlyArray<{
 
 /** 返回快捷场景预设对应的中文标签。 */
 export function knowledgePresetLabel(preset: KnowledgePreset): string {
-    return KNOWLEDGE_PRESET_OPTIONS.find((item) => item.value === preset)?.label ?? "智能自动";
+    return KNOWLEDGE_PRESET_OPTIONS.find((item) => item.value === preset)?.label ?? preset;
 }
 
 /** 按领域关键词与归属作用域映射柔和色点（严守浅/深色画布对比度，单一权威）。 */

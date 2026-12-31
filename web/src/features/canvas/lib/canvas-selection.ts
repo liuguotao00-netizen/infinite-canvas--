@@ -1,4 +1,5 @@
 import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds, type CanvasSpatialIndex } from "./canvas-spatial-index";
+import { isGroupHidingChildren } from "./canvas-stack";
 import { CanvasNodeType, type CanvasNodeData, type CanvasSelectionHitMode, type CanvasSelectionStrategy } from "@/shared/types/canvas";
 
 /**
@@ -17,7 +18,7 @@ export function getCanvasHiddenNodeIds(
 
     for (const node of nodes) {
         nodeById.set(node.id, node);
-        if (node.type === CanvasNodeType.Group && node.metadata?.collapsed) {
+        if (isGroupHidingChildren(node)) {
             collapsedGroupIds.add(node.id);
         }
         if (!node.metadata?.imageBatchExpanded && !collapsingBatchIds?.has(node.id)) {

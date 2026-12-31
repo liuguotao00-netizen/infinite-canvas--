@@ -49,6 +49,8 @@ export type CanvasNodeProps = {
     onUpdateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onTitleChange: (nodeId: string, title: string) => void;
     onToggleGroupCollapsed?: (groupId: string) => void;
+    onOpenStackFocus?: (stackId: string) => void;
+    onConvertNoteToText?: (noteId: string) => void;
     onChangeGroupAccentColor?: (groupId: string, color: CanvasGroupAccentColor) => void;
     onChangeGroupFolderStyle?: (groupId: string, style: CanvasGroupFolderStyle) => void;
     onToggleBatch?: (nodeId: string) => void;
@@ -60,6 +62,9 @@ export type CanvasNodeProps = {
     onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
     onOpenMediaVersions?: (node: CanvasNodeData) => void;
     onOpenTextEditor?: (node: CanvasNodeData) => void;
+    onEditAnchorCard?: (node: CanvasNodeData) => void;
+    /** 关联独立卡库的最新远端版本（仅当大于节点 sourceCardRevision 时在卡片本体展示「有新版」提醒）。 */
+    anchorCardRemoteRevision?: number;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
 };
@@ -84,16 +89,22 @@ export type NodeContentRendererProps = {
     batchExpanded: boolean;
     batchOpening: boolean;
     batchRecovering: boolean;
+    /** 节点刚由生成态切入成图态时触发一次性柔焦显影转场。 */
+    revealOnMount?: boolean;
     now?: number;
     renderNodeContent?: (node: CanvasNodeData) => ReactNode;
     onResize: CanvasNodeProps["onResize"];
     onContentChange: (nodeId: string, content: string) => void;
     onUpdateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    onConvertNoteToText?: () => void;
+    onEditingChange?: (editing: boolean) => void;
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
     onRetry?: (node: CanvasNodeData) => void;
     onUpload?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData) => void;
+    onEditAnchorCard?: (node: CanvasNodeData) => void;
+    anchorCardRemoteRevision?: number;
     onCapturePanoramaView?: (node: CanvasNodeData, blob: Blob) => void | Promise<void>;
     onExportPanoramaFourViews?: (node: CanvasNodeData, views: PanoramaFourViewItem[]) => void | Promise<void>;
     onToggleBatch?: () => void;

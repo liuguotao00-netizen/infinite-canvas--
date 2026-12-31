@@ -3,15 +3,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fetchKnowledgeStylePresetsMock = vi.fn();
-const setPresetMock = vi.fn();
+const addPresetsMock = vi.fn();
 
 vi.mock("@/shared/api/knowledge", () => ({
     fetchKnowledgeStylePresets: () => fetchKnowledgeStylePresetsMock(),
 }));
 
 vi.mock("@/shared/stores/use-knowledge-store", () => ({
-    useKnowledgeStore: (selector: (state: { setPreset: typeof setPresetMock }) => unknown) =>
-        selector({ setPreset: setPresetMock }),
+    useKnowledgeStore: (selector: (state: { addPresets: typeof addPresetsMock }) => unknown) =>
+        selector({ addPresets: addPresetsMock }),
 }));
 
 vi.mock("@/shared/stores/use-theme-store", () => ({
@@ -21,9 +21,9 @@ vi.mock("@/shared/stores/use-theme-store", () => ({
 import type { KnowledgeStylePreset } from "@/shared/types/knowledge";
 import {
     buildEcommerceBriefPrompt,
-    CanvasEcommerceBriefPopover,
     parseStylePaletteHexes,
-} from "./canvas-ecommerce-brief-popover";
+} from "@/features/canvas/lib/ecommerce-brief-compiler";
+import { CanvasEcommerceBriefPopover } from "./canvas-ecommerce-brief-popover";
 
 const SAMPLE_STYLES: KnowledgeStylePreset[] = [
     {
@@ -132,7 +132,7 @@ describe("CanvasEcommerceBriefPopover（方案 E 极致原生流）", () => {
 
         fireEvent.click(screen.getByRole("button", { name: "发送企划" }));
 
-        expect(setPresetMock).toHaveBeenCalledWith("proj-1", "ecommerce_detail");
+        expect(addPresetsMock).toHaveBeenCalledWith("proj-1", ["ecommerce_detail"]);
         expect(onSubmitBrief).toHaveBeenCalledTimes(1);
         const [prompt, refIds] = onSubmitBrief.mock.calls[0]!;
         expect(refIds).toEqual(["node-img-1"]);
@@ -175,7 +175,7 @@ describe("CanvasEcommerceBriefPopover（方案 E 极致原生流）", () => {
         const noteInput = screen.getByLabelText("补充企划说明");
         fireEvent.keyDown(noteInput, { key: "Enter" });
 
-        expect(setPresetMock).toHaveBeenCalledWith("proj-2", "ecommerce_main");
+        expect(addPresetsMock).toHaveBeenCalledWith("proj-2", ["ecommerce_main"]);
         expect(onSubmitBrief).toHaveBeenCalledTimes(1);
         const [prompt, refIds] = onSubmitBrief.mock.calls[0]!;
         expect(refIds).toEqual([]);
@@ -183,7 +183,7 @@ describe("CanvasEcommerceBriefPopover（方案 E 极致原生流）", () => {
         expect(prompt).toContain("暂未附带参考图");
     });
 
-    it("buildEcommerceBriefPrompt 强制 4 步约束文案完整", () => {
+    it("buildEcommerceBriefPrompt 在默认审批模式下保持 4 步表单确认与审批把关约束", () => {
         const prompt = buildEcommerceBriefPrompt({
             platform: "京东",
             deliverableType: "主图",
@@ -195,5 +195,86 @@ describe("CanvasEcommerceBriefPopover（方案 E 极致原生流）", () => {
         expect(prompt).toContain("2. 锁定风格体系");
         expect(prompt).toContain("3. 交互表单确认真实卖点");
         expect(prompt).toContain("4. 审批后批量生成");
+    });
+
+    it("直通已绑定商品卡与角色卡结构化事实，并在 auto 权限模式下按卡片完备度自适应一气呵成流", async () => {
+        fetchKnowledgeStylePresetsMock.mockResolvedValue(SAMPLE_STYLES);
+        const onSubmitBrief = vi.fn();
+
+        render(
+            <CanvasEcommerceBriefPopover
+                projectId="proj-auto"
+                permissionMode="auto"
+                selectedProductCards={[
+                    {
+                        nodeId: "prod-cup-1",
+                        name: "磨砂保温杯",
+                        activeImageCount: 3,
+                        previewUrl: "https://example.com/cup-front.png",
+                        visualAnchor: "雾霾蓝圆柱磨砂杯身，顶部亮银密封环",
+                        verifiedSpecs: "316不锈钢内胆 · 450ml",
+                        sellingPoints: ["6小时长效保温", "360度倒置防漏"],
+                        avoidClaims: "禁止宣称医疗保健功效",
+                    },
+                ]}
+                selectedCharacterCards={[
+                    {
+                        nodeId: "char-model-1",
+                        name: "都市通勤女主林夏",
+                        activeImageCount: 1,
+                        role: "品牌模特",
+                        outfitLabel: "米白风衣",
+                        appearance: "齐肩黑发，清新自然",
+                        consistencyLock: "保持清透通勤妆容一致",
+                    },
+                ]}
+                selectedImageReferences={[]}
+                onSubmitBrief={onSubmitBrief}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "风格企划" }));
+        await waitFor(() => {
+            expect(screen.getByRole("option", { name: "安静治愈" })).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: "发送企划" }));
+        expect(addPresetsMock).toHaveBeenCalledWith("proj-auto", ["ecommerce_main"]);
+        expect(onSubmitBrief).toHaveBeenCalledTimes(1);
+        const [autoCompletePrompt, refIds] = onSubmitBrief.mock.calls[0]!;
+        expect(refIds).toEqual(["prod-cup-1", "char-model-1"]);
+        expect(autoCompletePrompt).toContain("绑定商品卡：「磨砂保温杯」（节点 ID: prod-cup-1，已激活参考图 3 张）");
+        expect(autoCompletePrompt).toContain("外观视觉锚点：雾霾蓝圆柱磨砂杯身，顶部亮银密封环");
+        expect(autoCompletePrompt).toContain("已核对规格：316不锈钢内胆 · 450ml");
+        expect(autoCompletePrompt).toContain("核心卖点：6小时长效保温；360度倒置防漏");
+        expect(autoCompletePrompt).toContain("禁编造约束：禁止宣称医疗保健功效");
+        expect(autoCompletePrompt).toContain("绑定模特/角色卡：「都市通勤女主林夏」（节点 ID: char-model-1，已激活参考图 1 张，当前造型：米白风衣）");
+        expect(autoCompletePrompt).toContain("无需再弹重复的卖点询问表单打断流程");
+        expect(autoCompletePrompt).toContain("generate_media_batch");
+        expect(autoCompletePrompt).toContain("items");
+        expect(autoCompletePrompt).toContain("groupTitle");
+        expect(autoCompletePrompt).toContain("canvas_inspect_image");
+
+        // auto 模式下但商品卡尚无卖点/规格时：仅 1 次 present_choices 确认后直通 generate_media_batch，不要求二次输入“开始生成”
+        const autoDraftPrompt = buildEcommerceBriefPrompt({
+            platform: "抖音",
+            deliverableType: "主图 + 卖点套图",
+            count: 4,
+            style: SAMPLE_STYLES[0]!,
+            selectedImages: [],
+            selectedProductCards: [
+                {
+                    nodeId: "prod-draft",
+                    name: "新品草稿",
+                    activeImageCount: 0,
+                    sellingPoints: [],
+                },
+            ],
+            permissionMode: "auto",
+        });
+        expect(autoDraftPrompt).toContain("绑定商品卡：「新品草稿」（节点 ID: prod-draft，已激活参考图 0 张）");
+        expect(autoDraftPrompt).toContain("present_choices");
+        expect(autoDraftPrompt).toContain("generate_media_batch");
+        expect(autoDraftPrompt).toContain("绝不再停下来要求我二次输入“开始生成”");
     });
 });

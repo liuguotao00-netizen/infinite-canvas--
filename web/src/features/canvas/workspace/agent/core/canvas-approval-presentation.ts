@@ -28,6 +28,9 @@ const DRAFT_VERBS: Record<string, string> = {
 const CANVAS_VERBS: Record<string, string> = {
     create_text_node: "创建文本节点",
     create_primary_script_node: "创建脚本节点",
+    place_anchor_card: "放置资产卡",
+    upsert_character_card_node: "保存角色卡",
+    upsert_product_card_node: "保存商品卡",
     update_text_node: "修改文本节点",
     update_node: "修改节点",
     delete_node: "删除节点",
@@ -69,11 +72,15 @@ export function resolveApprovalHeading(
     batch?: CanvasApprovalBatchMeta,
 ) {
     if (model.kind !== "pending") {
-        const isMedia = model.card.intent.stage === "media";
+        const stage = model.card.intent.stage;
         return {
             title: model.kind === "resumable"
                 ? "已批准，等待继续执行"
-                : (isMedia ? "原任务交付待核对" : "画布操作结果待核对"),
+                : (stage === "media"
+                    ? "原任务交付待核对"
+                    : stage === "bridge"
+                        ? "本机设备任务状态待核对"
+                        : "画布操作结果待核对"),
             note: model.kind === "resumable"
                 ? "继续原授权，不会新建第二次授权。"
                 : "核对不会新建付费任务，也不会重复提交。",
@@ -83,6 +90,26 @@ export function resolveApprovalHeading(
     }
 
     const tool = model.card.intent.tool;
+    const isBridge = model.card.intent.stage === "bridge" || tool === "bridge_submit_job" || tool === "bridge_cancel_job";
+    if (isBridge) {
+        const isCancel = tool === "bridge_cancel_job" || command?.action === "cancel";
+        const previewTitle = command?.preview?.title?.trim() || "";
+        const previewDesc = command?.preview?.description?.trim();
+        if (isCancel) {
+            return {
+                title: previewTitle || (objectTitle ? `取消本机任务 · ${objectTitle}` : "取消本机设备任务"),
+                note: previewDesc || "已启动的外部进程将按进程组尽力终止，已发生的本机副作用无法自动撤回。",
+                primary: "确认取消任务",
+                danger: true,
+            };
+        }
+        return {
+            title: previewTitle || (objectTitle ? `本机执行 · ${objectTitle}` : "派发本机设备任务"),
+            note: previewDesc || "将在已绑定的本地电脑上执行；越出本机信任范围的操作仍需在桌面端弹窗二次确认。",
+            primary: "批准本机执行",
+            danger: command?.jobInput?.command === "shell.exec",
+        };
+    }
     const isMedia = model.card.intent.stage === "media";
     if (isMedia) {
         const isBatch = tool === "generate_media_batch" || Boolean(batch);

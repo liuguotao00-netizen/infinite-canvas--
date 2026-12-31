@@ -6,6 +6,7 @@ import { getCanvasHiddenNodeIds } from "@/features/canvas/workspace/utils/canvas
 import { CANVAS_MINIMAP_BOTTOM_CLASS, CANVAS_VIEW_CONTROLS_LEFT_CLASS } from "@/features/canvas/lib/canvas-view-controls";
 import { subscribeCanvasViewportPreview, registerCanvasScreenControl } from "@/features/canvas/viewport/live";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
+import { nodeMinimapRole, type CanvasNodeMinimapRole } from "@/features/canvas/editor/node-registry";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/shared/types/canvas";
 import { useCanvasOverlayLayer } from "./canvas-overlay-layer";
 
@@ -194,6 +195,32 @@ export function CanvasMinimap({ nodes, viewport, viewportSize, canvasContainerRe
     );
 }
 
+function minimapColorForNode(
+    node: CanvasNodeData,
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes],
+): string {
+    if (node.type === CanvasNodeType.Panorama) return "#06b6d4";
+    if (node.type === CanvasNodeType.Director) return "#ec4899";
+    const role: CanvasNodeMinimapRole = nodeMinimapRole(node.type);
+    switch (role) {
+        case "image":
+            return "#10b981";
+        case "video":
+            return "#f97316";
+        case "audio":
+            return "#a855f7";
+        case "anchor":
+            return "#f59e0b";
+        case "control":
+            return "#60a5fa";
+        case "group":
+            return theme.node.stroke;
+        case "text":
+        default:
+            return theme.node.muted;
+    }
+}
+
 /** 仅绘制静态节点矩形；视口框统一交由 DOM 合成层维护，消除双视口框错位与交互重绘。 */
 function drawMinimapNodes(
     canvas: HTMLCanvasElement | null,
@@ -207,23 +234,8 @@ function drawMinimapNodes(
     context.clearRect(0, 0, canvas.width, canvas.height);
     for (const node of nodes) {
         const pos = toMinimap(node.position.x, node.position.y);
-        const isGroup = node.type === CanvasNodeType.Group;
-        const color =
-            node.type === CanvasNodeType.Image
-                ? "#10b981"
-                : node.type === CanvasNodeType.Video
-                  ? "#f97316"
-                  : node.type === CanvasNodeType.Audio
-                    ? "#a855f7"
-                    : node.type === CanvasNodeType.Config
-                      ? "#60a5fa"
-                      : node.type === CanvasNodeType.Panorama
-                        ? "#06b6d4"
-                        : node.type === CanvasNodeType.Director
-                          ? "#ec4899"
-                          : isGroup
-                            ? theme.node.stroke
-                            : theme.node.muted;
+        const isGroup = nodeMinimapRole(node.type) === "group";
+        const color = minimapColorForNode(node, theme);
         const p2 = toMinimap(node.position.x + node.width, node.position.y + node.height);
         const rectWidth = Math.max(p2.x - pos.x, 2);
         const rectHeight = Math.max(p2.y - pos.y, 2);

@@ -6,6 +6,7 @@ import { createZip } from "@/shared/lib/zip";
 import { getMediaBlob } from "@/shared/media/file-storage";
 import { getImageBlob } from "@/shared/media/image-storage";
 import { isLocalMediaStorageKey } from "@/shared/media/media-store";
+import { loadCanvasDrawing, serializeCanvasDrawingSnapshot } from "@/features/canvas/lib/canvas-drawing-storage";
 import { parseCanvasExportFile, STORAGE_KEY_PATTERN } from "@/features/canvas/services/canvas-zip-import";
 import type { CanvasExportAsset, CanvasExportFile } from "../export-types";
 import type { CanvasProject } from "@/features/canvas";
@@ -40,18 +41,38 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     const missingResources: CanvasExportMissingResource[] = [];
     const queue = new PQueue({ concurrency: 4 });
     const exportedProjects = await Promise.all(
-        projects.map(async (project) => {
+        projects.map(async (rawProject) => {
+            const project = structuredClone(rawProject);
             const files: CanvasExportAsset[] = [];
             const usedPaths = new Set<string>();
+            const inlineDrawingBlobs = new Map<string, Blob>();
+
+            // 离线涂鸦节点若尚无云端 drawingStorageKey，主动读取本地 IDB 矢量快照打包进 ZIP，保障跨端无损导入。
+            for (const node of project.nodes || []) {
+                const drawingId = node.metadata?.drawingId?.trim();
+                const existingKey = node.metadata?.drawingStorageKey?.trim();
+                if (!drawingId || existingKey) continue;
+                const localDrawing = await loadCanvasDrawing(project.id, drawingId).catch(() => null);
+                if (!localDrawing?.snapshot) continue;
+                const syntheticKey = `file:export-drawing:${drawingId}`;
+                node.metadata = { ...node.metadata, drawingStorageKey: syntheticKey };
+                inlineDrawingBlobs.set(
+                    syntheticKey,
+                    new Blob([serializeCanvasDrawingSnapshot(localDrawing.snapshot)], { type: "application/json" }),
+                );
+            }
+
             await Promise.all(
                 collectStorageKeys(project).map((storageKey) =>
                     queue.add(async () => {
-                        let blob: Blob | null = null;
+                        let blob: Blob | null = inlineDrawingBlobs.get(storageKey) ?? null;
                         let reason = "资源不存在或未缓存";
-                        try {
-                            blob = await loadExportableBlob(storageKey);
-                        } catch (error) {
-                            reason = error instanceof Error && error.message.trim() ? error.message.trim() : "资源拉取失败";
+                        if (!blob) {
+                            try {
+                                blob = await loadExportableBlob(storageKey);
+                            } catch (error) {
+                                reason = error instanceof Error && error.message.trim() ? error.message.trim() : "资源拉取失败";
+                            }
                         }
                         if (!blob) {
                             missingResources.push({ projectId: project.id, storageKey, reason });
@@ -107,17 +128,20 @@ function collectBareStorageKey(raw: unknown, keys: Set<string>) {
 
 function collectStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return [...keys];
-    if ("storageKey" in value && typeof value.storageKey === "string") {
-        const trimmed = value.storageKey.trim();
+    const record = value as Record<string, unknown>;
+    if (typeof record.storageKey === "string") {
+        const trimmed = record.storageKey.trim();
         if (STORAGE_KEY_PATTERN.test(trimmed)) keys.add(trimmed);
     }
-    if ("mask" in value && typeof value.mask === "string") {
-        collectBareStorageKey(value.mask, keys);
+    for (const bareField of ["mask", "voiceSampleResourceKey", "voiceSampleUrl", "drawingStorageKey", "previewUrl"] as const) {
+        if (typeof record[bareField] === "string") {
+            collectBareStorageKey(record[bareField], keys);
+        }
     }
-    if ("references" in value && Array.isArray(value.references)) {
-        value.references.forEach((entry) => collectBareStorageKey(entry, keys));
+    if (Array.isArray(record.references)) {
+        record.references.forEach((entry) => collectBareStorageKey(entry, keys));
     }
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectStorageKeys(child, keys)) : collectStorageKeys(item, keys)));
+    Object.values(record).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectStorageKeys(child, keys)) : collectStorageKeys(item, keys)));
     return [...keys];
 }
 
@@ -127,6 +151,7 @@ function safeFileName(value: string) {
 
 function fileExtension(mimeType: string, storageKey: string) {
     const normalized = mimeType.toLowerCase();
+    if (normalized.includes("json")) return "json";
     if (normalized.includes("png")) return "png";
     if (normalized.includes("jpeg") || normalized.includes("jpg")) return "jpg";
     if (normalized.includes("webp")) return "webp";

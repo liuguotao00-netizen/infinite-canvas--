@@ -12,7 +12,15 @@ import { CanvasLeaferGraphicsLayer } from "./components/canvas-leafer-graphics-l
 import { CanvasNode } from "./components/canvas-node";
 import { CanvasNodeErrorBoundary } from "./components/canvas-node-error-boundary";
 import { CanvasTextEditorModal } from "./components/canvas-text-editor-modal";
+import { CanvasStackFocusOverlay } from "./components/canvas-stack-focus-overlay";
+import { extractNodePrimaryVisual } from "@/features/canvas/editor/node-registry";
+import { getStackCoverMembers, isStackGroupNode } from "@/features/canvas/lib/canvas-stack";
 import { FullscreenPreview } from "./components/canvas-fullscreen-preview";
+import { CharacterCardEditorModal, ProductCardEditorModal } from "@/features/assets";
+import {
+    normalizeCharacterCardData,
+    normalizeProductCardData,
+} from "@/features/canvas/lib/canvas-anchor-cards";
 import { ConnectionPath } from "./components/canvas-connections";
 import { CanvasZoomControls } from "./components/canvas-zoom-controls";
 import { CanvasMediaRuntimeProvider } from "./components/canvas-media-runtime";
@@ -70,7 +78,9 @@ export default function SharedCanvasPage() {
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
     const [activeVideoNodeId, setActiveVideoNodeId] = useState<string | null>(null);
     const [textEditorNodeId, setTextEditorNodeId] = useState<string | null>(null);
+    const [anchorCardModalNodeId, setAnchorCardModalNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
+    const [activeStackFocusId, setActiveStackFocusId] = useState<string | null>(null);
     const mediaRuntime = useMemo(() => ({
         playback: createAudioPlaybackService(createBrowserAudioPlaybackChannel()),
         waveform: createAudioWaveformService(createBrowserAudioWaveformPort()),
@@ -85,6 +95,7 @@ export default function SharedCanvasPage() {
         setSelectedNodeId(null);
         setActiveVideoNodeId(null);
         setPreviewNodeId(null);
+        setActiveStackFocusId(null);
         getPublicCanvasShare(token)
             .then(({ project: nextProject }) => {
                 if (!active) return;
@@ -160,10 +171,15 @@ export default function SharedCanvasPage() {
         }
         const covers = new Map<string, CanvasNodeData[]>();
         for (const [groupId, children] of grouped) {
-            covers.set(groupId, extractGroupFolderCoverNodes(children));
+            const owner = nodeById.get(groupId);
+            if (isStackGroupNode(owner)) {
+                covers.set(groupId, getStackCoverMembers(nodes, groupId, 3));
+            } else {
+                covers.set(groupId, extractGroupFolderCoverNodes(children));
+            }
         }
         return covers;
-    }, [nodes]);
+    }, [nodeById, nodes]);
     const connectedNodesByNodeId = useMemo(() => {
         const map = new Map<string, CanvasNodeData[]>();
         for (const edge of connections) {
@@ -187,13 +203,53 @@ export default function SharedCanvasPage() {
         setSelectedNodeId(node.id);
         setTextEditorNodeId(node.id);
     }, []);
+    const handleEditAnchorCard = useCallback((node: CanvasNodeData) => {
+        setSelectedNodeId(node.id);
+        setAnchorCardModalNodeId(node.id);
+    }, []);
     const handleViewImage = useCallback((node: CanvasNodeData) => {
         setSelectedNodeId(node.id);
         if (node.type === CanvasNodeType.Audio) return;
-        if (!(node.metadata?.content || node.metadata?.storageKey || node.metadata?.previewContent)) return;
+        const primaryVisual = extractNodePrimaryVisual(node);
+        const hasVisual = Boolean(
+            primaryVisual?.content ||
+                primaryVisual?.previewUrl ||
+                primaryVisual?.storageKey ||
+                node.metadata?.content ||
+                node.metadata?.storageKey ||
+                node.metadata?.previewContent,
+        );
+        if (!hasVisual) {
+            return;
+        }
         setActiveVideoNodeId(null);
         setPreviewNodeId(node.id);
     }, []);
+    const handleOpenStackFocus = useCallback((stackId: string) => {
+        setSelectedNodeId(stackId);
+        setActiveStackFocusId(stackId);
+    }, []);
+    const handlePreviewStackMember = useCallback(
+        (member: CanvasNodeData) => {
+            if (member.type === CanvasNodeType.Text) {
+                setActiveStackFocusId(null);
+                handleOpenTextEditor(member);
+                return;
+            }
+            if (member.type === CanvasNodeType.Character || member.type === CanvasNodeType.Product) {
+                const primaryVisual = extractNodePrimaryVisual(member);
+                if (primaryVisual?.content || primaryVisual?.previewUrl || primaryVisual?.storageKey) {
+                    handleViewImage(member);
+                } else {
+                    setActiveStackFocusId(null);
+                    handleEditAnchorCard(member);
+                }
+                return;
+            }
+            handleViewImage(member);
+        },
+        [handleEditAnchorCard, handleOpenTextEditor, handleViewImage],
+    );
     const handleDownloadPreview = useCallback((node: CanvasNodeData) => {
         const url = node.metadata?.content || node.metadata?.previewContent || "";
         if (!url) return;
@@ -214,6 +270,7 @@ export default function SharedCanvasPage() {
         setSelectedNodeId(null);
         setActiveVideoNodeId(null);
         setPreviewNodeId(null);
+        setActiveStackFocusId(null);
     }, []);
     useEffect(() => {
         if (!activeVideoNodeId) return;
@@ -243,6 +300,7 @@ export default function SharedCanvasPage() {
     );
     const visibleConnections = useMemo(() => filterConnections(connections), [connections, filterConnections]);
     const textEditorNode = textEditorNodeId ? nodeById.get(textEditorNodeId) || null : null;
+    const anchorCardModalNode = anchorCardModalNodeId ? nodeById.get(anchorCardModalNodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     // 只读分享页同样完整计算选中节点的关联节点与连线高亮。
     const relatedHighlight = useMemo(() => {
@@ -426,6 +484,8 @@ export default function SharedCanvasPage() {
                                             onTitleChange={noop}
                                             onViewImage={handleViewImage}
                                             onOpenTextEditor={handleOpenTextEditor}
+                                            onEditAnchorCard={handleEditAnchorCard}
+                                            onOpenStackFocus={handleOpenStackFocus}
                                             onContextMenu={preventDefaultContextMenu}
                                         />
                                     </CanvasNodeErrorBoundary>
@@ -436,18 +496,67 @@ export default function SharedCanvasPage() {
                 </CanvasGestureRenderWindow>
             </InfiniteCanvas>
             {textEditorNode ? <CanvasTextEditorModal node={textEditorNode} open readOnly onClose={() => setTextEditorNodeId(null)} onChange={() => undefined} /> : null}
-            {previewNode && (previewNode.metadata?.content || previewNode.metadata?.storageKey || previewNode.metadata?.previewContent) && previewNode.type !== CanvasNodeType.Audio ? (
-                <FullscreenPreview
-                    src={previewNode.metadata?.content || previewNode.metadata?.previewContent || ""}
-                    storageKey={previewNode.metadata?.storageKey}
-                    alt={previewNode.title || "预览"}
-                    isVideo={previewNode.type === CanvasNodeType.Video}
-                    isPanorama={previewNode.type === CanvasNodeType.Panorama}
-                    proxyGeneratedPanorama={previewNode.type === CanvasNodeType.Panorama && Boolean(previewNode.metadata?.taskId) && !previewNode.metadata?.storageKey}
-                    onDownload={() => handleDownloadPreview(previewNode)}
-                    onClose={() => setPreviewNodeId(null)}
+            {anchorCardModalNode?.type === CanvasNodeType.Character ? (
+                <CharacterCardEditorModal
+                    open
+                    readOnly
+                    value={normalizeCharacterCardData({
+                        ...anchorCardModalNode.metadata?.characterCard,
+                        name: anchorCardModalNode.metadata?.characterCard?.name || anchorCardModalNode.title,
+                    })}
+                    title={`角色卡详情 · ${anchorCardModalNode.title || "角色卡"}`}
+                    onClose={() => setAnchorCardModalNodeId(null)}
+                    onSubmit={() => undefined}
                 />
             ) : null}
+            {anchorCardModalNode?.type === CanvasNodeType.Product ? (
+                <ProductCardEditorModal
+                    open
+                    readOnly
+                    value={normalizeProductCardData({
+                        ...anchorCardModalNode.metadata?.productCard,
+                        name: anchorCardModalNode.metadata?.productCard?.name || anchorCardModalNode.title,
+                    })}
+                    title={`商品卡详情 · ${anchorCardModalNode.title || "商品卡"}`}
+                    onClose={() => setAnchorCardModalNodeId(null)}
+                    onSubmit={() => undefined}
+                />
+            ) : null}
+            {previewNode && previewNode.type !== CanvasNodeType.Audio ? (() => {
+                const primaryVisual = extractNodePrimaryVisual(previewNode);
+                const src =
+                    primaryVisual?.content ||
+                    primaryVisual?.previewUrl ||
+                    previewNode.metadata?.content ||
+                    previewNode.metadata?.previewContent ||
+                    "";
+                const storageKey = primaryVisual?.storageKey ?? previewNode.metadata?.storageKey;
+                if (!src && !storageKey) return null;
+                return (
+                    <FullscreenPreview
+                        src={src}
+                        storageKey={storageKey}
+                        alt={primaryVisual?.label || previewNode.title || "预览"}
+                        isVideo={previewNode.type === CanvasNodeType.Video}
+                        isPanorama={previewNode.type === CanvasNodeType.Panorama}
+                        proxyGeneratedPanorama={previewNode.type === CanvasNodeType.Panorama && Boolean(previewNode.metadata?.taskId) && !previewNode.metadata?.storageKey}
+                        onDownload={() => handleDownloadPreview(previewNode)}
+                        onClose={() => setPreviewNodeId(null)}
+                    />
+                );
+            })() : null}
+            <CanvasStackFocusOverlay
+                stackId={activeStackFocusId}
+                nodes={nodes}
+                containerRef={containerRef}
+                viewport={viewport}
+                readOnly
+                onClose={() => setActiveStackFocusId(null)}
+                onUnstack={noop}
+                onTakeMember={noop}
+                onPromoteCover={noop}
+                onPreviewMember={handlePreviewStackMember}
+            />
             <CanvasZoomControls className="!bottom-4 !left-4 z-20" scale={viewport.k} onScaleChange={(scale) => setViewport((current) => ({ ...current, k: scale }))} onFitContent={fitContent} />
         </main>
         </CanvasMediaRuntimeProvider>

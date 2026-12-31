@@ -1,3 +1,4 @@
+import { parseImageParameters } from "@/shared/lib/image-parameters";
 import type { CanvasNodeMetadata } from "@/shared/types/canvas";
 
 /** 选择器连续发出的尺寸/质量/分辨率事件合并为一次文档写入，只有选尺寸才停止跟随。 */
@@ -17,7 +18,9 @@ export function coalesceCanvasImageConfigChange(onPatch: (patch: Partial<CanvasN
         }
         flush();
         if (key === "count") onPatch({ count: Number(value) || 1 });
-        else if (key === "imageParameters") onPatch({ imageParameters: value && typeof value === "object" ? JSON.stringify(value) : String(value ?? "") });
-        else onPatch({ [key]: value });
+        else if (key === "imageParameters") {
+            const parsed = parseImageParameters(value);
+            onPatch({ imageParameters: Object.keys(parsed).length ? parsed : undefined });
+        } else onPatch({ [key]: value });
     };
 }

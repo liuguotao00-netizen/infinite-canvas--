@@ -86,12 +86,55 @@ export async function removeCanvasDrawing(projectId: string, drawingId: string):
     await drawingStore.removeItem(buildDrawingKey(projectId, drawingId));
 }
 
-/** 批量回收指定画布下多个孤儿涂鸦草图记录（节点删除或画布删除时调用）。 */
+/** 批量回收指定画布下多个孤儿涂鸦草图记录（画布删除时调用）。 */
 export async function removeCanvasDrawings(projectId: string, drawingIds: Iterable<string>): Promise<void> {
     if (!projectId) return;
     const unique = Array.from(new Set(Array.from(drawingIds).map((id) => id.trim()).filter(Boolean)));
     if (!unique.length) return;
     await Promise.all(unique.map((drawingId) => drawingStore.removeItem(buildDrawingKey(projectId, drawingId)).catch(() => undefined)));
+}
+
+/** 递归收集任意节点数组或撤销/重做历史快照树中仍在被引用的涂鸦 `drawingId` 集合。 */
+export function collectReferencedDrawingIds(value: unknown, ids = new Set<string>()): Set<string> {
+    if (!value || typeof value !== "object") return ids;
+    if (Array.isArray(value)) {
+        for (const item of value) collectReferencedDrawingIds(item, ids);
+        return ids;
+    }
+    const record = value as Record<string, unknown>;
+    if (typeof record.drawingId === "string") {
+        const trimmed = record.drawingId.trim();
+        if (trimmed) ids.add(trimmed);
+    }
+    for (const child of Object.values(record)) {
+        if (child && typeof child === "object") collectReferencedDrawingIds(child, ids);
+    }
+    return ids;
+}
+
+/**
+ * 按当前活跃节点与历史栈并集清理画布内无任何引用的孤儿本地涂鸦文档：
+ * - 离线删除涂鸦节点后，节点仍存在于 Undo 栈中，`drawingId` 处于保护集合内不会被提前删除；
+ * - 当历史栈淘汰该记录或画布会话卸载时，仅回收彻底无引用的孤儿记录。
+ */
+export async function pruneOrphanCanvasDrawings(
+    projectId: string,
+    referencedDrawingIds: ReadonlySet<string>,
+): Promise<void> {
+    if (!projectId) return;
+    const prefix = `${projectId}::`;
+    try {
+        const keys = await drawingStore.listKeys();
+        const orphanKeys = keys.filter((key) => {
+            if (!key.startsWith(prefix)) return false;
+            const drawingId = key.slice(prefix.length).trim();
+            return Boolean(drawingId) && !referencedDrawingIds.has(drawingId);
+        });
+        if (!orphanKeys.length) return;
+        await drawingStore.removeItems(orphanKeys);
+    } catch {
+        /* 清理失败不影响主流程 */
+    }
 }
 
 /** 序列化涂鸦矢量场景快照为可持久化到 server_s3 的 JSON 字符串。 */

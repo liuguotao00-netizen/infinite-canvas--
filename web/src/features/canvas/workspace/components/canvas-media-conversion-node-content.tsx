@@ -5,19 +5,20 @@ import { AlertCircle, Download, Eye, Loader2, Play, RefreshCw, WandSparkles } fr
 import { resourceFileUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { downloadGeneratedImage, getProxyUrl, loadCorsSafeImageElement, uploadImage } from "@/shared/media/image-storage";
 import { isAbortError } from "@/shared/lib/abort-error";
-import {
-    CanvasNodeType,
-    type CanvasMediaConversionOperation,
-    type CanvasMediaConversionState,
-    type CanvasNodeData,
-    type CanvasNodeMetadata,
+import type {
+    CanvasMediaConversionOperation,
+    CanvasMediaConversionState,
+    CanvasNodeData,
+    CanvasNodeMetadata,
 } from "@/shared/types/canvas";
+import { extractNodePrimaryVisual, type CanvasNodeVisualSource } from "../../editor/node-registry";
 import {
     createDefaultMediaConversionState,
     MEDIA_CONVERSION_OPERATIONS,
     mediaConversionSourceFingerprint,
     transformMediaPixels,
 } from "../../media/domain/media-conversion";
+import { CanvasEmptyNodePlaceholder } from "./canvas-node-media-content";
 import type { NodeContentRendererProps } from "./canvas-node-types";
 
 const MAX_LOCAL_CONVERSION_DIMENSION = 1024;
@@ -71,25 +72,22 @@ export function MediaConversionNodeContent({
 }: NodeContentRendererProps) {
     const { message } = App.useApp();
 
-    const mediaInputs = useMemo<CanvasNodeData[]>(() => {
-        const list: CanvasNodeData[] = [];
+    // P0-17：统一通过 L1 注册表提取上游视觉源，打通角色卡/商品卡接入图像预处理节点。
+    const mediaInputs = useMemo<Array<{ node: CanvasNodeData; visual: CanvasNodeVisualSource }>>(() => {
+        const list: Array<{ node: CanvasNodeData; visual: CanvasNodeVisualSource }> = [];
         for (const candidate of connectedNodes) {
-            if (
-                candidate.type !== CanvasNodeType.Image &&
-                candidate.type !== CanvasNodeType.Panorama &&
-                candidate.type !== CanvasNodeType.MediaConversion
-            ) {
-                continue;
-            }
-            if (candidate.metadata?.content || candidate.metadata?.storageKey || candidate.metadata?.previewContent) {
-                list.push(candidate);
+            const visual = extractNodePrimaryVisual(candidate);
+            if (visual && (visual.content || visual.previewUrl || visual.storageKey)) {
+                list.push({ node: candidate, visual });
             }
         }
         return list;
     }, [connectedNodes]);
 
     const hasMultipleInputs = mediaInputs.length > 1;
-    const sourceNode = mediaInputs.length === 1 ? mediaInputs[0]! : null;
+    const sourceEntry = mediaInputs.length === 1 ? mediaInputs[0]! : null;
+    const sourceNode = sourceEntry?.node ?? null;
+    const sourceVisual = sourceEntry?.visual ?? null;
 
     const state = node.metadata?.mediaConversion ?? createDefaultMediaConversionState();
     const currentFingerprint = sourceNode ? mediaConversionSourceFingerprint(sourceNode) : "";
@@ -108,10 +106,10 @@ export function MediaConversionNodeContent({
 
     useEffect(() => () => abortRef.current?.abort(), []);
 
-    const sourceResourceId = resourceIdFromStorageKey(sourceNode?.metadata?.storageKey);
+    const sourceResourceId = resourceIdFromStorageKey(sourceVisual?.storageKey);
     const sourceUrl = sourceResourceId
         ? resourceFileUrl(sourceResourceId, undefined, { proxy: true })
-        : sourceNode?.metadata?.content || sourceNode?.metadata?.previewContent || "";
+        : sourceVisual?.content || sourceVisual?.previewUrl || "";
 
     const resultResourceId = resourceIdFromStorageKey(node.metadata?.storageKey);
     const resultUrl = resultResourceId
@@ -193,12 +191,7 @@ export function MediaConversionNodeContent({
     };
 
     if (!sourceUrl && !resultUrl && !hasMultipleInputs) {
-        return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.muted }}>
-                <WandSparkles className="size-5 opacity-60" />
-                <span className="text-xs">连接一张图片即可本地提取线稿 / 边缘 / 灰度</span>
-            </div>
-        );
+        return <CanvasEmptyNodePlaceholder icon={WandSparkles} hint="连接图片提取线稿" theme={theme} />;
     }
 
     const activePreview = resultUrl && !showSource ? resultUrl : sourceUrl;

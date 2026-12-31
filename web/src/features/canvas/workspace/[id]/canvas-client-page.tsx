@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router";
 
+import { useUserStore } from "@/shared/stores/use-user-store";
+import { bakeColorGradeReference } from "../../media/adapters/color-grade-bake";
 import { CanvasRefreshShell } from "./canvas-page-shared";
 import type { CanvasPageModel } from "./canvas-page-model";
 import { useCanvasPageState } from "./hooks/use-canvas-page-state";
@@ -10,6 +12,7 @@ import { useCanvasProjectRestore } from "./hooks/use-canvas-project-restore";
 import { useCanvasRenderData } from "./hooks/use-canvas-render-data";
 import { useCanvasViewport } from "./hooks/use-canvas-viewport";
 import { useCanvasNodeActions } from "./hooks/use-canvas-node-actions";
+import { useCanvasStackActions } from "./hooks/use-canvas-stack-actions";
 import { useCanvasNodeLayoutActions } from "./hooks/use-canvas-node-layout-actions";
 import { useCanvasDirectorReferenceActions } from "./hooks/use-canvas-director-reference-actions";
 import { useCanvasImports } from "./hooks/use-canvas-imports";
@@ -22,11 +25,11 @@ import { useCanvasImageTextEdit } from "./hooks/use-canvas-image-text-edit";
 import { useCanvasImageLayerDecomposition } from "./hooks/use-canvas-image-layer-decomposition";
 import { useCanvasImageRegionEdit } from "./hooks/use-canvas-image-region-edit";
 import { useCanvasImageAnnotation } from "./hooks/use-canvas-image-annotation";
-import { useCanvasAgentAction } from "./hooks/use-canvas-agent-action";
 import { useCanvasAgentFocus } from "./hooks/use-canvas-agent-focus";
 import { useCanvasInteractions } from "./hooks/use-canvas-interactions";
 import { useCanvasExtraTools } from "./hooks/use-canvas-extra-tools";
 import { useCanvasVideoMerge } from "./hooks/use-canvas-video-merge";
+import { useCanvasAnchorCardActions } from "./hooks/use-canvas-anchor-card-actions";
 import { CanvasNodeResizeMotionProvider } from "../components/canvas-node-resize-motion";
 import { CanvasPageStage } from "./components/canvas-page-stage";
 import { CanvasPageOverlays } from "./components/canvas-page-overlays";
@@ -58,17 +61,22 @@ export default function CanvasPage() {
  * 具体状态、副作用与 UI 分别位于 hooks/ 与 components/ 中。
  */
 function InfiniteCanvasPage({ projectId }: { projectId: string }) {
+    const userId = useUserStore((store) => store.user?.id ?? "");
     const page = useCanvasPageState(projectId);
     const projectRestore = useCanvasProjectRestore(page);
     const session = useCanvasEditor(page);
     if (!session) return <CanvasRefreshShell />;
-    return <ActiveCanvas page={page} projectRestore={projectRestore} session={session} />;
+    // P1-30：挂载点绑定 `${userId}:${projectId}` key，切号或切项目时彻底重建状态树杜绝残影。
+    return <ActiveCanvas key={`${userId}:${projectId}`} page={page} projectRestore={projectRestore} session={session} />;
 }
 
 /** 未加载期间只恢复项目，不挂载任何编辑命令、快捷键或预览订阅。 */
 function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState; projectRestore: CanvasProjectRestoreModel; session: CanvasSession }) {
     const { editor, media } = session;
-    const nodeTasks = useCanvasNodeTasks(page, { compositeEmotion: media.compositeEmotion });
+    const nodeTasks = useCanvasNodeTasks(page, {
+        compositeEmotion: media.compositeEmotion,
+        bakeColorGrade: bakeColorGradeReference,
+    });
     const history = useCanvasHistory(page, editor);
     const renderData = useCanvasRenderData(page);
     const viewport = useCanvasViewport(page, editor.viewport);
@@ -76,6 +84,18 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         editor,
         cleanupCanvasFiles: history.cleanupCanvasFiles,
         getCanvasCenter: viewport.getCanvasCenter,
+    });
+    const stackActions = useCanvasStackActions({
+        nodesRef: page.nodesRef,
+        connectionsRef: page.connectionsRef,
+        selectedNodeIdsRef: page.selectedNodeIdsRef,
+        setNodes: page.setNodes,
+        setSelectedNodeIds: page.setSelectedNodeIds,
+        setSelectedConnectionId: page.setSelectedConnectionId,
+        setHoveredNodeId: page.setHoveredNodeId,
+        setToolbarNodeId: page.setToolbarNodeId,
+        setDialogNodeId: page.setDialogNodeId,
+        onNotify: (kind, text) => page.message[kind](text),
     });
     const nodeLayoutActions = useCanvasNodeLayoutActions(page, {
         controller: editor.viewport,
@@ -96,7 +116,6 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
     const imageLayerDecomposition = useCanvasImageLayerDecomposition(page, session);
     const imageRegionEdit = useCanvasImageRegionEdit(page, session, nodeTasks);
     const imageAnnotation = useCanvasImageAnnotation(page, session, nodeTasks);
-    const agentAction = useCanvasAgentAction(page);
     const extraTools = useCanvasExtraTools(page, {
         getCanvasCenter: viewport.getCanvasCenter,
         createImageFileNode: imports.createImageFileNode,
@@ -108,9 +127,16 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         createVideoFileNode: imports.createVideoFileNode,
         mergeVideosToMp4: session.mergeVideosToMp4,
     });
+    const anchorCards = useCanvasAnchorCardActions({
+        ...page,
+        projectId: page.projectId,
+        getCanvasCenter: viewport.getCanvasCenter,
+        signal: session.signal,
+    });
     const interactions = useCanvasInteractions(page, {
         viewport,
         nodeActions,
+        stackActions,
         editor,
         imports,
         extraTools,
@@ -141,6 +167,7 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         renderData,
         viewport,
         nodeActions,
+        stackActions,
         nodeLayout: nodeLayoutActions,
         directorReference: directorReferenceActions,
         imports,
@@ -153,10 +180,10 @@ function ActiveCanvas({ page, projectRestore, session }: { page: CanvasPageState
         imageLayerDecomposition,
         imageRegionEdit,
         imageAnnotation,
-        agent: agentAction,
         interactions,
         extraTools,
         videoMerge,
+        anchorCards,
     };
 
     return (

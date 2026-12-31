@@ -1,5 +1,11 @@
-import type { CanvasAgentConfig, CanvasAgentState, CanvasAssistantReference, CanvasAssistantSession, CanvasConnection, CanvasNodeData } from "@/shared/types/canvas";
-import type { CanvasAgentContext } from "../agent/core/canvas-agent-context";
+import type { ReactNode } from "react";
+import type {
+    CanvasAgentConfig,
+    CanvasAssistantReference,
+    CanvasAssistantSession,
+    CanvasConnection,
+    CanvasNodeData,
+} from "@/shared/types/canvas";
 
 export type CanvasAssistantPanelProps = {
     canvasId: string;
@@ -20,11 +26,10 @@ export type CanvasAssistantPanelProps = {
     onPasteImage: (file: File) => void;
     onOpenUpload: () => void;
     onOpenAssets: () => void;
-    getAgentContext: (state: CanvasAgentState) => CanvasAgentContext;
     onCollapseStart: () => void;
     onCollapse: () => void;
     initialRequest?: { prompt: string; references: CanvasAssistantReference[]; pinnedSkillIds: string[] } | null;
     onInitialRequestConsumed?: () => void;
+    /** L4 组合根注入的底栏本地连接器胶囊插槽，保持 L3 零外部 feature 直连。 */
+    bridgeControl?: ReactNode;
 };
-
-export type PanelCardAction = { label: string; onClick: () => void | Promise<void>; danger?: boolean };

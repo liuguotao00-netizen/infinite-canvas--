@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type HTMLAttributes } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type DragEvent, type HTMLAttributes } from "react";
 import { useParams } from "react-router";
-import { FileText, Image as ImageIcon, Music2, Plus, Video, X } from "lucide-react";
-import { Popover } from "antd";
+import { FileText, FolderOpen, Image as ImageIcon, MousePointer, Music2, Plus, Upload, Video, X } from "lucide-react";
+import { Dropdown, Popover } from "antd";
 
 import { ResourceVideo } from "@/shared/components/media/resource-media";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
@@ -9,8 +9,8 @@ import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/shared/media/image-storage";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { reuseCanvasReferenceList } from "@/features/canvas/lib/canvas-render-memo";
-import { buildAllCanvasResourceReferences, type CanvasResourceReference } from "../utils/canvas-resource-references";
-import type { CanvasNodeData } from "@/shared/types/canvas";
+import { buildAllCanvasResourceReferences, resolveReferenceSourceNodeId, type CanvasResourceReference } from "../utils/canvas-resource-references";
+import type { CanvasConnection, CanvasNodeData } from "@/shared/types/canvas";
 import { CanvasNodeType } from "@/shared/types/canvas";
 import { CanvasAudioPlayer } from "./canvas-audio-player";
 import { useCanvasMediaRuntime } from "./canvas-media-runtime";
@@ -33,8 +33,15 @@ function hasDataTransferType(dataTransfer: DataTransfer, type: string): boolean 
 type CanvasNodeReferenceBarProps = {
     nodeId: string;
     connectedNodes: CanvasNodeData[];
+    /** 完整画布节点与连线上下文，用于为 ColorGrade 等依赖上游视觉源的节点回溯缩略图。 */
+    allNodes?: readonly CanvasNodeData[];
+    connections?: readonly CanvasConnection[];
     onDisconnect?: (fromNodeId: string, toNodeId: string) => void;
     onStartSelection?: (nodeId: string) => void;
+    /** 上传本地文件并在当前节点左侧新建媒体参考节点、自动连线。 */
+    onUploadFiles?: (nodeId: string, files: File[]) => void;
+    /** 打开素材库并在选择素材后自动新建节点连入当前节点。 */
+    onOpenAssetPicker?: (nodeId: string) => void;
     /** 点击参考卡片时一键向提示词光标处插入 `@引用` 芯片。 */
     onInsertReference?: (reference: CanvasResourceReference) => void;
     movableIds?: ReadonlySet<string>;
@@ -43,31 +50,157 @@ type CanvasNodeReferenceBarProps = {
     onReplaceReferenceWithNode?: (oldSourceId: string, newSourceId: string) => void;
     /** 将本地图片文件拖放到指定参考芯片时触发，原地替换该参考槽位。 */
     onReplaceReferenceWithFile?: (oldSourceId: string, file: File) => void;
-    /** 展示形态：default 用于放大编辑弹窗，peek 用于节点控制栏左上顶沿向左微斜探头卡片。 */
-    variant?: "default" | "peek";
 };
+
+const REFERENCE_SQUARE_BTN_CLASS =
+    "grid size-8 shrink-0 cursor-pointer place-items-center rounded-[10px] border-0 transition-colors duration-150 bg-black/[0.055] hover:bg-black/[0.10] dark:bg-white/[0.065] dark:hover:bg-white/[0.13]";
+
+/** 左侧「鼠标箭头」按钮：一键进入从画布点选参考节点模式。 */
+export function CanvasReferencePickerButton({
+    nodeId,
+    onStartSelection,
+}: {
+    nodeId: string;
+    onStartSelection?: (nodeId: string) => void;
+}) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    return (
+        <button
+            type="button"
+            className={REFERENCE_SQUARE_BTN_CLASS}
+            style={{ color: theme.node.text }}
+            title="从画布选择参考节点"
+            aria-label="从画布选择参考节点"
+            onClick={() => onStartSelection?.(nodeId)}
+        >
+            <MousePointer className="size-3.5 opacity-80" strokeWidth={1.75} />
+        </button>
+    );
+}
+
+/** 右侧「+」加号按钮：仅弹出「上传本地文件 / 从素材库选择」菜单（不重复展示从画布选择）。 */
+export function CanvasReferenceAddMenuButton({
+    nodeId,
+    onUploadFiles,
+    onOpenAssetPicker,
+}: {
+    nodeId: string;
+    onUploadFiles?: (nodeId: string, files: File[]) => void;
+    onOpenAssetPicker?: (nodeId: string) => void;
+}) {
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [menuOpen, setMenuOpen] = useState(false);
+
+    const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = "";
+        if (!files.length) return;
+        onUploadFiles?.(nodeId, files);
+    };
+
+    const hasMenuActions = Boolean(onUploadFiles || onOpenAssetPicker);
+    if (!hasMenuActions) return null;
+
+    return (
+        <>
+            <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*,audio/*"
+                multiple
+                className="hidden"
+                data-reference-upload-input={nodeId}
+                onChange={handleFileChange}
+            />
+            <Dropdown
+                trigger={["click"]}
+                placement="topLeft"
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                popupRender={() => (
+                    <div
+                        data-canvas-no-zoom
+                        className="w-[164px] rounded-xl border p-1 shadow-xl"
+                        style={{
+                            background: colorTheme === "dark" ? "#16161a" : "#ffffff",
+                            borderColor: theme.toolbar.border,
+                            color: theme.node.text,
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        {onUploadFiles ? (
+                            <button
+                                type="button"
+                                className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                                onClick={() => {
+                                    setMenuOpen(false);
+                                    fileInputRef.current?.click();
+                                }}
+                            >
+                                <Upload className="size-3.5 shrink-0 opacity-75" />
+                                <span>上传本地文件</span>
+                            </button>
+                        ) : null}
+                        {onOpenAssetPicker ? (
+                            <button
+                                type="button"
+                                className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                                onClick={() => {
+                                    setMenuOpen(false);
+                                    onOpenAssetPicker(nodeId);
+                                }}
+                            >
+                                <FolderOpen className="size-3.5 shrink-0 opacity-75" />
+                                <span>从素材库选择</span>
+                            </button>
+                        ) : null}
+                    </div>
+                )}
+            >
+                <button
+                    type="button"
+                    className={REFERENCE_SQUARE_BTN_CLASS}
+                    style={{ color: theme.node.text }}
+                    title="添加参考输入"
+                    aria-label="添加参考输入"
+                >
+                    <Plus className="size-4 opacity-80" strokeWidth={1.75} />
+                </button>
+            </Dropdown>
+        </>
+    );
+}
 
 export function CanvasNodeReferenceBar({
     nodeId,
     connectedNodes,
+    allNodes,
+    connections,
     onDisconnect,
     onStartSelection,
+    onUploadFiles,
+    onOpenAssetPicker,
     onInsertReference,
     movableIds,
     onMove,
     onReplaceReferenceWithNode,
     onReplaceReferenceWithFile,
-    variant = "default",
 }: CanvasNodeReferenceBarProps) {
-    const colorTheme = useThemeStore((state) => state.theme);
-    const theme = canvasThemes[colorTheme];
-    const isPeek = variant === "peek";
     const prevReferencesRef = useRef<CanvasResourceReference[] | undefined>(undefined);
     const references = useMemo(() => {
-        const stable = reuseCanvasReferenceList(prevReferencesRef.current, buildAllCanvasResourceReferences(connectedNodes));
+        const stable = reuseCanvasReferenceList(
+            prevReferencesRef.current,
+            buildAllCanvasResourceReferences(connectedNodes, {
+                allNodes: allNodes ?? connectedNodes,
+                connections: connections ?? [],
+            }),
+        );
         prevReferencesRef.current = stable;
         return stable;
-    }, [connectedNodes]);
+    }, [allNodes, connectedNodes, connections]);
     const [drag, setDrag] = useState<{ sourceId: string; targetId?: string } | null>(null);
     const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
     const dragType = `application/x-canvas-reference-${nodeId.toLowerCase()}`;
@@ -87,122 +220,108 @@ export function CanvasNodeReferenceBar({
     };
 
     return (
-        <div className={isPeek ? "flex items-end gap-2" : "mb-1.5"}>
-            <div className={isPeek ? "flex items-end gap-2" : "flex min-h-9 items-center gap-1.5 overflow-x-auto pb-0.5"}>
-                {references.map((reference, index) => {
-                    const isMovable = Boolean(onMove && movableIds?.has(reference.nodeId));
-                    const isReplaceable = Boolean(onReplaceReferenceWithNode || onReplaceReferenceWithFile);
-                    const isReplaceHighlighted = replaceTargetId === reference.nodeId;
+        <div className="flex min-w-0 items-center gap-1.5">
+            <CanvasReferencePickerButton nodeId={nodeId} onStartSelection={onStartSelection} />
+            {references.length > 0 ? (
+                <div className="hide-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5">
+                    {references.map((reference, index) => {
+                        const sourceNodeId = reference.sourceNodeId || resolveReferenceSourceNodeId(reference.nodeId);
+                        const isMovable = Boolean(onMove && movableIds?.has(sourceNodeId));
+                        const isReplaceable = Boolean(onReplaceReferenceWithNode || onReplaceReferenceWithFile);
+                        const isReplaceHighlighted = replaceTargetId === reference.id;
 
-                    const dragProps: HTMLAttributes<HTMLDivElement> | undefined = isMovable || isReplaceable ? {
-                        draggable: isMovable || undefined,
-                        className: drag?.sourceId === reference.nodeId
-                            ? "opacity-50"
-                            : isReplaceHighlighted
-                                ? "ring-2 ring-sky-500 ring-offset-1"
-                                : drag?.targetId === reference.nodeId
-                                    ? "outline-2 -outline-offset-2"
-                                    : undefined,
-                        onDragStart: isMovable
-                            ? (event) => {
-                                event.dataTransfer.setData(dragType, reference.nodeId);
-                                event.dataTransfer.effectAllowed = "move";
-                                setDrag({ sourceId: reference.nodeId });
-                            }
-                            : undefined,
-                        onDragOver(event) {
-                            if (isMovable && hasDataTransferType(event.dataTransfer, dragType)) {
-                                event.preventDefault();
-                                if (drag && drag.targetId !== reference.nodeId) setDrag({ ...drag, targetId: reference.nodeId });
-                                return;
-                            }
-                            if (canAcceptReplace(event)) {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                event.dataTransfer.dropEffect = "copy";
-                                if (replaceTargetId !== reference.nodeId) setReplaceTargetId(reference.nodeId);
-                            }
-                        },
-                        onDragLeave(event) {
-                            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-                            setDrag((current) => (current?.targetId === reference.nodeId ? { ...current, targetId: undefined } : current));
-                            setReplaceTargetId((current) => (current === reference.nodeId ? null : current));
-                        },
-                        onDragEnd() {
-                            setDrag(null);
-                            setReplaceTargetId(null);
-                        },
-                        onDrop(event) {
-                            const movedId = event.dataTransfer.getData(dragType);
-                            if (movedId && onMove) {
-                                event.preventDefault();
-                                event.stopPropagation();
+                        const dragProps: HTMLAttributes<HTMLDivElement> | undefined = isMovable || isReplaceable ? {
+                            draggable: isMovable || undefined,
+                            className: drag?.sourceId === sourceNodeId
+                                ? "opacity-50"
+                                : isReplaceHighlighted
+                                    ? "ring-2 ring-sky-500 ring-offset-1"
+                                    : drag?.targetId === sourceNodeId
+                                        ? "outline-2 -outline-offset-2"
+                                        : undefined,
+                            onDragStart: isMovable
+                                ? (event) => {
+                                    event.dataTransfer.setData(dragType, sourceNodeId);
+                                    event.dataTransfer.effectAllowed = "move";
+                                    setDrag({ sourceId: sourceNodeId });
+                                }
+                                : undefined,
+                            onDragOver(event) {
+                                if (isMovable && hasDataTransferType(event.dataTransfer, dragType)) {
+                                    event.preventDefault();
+                                    if (drag && drag.targetId !== sourceNodeId) setDrag({ ...drag, targetId: sourceNodeId });
+                                    return;
+                                }
+                                if (canAcceptReplace(event)) {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    event.dataTransfer.dropEffect = "copy";
+                                    if (replaceTargetId !== reference.id) setReplaceTargetId(reference.id);
+                                }
+                            },
+                            onDragLeave(event) {
+                                if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                                setDrag((current) => (current?.targetId === sourceNodeId ? { ...current, targetId: undefined } : current));
+                                setReplaceTargetId((current) => (current === reference.id ? null : current));
+                            },
+                            onDragEnd() {
                                 setDrag(null);
                                 setReplaceTargetId(null);
-                                if (movedId === reference.nodeId) return;
-                                const editor = document.activeElement;
-                                if (editor instanceof HTMLElement && editor.isContentEditable && event.currentTarget.closest("[data-canvas-no-zoom]")?.contains(editor)) editor.blur();
-                                onMove(nodeId, movedId, reference.nodeId);
-                                return;
-                            }
+                            },
+                            onDrop(event) {
+                                const movedId = event.dataTransfer.getData(dragType);
+                                if (movedId && onMove) {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setDrag(null);
+                                    setReplaceTargetId(null);
+                                    if (movedId === sourceNodeId) return;
+                                    const editor = document.activeElement;
+                                    if (editor instanceof HTMLElement && editor.isContentEditable && event.currentTarget.closest("[data-canvas-no-zoom]")?.contains(editor)) editor.blur();
+                                    onMove(nodeId, movedId, sourceNodeId);
+                                    return;
+                                }
 
-                            setReplaceTargetId(null);
+                                setReplaceTargetId(null);
 
-                            const draggedNodeId = event.dataTransfer.getData(CANVAS_NODE_DRAG_MIME).trim();
-                            if (draggedNodeId && onReplaceReferenceWithNode) {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                if (draggedNodeId === reference.nodeId || draggedNodeId === nodeId) return;
-                                onReplaceReferenceWithNode(reference.nodeId, draggedNodeId);
-                                return;
-                            }
+                                const draggedNodeId = event.dataTransfer.getData(CANVAS_NODE_DRAG_MIME).trim();
+                                if (draggedNodeId && onReplaceReferenceWithNode) {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    if (draggedNodeId === sourceNodeId || draggedNodeId === nodeId) return;
+                                    onReplaceReferenceWithNode(sourceNodeId, draggedNodeId);
+                                    return;
+                                }
 
-                            if (onReplaceReferenceWithFile && event.dataTransfer.files?.length) {
-                                const imageFile = Array.from(event.dataTransfer.files).find(isImageFile);
-                                if (!imageFile) return;
-                                event.preventDefault();
-                                event.stopPropagation();
-                                onReplaceReferenceWithFile(reference.nodeId, imageFile);
-                            }
-                        },
-                    } : undefined;
+                                if (onReplaceReferenceWithFile && event.dataTransfer.files?.length) {
+                                    const imageFile = Array.from(event.dataTransfer.files).find(isImageFile);
+                                    if (!imageFile) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    onReplaceReferenceWithFile(sourceNodeId, imageFile);
+                                }
+                            },
+                        } : undefined;
 
-                    return (
-                        <ReferenceItem
-                            key={reference.id}
-                            reference={reference}
-                            index={index + 1}
-                            isPeek={isPeek}
-                            replaceHighlighted={isReplaceHighlighted}
-                            onInsert={onInsertReference ? () => onInsertReference(reference) : undefined}
-                            onRemove={() => onDisconnect?.(reference.nodeId, nodeId)}
-                            dragProps={dragProps}
-                        />
-                    );
-                })}
-                <button
-                    type="button"
-                    className={
-                        isPeek
-                            ? "mb-0.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[12px] border-[1.5px] border-dashed transition-all duration-150 hover:-translate-y-0.5 hover:border-solid"
-                            : "grid size-9 shrink-0 cursor-pointer place-items-center rounded-[10px] border border-dashed bg-transparent transition hover:opacity-80"
-                    }
-                    style={{
-                        borderColor: theme.toolbar.border,
-                        color: theme.node.muted,
-                        ...(isPeek
-                            ? {
-                                  background: colorTheme === "dark" ? "rgba(24, 24, 27, 0.92)" : "rgba(255, 255, 255, 0.95)",
-                                  boxShadow: colorTheme === "dark" ? "0 6px 16px rgba(0, 0, 0, 0.32)" : "0 6px 16px rgba(15, 23, 42, 0.08)",
-                              }
-                            : undefined),
-                    }}
-                    title="从画布选择参考节点"
-                    onClick={() => onStartSelection?.(nodeId)}
-                >
-                    <Plus className={isPeek ? "size-4" : "size-3.5"} />
-                </button>
-            </div>
+                        return (
+                            <ReferenceItem
+                                key={reference.id}
+                                reference={reference}
+                                index={index + 1}
+                                replaceHighlighted={isReplaceHighlighted}
+                                onInsert={onInsertReference ? () => onInsertReference(reference) : undefined}
+                                onRemove={() => onDisconnect?.(sourceNodeId, nodeId)}
+                                dragProps={dragProps}
+                            />
+                        );
+                    })}
+                </div>
+            ) : null}
+            <CanvasReferenceAddMenuButton
+                nodeId={nodeId}
+                onUploadFiles={onUploadFiles}
+                onOpenAssetPicker={onOpenAssetPicker}
+            />
         </div>
     );
 }
@@ -210,7 +329,6 @@ export function CanvasNodeReferenceBar({
 function ReferenceItem({
     reference,
     index,
-    isPeek,
     replaceHighlighted,
     onInsert,
     onRemove,
@@ -218,7 +336,6 @@ function ReferenceItem({
 }: {
     reference: CanvasResourceReference;
     index: number;
-    isPeek?: boolean;
     replaceHighlighted?: boolean;
     onInsert?: () => void;
     onRemove: () => void;
@@ -251,28 +368,11 @@ function ReferenceItem({
                     event.stopPropagation();
                     onInsert();
                 } : undefined}
-                className={
-                    isPeek
-                        ? `group relative grid size-[52px] shrink-0 -rotate-[6deg] place-items-center rounded-[13px] border-[1.5px] transition-all duration-200 ease-out hover:z-10 hover:-translate-y-1.5 hover:rotate-0 hover:scale-105 ${onInsert ? "cursor-pointer" : ""} [&[draggable=true]]:cursor-grab [&[draggable=true]:active]:opacity-50 ${dragProps?.className ?? ""}`
-                        : `group relative grid size-9 shrink-0 place-items-center rounded-[10px] border ${onInsert ? "cursor-pointer" : ""} [&[draggable=true]]:cursor-grab [&[draggable=true]:active]:opacity-50 ${dragProps?.className ?? ""}`
-                }
+                className={`group relative grid size-8 shrink-0 place-items-center rounded-[10px] border transition-transform duration-150 hover:scale-[1.04] ${onInsert ? "cursor-pointer" : ""} [&[draggable=true]]:cursor-grab [&[draggable=true]:active]:opacity-50 ${dragProps?.className ?? ""}`}
                 style={{
                     background: theme.toolbar.activeBg,
-                    borderColor: replaceHighlighted
-                        ? "#0ea5e9"
-                        : isPeek
-                          ? colorTheme === "dark"
-                              ? "rgba(255, 255, 255, 0.22)"
-                              : "rgba(255, 255, 255, 0.96)"
-                          : theme.toolbar.border,
+                    borderColor: replaceHighlighted ? "#0ea5e9" : theme.toolbar.border,
                     outlineColor: theme.node.text,
-                    ...(isPeek
-                        ? {
-                              boxShadow: colorTheme === "dark"
-                                  ? "0 10px 24px rgba(0, 0, 0, 0.48)"
-                                  : "0 8px 20px rgba(15, 23, 42, 0.16)",
-                          }
-                        : undefined),
                 }}
             >
                 <span className="grid size-full place-items-center overflow-hidden rounded-[inherit]">

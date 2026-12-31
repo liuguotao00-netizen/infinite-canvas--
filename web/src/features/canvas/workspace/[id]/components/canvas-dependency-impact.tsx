@@ -260,7 +260,7 @@ export function CanvasDependencyImpact({
         : (dark ? "rgba(255,255,255,.09)" : "rgba(24,24,27,.09)");
     const triggerBg = open
         ? (dark ? "rgba(20,20,23,.96)" : "rgba(255,255,255,.96)")
-        : (dark ? "rgba(24,24,27,.84)" : "rgba(255,255,255,.88)");
+        : (dark ? "rgba(22,22,26,.92)" : "rgba(255,255,255,.88)");
     const triggerShadow = dark ? "0 1px 3px rgba(0,0,0,.32)" : "0 1px 2px rgba(15,15,20,.045)";
     const dividerColor = dark ? "rgba(255,255,255,.07)" : "rgba(24,24,27,.065)";
     const checkBorder = dark ? "rgba(255,255,255,.22)" : "rgba(24,24,27,.22)";

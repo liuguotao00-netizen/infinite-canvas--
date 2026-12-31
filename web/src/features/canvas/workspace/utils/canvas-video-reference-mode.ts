@@ -1,3 +1,4 @@
+import { normalizeFrameSlotRef } from "@/features/canvas/generation/domain/node-input-expansion";
 import { type ModelInputSummary } from "@/shared/lib/model-selection";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoReferenceMode } from "@/shared/types/canvas";
 
@@ -32,11 +33,16 @@ export function videoMediaMentionIssue(mode: "text" | "frames") {
 }
 
 export function canvasVideoFrameIssue(metadata: CanvasNodeMetadata | undefined, imageIds: readonly string[]) {
-    const start = metadata?.firstFrameNodeId;
-    const end = metadata?.lastFrameNodeId;
+    const startRef = normalizeFrameSlotRef(metadata?.firstFrameNodeId, metadata?.firstFrameSlotId);
+    const endRef = normalizeFrameSlotRef(metadata?.lastFrameNodeId, metadata?.lastFrameSlotId);
+    const start = startRef?.nodeId;
+    const end = endRef?.nodeId;
     if (!start && (!end || metadata?.videoReferenceMode === "frames")) return "请选择首帧图片";
     if (start && !imageIds.includes(start)) return "首帧图片已断开，请重新选择";
     if (end && !imageIds.includes(end)) return "尾帧图片已断开，请重新选择或移除尾帧";
-    if (start && start === end) return "首帧和尾帧不能使用同一张图片";
+    // 同一个商品卡节点允许分别选中不同槽位（如 cutout 首帧 + detail 尾帧）；仅节点与槽位均相同时才判为同一张图。
+    if (start && start === end && (startRef?.slotId || "") === (endRef?.slotId || "")) {
+        return "首帧和尾帧不能使用同一张图片";
+    }
     return "";
 }

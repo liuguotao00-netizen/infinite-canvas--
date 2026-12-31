@@ -1,4 +1,6 @@
+import { extractNodePrimaryVisual } from "@/features/canvas/editor/node-registry";
 import { getCanvasHiddenNodeIds } from "@/features/canvas/lib/canvas-selection";
+import { isGroupHidingChildren, isStackGroupNode } from "@/features/canvas/lib/canvas-stack";
 import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasGroupFolderStyle, type CanvasNodeData, type Position } from "@/shared/types/canvas";
 
 export { getCanvasHiddenNodeIds };
@@ -78,19 +80,19 @@ function resolveGroupCollapsedHeight(style?: CanvasGroupFolderStyle): number {
     return resolveGroupFolderStyle(style) === "compact" ? GROUP_COLLAPSED_HEIGHT : GROUP_FOLDER_COLLAPSED_HEIGHT;
 }
 
-/** 提取组内最多 4 个可视化媒体子节点（图/全景/视频），供折叠态视觉文件夹渲染封面拼贴。 */
+/** 提取组内最多 4 个可视化媒体子节点（图/全景/视频/预处理/角色卡/商品卡），供折叠态视觉文件夹渲染封面拼贴。 */
 export function extractGroupFolderCoverNodes(children: readonly CanvasNodeData[], limit = 4): CanvasNodeData[] {
     const covers: CanvasNodeData[] = [];
     for (const node of children) {
         if (covers.length >= limit) break;
-        if (
-            node.type !== CanvasNodeType.Image &&
-            node.type !== CanvasNodeType.Panorama &&
-            node.type !== CanvasNodeType.Video
-        ) {
+        if (node.type === CanvasNodeType.Video) {
+            if (node.metadata?.storageKey || node.metadata?.previewContent || node.metadata?.content) {
+                covers.push(node);
+            }
             continue;
         }
-        if (node.metadata?.storageKey || node.metadata?.previewContent || node.metadata?.content) {
+        const visual = extractNodePrimaryVisual(node);
+        if (visual && (visual.storageKey || visual.previewUrl || visual.content)) {
             covers.push(node);
         }
     }
@@ -277,11 +279,11 @@ export function resolveCanvasGroupAccentPalette(
     return mode === "dark" ? style.dark : style.light;
 }
 
-/** 返回所有属于已折叠分组的子节点 ID 集合（不修改节点数据，仅供渲染层与连线层过滤）。 */
+/** 返回所有属于已折叠分组或堆叠的子节点 ID 集合（不修改节点数据，仅供渲染层与连线层过滤）。 */
 export function getHiddenNodeIdsByCollapsedGroups(nodes: CanvasNodeData[]): Set<string> {
     const collapsedGroupIds = new Set<string>();
     for (const node of nodes) {
-        if (node.type === CanvasNodeType.Group && node.metadata?.collapsed) {
+        if (isGroupHidingChildren(node)) {
             collapsedGroupIds.add(node.id);
         }
     }
@@ -314,7 +316,7 @@ export function getGroupChildCount(nodes: CanvasNodeData[], groupId: string): nu
  */
 export function toggleGroupCollapsedNodes(nodes: CanvasNodeData[], groupId: string): CanvasNodeData[] {
     const target = nodes.find((node) => node.id === groupId && node.type === CanvasNodeType.Group);
-    if (!target) return nodes;
+    if (!target || isStackGroupNode(target)) return nodes;
     const collapsing = !target.metadata?.collapsed;
     const collapsedHeight = resolveGroupCollapsedHeight(target.metadata?.groupFolderStyle);
     if (collapsing) {
@@ -412,10 +414,17 @@ export type CanvasGroupDropIndex = {
     groups: CanvasNodeData[];
 };
 
-/** 拖动开始时一次性构建分组索引，避免每次鼠标事件全量扫描节点（跳过已折叠分组）。 */
+/** 拖动开始时一次性构建分组/堆叠落点索引：跳过已折叠普通分组，保留未锁定堆叠容器支持拖入入叠。 */
 export function buildCanvasGroupDropIndex(nodes: CanvasNodeData[]): CanvasGroupDropIndex {
     return {
-        groups: nodes.filter((node) => node.type === CanvasNodeType.Group && !node.metadata?.collapsed).reverse(),
+        groups: nodes
+            .filter(
+                (node) =>
+                    node.type === CanvasNodeType.Group &&
+                    !node.metadata?.locked &&
+                    (isStackGroupNode(node) || !node.metadata?.collapsed),
+            )
+            .reverse(),
     };
 }
 
@@ -430,7 +439,8 @@ export function findGroupDropTargetFromIndex(
     const movingNodes = draggedNodes.filter((node) => movedIds.has(node.id) && !node.metadata?.locked && node.type !== CanvasNodeType.Group);
     if (!movingNodes.length) return null;
     return index.groups.find((group) => {
-        if (movedIds.has(group.id) || group.metadata?.collapsed) return false;
+        if (movedIds.has(group.id) || group.metadata?.locked) return false;
+        if (!isStackGroupNode(group) && group.metadata?.collapsed) return false;
         return movingNodes.some((node) => {
             const centerX = node.position.x + offset.x + node.width / 2;
             const centerY = node.position.y + offset.y + node.height / 2;

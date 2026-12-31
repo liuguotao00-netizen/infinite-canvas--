@@ -1,19 +1,18 @@
 import type {
     ApiCanvasAgentContextUsageState,
-    CanvasAgentContextUsage,
     ContextUsageBreakdownEntry,
     ContextUsageCategoryKey,
 } from "@/shared/types/canvas";
 
 type ContextUsageSegment = {
-    key?: ContextUsageCategoryKey | "codex" | "session";
+    key?: ContextUsageCategoryKey | "session";
     label: string;
     tokens: number;
     tint: string;
 };
 
 type CanvasAgentContextUsageDisplay = {
-    mode: "none" | "model_input" | "session" | "codex" | "invalidated";
+    mode: "none" | "model_input" | "session" | "invalidated";
     tokens?: number;
     limit?: number;
     segments: ContextUsageSegment[];
@@ -81,20 +80,6 @@ function buildSessionDisplay(tokens: number, contextWindow: number | undefined, 
         ...(contextWindow !== undefined ? { limit: contextWindow } : {}),
         segments: tokens > 0 ? [{ key: "session", label: "Pi 会话估算", tokens, tint: "bg-blue-500/70" }] : [],
         note,
-    };
-}
-
-export function buildCodexContextUsageDisplay(usage?: CanvasAgentContextUsage): CanvasAgentContextUsageDisplay {
-    if (!usage) return { mode: "none", segments: [], statusText: "暂未获取用量" };
-    const window = typeof usage.contextWindow === "number" && Number.isFinite(usage.contextWindow) && usage.contextWindow > 0
-        ? usage.contextWindow
-        : undefined;
-    return {
-        mode: "codex",
-        tokens: usage.tokens,
-        ...(window !== undefined ? { limit: window } : {}),
-        segments: usage.tokens > 0 ? [{ key: "codex", label: "当前会话", tokens: usage.tokens, tint: "bg-blue-500/70" }] : [],
-        note: "当前会话总量",
     };
 }
 

@@ -1,11 +1,12 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Dropdown } from "antd";
-import { Captions, Check, Copy, FileText, FolderPlus, History, Info, Lock, LockOpen, MessageSquare, MoreHorizontal, Trash2, Unlock, Upload, Video } from "lucide-react";
+import { BookmarkPlus, Captions, Check, Copy, FileText, FolderPlus, History, Info, Lock, LockOpen, MessageSquare, MoreHorizontal, Pencil, RefreshCw, ShoppingBag, Trash2, Unlock, Upload, UserRound, Video } from "lucide-react";
 
 import { hasMediaVersionHistory, listMediaVersions } from "@/features/canvas/lib/canvas-media-versions";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
 import {
     generationEntryInMoreMenu,
+    isAnchorCardNode,
     moreMenuAspectLock,
     moreMenuReplaceImage,
     moreMenuReversePrompt,
@@ -28,6 +29,11 @@ export type CanvasNodeMoreMenuHandlers = {
     onGenerationSettings: (node: CanvasNodeData) => void;
     onOpenMediaVersions?: (node: CanvasNodeData) => void;
     onDownloadSubtitles?: (node: CanvasNodeData) => void;
+    onEditAnchorCard?: (node: CanvasNodeData) => void;
+    onSaveAnchorCardToLibrary?: (node: CanvasNodeData) => void;
+    onSyncAnchorCardFromLibrary?: (node: CanvasNodeData) => void;
+    onConvertImageToCharacterCard?: (node: CanvasNodeData) => void;
+    onConvertImageToProductCard?: (node: CanvasNodeData) => void;
 };
 
 const TOGGLE_MENU_KEYS = new Set(["aspectLock", "positionLock"]);
@@ -71,6 +77,8 @@ function buildCanvasNodeMoreMenuGroups(
     const { hasSource, settings } = nodeMediaTools(node);
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
+    const isAnchorCard = isAnchorCardNode(node);
+    const hasSourceCardId = Boolean(node.metadata?.sourceCardId?.trim());
     const promptText = resolveNodePromptText(node);
 
     const nodeManagement: MoreMenuItem[] = [
@@ -104,6 +112,40 @@ function buildCanvasNodeMoreMenuGroups(
         disabled: fileUpload,
         onClick: () => handlers.onToggleLock(node),
     });
+
+    const anchorCard: MoreMenuItem[] = [];
+    if (isAnchorCard) {
+        if (handlers.onEditAnchorCard) {
+            anchorCard.push({
+                key: "editAnchorCard",
+                label: "编辑档案",
+                title: "编辑锚点卡档案、参考图与一致性约束",
+                icon: <Pencil className="size-4" />,
+                disabled: mutatingBlocked,
+                onClick: () => handlers.onEditAnchorCard!(node),
+            });
+        }
+        if (handlers.onSaveAnchorCardToLibrary) {
+            anchorCard.push({
+                key: "saveAnchorCardToLibrary",
+                label: hasSourceCardId ? "更新卡库" : "存入卡库",
+                title: hasSourceCardId ? "将修改更新到跨画布卡库" : "保存到跨画布卡库供其他画布复用",
+                icon: <BookmarkPlus className="size-4" />,
+                disabled: mutatingBlocked,
+                onClick: () => handlers.onSaveAnchorCardToLibrary!(node),
+            });
+        }
+        if (hasSourceCardId && handlers.onSyncAnchorCardFromLibrary) {
+            anchorCard.push({
+                key: "syncAnchorCardFromLibrary",
+                label: "同步卡库最新",
+                title: "拉取卡库最新定义覆盖当前画布快照",
+                icon: <RefreshCw className="size-4" />,
+                disabled: mutatingBlocked,
+                onClick: () => handlers.onSyncAnchorCardFromLibrary!(node),
+            });
+        }
+    }
 
     const generation: MoreMenuItem[] = [];
     if (settings && generationEntryInMoreMenu(node)) {
@@ -146,6 +188,28 @@ function buildCanvasNodeMoreMenuGroups(
             disabled: mutatingBlocked,
             onClick: () => handlers.onSaveAsset(node),
         });
+    }
+    if (node.type === CanvasNodeType.Image && hasSource) {
+        if (handlers.onConvertImageToCharacterCard) {
+            assets.push({
+                key: "convertToCharacterCard",
+                label: "转为角色卡",
+                title: "直接复用当前图片创建角色卡节点",
+                icon: <UserRound className="size-4" />,
+                disabled: fileUpload,
+                onClick: () => handlers.onConvertImageToCharacterCard!(node),
+            });
+        }
+        if (handlers.onConvertImageToProductCard) {
+            assets.push({
+                key: "convertToProductCard",
+                label: "转为商品卡",
+                title: "直接复用当前图片创建商品卡节点",
+                icon: <ShoppingBag className="size-4" />,
+                disabled: fileUpload,
+                onClick: () => handlers.onConvertImageToProductCard!(node),
+            });
+        }
     }
     if (isVideo && hasSource) {
         assets.push({
@@ -218,6 +282,7 @@ function buildCanvasNodeMoreMenuGroups(
 
     const groups: MoreMenuGroup[] = [
         { title: "节点管理", items: nodeManagement },
+        ...(anchorCard.length ? [{ title: "档案与卡库", items: anchorCard }] : []),
         { title: "生成信息", items: generation },
         { title: "素材", items: assets },
         ...(workspace.length ? [{ title: "版本", items: workspace }] : []),
@@ -237,19 +302,22 @@ function MoreMenuPanel({
     onItemActivate: (item: MoreMenuItem) => void;
 }) {
     const panelTheme = canvasThemes[colorTheme];
-    const iconWellStyle = { background: panelTheme.node.fill, borderColor: panelTheme.node.stroke, color: panelTheme.node.text };
     const muted = panelTheme.node.muted;
 
     return (
         <div
-            className={`grid w-[360px] max-w-[calc(100vw-24px)] grid-cols-2 gap-x-4 gap-y-3 rounded-2xl border p-3 ${CANVAS_GLASS_FROSTED_CLASS}`}
+            className={`flex w-[208px] max-h-[min(70vh,480px)] max-w-[calc(100vw-24px)] flex-col gap-1.5 overflow-y-auto rounded-[13px] border p-2 ${CANVAS_GLASS_FROSTED_CLASS}`}
             style={canvasGlassFrostedSurface(colorTheme)}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
         >
-            {groups.map((group) => (
-                <div key={group.title} className="flex min-w-0 flex-col gap-1">
-                    <div className="px-1 text-xs font-medium leading-5" style={{ color: muted }}>
+            {groups.map((group, groupIndex) => (
+                <div
+                    key={group.title}
+                    className={`flex min-w-0 flex-col gap-0.5 ${groupIndex > 0 ? "border-t pt-1.5" : ""}`}
+                    style={groupIndex > 0 ? { borderColor: panelTheme.toolbar.border } : undefined}
+                >
+                    <div className="px-2 py-0.5 text-[11px] font-medium leading-4" style={{ color: muted }}>
                         {group.title}
                     </div>
                     <div className="flex flex-col gap-0.5">
@@ -260,24 +328,29 @@ function MoreMenuPanel({
                                 title={item.disabled ? "节点已锁定或不可编辑" : item.title ?? item.label}
                                 disabled={item.disabled}
                                 aria-pressed={item.checked}
-                                className={`flex w-full min-w-0 items-center gap-2 rounded-xl px-1 py-1 text-left text-[13px] leading-tight transition-colors hover:bg-(--canvas-tool-hover) disabled:cursor-not-allowed disabled:opacity-40 ${
-                                    item.danger && !item.disabled ? "hover:opacity-95" : ""
-                                } ${item.checked && !item.disabled ? "bg-(--canvas-tool-hover)/40" : ""}`}
-                                style={
-                                    item.danger && !item.disabled
-                                        ? { background: "color-mix(in srgb, var(--destructive) 12%, transparent)", color: "var(--destructive)" }
-                                        : { color: item.disabled ? panelTheme.node.muted : panelTheme.node.text }
-                                }
+                                className={`flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12.5px] font-medium leading-tight transition-colors duration-150 hover:bg-(--canvas-tool-hover) disabled:cursor-not-allowed disabled:opacity-40 ${
+                                    item.checked && !item.disabled ? "bg-(--canvas-tool-hover)" : ""
+                                }`}
+                                style={{
+                                    color: item.disabled
+                                        ? muted
+                                        : item.danger
+                                          ? "#f87171"
+                                          : panelTheme.node.text,
+                                }}
                                 onClick={() => {
                                     if (item.disabled) return;
                                     onItemActivate(item);
                                 }}
                             >
-                                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border [&_svg]:size-4" style={iconWellStyle}>
+                                <span
+                                    className="inline-flex size-4 shrink-0 items-center justify-center [&_svg]:size-4 [&_svg]:stroke-[1.75]"
+                                    style={{ color: item.danger && !item.disabled ? "#f87171" : muted }}
+                                >
                                     {item.icon}
                                 </span>
                                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                                {item.checked ? <Check className="size-4 shrink-0 opacity-55" style={{ color: muted }} aria-hidden /> : null}
+                                {item.checked ? <Check className="size-3.5 shrink-0 opacity-60" style={{ color: muted }} aria-hidden /> : null}
                             </button>
                         ))}
                     </div>
@@ -287,7 +360,7 @@ function MoreMenuPanel({
     );
 }
 
-/** 节点浮动工具条末端三点菜单（双列分组，并合并窄宽度下折叠的主工具项，避免出现双三点按钮）。 */
+/** 节点浮动工具条末端三点菜单（紧凑单列分组，并合并窄宽度下折叠的主工具项，避免出现双三点按钮）。 */
 export function CanvasNodeToolbarMoreMenu({
     node,
     handlers,

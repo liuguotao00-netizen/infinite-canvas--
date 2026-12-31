@@ -78,8 +78,9 @@ export function CanvasInteractionApproval({
     const displayTitle = (value: string) => (value.includes(" → ") ? value.split(" → ").map(nodeLabel).join(" → ") : nodeLabel(value));
     const isPending = model.kind === "pending";
     const isMedia = model.card.intent.stage === "media";
-    const isDestructive = model.card.intent.tool === "delete_node" || model.card.intent.tool === "delete_connection";
-    const canOfferSessionAuto = Boolean(onAllowSessionAuto) && !isMedia && !isDestructive;
+    const isBridge = model.card.intent.stage === "bridge" || model.card.intent.tool === "bridge_submit_job" || model.card.intent.tool === "bridge_cancel_job";
+    const isDestructive = model.card.intent.tool === "delete_node" || model.card.intent.tool === "delete_connection" || model.card.intent.tool === "bridge_cancel_job";
+    const canOfferSessionAuto = Boolean(onAllowSessionAuto) && !isMedia && !isBridge && !isDestructive;
     const quoteResult = isMedia ? resolveCanvasApprovalQuote(command, model.card.intent.tool) : { missing: false };
     const quote = model.quote || quoteResult.quote;
     const quoteMissing = isMedia && (model.quoteMissing || quoteResult.missing || !quote);

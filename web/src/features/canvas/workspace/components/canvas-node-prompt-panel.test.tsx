@@ -28,11 +28,15 @@ vi.mock("@/shared/components/workbench/model-picker", () => ({
     ),
 }));
 
-vi.mock("./canvas-video-settings-popover", () => ({
-    CanvasVideoSettingsPopover: () => <div data-testid="mock-video-settings" />,
-    FrameReferencePicker: ({ label }: { label: string }) => <div>{label}</div>,
-    FrameReferenceTile: ({ label }: { label: string }) => <div>{label}</div>,
-}));
+vi.mock("./canvas-video-settings-popover", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("./canvas-video-settings-popover")>();
+    return {
+        ...actual,
+        CanvasVideoSettingsPopover: () => <div data-testid="mock-video-settings" />,
+        FrameReferencePicker: ({ label }: { label: string }) => <div>{label}</div>,
+        FrameReferenceTile: ({ label }: { label: string }) => <div>{label}</div>,
+    };
+});
 
 vi.mock("./canvas-prompt-library", () => ({
     CanvasPromptLibrary: () => <div />,

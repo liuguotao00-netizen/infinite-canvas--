@@ -1,3 +1,4 @@
+import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import { canvasMediaBaseName } from "./media";
 
@@ -26,14 +27,8 @@ export function preferredImageDownloadFormat(node: Pick<CanvasNodeData, "type" |
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Panorama) return undefined;
     const direct = normalizeImageFormat(node.metadata?.imageOutputFormat);
     if (direct) return direct;
-    const rawParams = node.metadata?.imageParameters?.trim();
-    if (!rawParams) return undefined;
-    try {
-        const parsed = JSON.parse(rawParams) as Record<string, unknown>;
-        return normalizeImageFormat(parsed.outputFormat ?? parsed.output_format);
-    } catch {
-        return undefined;
-    }
+    const parsed = parseImageParameters(node.metadata?.imageParameters);
+    return normalizeImageFormat(parsed.outputFormat ?? parsed.output_format);
 }
 
 export function imageDownloadMimeType(format: ImageDownloadFormat): string {

@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef } from "react";
 import { nanoid } from "nanoid";
 
 import type { CanvasEditor } from "@/features/canvas/editor/canvas-editor";
-import { cloneCanvasDrawing, removeCanvasDrawings } from "@/features/canvas/lib/canvas-drawing-storage";
+import { cloneCanvasDrawing } from "@/features/canvas/lib/canvas-drawing-storage";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/features/canvas/lib/canvas-node-copy";
 import { canvasEditLeases } from "@/features/canvas/services/canvas-edit-leases";
 import { runWithCanvasChangeOrigin } from "@/features/canvas/services/canvas-change-context";
 import { nodeMediaTools } from "@/features/canvas/editor/media-tools";
+import { nodeSupportsBottomPanel, nodeSupportsVariant } from "@/features/canvas/editor/node-registry";
+import { buildAnchorCardSummary, createDefaultCharacterCardData, createDefaultProductCardData } from "@/features/canvas/lib/canvas-anchor-cards";
+import { convertNoteToTextNode } from "@/features/canvas/lib/canvas-note";
 import { CanvasNodeType, type CanvasGroupAccentColor, type CanvasGroupFolderStyle, type CanvasNodeData, type CanvasNodeMetadata, type Position } from "@/shared/types/canvas";
 import { getGenerationCount } from "../../canvas-generation-task-sync";
 import { CONFIG_REFERENCE_PATTERN } from "@/features/canvas/lib/canvas-prompt-tokens";
@@ -60,7 +63,9 @@ type CanvasNodeActionsDeps = Pick<CanvasPageState,
     | "connectionsRef"
     | "selectedNodeIdsRef"
     | "projectId"
->;
+> & {
+    setAnchorCardEditorNodeId?: CanvasPageState["setAnchorCardEditorNodeId"];
+};
 
 type CanvasNodeActionExtras = {
     editor: CanvasEditor;
@@ -74,7 +79,7 @@ function nodePromptValue(node: CanvasNodeData): string {
 
 /** 节点增删改、复制/分组、批量展开及配置变更动作。 */
 export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: CanvasNodeActionExtras) {
-    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setAngleNodeId, setLightingNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setAnnotationDialog, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentDialog, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
+    const { message, readCurrentProject, effectiveConfig, nodesRef, setNodes, setConnections, commitProjectPatch, setSelectedNodeIds, setSelectedConnectionId, setHoveredNodeId, setSelectionBox, setContextMenu, setRunningNodeId, setClearConfirmOpen, setToolbarNodeId, setDialogNodeId, setTextEditorNodeId, setAnchorCardEditorNodeId, setInfoNodeId, setCropNodeId, setAudioTrimNodeId, setAudioStemNodeId, setAngleNodeId, setLightingNodeId, setLayerDecomposeNodeId, setTextEditNodeId, setPreviewNodeId, setOpenDirectorNodeId, setSplitNodeId, setUpscaleNodeId, setRegionEditNodeId, setAnnotationDialog, setMediaVersionNodeId, setVideoFrameNodeId, setVideoSegmentDialog, setVideoEnhanceNodeId, setVideoDepthNodeId, setCollapsingBatchIds, setOpeningBatchIds, setReferencePickerNodeId, connectionsRef, selectedNodeIdsRef, projectId } = page;
     const { editor, cleanupCanvasFiles, getCanvasCenter } = extras;
     const batchAnimTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -86,29 +91,37 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
     const createNode = useCallback(
         (type: CanvasNodeType, position?: Position, textContent?: string, nodeId?: string) => {
             const targetPosition = position || getCanvasCenter();
-            const configMetadata =
-                type === CanvasNodeType.Config
-                    ? {
-                        model: effectiveConfig.imageModel || effectiveConfig.model,
-                        size: effectiveConfig.size,
-                        count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
-                    }
-                    : undefined;
-            const newNode = createCanvasNode(
-                type,
-                targetPosition,
-                type === CanvasNodeType.Text && textContent !== undefined
-                    ? { content: textContent, status: NODE_STATUS_SUCCESS }
-                    : configMetadata,
-                nodeId,
-            );
+            let initialMetadata: Partial<CanvasNodeMetadata> | undefined;
+            if (type === CanvasNodeType.Text && textContent !== undefined) {
+                initialMetadata = { content: textContent, status: NODE_STATUS_SUCCESS };
+            } else if (type === CanvasNodeType.Config) {
+                initialMetadata = {
+                    model: effectiveConfig.imageModel || effectiveConfig.model,
+                    size: effectiveConfig.size,
+                    count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
+                };
+            } else if (type === CanvasNodeType.Character) {
+                const characterCard = createDefaultCharacterCardData();
+                initialMetadata = { characterCard, content: buildAnchorCardSummary(characterCard), cardSyncPolicy: "pinned" };
+            } else if (type === CanvasNodeType.Product) {
+                const productCard = createDefaultProductCardData();
+                initialMetadata = { productCard, content: buildAnchorCardSummary(productCard), cardSyncPolicy: "pinned" };
+            }
+            const newNode = createCanvasNode(type, targetPosition, initialMetadata, nodeId);
             if (type === CanvasNodeType.Text && textContent !== undefined) newNode.title = textContent.slice(0, 32) || "Assistant Text";
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
-            if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio && type !== CanvasNodeType.Director) setDialogNodeId(newNode.id);
+            if (type === CanvasNodeType.Character || type === CanvasNodeType.Product) {
+                setDialogNodeId(null);
+                setAnchorCardEditorNodeId?.(newNode.id);
+            } else if (nodeSupportsBottomPanel(type) && type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio) {
+                setDialogNodeId(newNode.id);
+            } else {
+                setDialogNodeId(null);
+            }
         },
-        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter],
+        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, setAnchorCardEditorNodeId],
     );
 
     const clearDeletedUi = useCallback((deletedIds: ReadonlySet<string>) => {
@@ -119,6 +132,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         clearIfDeleted(setToolbarNodeId);
         clearIfDeleted(setDialogNodeId);
         clearIfDeleted(setTextEditorNodeId);
+        setAnchorCardEditorNodeId?.((current) => (current && deletedIds.has(current) ? null : current));
         clearIfDeleted(setInfoNodeId);
         clearIfDeleted(setCropNodeId);
         clearIfDeleted(setAudioTrimNodeId);
@@ -154,23 +168,13 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
                 return null;
             }
             const deletedIds = outcome.deletedNodeIds;
-            const remainingDrawingIds = new Set(
-                nodesRef.current
-                    .map((node) => node.metadata?.drawingId?.trim())
-                    .filter((id): id is string => Boolean(id)),
-            );
-            const orphanDrawingIds = before
-                .filter((node) => deletedIds.has(node.id))
-                .map((node) => node.metadata?.drawingId?.trim())
-                .filter((id): id is string => typeof id === "string" && id.length > 0 && !remainingDrawingIds.has(id));
-            if (orphanDrawingIds.length && projectId) {
-                void removeCanvasDrawings(projectId, orphanDrawingIds);
-            }
+            // 删除涂鸦节点时不立即物理删除本地 IDB 矢量文档，由历史栈回收（use-canvas-history）按活跃节点∪历史栈并集延迟清理，
+            // 确保离线删除涂鸦节点后按 Mod+Z 可 100% 恢复可编辑矢量层。
             clearDeletedUi(deletedIds);
             cleanupCanvasFiles({ nodes: nodesRef.current });
             return deletedIds;
         },
-        [cleanupCanvasFiles, clearDeletedUi, editor, message, nodesRef, projectId],
+        [cleanupCanvasFiles, clearDeletedUi, editor, message, nodesRef],
     );
 
     const deleteConnection = useCallback((connectionId: string) => {
@@ -206,7 +210,8 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
     const duplicateNode = useCallback((nodeId: string, mode: "copy" | "variant" = "copy") => {
         const source = nodesRef.current.find((node) => node.id === nodeId);
         if (!source) return;
-        const isVariant = mode === "variant";
+        // P1-27：依据 L1 注册表 supportsVariant 判定，锚点卡等不支持参数变体的节点强制走完整深拷贝副本。
+        const isVariant = mode === "variant" && nodeSupportsVariant(source.type);
         const incomingConnections = isVariant
             ? connectionsRef.current.filter((edge) => edge.toNodeId === source.id)
             : [];
@@ -222,16 +227,22 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
                 "imageResolution", "imageParameters", "transparentBackground", "imageOutputFormat", "count",
                 "cameraControl", "excludeUpstreamText", "seconds", "vquality", "mode", "videoDraft", "negativePrompt",
                 "multiShot", "shotType", "generateAudio", "characterOrientation", "watermark",
+                "videoPromptExtend", "videoOutputFormat", "videoCameraFixed", "videoReturnLastFrame", "fpsBand",
                 "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "audioMode",
-                "firstFrameNodeId", "lastFrameNodeId", "videoReferenceMode", "videoEditOperation",
+                "referenceAudioNodeId", "referenceAudioSlot", "audioVoiceBindings",
+                "firstFrameNodeId", "firstFrameSlotId", "lastFrameNodeId", "lastFrameSlotId", "videoReferenceMode", "videoEditOperation",
             ] as const satisfies readonly (keyof CanvasNodeMetadata)[];
             const composerContent = filterNodeRefs(metadata.composerContent);
             const prompt = filterNodeRefs(metadata.prompt);
-            const generationSpec = metadata.generationSpec && typeof metadata.generationSpec === "object" && !Array.isArray(metadata.generationSpec)
-                ? { ...metadata.generationSpec, prompt: composerContent || prompt || "" }
+            // 使用 structuredClone 深拷贝全部嵌套配置字段，杜绝原节点与变体共享对象引用。
+            const picked = structuredClone(
+                Object.fromEntries(keys.filter((key) => metadata[key] !== undefined).map((key) => [key, metadata[key]])),
+            ) as CanvasNodeMetadata;
+            const generationSpec = picked.generationSpec && typeof picked.generationSpec === "object" && !Array.isArray(picked.generationSpec)
+                ? { ...picked.generationSpec, prompt: composerContent || prompt || "" }
                 : undefined;
             variantMetadata = {
-                ...Object.fromEntries(keys.map((key) => [key, metadata[key]])),
+                ...picked,
                 ...(generationSpec ? { generationSpec } : {}),
                 composerContent,
                 ...(prompt !== undefined ? { prompt } : {}),
@@ -246,8 +257,11 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         const draft: CanvasNodeData = { ...source, id, position };
         const idMap = new Map([[source.id, id]]);
         const isolatedMetadata = !isVariant && source.metadata
-            ? isolateCopiedNodeMetadata(source, idMap)
+            ? structuredClone(isolateCopiedNodeMetadata(source, idMap))
             : undefined;
+        if (isolatedMetadata && (source.type === CanvasNodeType.Character || source.type === CanvasNodeType.Product)) {
+            isolatedMetadata.status = "idle";
+        }
         // 含本地矢量涂鸦标识的副本分配独立 drawingId 并克隆本地记录，避免两个节点共享同一涂鸦键。
         if (isolatedMetadata?.drawingId) {
             const sourceDrawingId = isolatedMetadata.drawingId;
@@ -288,7 +302,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         }
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
-        setDialogNodeId(id);
+        setDialogNodeId(nodeSupportsBottomPanel(next.type) ? id : null);
     }, [projectId]);
 
     const createGroupFromSelection = useCallback((nodeIds?: string[]) => {
@@ -525,6 +539,15 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         });
     }, [nodesRef, setNodes]);
 
+    const convertNoteToText = useCallback((noteId: string) => {
+        const target = nodesRef.current.find((node) => node.id === noteId && node.type === CanvasNodeType.Note);
+        if (!target || target.metadata?.locked) return;
+        runWithCanvasChangeOrigin({ kind: "local-structure", entry: "other" }, () => {
+            setNodes((prev) => prev.map((node) => (node.id === noteId ? convertNoteToTextNode(node) : node)));
+        });
+        message.success("已转为文本节点，可直接连线参与生成");
+    }, [message, nodesRef, setNodes]);
+
     return {
         createNode,
         deleteNodes,
@@ -536,6 +559,7 @@ export function useCanvasNodeActions(page: CanvasNodeActionsDeps, extras: Canvas
         toggleGroupCollapsed,
         changeGroupAccentColor,
         changeGroupFolderStyle,
+        convertNoteToText,
         toggleBatchExpanded,
         setBatchPrimary,
         handleNodeContentChange,

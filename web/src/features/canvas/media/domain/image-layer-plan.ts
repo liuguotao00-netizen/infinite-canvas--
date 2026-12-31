@@ -1,5 +1,5 @@
-import { imageExecutionCapabilities } from "@/features/canvas/lib/model-capability-resolution";
 import { modelCapabilityConfigFor } from "@/shared/lib/model-capabilities";
+import { selectTransparentBackgroundRemovalModel } from "@/shared/lib/model-image-capability";
 import { configuredModelMatchesCapability, selectableModelsByCapability, type AiConfig } from "@/shared/lib/model-config-pure";
 import { CanvasNodeType, type CanvasNodeData } from "@/shared/types/canvas";
 import {
@@ -111,15 +111,9 @@ export function defaultImageLayerDecompositionModel(config: AiConfig, preferred?
     return candidates[0] || "";
 }
 
-/** 通用参考图模型不支持透明输出时，自动从目录挑选可用于去背景的透明输出图片模型。 */
+/** 通用参考图模型不支持透明输出时，统一复用 shared 单源选模器挑选可用于去背景的透明输出图片模型。 */
 export function defaultImageLayerBackgroundRemovalModel(config: AiConfig, excludeModel?: string) {
-    const exclude = excludeModel?.trim() || "";
-    const candidates = selectableModelsByCapability(config, "image").filter((model) => {
-        if (model === exclude) return false;
-        const cap = imageExecutionCapabilities(config, model);
-        return cap.available && cap.acceptsReferenceImages && cap.supportsTransparentOutput;
-    });
-    return candidates[0] || "";
+    return selectTransparentBackgroundRemovalModel(config, excludeModel);
 }
 
 export function imageLayerPlanningPrompt(instructions: string, referenceSize?: ImageLayerSize, purpose: ImageLayerPlanningPurpose = "recompose") {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { nanoid } from "nanoid";
 
 import { extractSkillMentionIds } from "@/features/canvas/lib/canvas-prompt-tokens";
@@ -9,12 +9,11 @@ import type {
     CanvasAssistantReference,
 } from "@/shared/types/canvas";
 
-import { isApiCanvasAgentSession, isCodexCanvasAgentSession } from "../agent/core/canvas-agent-session";
+import { isApiCanvasAgentSession } from "../agent/core/canvas-agent-session";
 import { createSession } from "./canvas-assistant-helpers";
 import type { CanvasAssistantState } from "./use-canvas-assistant-state";
 import type { CanvasAssistantSessionActions } from "./use-canvas-assistant-session-actions";
 import { useAssistantApiRunner } from "./use-assistant-api-runner";
-import { useAssistantCodexRunner } from "./use-assistant-codex-runner";
 import { useAssistantSessionState } from "./use-assistant-session-state";
 
 type UseCanvasAssistantAgentInput = {
@@ -24,29 +23,23 @@ type UseCanvasAssistantAgentInput = {
 };
 
 /**
- * 画布助手 Agent / Codex 单向扁平组合 Hook（纯 .ts，零 JSX、零 createElement、零 switchModeRef）：
- * - 草稿、模式与 switchMode 由局部 Zustand `panelStore` 托管（0 依赖 codexRunner）；
- * - API Runner 与 Codex Runner 仅接收窄端口参数；
- * - 统一发送防重入锁、停止与重试编排。
+ * 画布助手单向扁平组合 Hook（纯 .ts，单一云端 API Agent 架构）：
+ * - 草稿由局部 Zustand `panelStore` 托管；
+ * - 统一发送防重入锁、停止、重新生成与会话清理编排。
  */
 export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessageAppend }: UseCanvasAssistantAgentInput) {
     const {
         panelStore,
         canvasId,
-        isDraftProject,
         messages,
         activeSession,
         resolvedActiveSessionId,
-        mode,
-        view,
         sessionAbortsRef,
         isSessionRunning,
         markSessionRunning,
         setSessionAbort,
-        abortSession,
         isRunning,
         appMessage,
-        onAgentConfigChange,
         resolveReferences,
         initialRequest,
         consumedInitialRequestRef,
@@ -56,11 +49,9 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         composerReferences,
         selectedNodeIds,
         nodeById,
-        videoNodesRef,
         effectiveConfig,
         isAiConfigReady,
         agentConfig,
-        getAgentContext,
         cleanupImages,
     } = state;
     const { commitSessions, updateSession, appendMessage, updateMessage, updateSessionAndMessage } = sessionActions;
@@ -83,7 +74,6 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
 
     const apiRunner = useAssistantApiRunner({
         canvasId,
-        mode,
         activeSession,
         resolvedActiveSessionId,
         panelStore,
@@ -104,59 +94,17 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         appMessage,
     });
 
-    const codexRunner = useAssistantCodexRunner({
-        canvasId,
-        isDraftProject,
-        mode,
-        view,
-        activeSession,
-        resolvedActiveSessionId,
-        isRunning,
-        panelStore,
-        sessionsRef,
-        activeSessionIdRef,
-        sessionAbortsRef,
-        videoNodesRef,
-        setSessionAbort,
-        abortSession,
-        commitSessions,
-        updateSession,
-        updateMessage,
-        appendMessage,
-        effectiveConfig,
-        agentConfig,
-        selectedNodeIds,
-        getAgentContext,
-        onAgentConfigChange,
-        appMessage,
-    });
-
     const sessionCleanup = useAssistantSessionState({
         canvasId,
         accountId,
-        mode,
         panelStore,
         sessionsRef,
         activeSessionIdRef,
         commitSessions,
         setSessionAbort,
-        abortSession,
         cleanupImages,
         stopApiSessionLocal: apiRunner.stopApiSessionLocal,
-        codexStatus: codexRunner.codex.status,
-        archiveCodexThread: codexRunner.archiveCodexThread,
-        stopCodexActive: codexRunner.stopCodexActive,
     });
-
-    const switchMode = useCallback(() => {
-        panelStore.getState().switchMode({
-            sessions: sessionsRef.current,
-            activeSessionId: activeSessionIdRef.current,
-            isRunning,
-            commitSessions,
-            onAgentConfigChange,
-        });
-    }, [activeSessionIdRef, commitSessions, isRunning, onAgentConfigChange, panelStore, sessionsRef]);
 
     const sendMessage = async (
         text: string,
@@ -166,19 +114,13 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
     ) => {
         const targetCanvasId = canvasId;
         const lockKey = activeSession?.id || "__pending_new__";
-        // 同步防重入锁：在 await loadSkills / saveRemoteCanvasIfDirty 之前立即占锁，阻断双击重复发送。
         if (
-            sendingSessionIdsRef.current.has(lockKey)
-            || (activeSession && (isSessionRunning(activeSession.id) || sessionAbortsRef.current.has(activeSession.id)))
+            sendingSessionIdsRef.current.has(lockKey) ||
+            (activeSession && (isSessionRunning(activeSession.id) || sessionAbortsRef.current.has(activeSession.id)))
         ) {
             return;
         }
-        if (mode === "codex" && codexRunner.codex.status !== "ready") {
-            panelStore.getState().setView("connect");
-            appMessage.info("请先连接本地 Codex 服务");
-            return;
-        }
-        const session = activeSession || createSession(mode);
+        const session = activeSession || createSession();
         if (sendingSessionIdsRef.current.has(session.id) || isSessionRunning(session.id)) return;
         sendingSessionIdsRef.current.add(lockKey);
         sendingSessionIdsRef.current.add(session.id);
@@ -244,7 +186,6 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
             }
 
             const references = savedReferences || composerReferences;
-            const messageReferenceNodeIds = references.map((reference) => reference.id);
             const userMessage: CanvasAssistantMessage = {
                 id: nanoid(),
                 role: "user",
@@ -263,27 +204,14 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
                 store.setRemovedReferenceIds(new Set(selectedNodeIds));
             }
 
-            if (mode === "api") {
-                if (!isApiCanvasAgentSession(session)) return;
-                handedOffToRun = await apiRunner.sendMessage({
-                    targetCanvasId,
-                    session,
-                    assistantId,
-                    text,
-                    references,
-                    pinnedSkillIds,
-                    activeSkillContents,
-                });
-                return;
-            }
-            if (!isCodexCanvasAgentSession(session)) return;
-            await codexRunner.sendMessage({
+            if (!isApiCanvasAgentSession(session)) return;
+            handedOffToRun = await apiRunner.sendMessage({
                 targetCanvasId,
                 session,
                 assistantId,
                 text,
                 references,
-                messageReferenceNodeIds,
+                pinnedSkillIds,
                 activeSkillContents,
             });
         } finally {
@@ -295,12 +223,8 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
 
     const stopAgent = async () => {
         const session = activeSession;
-        if (!session) return;
-        if (isApiCanvasAgentSession(session)) {
-            await apiRunner.stop(session);
-            return;
-        }
-        await codexRunner.stop(session);
+        if (!session || !isApiCanvasAgentSession(session)) return;
+        await apiRunner.stop(session);
     };
 
     useEffect(() => {
@@ -310,7 +234,6 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         void sendMessage(initialRequest.prompt, initialRequest.references, initialRequest.pinnedSkillIds);
     }, [initialRequest, onInitialRequestConsumed]);
 
-    // 推荐独立于编辑器：不附带草稿引用或额外指令，沿用当前会话固定技能并复用正常发送与审批路径。
     const submitSuggestion = async (text: string) => {
         if (isRunning || !text.trim() || !activeSession || activeSessionIdRef.current !== activeSession.id) return;
         const current = sessionsRef.current.find((item) => item.id === activeSession.id);
@@ -324,22 +247,10 @@ export function useCanvasAssistantAgent({ state, sessionActions, onBeforeMessage
         await sendMessage(text, resolveReferences(referenceIds));
     };
 
-    const retryMessage = (message: CanvasAssistantMessage) => {
-        const index = messages.findIndex((item) => item.id === message.id);
-        const user = messages.slice(0, index).findLast((item) => item.role === "user");
-        if (user) void sendMessage(user.text, user.references);
-    };
-
     return {
-        codex: codexRunner.codex,
-        switchMode,
-        codexModel: codexRunner.codexModel,
-        codexEffort: codexRunner.codexEffort,
-        showCodexConnection: codexRunner.showCodexConnection,
         sendMessage,
         submit,
         submitSuggestion,
-        retryMessage,
         reloadMessage: apiRunner.reloadMessage,
         removeSessions: sessionCleanup.removeSessions,
         stopAgent,

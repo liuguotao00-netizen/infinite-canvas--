@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type ChangeEvent as ReactChangeEvent, type DragEvent as ReactDragEvent } from "react";
+import { nanoid } from "nanoid";
 
 
 import { selectCanvasProject, useCanvasStore } from "@/features/canvas";
@@ -19,6 +20,7 @@ import { PANORAMA_IMAGE_SIZE, PANORAMA_NODE_SIZE, isPanoramaNodeType } from "../
 import { useCanvasFileNodeUpload } from "../use-canvas-file-node-upload";
 import { setCanvasNodeUploadProgress } from "./use-canvas-generation-store";
 import { VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT } from "../canvas-page-shared";
+import { connectionPolicy } from "../../../connection/policy";
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { useCanvasViewport } from "./use-canvas-viewport";
 
@@ -46,7 +48,7 @@ type CanvasImportsDeps = Pick<CanvasPageState,
     | "generationRuntime"
     | "nodeTaskRunsRef"
     | "projectId"
->;
+> & Partial<Pick<CanvasPageState, "assetLinkTargetNodeIdRef" | "effectiveConfig" | "connectionsRef" | "setConnections">>;
 type CanvasViewportActions = ReturnType<typeof useCanvasViewport>;
 type CanvasImportsExtras = {
     signal: AbortSignal;
@@ -56,7 +58,7 @@ type CanvasImportsExtras = {
 
 /** 画布文件导入、拖拽/粘贴素材、资产插入与输入框上传编排（含目标节点替换上传进度）。 */
 export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsExtras) {
-    const { message, containerRef, imageInputRef, assetInsertPositionRef, draggedAssetPayloadRef, uploadTargetRef, updateProject, nodesRef, setNodes, setInitialAgentRequest, size, setSelectedNodeIds, setSelectedConnectionId, setAssetPickerOpen, pendingPanoramaImport, setPendingPanoramaImport, projectLoaded, setDialogNodeId, consumedAgentRequestProjectRef, generationRuntime, nodeTaskRunsRef, projectId } = page;
+    const { message, containerRef, imageInputRef, assetInsertPositionRef, assetLinkTargetNodeIdRef, draggedAssetPayloadRef, uploadTargetRef, effectiveConfig, updateProject, nodesRef, setNodes, connectionsRef, setConnections, setInitialAgentRequest, size, setSelectedNodeIds, setSelectedConnectionId, setAssetPickerOpen, pendingPanoramaImport, setPendingPanoramaImport, projectLoaded, setDialogNodeId, consumedAgentRequestProjectRef, generationRuntime, nodeTaskRunsRef, projectId } = page;
     const { screenToCanvas, getCanvasCenter } = extras.viewport;
     const { createNode, signal } = extras;
     // 按 nodeId 记录所有进行中的目标节点替换上传（Map 承载多节点并发上传与同节点重传隔离），组件卸载时统一释放全部占位预览并清理内存进度。
@@ -146,13 +148,14 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
         return result.nodeId;
     }
 
-    function insertAssetAt(payload: InsertAssetPayload, position?: Position, nodeId?: string) {
+    function insertAssetAt(payload: InsertAssetPayload, position?: Position, nodeId?: string): string | null {
         const center = position || screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
         if (payload.kind === "text") {
-            createNode(CanvasNodeType.Text, position, payload.content, nodeId);
-            return;
+            const targetId = nodeId || `text-${nanoid(8)}`;
+            createNode(CanvasNodeType.Text, position, payload.content, targetId);
+            return targetId;
         }
-        upsertMediaAsset(payload, center, nodeId);
+        return upsertMediaAsset(payload, center, nodeId);
     }
 
     const handleDrop = useCallback(
@@ -232,11 +235,37 @@ export function useCanvasImports(page: CanvasImportsDeps, extras: CanvasImportsE
     const handleAssetInsert = useCallback(
         (payload: InsertAssetPayload) => {
             const position = assetInsertPositionRef.current || undefined;
+            const linkTargetId = assetLinkTargetNodeIdRef?.current ?? null;
             assetInsertPositionRef.current = null;
-            void Promise.resolve(insertAssetAtRef.current(payload, position)).catch((error) => message.error(error instanceof Error ? error.message : "素材插入失败"));
+            if (assetLinkTargetNodeIdRef) assetLinkTargetNodeIdRef.current = null;
+            void Promise.resolve(insertAssetAtRef.current(payload, position))
+                .then((insertedNodeId) => {
+                    if (!linkTargetId || !insertedNodeId || insertedNodeId === linkTargetId) return;
+                    if (!nodesRef.current.some((item) => item.id === linkTargetId)) return;
+                    if (connectionsRef && setConnections && effectiveConfig && !connectionsRef.current.some((item) => item.fromNodeId === insertedNodeId && item.toNodeId === linkTargetId)) {
+                        const validation = connectionPolicy(
+                            { nodes: nodesRef.current, connections: connectionsRef.current },
+                            { nodeId: insertedNodeId, handleType: "source" },
+                            linkTargetId,
+                            effectiveConfig,
+                        );
+                        if (typeof validation === "string") {
+                            message.warning(validation);
+                        } else {
+                            setConnections((prev) =>
+                                prev.some((item) => item.fromNodeId === insertedNodeId && item.toNodeId === linkTargetId)
+                                    ? prev
+                                    : [...prev, { id: nanoid(), fromNodeId: insertedNodeId, toNodeId: linkTargetId }],
+                            );
+                        }
+                    }
+                    setSelectedNodeIds(new Set([linkTargetId]));
+                    setDialogNodeId(linkTargetId);
+                })
+                .catch((error) => message.error(error instanceof Error ? error.message : "素材插入失败"));
             setAssetPickerOpen(false);
         },
-        [],
+        [assetInsertPositionRef, assetLinkTargetNodeIdRef, connectionsRef, effectiveConfig, message, nodesRef, setAssetPickerOpen, setConnections, setDialogNodeId, setSelectedNodeIds],
     );
 
     const handleBatchAssetInsert = useCallback(
