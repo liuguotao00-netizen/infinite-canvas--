@@ -1,0 +1,3 @@
+[build]
+# 避免 macOS 外置 exFAT 分区在 target/out/permissions 下自动生成 `._*.toml` AppleDouble 文件导致 Tauri ACL 构建脚本解码失败。
+target-dir = "/tmp/mfn-bridge-desktop-target"

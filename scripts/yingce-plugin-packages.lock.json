@@ -1,523 +1,523 @@
 {
-    "generatedAt": "2026-12-29T05:03:28.315777Z",
-    "source": "plugin-packages archive pinned baseline",
-    "count": 129,
-    "packages": [
-        {
-            "name": "a6api.yingce-plugin",
-            "sha256": "34b2795047102fdea09fe254f0b5062a8e0d13a6bcbf9ee8396525690f370771"
-        },
-        {
-            "name": "adobe-firefly.yingce-plugin",
-            "sha256": "bb06bbd36cb4e1144fabc956c243b5ee680bef2918b516538ee0583a224b15b3"
-        },
-        {
-            "name": "agnes-image.yingce-plugin",
-            "sha256": "906cdf690400778af96546b19263eeaf52435923d5d430d59bf578325242b36c"
-        },
-        {
-            "name": "agnes-video-25.yingce-plugin",
-            "sha256": "6ac9e48da58f50698ddee5b35e3ab78037190357f2f460db01625ae7b52a1d5a"
-        },
-        {
-            "name": "agnes-video-v20.yingce-plugin",
-            "sha256": "7e5f4224374ee24706744311057c3a78ba8ac14dcced9c8a57f5e8aa8b4ba14a"
-        },
-        {
-            "name": "anthropic-messages.yingce-plugin",
-            "sha256": "fa0b8be43b14ec670ba368229b5d4a9ae6df88a5b55bf0eeb291f114effefbfd"
-        },
-        {
-            "name": "antigravity-proxy.yingce-plugin",
-            "sha256": "1edcc3b020724af93b4f98a2c9eff7894bc4f64e39a2f7e4a0a39aabf56d6db3"
-        },
-        {
-            "name": "async-audio.yingce-plugin",
-            "sha256": "b73394aff2a0ef618f690085e44503dca6d1b27fc890ca2867853b31c73a38e5"
-        },
-        {
-            "name": "atlascloud-chat.yingce-plugin",
-            "sha256": "504f7c79f667e60e6c4a5d6b56c3e65d68fcf600305c2849585641c9e2693261"
-        },
-        {
-            "name": "atlascloud-image.yingce-plugin",
-            "sha256": "bbac94ab308284e05d1faa87a91137f0dcf89230dc497f4e776e66cab3522300"
-        },
-        {
-            "name": "atlascloud-video.yingce-plugin",
-            "sha256": "b2c611edb1117aeb97b9faa49fbda439aa15c13ff123865307a7922c35edc1d8"
-        },
-        {
-            "name": "autodl-comfyui.yingce-plugin",
-            "sha256": "49ce235621b2c8144c48ff14c561b962a6a503fe343af35567070e00bb22dd35"
-        },
-        {
-            "name": "aws-bedrock-converse.yingce-plugin",
-            "sha256": "54dd08a8f86eb9c7ba28b55034474fff59ed20bdc479f96f63df10f2825921dc"
-        },
-        {
-            "name": "aws-bedrock-invoke-model.yingce-plugin",
-            "sha256": "f89e0703f714bc46f3aa9b7b3897ac89a5d89c23f22d8e517f0737666f288421"
-        },
-        {
-            "name": "azure-openai.yingce-plugin",
-            "sha256": "7b5eb6f7c48a1595dc383431e3ac2f9c182c59f19e5697c41da17b0acb77b8c4"
-        },
-        {
-            "name": "baichuan-chat.yingce-plugin",
-            "sha256": "dd0536d9b3710b846e1698f77bb8da5bc33ce2a22541c77e942f9fe56ddaa030"
-        },
-        {
-            "name": "baidu-qianfan-image.yingce-plugin",
-            "sha256": "5f4a34c457a404cd5daa2f4d1a05d1b81b3ba76c65ce10e8208f898af3dcac48"
-        },
-        {
-            "name": "baidu-video.yingce-plugin",
-            "sha256": "0154898d847b75aaf728e36a1c9829412aedb39b84c4d1aacf1285508d675f01"
-        },
-        {
-            "name": "bfl-flux.yingce-plugin",
-            "sha256": "61bf44c11511fd43bc6f0de37b91a93680024fcfb51141c444f3ea24fb941460"
-        },
-        {
-            "name": "cangyuan-midjourney.yingce-plugin",
-            "sha256": "427ea7f198558c598fd633e43305eed586a07496534c874b04528ccea496da24"
-        },
-        {
-            "name": "cheaperinference-chat.yingce-plugin",
-            "sha256": "cb455558f1f588d276621b97ea45d31b2b18f587eb3919ee339ffeb34bf73461"
-        },
-        {
-            "name": "cohere-chat-v2.yingce-plugin",
-            "sha256": "f9e30e9077a9bb549515f232d8069066c191dc1b8d0a433c6815be32799dc927"
-        },
-        {
-            "name": "coolhs-wan3-relay.yingce-plugin",
-            "sha256": "b62008b5c37da0cd74b069416ee6e416c3e329cf59af726d191dc5a79cda316c"
-        },
-        {
-            "name": "dashscope-happywan-video.yingce-plugin",
-            "sha256": "f4f79aec0b6c97d682e4cb0a75154f2446b413c866b19f12e862f8e3a76f9fa5"
-        },
-        {
-            "name": "dashscope-minimax-video.yingce-plugin",
-            "sha256": "3464c5df02075a4ba90caebc666028d4879b8165c552c588c96d41d2f135e34d"
-        },
-        {
-            "name": "dashscope-qwen-image.yingce-plugin",
-            "sha256": "9807495eec7536febdae9e3d17d9792a46a74360cfd76bd6f99a08458f393724"
-        },
-        {
-            "name": "dashscope-qwen-native.yingce-plugin",
-            "sha256": "bdd4658479ed43753dc340c5466edff0ea722a9ae004eff6b4bc7dc759216aec"
-        },
-        {
-            "name": "dashscope-wan-video.yingce-plugin",
-            "sha256": "0987ef888632df41b4451101fe103d2d14d4d1af92427b9ef6afab62e6016b10"
-        },
-        {
-            "name": "dashscope-wan3-video.yingce-plugin",
-            "sha256": "70d3e610dd52f6ec29a2a5a2850fa04220caa97d328b3587537f0f760bcbcb31"
-        },
-        {
-            "name": "dashscope-wanx-image.yingce-plugin",
-            "sha256": "453b7a11eb1e9eede850ce5cd202315d5e477c7d3bc65a85328c7aba3a0967e3"
-        },
-        {
-            "name": "deepseek-chat.yingce-plugin",
-            "sha256": "622021571c0c764c7beb9fd5e6c394e7439add66b0211d26e208b98019ab2bd4"
-        },
-        {
-            "name": "dola-pool.yingce-plugin",
-            "sha256": "636627ac74feedc6ad09e4b9b715a0465929614ff3b01909287bf8d99bc1d8a5"
-        },
-        {
-            "name": "doubao-streaming-tts.yingce-plugin",
-            "sha256": "a593df64c4663a396fc1fc58f455c7948c8dfd482cbde74fa9b2c23bd4c69d88"
-        },
-        {
-            "name": "evolink-seed-audio.yingce-plugin",
-            "sha256": "a5554d1326bfd96c52d3cc255b39c623b73d4a40a83ba6b62d489f9ed3ad03a5"
-        },
-        {
-            "name": "fal-queue-image.yingce-plugin",
-            "sha256": "30dda85ab4690caf7094becacf2d0935a49ae69ed36f3520f07d4e109a806bd3"
-        },
-        {
-            "name": "fal-queue-video.yingce-plugin",
-            "sha256": "2897767c3608a25fac4b378110d1412f467fcc0f8a7aab7e0339d397505be8a0"
-        },
-        {
-            "name": "fireworks-chat.yingce-plugin",
-            "sha256": "a809b83c80a8171f63df4d2c1a0619d93719316cf11bf084a365a8d58f28a686"
-        },
-        {
-            "name": "google-gemini-generate-content.yingce-plugin",
-            "sha256": "dfd9ca22f4bda892888cd5ee6f03b236f5aecffd342999a1e1bb32053cd7f5b3"
-        },
-        {
-            "name": "google-gemini-image.yingce-plugin",
-            "sha256": "5ea5954b09b307e0bb89f0fb4beecfd811908583bde0b1f5cffe6357708604fe"
-        },
-        {
-            "name": "google-gemini-veo.yingce-plugin",
-            "sha256": "6d216412b4e093e48f745c4b579d378943e9c54863fe0fb2112ca28436ebd58c"
-        },
-        {
-            "name": "groq-chat.yingce-plugin",
-            "sha256": "8d9a2d16ad47716a1d5e70a22ddac8be2e7a0c1f4eacf0bd795445584a50b257"
-        },
-        {
-            "name": "haryai.yingce-plugin",
-            "sha256": "59e47ac4eb1f55c629686e8ea92b43f149b71bd215362082d0a13879a945e36f"
-        },
-        {
-            "name": "ideogram-image.yingce-plugin",
-            "sha256": "7996855def7937a1dfcc52f0102a7ac12f2b057f3d7c680f50368d5dfb0b63a9"
-        },
-        {
-            "name": "image-tools.yingce-plugin",
-            "sha256": "31b3f1192f0bbfb75ecd8e6f5797db2f3b70f4f5e8988a0cce698922f3548925"
-        },
-        {
-            "name": "kacang-midjourney.yingce-plugin",
-            "sha256": "069e788b628ae29b5f395541522dd6fb1ffa5c8b3e747f748f0638e818aa7cb9"
-        },
-        {
-            "name": "kimi-chat.yingce-plugin",
-            "sha256": "d536b7d62403f31ba1af312c1efff3d5d31349a65fcb239902dc673db26caf38"
-        },
-        {
-            "name": "kling-image.yingce-plugin",
-            "sha256": "c63bcb8e7def7a9af0db359c6785e7d1665d08c1d1e7b41c5612b8b47a05d9ec"
-        },
-        {
-            "name": "kling-v4-official.yingce-plugin",
-            "sha256": "1a541ae05039df9df2d5ccf83a363c7cc809fe61a843ff322c2025f800fb0279"
-        },
-        {
-            "name": "kling-video.yingce-plugin",
-            "sha256": "8a7294dadb2a865678f3b86978c67beb83427798ec066c30dd923f8baeb4032d"
-        },
-        {
-            "name": "km-kemei-seedream.yingce-plugin",
-            "sha256": "d0978088263b906b0b2c90e3faea2c829543c10aa1b579d2ee1cb0fac10679ea"
-        },
-        {
-            "name": "km-kemei-video.yingce-plugin",
-            "sha256": "966287490350e80c8360cbd34649f02149dc829242c9e3216091806c483306c6"
-        },
-        {
-            "name": "litellm-proxy-chat.yingce-plugin",
-            "sha256": "67be7b42b3bccdd619d3da54b48932b399afe7aa740de4dacd278a37eaebb674"
-        },
-        {
-            "name": "llmtr-chat.yingce-plugin",
-            "sha256": "adc5bf4bf908ba970e2d8bf830d349a941fc88c7a01645ff8cf2d141ee8b63ee"
-        },
-        {
-            "name": "localai-chat.yingce-plugin",
-            "sha256": "65cec40b5e121f9bf3cf9ce2708b6ecd2d30195f66042b79e514ce64f0d4cfb0"
-        },
-        {
-            "name": "luma-dream-machine.yingce-plugin",
-            "sha256": "525ad3bcf9a06fa54e9769cef112777199494ab11ed96f55b2092b49643bb99f"
-        },
-        {
-            "name": "lxmone-video-suite.yingce-plugin",
-            "sha256": "fc85766ab40c89bb69f9b6dff9993720e056379f10145ebe8ba6b9d33e1d4b02"
-        },
-        {
-            "name": "manchuang-seedance.yingce-plugin",
-            "sha256": "81d3b76a923d5131f0ea9341f4fe746cf4acc3f8b75141a00625ad5f32c9d01d"
-        },
-        {
-            "name": "maxforai-video.yingce-plugin",
-            "sha256": "30c1ccc39943b6d0c0b9dd911ceeffdfbe69b575b1114e0d0ee1986f39db36fe"
-        },
-        {
-            "name": "metaso-h3.yingce-plugin",
-            "sha256": "fe60be5fa9ad42b69b9aa2c76c157793c06f04d3acb5b32701035596d9b2883f"
-        },
-        {
-            "name": "minimax-h3-image.yingce-plugin",
-            "sha256": "4d4a483ac0e13de793048489d7ec1b44bb7b97a40ff36c8749b1be252946242b"
-        },
-        {
-            "name": "minimax-hailuo-video-v2.yingce-plugin",
-            "sha256": "b518a216c8645d1e188efd623f358a52ba6f5024117b979583862dc3543cebdf"
-        },
-        {
-            "name": "minimax-image.yingce-plugin",
-            "sha256": "09e677673cb7306aa3650ccd9216646dc4ffed49ca2357c3a934608a6f75fdc6"
-        },
-        {
-            "name": "minimax-speech.yingce-plugin",
-            "sha256": "0c02ced96a6925ae3f1e748c6f912fbd71085729f297a892f776450f25dc4318"
-        },
-        {
-            "name": "minimax-text-native.yingce-plugin",
-            "sha256": "f5e240a8334ec685e51c3cbec25e0de73b6ccbe8b6447704301699d5f108e287"
-        },
-        {
-            "name": "mistral-chat.yingce-plugin",
-            "sha256": "fae7eacfe88d1fc114f49a899942e61005a6e4df840b0bf86c0f8ccb33b0acc5"
-        },
-        {
-            "name": "muse2api-video.yingce-plugin",
-            "sha256": "614702c559ac78e2b1111aa08b15a200134f3ea8d45f3d83840602b5f9114f5e"
-        },
-        {
-            "name": "naonao.yingce-plugin",
-            "sha256": "89e8ea97ac2f7629be8ccd593a71c135acea34a5df46a8e0b1a9583cdcf125fd"
-        },
-        {
-            "name": "newapi-chat.yingce-plugin",
-            "sha256": "e79089848941e84fa8b15c572df224a03fdbd2a57de9555c62bb0fa609f3e113"
-        },
-        {
-            "name": "newapi-media-task-v1.yingce-plugin",
-            "sha256": "941f55c9e36d4964a9cf319454d4940b5d4ac1400bedae2c2b99e7a2c5e4f346"
-        },
-        {
-            "name": "newapi-video-generations-v1.yingce-plugin",
-            "sha256": "ba3cec337d55d282c11f875cb83314cfdc0bf87cc71478cc6802cc40d3da220f"
-        },
-        {
-            "name": "novita-video.yingce-plugin",
-            "sha256": "a3d2fa5e0ceb3e2e2036122aa6b3dbde2ed7b410e692f5e5406de1f8c8413725"
-        },
-        {
-            "name": "nvidia-nim-chat.yingce-plugin",
-            "sha256": "7c7b36cf791758786ee16848bb8a69adae1df9888e00d2e59d6ac605fa2e755f"
-        },
-        {
-            "name": "official-payment-alipay-page.yingce-plugin",
-            "sha256": "edfeeb1409b18bde986692a4ca1c53de7c44f23e8c20de3f1d69f6e43979c262"
-        },
-        {
-            "name": "official-payment-epay.yingce-plugin",
-            "sha256": "b2e0875817d6295a7c398fce4998b5d5e3f59ad386ec69a5d56f7dc43bd502e8"
-        },
-        {
-            "name": "official-payment-wechat-native.yingce-plugin",
-            "sha256": "d2102e7fc7456ef758721443ac4728b2c2b959440c2a1a038d4bb3be64d77a53"
-        },
-        {
-            "name": "official-payment-xunhupay.yingce-plugin",
-            "sha256": "e5ff8e5e33482b3af66ec5fa63d00ce183572884390de189d3d88039cff5f922"
-        },
-        {
-            "name": "official-payment-zhifufm.yingce-plugin",
-            "sha256": "1cb25fd80c01859da27f3a85ee1f5db54aed65d8e282162faf83812ed351f94a"
-        },
-        {
-            "name": "ollama-chat.yingce-plugin",
-            "sha256": "9d6bafcfd9004c203055c168d582253954f895696b9a45e6f12f8acda1199eca"
-        },
-        {
-            "name": "openai-audio.yingce-plugin",
-            "sha256": "9a1a6955f34d1eac43dcc498ec41efd08054507de758f2132cff8d67719ed957"
-        },
-        {
-            "name": "openai-chat-completions.yingce-plugin",
-            "sha256": "b42590040501b7c24cf6f8285910bad24e4baf64e9af37891adf6e0b58eb26e9"
-        },
-        {
-            "name": "openai-images.yingce-plugin",
-            "sha256": "735e178164252f677b3c4fc04983f0eb0a47717fbd03058e08e6aa2ca28fb932"
-        },
-        {
-            "name": "openai-responses.yingce-plugin",
-            "sha256": "f76b1a3bac34012a27efa5e879b592107e947774f461425f3df3e1276bb9169b"
-        },
-        {
-            "name": "openai-videos.yingce-plugin",
-            "sha256": "a0d1fcf1d2a8a4ba7cc8c5f3dea7a0be20d99f99b768a1d863c3b419dcfa1aa0"
-        },
-        {
-            "name": "openrouter-chat.yingce-plugin",
-            "sha256": "acf8f0586abf7abf7cca4f3a421273c132a5661b94fb90f17507b954aab6c3e2"
-        },
-        {
-            "name": "pika-via-fal.yingce-plugin",
-            "sha256": "21c5cbafdab0ae3a7f06310761c0d6dc0d28c78e9134675a4578cc37c66a7983"
-        },
-        {
-            "name": "pixverse-video.yingce-plugin",
-            "sha256": "8e9f3548e903488df33ae11c8b9213df3f718dacae3505bfd6982445bbb40f67"
-        },
-        {
-            "name": "qianwenai-maas-image.yingce-plugin",
-            "sha256": "f8d1a78d7483ea54c1ce92bda66dcf3d9807cf97bb16fe51f6a74993cf1366e1"
-        },
-        {
-            "name": "recraft-image.yingce-plugin",
-            "sha256": "9d0719282db6220b781a5e8d51924ed2a30b0d84aa693c11a61ee3b2be67c1cd"
-        },
-        {
-            "name": "replicate-prediction-image.yingce-plugin",
-            "sha256": "39194c1802fc1c2c7731ab72c1a1da054bf877e5bf64dfd766bb6d8613bc9f41"
-        },
-        {
-            "name": "replicate-prediction-video.yingce-plugin",
-            "sha256": "1bca7d69197b5ec81723add5def43f573347cf064373bc655edfe0428d5426e8"
-        },
-        {
-            "name": "rolldek-wan-video.yingce-plugin",
-            "sha256": "f2f3e4ba60b5817b65b6d80bb342132d0794447127d7a000e0791a61d50f857b"
-        },
-        {
-            "name": "runcrate-chat.yingce-plugin",
-            "sha256": "72ac3e0168af5d2549d9153d849af1ba95fcd3f7b33ab13bc22ff368c2c6b533"
-        },
-        {
-            "name": "runninghub-workflow.yingce-plugin",
-            "sha256": "90fe836d3efb11e5cc2f1b13637fc3ca425f50b81a5d4d9e7ab5ff48d41b3591"
-        },
-        {
-            "name": "runway-image.yingce-plugin",
-            "sha256": "9282ccf3d602955a613b79587f6486cc4a6f7405078bc90a5a4ce545a783bbd1"
-        },
-        {
-            "name": "runway-video.yingce-plugin",
-            "sha256": "01dc849addcb8b9077a3b1455f15ece7650b8fa80994d1b8eee58ce445aa57b6"
-        },
-        {
-            "name": "seedance-mini1.yingce-plugin",
-            "sha256": "63aacab9d43604123b2d1477fd9925b4a12a812686b2b5e412ffefc562d20660"
-        },
-        {
-            "name": "seedance-videos-compatible.yingce-plugin",
-            "sha256": "16cacfb17a19da535388af6cc0baf56b30a4ae6b055c66a494346a072eba0af1"
-        },
-        {
-            "name": "siliconflow-chat.yingce-plugin",
-            "sha256": "5eeecd880620b9bea23405784e8dae5dc8e453f3645f581483d745868cb64de2"
-        },
-        {
-            "name": "stability-image.yingce-plugin",
-            "sha256": "0e5fdb4d8efce4166046e71a34b61fdfefe4f99e4e9e143fa341ea72af4f5c55"
-        },
-        {
-            "name": "tencent-hunyuan-image.yingce-plugin",
-            "sha256": "c5cb538037105fbfd6a8202c801acbc1daa83732b230db0888614e75515646d6"
-        },
-        {
-            "name": "tencent-hunyuan-video.yingce-plugin",
-            "sha256": "40815e8a5d2181fec2959286f9b68ad4679835b3790b41d5c4f1d298edac1317"
-        },
-        {
-            "name": "together-chat.yingce-plugin",
-            "sha256": "14e8cad4afa832cd4c9b2339729ca7a8344384b07ffc3fc8c2e0cfb692da726b"
-        },
-        {
-            "name": "uberllm-chat.yingce-plugin",
-            "sha256": "fd6b47d4328a27233445de6415652cc5e7d6eca0750f85ee08aab75071e3cb42"
-        },
-        {
-            "name": "vertex-gemini.yingce-plugin",
-            "sha256": "3fe8ac54f3e0154e91938eb7983e239d307b5143e72567b1c7451dc81dec19c8"
-        },
-        {
-            "name": "vertex-imagen.yingce-plugin",
-            "sha256": "5352e46c56b9a4c577b2463049df6dc31e6ab88f11d13b2e0a2c05f318764b8b"
-        },
-        {
-            "name": "vertex-veo.yingce-plugin",
-            "sha256": "6778a922a8b1f5536c3ebf40ca7c6ce9757c32191ca679671809b86de1aa855d"
-        },
-        {
-            "name": "video-order-v1.yingce-plugin",
-            "sha256": "765b2c02a5dee21859a07ade0ce246cc6ee0560ea0d2a3e4520a15e8778716f8"
-        },
-        {
-            "name": "vidu-video.yingce-plugin",
-            "sha256": "6919eb862b79c42490c489f85ba861e18388d72ac4380b652be6618ca63141d7"
-        },
-        {
-            "name": "vllm-chat.yingce-plugin",
-            "sha256": "bb2426c44f922c682e38510bffdc10c1edfce46e1c105b4df36fb36465e42fdf"
-        },
-        {
-            "name": "volcengine-ark-agent-plan-seedance.yingce-plugin",
-            "sha256": "2cefb13cdf5b97cce821416dc5641e943f5322e05b4fc57a6bd34822b29aa602"
-        },
-        {
-            "name": "volcengine-ark-agent-plan-seedream.yingce-plugin",
-            "sha256": "164a96287345489b110e2aa75ac28a3495c7b779ea42546d9321fede54794d8d"
-        },
-        {
-            "name": "volcengine-ark-audio.yingce-plugin",
-            "sha256": "b961e42fbd13c8cc709524e86cbe7ec56bcac7def33acbc9ffc068447cae5d6d"
-        },
-        {
-            "name": "volcengine-ark-seedance-25.yingce-plugin",
-            "sha256": "2ecc501e3bf031f5ed62e995cfb4177b1446d6fc1d4b2c4d84198c24a5608230"
-        },
-        {
-            "name": "volcengine-ark-seedance.yingce-plugin",
-            "sha256": "b38611800c1550beee4f7f55ec612b4fa8e8f8c899fadd4d7c16eda0bb12fe71"
-        },
-        {
-            "name": "volcengine-ark-seedream.yingce-plugin",
-            "sha256": "761fa631617a5ad6779e7a41228e5e0658b19a4eee546a93e8d03e5627f8eea3"
-        },
-        {
-            "name": "volcengine-jimeng-image.yingce-plugin",
-            "sha256": "790f6ddd892d9fba022c1ec39cda4db359480efb39804146071e7d1b690e3ce4"
-        },
-        {
-            "name": "volcengine-jimeng-video.yingce-plugin",
-            "sha256": "b5f85bf52955b15243dcd9a95c98a51b96380802732bc2cbfcd89350acab6f25"
-        },
-        {
-            "name": "volcengine-mediakit-depth.yingce-plugin",
-            "sha256": "69e562193e7594bf76a4f0513c58cf10e30488255c28f338683f34523a1854f4"
-        },
-        {
-            "name": "volcengine-mediakit.yingce-plugin",
-            "sha256": "8710946c166253d3643a434634e47602871c9a4e9a0f3cbff0e0e6b1b7bfd61f"
-        },
-        {
-            "name": "wavespeed-image-edit.yingce-plugin",
-            "sha256": "6101d5e04ecde5cefa828d8acb7d003dbe51771bb4da3c203c588b6deeb15364"
-        },
-        {
-            "name": "wenew-h3-video.yingce-plugin",
-            "sha256": "dca3b39b83d2f6b760ede6008a2b3a895ec047ed5399868eb1141ccb60fedd21"
-        },
-        {
-            "name": "worldrouter-chat.yingce-plugin",
-            "sha256": "8e3cf4f0b9793956d472c82c1fa5ca954615450829fd24eaf2fe4c3c1c27fe61"
-        },
-        {
-            "name": "xai-grok-chat.yingce-plugin",
-            "sha256": "5f51704b865835b4799bc83e80f01227c0a3e1fded68f683241614f54433884a"
-        },
-        {
-            "name": "xai-grok-images.yingce-plugin",
-            "sha256": "82fcde4cd2fce08ccaf1b553d0b1402c8fb979ec77eccc1a753274a33e1d44ca"
-        },
-        {
-            "name": "xai-video.yingce-plugin",
-            "sha256": "cb403c15979728c08c12942f9e1161664bfffee310a4a4b3f0ae051585253980"
-        },
-        {
-            "name": "yi-chat.yingce-plugin",
-            "sha256": "a409c5661bd152462ce8edf26a9671c6e762ddd200fe14a4c68e87fd89c3aa80"
-        },
-        {
-            "name": "zhipu-cogvideox.yingce-plugin",
-            "sha256": "44a3cb443adbfb99b2d3882f4d493ccd802a7d438f90ff4fa629b9803bc4010b"
-        },
-        {
-            "name": "zhipu-cogview.yingce-plugin",
-            "sha256": "ae162dd9719aefd1c341ad6f3c12320c7b576bd97be20852b5dec81f1d841263"
-        },
-        {
-            "name": "zhipu-glm-chat.yingce-plugin",
-            "sha256": "f5d3cc051296780b6e7eda9c274292837e5b5052150ae9769db587f1ee368995"
-        }
-    ]
+  "generatedAt": "2026-12-29T05:03:28.315777Z",
+  "source": "plugin-packages archive pinned baseline",
+  "count": 129,
+  "packages": [
+    {
+      "name": "a6api.yingce-plugin",
+      "sha256": "34b2795047102fdea09fe254f0b5062a8e0d13a6bcbf9ee8396525690f370771"
+    },
+    {
+      "name": "adobe-firefly.yingce-plugin",
+      "sha256": "5e1d42b0aeb1581934ab3b8050bdc05af3f812c02199f488b83288282d9fb7bd"
+    },
+    {
+      "name": "agnes-image.yingce-plugin",
+      "sha256": "906cdf690400778af96546b19263eeaf52435923d5d430d59bf578325242b36c"
+    },
+    {
+      "name": "agnes-video-25.yingce-plugin",
+      "sha256": "6ac9e48da58f50698ddee5b35e3ab78037190357f2f460db01625ae7b52a1d5a"
+    },
+    {
+      "name": "agnes-video-v20.yingce-plugin",
+      "sha256": "7e5f4224374ee24706744311057c3a78ba8ac14dcced9c8a57f5e8aa8b4ba14a"
+    },
+    {
+      "name": "anthropic-messages.yingce-plugin",
+      "sha256": "fa0b8be43b14ec670ba368229b5d4a9ae6df88a5b55bf0eeb291f114effefbfd"
+    },
+    {
+      "name": "antigravity-proxy.yingce-plugin",
+      "sha256": "73e763120400e04622bd96c8229a8f184e38b04b6a6eddcf26925d3c74290af9"
+    },
+    {
+      "name": "async-audio.yingce-plugin",
+      "sha256": "b73394aff2a0ef618f690085e44503dca6d1b27fc890ca2867853b31c73a38e5"
+    },
+    {
+      "name": "atlascloud-chat.yingce-plugin",
+      "sha256": "504f7c79f667e60e6c4a5d6b56c3e65d68fcf600305c2849585641c9e2693261"
+    },
+    {
+      "name": "atlascloud-image.yingce-plugin",
+      "sha256": "bbac94ab308284e05d1faa87a91137f0dcf89230dc497f4e776e66cab3522300"
+    },
+    {
+      "name": "atlascloud-video.yingce-plugin",
+      "sha256": "b2c611edb1117aeb97b9faa49fbda439aa15c13ff123865307a7922c35edc1d8"
+    },
+    {
+      "name": "autodl-comfyui.yingce-plugin",
+      "sha256": "49ce235621b2c8144c48ff14c561b962a6a503fe343af35567070e00bb22dd35"
+    },
+    {
+      "name": "aws-bedrock-converse.yingce-plugin",
+      "sha256": "54dd08a8f86eb9c7ba28b55034474fff59ed20bdc479f96f63df10f2825921dc"
+    },
+    {
+      "name": "aws-bedrock-invoke-model.yingce-plugin",
+      "sha256": "f89e0703f714bc46f3aa9b7b3897ac89a5d89c23f22d8e517f0737666f288421"
+    },
+    {
+      "name": "azure-openai.yingce-plugin",
+      "sha256": "7b5eb6f7c48a1595dc383431e3ac2f9c182c59f19e5697c41da17b0acb77b8c4"
+    },
+    {
+      "name": "baichuan-chat.yingce-plugin",
+      "sha256": "dd0536d9b3710b846e1698f77bb8da5bc33ce2a22541c77e942f9fe56ddaa030"
+    },
+    {
+      "name": "baidu-qianfan-image.yingce-plugin",
+      "sha256": "8b51dd414a1a5cfcd90213f24ccb98e399dd7a8fa670e2800fc27f808804f2c9"
+    },
+    {
+      "name": "baidu-video.yingce-plugin",
+      "sha256": "5d8b3a3bf6cd71498eb08eb8ef89f21371cd55481cef21e4711835fee665ff35"
+    },
+    {
+      "name": "bfl-flux.yingce-plugin",
+      "sha256": "0544b8a2de4ec359da31a873f1a7d294e845d65c067825e862f48c00b967a752"
+    },
+    {
+      "name": "cangyuan-midjourney.yingce-plugin",
+      "sha256": "427ea7f198558c598fd633e43305eed586a07496534c874b04528ccea496da24"
+    },
+    {
+      "name": "cheaperinference-chat.yingce-plugin",
+      "sha256": "cb455558f1f588d276621b97ea45d31b2b18f587eb3919ee339ffeb34bf73461"
+    },
+    {
+      "name": "cohere-chat-v2.yingce-plugin",
+      "sha256": "f9e30e9077a9bb549515f232d8069066c191dc1b8d0a433c6815be32799dc927"
+    },
+    {
+      "name": "coolhs-wan3-relay.yingce-plugin",
+      "sha256": "b62008b5c37da0cd74b069416ee6e416c3e329cf59af726d191dc5a79cda316c"
+    },
+    {
+      "name": "dashscope-happywan-video.yingce-plugin",
+      "sha256": "f4f79aec0b6c97d682e4cb0a75154f2446b413c866b19f12e862f8e3a76f9fa5"
+    },
+    {
+      "name": "dashscope-minimax-video.yingce-plugin",
+      "sha256": "3464c5df02075a4ba90caebc666028d4879b8165c552c588c96d41d2f135e34d"
+    },
+    {
+      "name": "dashscope-qwen-image.yingce-plugin",
+      "sha256": "d352cf413787b103ecae7d69b103c0fcd55cb6db4dcdf8feadad328a8115cce4"
+    },
+    {
+      "name": "dashscope-qwen-native.yingce-plugin",
+      "sha256": "bdd4658479ed43753dc340c5466edff0ea722a9ae004eff6b4bc7dc759216aec"
+    },
+    {
+      "name": "dashscope-wan-video.yingce-plugin",
+      "sha256": "0987ef888632df41b4451101fe103d2d14d4d1af92427b9ef6afab62e6016b10"
+    },
+    {
+      "name": "dashscope-wan3-video.yingce-plugin",
+      "sha256": "70d3e610dd52f6ec29a2a5a2850fa04220caa97d328b3587537f0f760bcbcb31"
+    },
+    {
+      "name": "dashscope-wanx-image.yingce-plugin",
+      "sha256": "f3532be92f6140b325e2ce838b6dffd4413cde8b939f74d932d37822b48c29b1"
+    },
+    {
+      "name": "deepseek-chat.yingce-plugin",
+      "sha256": "622021571c0c764c7beb9fd5e6c394e7439add66b0211d26e208b98019ab2bd4"
+    },
+    {
+      "name": "dola-pool.yingce-plugin",
+      "sha256": "636627ac74feedc6ad09e4b9b715a0465929614ff3b01909287bf8d99bc1d8a5"
+    },
+    {
+      "name": "doubao-streaming-tts.yingce-plugin",
+      "sha256": "a593df64c4663a396fc1fc58f455c7948c8dfd482cbde74fa9b2c23bd4c69d88"
+    },
+    {
+      "name": "evolink-seed-audio.yingce-plugin",
+      "sha256": "a5554d1326bfd96c52d3cc255b39c623b73d4a40a83ba6b62d489f9ed3ad03a5"
+    },
+    {
+      "name": "fal-queue-image.yingce-plugin",
+      "sha256": "e1cc8e001b42f22480a42edb8fd3247506d89b91630ea82480c396ac8d1edec4"
+    },
+    {
+      "name": "fal-queue-video.yingce-plugin",
+      "sha256": "cdf07537bdafc9d4541a6ead7a14db743b44ed537fa22cd7a9505136a642eb98"
+    },
+    {
+      "name": "fireworks-chat.yingce-plugin",
+      "sha256": "a809b83c80a8171f63df4d2c1a0619d93719316cf11bf084a365a8d58f28a686"
+    },
+    {
+      "name": "google-gemini-generate-content.yingce-plugin",
+      "sha256": "dfd9ca22f4bda892888cd5ee6f03b236f5aecffd342999a1e1bb32053cd7f5b3"
+    },
+    {
+      "name": "google-gemini-image.yingce-plugin",
+      "sha256": "5ea5954b09b307e0bb89f0fb4beecfd811908583bde0b1f5cffe6357708604fe"
+    },
+    {
+      "name": "google-gemini-veo.yingce-plugin",
+      "sha256": "6d216412b4e093e48f745c4b579d378943e9c54863fe0fb2112ca28436ebd58c"
+    },
+    {
+      "name": "groq-chat.yingce-plugin",
+      "sha256": "8d9a2d16ad47716a1d5e70a22ddac8be2e7a0c1f4eacf0bd795445584a50b257"
+    },
+    {
+      "name": "haryai.yingce-plugin",
+      "sha256": "59e47ac4eb1f55c629686e8ea92b43f149b71bd215362082d0a13879a945e36f"
+    },
+    {
+      "name": "ideogram-image.yingce-plugin",
+      "sha256": "a4c0a89069110ae0a01547c0df6854a06ee2beb8d0ea316a0b2413e873c1583e"
+    },
+    {
+      "name": "image-tools.yingce-plugin",
+      "sha256": "31b3f1192f0bbfb75ecd8e6f5797db2f3b70f4f5e8988a0cce698922f3548925"
+    },
+    {
+      "name": "kacang-midjourney.yingce-plugin",
+      "sha256": "069e788b628ae29b5f395541522dd6fb1ffa5c8b3e747f748f0638e818aa7cb9"
+    },
+    {
+      "name": "kimi-chat.yingce-plugin",
+      "sha256": "d536b7d62403f31ba1af312c1efff3d5d31349a65fcb239902dc673db26caf38"
+    },
+    {
+      "name": "kling-image.yingce-plugin",
+      "sha256": "ecb3325b3bf8b88c20ec9d4f0efd9f31eb92e43127fa76ce869a8abd9749f7ab"
+    },
+    {
+      "name": "kling-v4-official.yingce-plugin",
+      "sha256": "1a541ae05039df9df2d5ccf83a363c7cc809fe61a843ff322c2025f800fb0279"
+    },
+    {
+      "name": "kling-video.yingce-plugin",
+      "sha256": "d9c494db50f1c1c0ae68c980744c277229a555438d002bb4b73f4cce28b11a3d"
+    },
+    {
+      "name": "km-kemei-seedream.yingce-plugin",
+      "sha256": "d0978088263b906b0b2c90e3faea2c829543c10aa1b579d2ee1cb0fac10679ea"
+    },
+    {
+      "name": "km-kemei-video.yingce-plugin",
+      "sha256": "966287490350e80c8360cbd34649f02149dc829242c9e3216091806c483306c6"
+    },
+    {
+      "name": "litellm-proxy-chat.yingce-plugin",
+      "sha256": "67be7b42b3bccdd619d3da54b48932b399afe7aa740de4dacd278a37eaebb674"
+    },
+    {
+      "name": "llmtr-chat.yingce-plugin",
+      "sha256": "adc5bf4bf908ba970e2d8bf830d349a941fc88c7a01645ff8cf2d141ee8b63ee"
+    },
+    {
+      "name": "localai-chat.yingce-plugin",
+      "sha256": "65cec40b5e121f9bf3cf9ce2708b6ecd2d30195f66042b79e514ce64f0d4cfb0"
+    },
+    {
+      "name": "luma-dream-machine.yingce-plugin",
+      "sha256": "6c18ac419235b5adb55272008d8e76014b1c8d3f90ad303d1d648dd60944e8c7"
+    },
+    {
+      "name": "lxmone-video-suite.yingce-plugin",
+      "sha256": "fc85766ab40c89bb69f9b6dff9993720e056379f10145ebe8ba6b9d33e1d4b02"
+    },
+    {
+      "name": "manchuang-seedance.yingce-plugin",
+      "sha256": "81d3b76a923d5131f0ea9341f4fe746cf4acc3f8b75141a00625ad5f32c9d01d"
+    },
+    {
+      "name": "maxforai-video.yingce-plugin",
+      "sha256": "30c1ccc39943b6d0c0b9dd911ceeffdfbe69b575b1114e0d0ee1986f39db36fe"
+    },
+    {
+      "name": "metaso-h3.yingce-plugin",
+      "sha256": "fe60be5fa9ad42b69b9aa2c76c157793c06f04d3acb5b32701035596d9b2883f"
+    },
+    {
+      "name": "minimax-h3-image.yingce-plugin",
+      "sha256": "4d4a483ac0e13de793048489d7ec1b44bb7b97a40ff36c8749b1be252946242b"
+    },
+    {
+      "name": "minimax-hailuo-video-v2.yingce-plugin",
+      "sha256": "b518a216c8645d1e188efd623f358a52ba6f5024117b979583862dc3543cebdf"
+    },
+    {
+      "name": "minimax-image.yingce-plugin",
+      "sha256": "09e677673cb7306aa3650ccd9216646dc4ffed49ca2357c3a934608a6f75fdc6"
+    },
+    {
+      "name": "minimax-speech.yingce-plugin",
+      "sha256": "0c02ced96a6925ae3f1e748c6f912fbd71085729f297a892f776450f25dc4318"
+    },
+    {
+      "name": "minimax-text-native.yingce-plugin",
+      "sha256": "f5e240a8334ec685e51c3cbec25e0de73b6ccbe8b6447704301699d5f108e287"
+    },
+    {
+      "name": "mistral-chat.yingce-plugin",
+      "sha256": "fae7eacfe88d1fc114f49a899942e61005a6e4df840b0bf86c0f8ccb33b0acc5"
+    },
+    {
+      "name": "muse2api-video.yingce-plugin",
+      "sha256": "0793dd114ed2c91fd0675f441473ec386e6089c9cb4d65be289002cde99fa928"
+    },
+    {
+      "name": "naonao.yingce-plugin",
+      "sha256": "89e8ea97ac2f7629be8ccd593a71c135acea34a5df46a8e0b1a9583cdcf125fd"
+    },
+    {
+      "name": "newapi-chat.yingce-plugin",
+      "sha256": "e79089848941e84fa8b15c572df224a03fdbd2a57de9555c62bb0fa609f3e113"
+    },
+    {
+      "name": "newapi-media-task-v1.yingce-plugin",
+      "sha256": "941f55c9e36d4964a9cf319454d4940b5d4ac1400bedae2c2b99e7a2c5e4f346"
+    },
+    {
+      "name": "newapi-video-generations-v1.yingce-plugin",
+      "sha256": "ba3cec337d55d282c11f875cb83314cfdc0bf87cc71478cc6802cc40d3da220f"
+    },
+    {
+      "name": "novita-video.yingce-plugin",
+      "sha256": "a3d2fa5e0ceb3e2e2036122aa6b3dbde2ed7b410e692f5e5406de1f8c8413725"
+    },
+    {
+      "name": "nvidia-nim-chat.yingce-plugin",
+      "sha256": "7c7b36cf791758786ee16848bb8a69adae1df9888e00d2e59d6ac605fa2e755f"
+    },
+    {
+      "name": "official-payment-alipay-page.yingce-plugin",
+      "sha256": "edfeeb1409b18bde986692a4ca1c53de7c44f23e8c20de3f1d69f6e43979c262"
+    },
+    {
+      "name": "official-payment-epay.yingce-plugin",
+      "sha256": "b2e0875817d6295a7c398fce4998b5d5e3f59ad386ec69a5d56f7dc43bd502e8"
+    },
+    {
+      "name": "official-payment-wechat-native.yingce-plugin",
+      "sha256": "d2102e7fc7456ef758721443ac4728b2c2b959440c2a1a038d4bb3be64d77a53"
+    },
+    {
+      "name": "official-payment-xunhupay.yingce-plugin",
+      "sha256": "e5ff8e5e33482b3af66ec5fa63d00ce183572884390de189d3d88039cff5f922"
+    },
+    {
+      "name": "official-payment-zhifufm.yingce-plugin",
+      "sha256": "1cb25fd80c01859da27f3a85ee1f5db54aed65d8e282162faf83812ed351f94a"
+    },
+    {
+      "name": "ollama-chat.yingce-plugin",
+      "sha256": "9d6bafcfd9004c203055c168d582253954f895696b9a45e6f12f8acda1199eca"
+    },
+    {
+      "name": "openai-audio.yingce-plugin",
+      "sha256": "9a1a6955f34d1eac43dcc498ec41efd08054507de758f2132cff8d67719ed957"
+    },
+    {
+      "name": "openai-chat-completions.yingce-plugin",
+      "sha256": "b42590040501b7c24cf6f8285910bad24e4baf64e9af37891adf6e0b58eb26e9"
+    },
+    {
+      "name": "openai-images.yingce-plugin",
+      "sha256": "735e178164252f677b3c4fc04983f0eb0a47717fbd03058e08e6aa2ca28fb932"
+    },
+    {
+      "name": "openai-responses.yingce-plugin",
+      "sha256": "f76b1a3bac34012a27efa5e879b592107e947774f461425f3df3e1276bb9169b"
+    },
+    {
+      "name": "openai-videos.yingce-plugin",
+      "sha256": "a0d1fcf1d2a8a4ba7cc8c5f3dea7a0be20d99f99b768a1d863c3b419dcfa1aa0"
+    },
+    {
+      "name": "openrouter-chat.yingce-plugin",
+      "sha256": "acf8f0586abf7abf7cca4f3a421273c132a5661b94fb90f17507b954aab6c3e2"
+    },
+    {
+      "name": "pika-via-fal.yingce-plugin",
+      "sha256": "922f6a31e539a31c3ef28a54ac2816fba5f713a79df18cd3bd30cd2fb7bdba54"
+    },
+    {
+      "name": "pixverse-video.yingce-plugin",
+      "sha256": "33ff935f749b2c36fbfbc37d3d9b7dca3c49c3fee7c58a7449f1ee8466239c44"
+    },
+    {
+      "name": "qianwenai-maas-image.yingce-plugin",
+      "sha256": "081e6e9009b1322854d8f278462b0f0824692c0bcfb04bde28c30b41321036f8"
+    },
+    {
+      "name": "recraft-image.yingce-plugin",
+      "sha256": "1768f9a20d00a24ced2e10f42db9e37c3d711db57fc6c9540d0db11843ee1df0"
+    },
+    {
+      "name": "replicate-prediction-image.yingce-plugin",
+      "sha256": "39194c1802fc1c2c7731ab72c1a1da054bf877e5bf64dfd766bb6d8613bc9f41"
+    },
+    {
+      "name": "replicate-prediction-video.yingce-plugin",
+      "sha256": "1bca7d69197b5ec81723add5def43f573347cf064373bc655edfe0428d5426e8"
+    },
+    {
+      "name": "rolldek-wan-video.yingce-plugin",
+      "sha256": "f2f3e4ba60b5817b65b6d80bb342132d0794447127d7a000e0791a61d50f857b"
+    },
+    {
+      "name": "runcrate-chat.yingce-plugin",
+      "sha256": "72ac3e0168af5d2549d9153d849af1ba95fcd3f7b33ab13bc22ff368c2c6b533"
+    },
+    {
+      "name": "runninghub-workflow.yingce-plugin",
+      "sha256": "90fe836d3efb11e5cc2f1b13637fc3ca425f50b81a5d4d9e7ab5ff48d41b3591"
+    },
+    {
+      "name": "runway-image.yingce-plugin",
+      "sha256": "f7c7ebdf1a8492476f1f92038b4e1be12b38463a17c9f797bb9b29005a62db19"
+    },
+    {
+      "name": "runway-video.yingce-plugin",
+      "sha256": "aea93f869931c7c892f73cfcae30b67df88f6c39f56dc156032d37efc5fff5f5"
+    },
+    {
+      "name": "seedance-mini1.yingce-plugin",
+      "sha256": "63aacab9d43604123b2d1477fd9925b4a12a812686b2b5e412ffefc562d20660"
+    },
+    {
+      "name": "seedance-videos-compatible.yingce-plugin",
+      "sha256": "16cacfb17a19da535388af6cc0baf56b30a4ae6b055c66a494346a072eba0af1"
+    },
+    {
+      "name": "siliconflow-chat.yingce-plugin",
+      "sha256": "5eeecd880620b9bea23405784e8dae5dc8e453f3645f581483d745868cb64de2"
+    },
+    {
+      "name": "stability-image.yingce-plugin",
+      "sha256": "df2df35c7bd451d10813889336b9555718cc6a0f5a55f547933f79288d35abab"
+    },
+    {
+      "name": "tencent-hunyuan-image.yingce-plugin",
+      "sha256": "6383af8c91383380317514ba2fece05d65711055c4ef09451f18a5690b0fa525"
+    },
+    {
+      "name": "tencent-hunyuan-video.yingce-plugin",
+      "sha256": "89f7c6d7f768b0a76291a227e9a8fb5b281304fceeb743f1b7ccf249e23e1a81"
+    },
+    {
+      "name": "together-chat.yingce-plugin",
+      "sha256": "14e8cad4afa832cd4c9b2339729ca7a8344384b07ffc3fc8c2e0cfb692da726b"
+    },
+    {
+      "name": "uberllm-chat.yingce-plugin",
+      "sha256": "fd6b47d4328a27233445de6415652cc5e7d6eca0750f85ee08aab75071e3cb42"
+    },
+    {
+      "name": "vertex-gemini.yingce-plugin",
+      "sha256": "3fe8ac54f3e0154e91938eb7983e239d307b5143e72567b1c7451dc81dec19c8"
+    },
+    {
+      "name": "vertex-imagen.yingce-plugin",
+      "sha256": "5352e46c56b9a4c577b2463049df6dc31e6ab88f11d13b2e0a2c05f318764b8b"
+    },
+    {
+      "name": "vertex-veo.yingce-plugin",
+      "sha256": "6778a922a8b1f5536c3ebf40ca7c6ce9757c32191ca679671809b86de1aa855d"
+    },
+    {
+      "name": "video-order-v1.yingce-plugin",
+      "sha256": "765b2c02a5dee21859a07ade0ce246cc6ee0560ea0d2a3e4520a15e8778716f8"
+    },
+    {
+      "name": "vidu-video.yingce-plugin",
+      "sha256": "d32ecaa5f746bc701e7b57146ec42c5253bd5760309e8ed9da4010c930e697fb"
+    },
+    {
+      "name": "vllm-chat.yingce-plugin",
+      "sha256": "bb2426c44f922c682e38510bffdc10c1edfce46e1c105b4df36fb36465e42fdf"
+    },
+    {
+      "name": "volcengine-ark-agent-plan-seedance.yingce-plugin",
+      "sha256": "2cefb13cdf5b97cce821416dc5641e943f5322e05b4fc57a6bd34822b29aa602"
+    },
+    {
+      "name": "volcengine-ark-agent-plan-seedream.yingce-plugin",
+      "sha256": "77ce72a11520fa89ba4bfbac7ff8a53e33a0d65d665e834909a41dfe04b664d4"
+    },
+    {
+      "name": "volcengine-ark-audio.yingce-plugin",
+      "sha256": "b961e42fbd13c8cc709524e86cbe7ec56bcac7def33acbc9ffc068447cae5d6d"
+    },
+    {
+      "name": "volcengine-ark-seedance-25.yingce-plugin",
+      "sha256": "2ecc501e3bf031f5ed62e995cfb4177b1446d6fc1d4b2c4d84198c24a5608230"
+    },
+    {
+      "name": "volcengine-ark-seedance.yingce-plugin",
+      "sha256": "b38611800c1550beee4f7f55ec612b4fa8e8f8c899fadd4d7c16eda0bb12fe71"
+    },
+    {
+      "name": "volcengine-ark-seedream.yingce-plugin",
+      "sha256": "e580df2c57e5190a254f96f553626eb4ded4a3326f5751e053fb0fc6fb9ac003"
+    },
+    {
+      "name": "volcengine-jimeng-image.yingce-plugin",
+      "sha256": "9791fe278db149780a6bbe6e70de6be60ab7d6f2fe91d3eedb9d5b799c30f46c"
+    },
+    {
+      "name": "volcengine-jimeng-video.yingce-plugin",
+      "sha256": "b5f85bf52955b15243dcd9a95c98a51b96380802732bc2cbfcd89350acab6f25"
+    },
+    {
+      "name": "volcengine-mediakit-depth.yingce-plugin",
+      "sha256": "69e562193e7594bf76a4f0513c58cf10e30488255c28f338683f34523a1854f4"
+    },
+    {
+      "name": "volcengine-mediakit.yingce-plugin",
+      "sha256": "8710946c166253d3643a434634e47602871c9a4e9a0f3cbff0e0e6b1b7bfd61f"
+    },
+    {
+      "name": "wavespeed-image-edit.yingce-plugin",
+      "sha256": "6101d5e04ecde5cefa828d8acb7d003dbe51771bb4da3c203c588b6deeb15364"
+    },
+    {
+      "name": "wenew-h3-video.yingce-plugin",
+      "sha256": "dca3b39b83d2f6b760ede6008a2b3a895ec047ed5399868eb1141ccb60fedd21"
+    },
+    {
+      "name": "worldrouter-chat.yingce-plugin",
+      "sha256": "8e3cf4f0b9793956d472c82c1fa5ca954615450829fd24eaf2fe4c3c1c27fe61"
+    },
+    {
+      "name": "xai-grok-chat.yingce-plugin",
+      "sha256": "5f51704b865835b4799bc83e80f01227c0a3e1fded68f683241614f54433884a"
+    },
+    {
+      "name": "xai-grok-images.yingce-plugin",
+      "sha256": "82fcde4cd2fce08ccaf1b553d0b1402c8fb979ec77eccc1a753274a33e1d44ca"
+    },
+    {
+      "name": "xai-video.yingce-plugin",
+      "sha256": "cb403c15979728c08c12942f9e1161664bfffee310a4a4b3f0ae051585253980"
+    },
+    {
+      "name": "yi-chat.yingce-plugin",
+      "sha256": "a409c5661bd152462ce8edf26a9671c6e762ddd200fe14a4c68e87fd89c3aa80"
+    },
+    {
+      "name": "zhipu-cogvideox.yingce-plugin",
+      "sha256": "5ce28d0668043a6fdb481176299594c3519fa98b0b238b23afd6e1d27b7a6056"
+    },
+    {
+      "name": "zhipu-cogview.yingce-plugin",
+      "sha256": "a1b136f26d4f70726256a3556b846d9f50605193f7b9466d533480f60451c010"
+    },
+    {
+      "name": "zhipu-glm-chat.yingce-plugin",
+      "sha256": "ef83133c3da8b9576c3289f9aa66898c2acdc0a5f8817ff2ca1066fc1f1bef38"
+    }
+  ]
 }
