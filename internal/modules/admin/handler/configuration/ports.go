@@ -15,13 +15,13 @@ type Endpoints struct {
 
 type SettingsUseCases struct {
 	PublicSettings           func() (settingsdto.PublicSetting, error)
-	AdminPublicSettings      func() (settingsdto.PublicSetting, error)
+	AdminPublicSettings      func() (settingsdto.AdminPublicSettingsPayload, error)
 	AdminBasicSettings       func() (settingsdto.AdminBasicSettingsPayload, error)
 	AdminPaymentSettings     func() (settingsdto.PrivatePaymentSetting, error)
 	AdminSmsSettings         func() (settingsdto.AdminSmsSettingsPayload, error)
 	AdminSiteSettings        func() (settingsdto.PublicSiteSetting, error)
 	SaveAdminSiteSettings    func(actorID string, site settingsdto.PublicSiteSetting) (settingsdto.PublicSiteSetting, error)
-	SaveAdminPublicSettings  func(actorID string, public settingsdto.PublicSetting) (settingsdto.PublicSetting, error)
+	SaveAdminPublicSettings  func(actorID string, public settingsdto.AdminPublicSettingsPayload) (settingsdto.AdminPublicSettingsPayload, error)
 	SaveAdminPaymentSettings func(actorID string, input settingsdto.PrivatePaymentSetting) (settingsdto.PrivatePaymentSetting, error)
 	SaveAdminSmsSettings     func(actorID string, input settingsdto.AdminSmsSettingsPayload) (settingsdto.AdminSmsSettingsPayload, error)
 	SaveAdminBasicSettings   func(actorID string, input settingsdto.AdminBasicSettingsPayload) (settingsdto.AdminBasicSettingsPayload, error)

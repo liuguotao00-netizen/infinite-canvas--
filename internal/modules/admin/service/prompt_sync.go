@@ -14,6 +14,7 @@ import (
 	admindto "mfncanvas/internal/modules/admin/dto"
 	adminrepository "mfncanvas/internal/modules/admin/repository"
 	"mfncanvas/internal/platform/audit"
+	"mfncanvas/internal/platform/database"
 	kernel "mfncanvas/internal/platform/kernel"
 
 	"gorm.io/gorm"
@@ -28,6 +29,7 @@ const (
 	promptSyncStartupDelay    = 30 * time.Second
 	promptSyncCheckInterval   = 10 * time.Minute
 	promptSyncRunTimeout      = 3 * time.Minute
+	promptSyncAdvisoryLockKey = "admin-prompt-sync"
 )
 
 // PromptSyncKVStore 持久化提示词同步配置与状态的极薄 KV 接口（由 settings 仓储适配）。
@@ -235,9 +237,33 @@ func (m *PromptSyncManager) runSync(ctx context.Context, trigger string) (admind
 		m.mu.Unlock()
 	}()
 
+	var state admindto.PromptSyncState
+	runBody := func(runCtx context.Context) error {
+		var runErr error
+		state, runErr = m.executeSyncLocked(runCtx, trigger)
+		return runErr
+	}
+	// 多实例部署下通过 PG 会话级非阻塞咨询锁互斥执行提示词同步，避免定时任务与手动同步跨副本并发重复拉取。
+	if m.db != nil {
+		acquired, err := database.TryWithAdvisoryLock(ctx, m.db, promptSyncAdvisoryLockKey, runBody)
+		if err != nil {
+			return admindto.PromptSyncState{}, acquired, err
+		}
+		if !acquired {
+			return admindto.PromptSyncState{}, false, nil
+		}
+		return state, true, nil
+	}
+	if err := runBody(ctx); err != nil {
+		return admindto.PromptSyncState{}, true, err
+	}
+	return state, true, nil
+}
+
+func (m *PromptSyncManager) executeSyncLocked(ctx context.Context, trigger string) (admindto.PromptSyncState, error) {
 	cfg, err := m.readConfig()
 	if err != nil {
-		return admindto.PromptSyncState{}, true, err
+		return admindto.PromptSyncState{}, err
 	}
 	previous, _ := m.readState()
 	startedAt := time.Now().Format(time.RFC3339)
@@ -307,7 +333,7 @@ func (m *PromptSyncManager) runSync(ctx context.Context, trigger string) (admind
 	if raw, marshalErr := json.Marshal(state); marshalErr == nil {
 		_ = m.kv.SaveSettingByKey(m.db, promptSyncStateKey, raw, time.Now().Format(time.RFC3339))
 	}
-	return state, true, nil
+	return state, nil
 }
 
 func (m *PromptSyncManager) persistBatch(ctx context.Context, batch promptSyncBatch, now string) (int, int, error) {

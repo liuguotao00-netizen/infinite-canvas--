@@ -14,6 +14,8 @@ type ApiCallLog struct {
 	TraceID               string `gorm:"not null;default:'';index;size:96"`
 	RequestID             string `gorm:"not null;default:'';index;size:96"`
 	ChannelID             string `gorm:"size:64;index:idx_api_logs_channel_created,priority:1;index:idx_api_call_logs_health_7d,priority:3"`
+	ChannelKeyID          string `gorm:"size:64;not null;default:''"`
+	ChannelKeyMasked      string `gorm:"size:40;not null;default:''"`
 	TaskID                string `gorm:"index;size:64"`
 	BillingOrderID        string `gorm:"index;size:64"`
 	Source                string `gorm:"index;size:64"`
@@ -28,6 +30,7 @@ type ApiCallLog struct {
 	Status                logsdto.ApiCallStatus `gorm:"size:24;index:idx_api_logs_status_created,priority:1;index:idx_api_logs_kind_status_created,priority:2;index:idx_api_call_logs_health_7d,priority:2"`
 	StatusCode            int
 	DurationMs            int64
+	FirstTokenMs          int64 `gorm:"not null;default:0"`
 	PollCount             int
 	ProviderStatus        string `gorm:"size:32"`
 	InputTokens           int64

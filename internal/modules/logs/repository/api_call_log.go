@@ -57,11 +57,6 @@ func (store *Store) GetAPICallLog(id string) (*logsdto.ApiCallLog, error) {
 	return &item, nil
 }
 
-// APICallLog 返回单条完整日志（含报文字段）。
-func (store *Store) APICallLog(id string) (*logsdto.ApiCallLog, error) {
-	return store.GetAPICallLog(id)
-}
-
 // TrimFailedAPICallLogsByUser 已移除：失败审计日志不再滚动删除，统一由时间清理策略保留。
 
 func (store *Store) SaveAPICallLog(item logsdto.ApiCallLog) error {
@@ -248,7 +243,7 @@ func (store *Store) filteredAPICallLogQuery(filter APICallLogFilter) (*gorm.DB, 
 			}
 			bodyClause = ` OR lower(api_call_logs.request_body) LIKE ? ESCAPE '\' OR lower(api_call_logs.response_body) LIKE ? ESCAPE '\'`
 		}
-		args := []any{pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern}
+		args := []any{pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern}
 		if filter.SearchBody {
 			args = append(args, pattern, pattern)
 		}
@@ -256,7 +251,7 @@ func (store *Store) filteredAPICallLogQuery(filter APICallLogFilter) (*gorm.DB, 
 			Joins("LEFT JOIN (?) AS user_directory ON user_directory.id = api_call_logs.user_id", filter.UserDirectory).
 			Joins("LEFT JOIN (?) AS channel_directory ON channel_directory.id = api_call_logs.channel_id", filter.ChannelDirectory).
 			Where(
-				`lower(api_call_logs.user_id) LIKE ? ESCAPE '\' OR lower(user_directory.username) LIKE ? ESCAPE '\' OR lower(COALESCE(user_directory.display_name, '')) LIKE ? ESCAPE '\' OR lower(api_call_logs.channel_id) LIKE ? ESCAPE '\' OR lower(channel_directory.name) LIKE ? ESCAPE '\' OR lower(api_call_logs.model) LIKE ? ESCAPE '\' OR lower(api_call_logs.path) LIKE ? ESCAPE '\' OR lower(api_call_logs.provider_request_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.error_code) LIKE ? ESCAPE '\' OR lower(api_call_logs.error) LIKE ? ESCAPE '\' OR lower(api_call_logs.task_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.status) LIKE ? ESCAPE '\' OR lower(api_call_logs.method) LIKE ? ESCAPE '\' OR lower(api_call_logs.request_kind) LIKE ? ESCAPE '\'`+bodyClause,
+				`lower(api_call_logs.user_id) LIKE ? ESCAPE '\' OR lower(user_directory.username) LIKE ? ESCAPE '\' OR lower(COALESCE(user_directory.display_name, '')) LIKE ? ESCAPE '\' OR lower(api_call_logs.channel_id) LIKE ? ESCAPE '\' OR lower(channel_directory.name) LIKE ? ESCAPE '\' OR lower(COALESCE(api_call_logs.channel_key_masked, '')) LIKE ? ESCAPE '\' OR lower(api_call_logs.model) LIKE ? ESCAPE '\' OR lower(api_call_logs.path) LIKE ? ESCAPE '\' OR lower(api_call_logs.provider_request_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.error_code) LIKE ? ESCAPE '\' OR lower(api_call_logs.error) LIKE ? ESCAPE '\' OR lower(api_call_logs.task_id) LIKE ? ESCAPE '\' OR lower(api_call_logs.status) LIKE ? ESCAPE '\' OR lower(api_call_logs.method) LIKE ? ESCAPE '\' OR lower(api_call_logs.request_kind) LIKE ? ESCAPE '\'`+bodyClause,
 				args...,
 			)
 	}

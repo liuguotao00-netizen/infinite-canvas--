@@ -3,6 +3,7 @@ package admin
 import (
 	context "context"
 	json "encoding/json"
+	adminapp "mfncanvas/internal/modules/admin/application"
 	admindto "mfncanvas/internal/modules/admin/dto"
 	adminsvc "mfncanvas/internal/modules/admin/service"
 	authdto "mfncanvas/internal/modules/auth/dto"
@@ -14,7 +15,6 @@ import (
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
-	logsapp "mfncanvas/internal/modules/logs/application"
 	logsdto "mfncanvas/internal/modules/logs/dto"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	storagedto "mfncanvas/internal/modules/storage/dto"
@@ -108,11 +108,11 @@ type AdminUsersExtraUseCases struct {
 }
 
 type LogsUseCases struct {
-	AdminAPICallLogs                        func(ctx context.Context, actor userprincipal.Actor, query logsapp.APICallLogQuery) (*logssvc.APICallLogPage, error)
-	AdminAPICallLog                         func(actor userprincipal.Actor, id string) (*logsdto.APICallLogView, error)
-	AdminAPICallLogMediaResource            func(actor userprincipal.Actor, logID string) (*storagedto.Resource, error)
-	PrepareAdminAPICallLogReferenceDelivery func(actor userprincipal.Actor, logID string, referenceID string) (*storagedto.Resource, error)
-	AdminAPICallLogsCSV                     func(ctx context.Context, actor userprincipal.Actor, query logsapp.APICallLogQuery) ([]byte, error)
+	AdminAPICallLogs                        func(ctx context.Context, actor userprincipal.Actor, query adminapp.APICallLogQuery) (*logssvc.APICallLogPage, error)
+	AdminAPICallLog                         func(ctx context.Context, actor userprincipal.Actor, id string) (*logsdto.APICallLogView, error)
+	AdminAPICallLogMediaResource            func(ctx context.Context, actor userprincipal.Actor, logID string) (*storagedto.Resource, error)
+	PrepareAdminAPICallLogReferenceDelivery func(ctx context.Context, actor userprincipal.Actor, logID string, referenceID string) (*storagedto.Resource, error)
+	AdminAPICallLogsCSV                     func(ctx context.Context, actor userprincipal.Actor, query adminapp.APICallLogQuery) ([]byte, error)
 	AdminDeleteAPICallLogs                  func(ctx context.Context, actor userprincipal.Actor, days int) (int, error)
 	AdminQueryFailedVideoTask               func(ctx context.Context, actor userprincipal.Actor, logID string, requestedProviderID string, charge bool) (*generationsvc.ProviderTaskQueryResult, error)
 	AdminRecoverVideoByURL                  func(ctx context.Context, actor userprincipal.Actor, logID string, rawURL string, providerRequestID string, charge bool) (*generationsvc.ProviderTaskQueryResult, error)
@@ -121,6 +121,8 @@ type LogsUseCases struct {
 	AdminBatchQueryFailedVideoTasks         func(ctx context.Context, actor userprincipal.Actor, logIDs []string) (*generationsvc.ProviderTaskRecoveryBatchResult, error)
 	ListAdminSmsLogs                        func(ctx context.Context, q kernel.Query) ([]authdto.SmsSendRecord, int64, error)
 	AdminSmsStats                           func(day string) (authdto.SmsSendStats, error)
-	ListAdminLoginLogs                      func(ctx context.Context, q kernel.Query) ([]authdto.LoginLog, int64, error)
-	ListAdminRiskEvents                     func(ctx context.Context, q kernel.Query) ([]authdto.RiskEvent, int64, error)
+	// AdminSmsStatsContext 按请求 ctx 统计短信发送数据（供 Wave 2 在 bootstrap 接线优先调用）。
+	AdminSmsStatsContext func(ctx context.Context, day string) (authdto.SmsSendStats, error)
+	ListAdminLoginLogs   func(ctx context.Context, q kernel.Query) ([]authdto.LoginLog, int64, error)
+	ListAdminRiskEvents  func(ctx context.Context, q kernel.Query) ([]authdto.RiskEvent, int64, error)
 }

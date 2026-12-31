@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -78,14 +79,14 @@ func (svc Service) EnsureFailedProviderAttemptLogged(store *gorm.DB, ctx context
 			}
 		}
 	}
-	if config, ok := svc.requireTaskInputMap(task.InputJSON)["config"].(map[string]any); ok {
+	if config, ok := parseTaskInputJSON(task.InputJSON)["config"].(map[string]any); ok {
 		call.ChannelID = kernel.FirstNonBlankRaw(call.ChannelID, stringValue(config["channelId"]))
 		providerID := stringValue(config["interfaceType"])
 		release := stringValue(config["protocolRelease"])
 		call.APICallProtocol = svc.protocolAnalyticsMeta(providerID, release, task.ProtocolBindingJSON)
 	}
 	if call.Capability == "video" || call.Capability == "image" || call.Capability == "audio" {
-		input, ok := svc.generationInputFromTask(task)
+		input, ok := generationInputFromTaskInfo(task)
 		if ok {
 			snapshot := svc.buildGenerationSnapshot(call.ID, input)
 			call.GenerationContentJSON = logssvc.EncodeGenerationSnapshot(snapshot)
@@ -95,6 +96,52 @@ func (svc Service) EnsureFailedProviderAttemptLogged(store *gorm.DB, ctx context
 	if err := svc.LogAPICall(store, ctx, call); err != nil {
 		slog.Warn(fmt.Sprintf("provider attempt log write failed: task_id=%s error=%v", task.ID, err))
 	}
+}
+
+func parseTaskInputJSON(raw string) map[string]any {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if json.Unmarshal([]byte(raw), &out) != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func generationInputFromTaskInfo(task TaskInfo) (logssvc.GenerationSnapshotInput, bool) {
+	payload := parseTaskInputJSON(task.InputJSON)
+	input := logssvc.GenerationSnapshotInput{Prompt: strings.TrimSpace(task.Prompt)}
+	if prompt, _ := payload["prompt"].(string); input.Prompt == "" && strings.TrimSpace(prompt) != "" {
+		input.Prompt = strings.TrimSpace(prompt)
+	}
+	for _, key := range []string{"referenceImages", "referenceVideos", "referenceAudios"} {
+		items, _ := payload[key].([]any)
+		for _, item := range items {
+			ref := ""
+			switch typed := item.(type) {
+			case string:
+				ref = typed
+			case map[string]any:
+				for _, field := range []string{"resourceId", "storageKey", "url", "dataUrl"} {
+					if text, _ := typed[field].(string); text != "" {
+						ref = text
+						break
+					}
+				}
+			}
+			switch key {
+			case "referenceImages":
+				input.ReferenceImages = append(input.ReferenceImages, ref)
+			case "referenceVideos":
+				input.ReferenceVideos = append(input.ReferenceVideos, ref)
+			case "referenceAudios":
+				input.ReferenceAudios = append(input.ReferenceAudios, ref)
+			}
+		}
+	}
+	return input, input.Prompt != "" || len(input.ReferenceImages)+len(input.ReferenceVideos)+len(input.ReferenceAudios) > 0
 }
 
 func stringValue(value any) string {

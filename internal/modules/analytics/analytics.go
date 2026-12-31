@@ -13,6 +13,7 @@ import (
 	"mfncanvas/internal/platform/httpx"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,15 +29,19 @@ func sortStringsCopy(values []string) []string {
 
 // AdminAnalytics 运营总览：基于 api_call_logs（create 根日志）、tasks 与已结算账单分页流式聚合。
 type Service struct {
-	Tasks             func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]generationdto.TaskMetric, error)
-	Calls             func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
-	Export            func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
-	Orders            func(context.Context, logsdto.AnalyticsFilter, string, string, int) ([]billingdto.OrderMetric, error)
-	Balance, Queued   func(context.Context) (int64, error)
-	Names             func(context.Context, []string) ([]usersdto.Name, error)
-	Messages          func(context.Context, []string, time.Time, time.Time, string) (map[string]int64, error)
-	Days              func(context.Context, []string, time.Time, time.Time, *time.Location) (map[string]int64, error)
-	Assets, Resources func(context.Context, []string, time.Time, time.Time) (map[string]int64, error)
+	Tasks                   func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]generationdto.TaskMetric, error)
+	Calls                   func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
+	Export                  func(context.Context, logsdto.AnalyticsFilter, time.Time, string, int) ([]logsdto.CallMetric, error)
+	Orders                  func(context.Context, logsdto.AnalyticsFilter, string, string, int) ([]billingdto.OrderMetric, error)
+	Balance, Queued         func(context.Context) (int64, error)
+	Names                   func(context.Context, []string) ([]usersdto.Name, error)
+	Messages                func(context.Context, []string, time.Time, time.Time, string) (map[string]int64, error)
+	Days                    func(context.Context, []string, time.Time, time.Time, *time.Location) (map[string]int64, error)
+	Assets, Resources       func(context.Context, []string, time.Time, time.Time) (map[string]int64, error)
+	ModelPerformance        func(context.Context, logsdto.ModelPerformanceFilter) (*logsdto.ModelPerformanceRawAggregate, error)
+	ModelPerformanceCredits func(context.Context, billingdto.ModelPerformanceCreditsFilter) (*billingdto.ModelPerformanceCreditsAggregate, error)
+	ChannelNames            func(context.Context, []string) (map[string]string, error)
+	Now                     func() time.Time
 }
 
 func (a Service) AdminAnalytics(ctx context.Context, actor usersdto.Actor, query Query) (*AnalyticsOverview, error) {
@@ -171,7 +176,11 @@ func (a Service) WriteAdminAnalyticsCSV(ctx context.Context, w io.Writer, actor 
 		return err
 	}
 	filter := NormalizeFilter(query)
-	logs, err := a.Export(ctx, filter, time.Time{}, "", analyticsCSVBatchSize)
+	fetchPage := a.Export
+	if fetchPage == nil {
+		fetchPage = a.Calls
+	}
+	logs, err := fetchPage(ctx, filter, time.Time{}, "", analyticsCSVBatchSize)
 	if err != nil {
 		return err
 	}
@@ -189,6 +198,10 @@ func (a Service) WriteAdminAnalyticsCSV(ctx context.Context, w io.Writer, actor 
 	written := 0
 	for len(logs) > 0 {
 		for _, logItem := range logs {
+			// 与运营总览页口径对齐：仅导出 create 根日志，跳过 poll/download/upload/cancel 等附属记录。
+			if kind := strings.TrimSpace(logItem.RequestKind); kind != "" && kind != logsdto.ApiCallRequestKindCreate {
+				continue
+			}
 			if written >= analyticsCSVMaxRows {
 				_ = writer.Write(httpx.SafeCSVRow([]string{"已达到单次导出行数上限 " + strconv.Itoa(analyticsCSVMaxRows) + "，请缩小时间范围后分批导出"}))
 				writer.Flush()
@@ -221,7 +234,7 @@ func (a Service) WriteAdminAnalyticsCSV(ctx context.Context, w io.Writer, actor 
 			return err
 		}
 		last := logs[len(logs)-1]
-		if logs, err = a.Export(ctx, filter, last.CreatedAt, last.ID, analyticsCSVBatchSize); err != nil {
+		if logs, err = fetchPage(ctx, filter, last.CreatedAt, last.ID, analyticsCSVBatchSize); err != nil {
 			return err
 		}
 	}

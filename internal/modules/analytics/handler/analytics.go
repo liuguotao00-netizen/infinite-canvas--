@@ -27,6 +27,24 @@ func (endpoints Endpoints) AdminAnalyticsOverview(w http.ResponseWriter, r *http
 	httpx.OK(w, overview)
 }
 
+func (endpoints Endpoints) AdminModelPerformance(w http.ResponseWriter, r *http.Request, query analytics.ModelPerformanceQuery) {
+	if r.Method != http.MethodGet {
+		httpx.FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")
+		return
+	}
+	actor, ok := endpoints.UserFromContext(r.Context())
+	if !ok {
+		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
+		return
+	}
+	report, err := endpoints.Analytics.AdminModelPerformance(r.Context(), usersdto.Actor{ID: actor.ID, Role: string(actor.Role)}, query)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	httpx.OK(w, report)
+}
+
 func (endpoints Endpoints) AdminAnalyticsCSV(w http.ResponseWriter, r *http.Request, analyticsQuery analytics.Query) {
 	if r.Method != http.MethodGet {
 		httpx.FailWithStatus(w, http.StatusMethodNotAllowed, "方法不允许")

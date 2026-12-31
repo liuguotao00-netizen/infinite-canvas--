@@ -142,8 +142,8 @@ func TestAdminSaveSmsSettingsMinimalContractAndRejectsLegacyEnvelope(t *testing.
 func TestAdminSettingsSubdomainGetHandlersReturnMinimalContracts(t *testing.T) {
 	endpoints := Endpoints{
 		SettingsUseCases: SettingsUseCases{
-			AdminPublicSettings: func() (settingsdto.PublicSetting, error) {
-				return settingsdto.PublicSetting{}, nil
+			AdminPublicSettings: func() (settingsdto.AdminPublicSettingsPayload, error) {
+				return settingsdto.AdminPublicSettingsPayload{}, nil
 			},
 			AdminBasicSettings: func() (settingsdto.AdminBasicSettingsPayload, error) {
 				return settingsdto.AdminBasicSettingsPayload{}, nil

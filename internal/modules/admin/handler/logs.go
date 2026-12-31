@@ -1,8 +1,8 @@
 package admin
 
 import (
+	adminapp "mfncanvas/internal/modules/admin/application"
 	authdto "mfncanvas/internal/modules/auth/dto"
-	logsapp "mfncanvas/internal/modules/logs/application"
 
 	// 复用存储子包的资源文件响应实现，统一日志媒体预览的缓存头与下载语义。
 	"mfncanvas/internal/platform/httpx"
@@ -25,7 +25,7 @@ func (endpoints Endpoints) AdminAPICallLogs(w http.ResponseWriter, r *http.Reque
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	result, err := endpoints.LogsUseCases.AdminAPICallLogs(r.Context(), actor.Actor(), logsapp.APICallLogQuery{
+	result, err := endpoints.LogsUseCases.AdminAPICallLogs(r.Context(), actor.Actor(), adminapp.APICallLogQuery{
 		AnalyticsQuery: analyticsQueryFromRequest(r),
 		RecordType:     r.URL.Query().Get("recordType"),
 		Keyword:        r.URL.Query().Get("keyword"),
@@ -51,7 +51,7 @@ func (endpoints Endpoints) AdminAPICallLog(w http.ResponseWriter, r *http.Reques
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	logItem, err := endpoints.LogsUseCases.AdminAPICallLog(actor.Actor(), id)
+	logItem, err := endpoints.LogsUseCases.AdminAPICallLog(r.Context(), actor.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -69,7 +69,7 @@ func (endpoints Endpoints) AdminAPICallLogMedia(w http.ResponseWriter, r *http.R
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	resource, err := endpoints.LogsUseCases.AdminAPICallLogMediaResource(actor.Actor(), id)
+	resource, err := endpoints.LogsUseCases.AdminAPICallLogMediaResource(r.Context(), actor.Actor(), id)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -87,7 +87,7 @@ func (endpoints Endpoints) AdminAPICallLogReferenceMedia(w http.ResponseWriter, 
 		httpx.FailWithStatus(w, http.StatusUnauthorized, "未登录或权限不足")
 		return
 	}
-	resource, err := endpoints.LogsUseCases.PrepareAdminAPICallLogReferenceDelivery(actor.Actor(), id, refID)
+	resource, err := endpoints.LogsUseCases.PrepareAdminAPICallLogReferenceDelivery(r.Context(), actor.Actor(), id, refID)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -111,7 +111,7 @@ func (endpoints Endpoints) AdminAPICallLogsCSV(w http.ResponseWriter, r *http.Re
 			selectedIDs = append(selectedIDs, strings.TrimSpace(part))
 		}
 	}
-	data, err := endpoints.LogsUseCases.AdminAPICallLogsCSV(r.Context(), actor.Actor(), logsapp.APICallLogQuery{
+	data, err := endpoints.LogsUseCases.AdminAPICallLogsCSV(r.Context(), actor.Actor(), adminapp.APICallLogQuery{
 		AnalyticsQuery: analyticsQueryFromRequest(r),
 		RecordType:     r.URL.Query().Get("recordType"),
 		Keyword:        r.URL.Query().Get("keyword"),
@@ -247,9 +247,9 @@ func (endpoints Endpoints) AdminBatchRecoverAPICallLogs(w http.ResponseWriter, r
 	httpx.OK(w, result)
 }
 
-func analyticsQueryFromRequest(r *http.Request) logsapp.AnalyticsQuery {
+func analyticsQueryFromRequest(r *http.Request) adminapp.AnalyticsQuery {
 	q := r.URL.Query()
-	return logsapp.AnalyticsQuery{
+	return adminapp.AnalyticsQuery{
 		From:       q.Get("from"),
 		To:         q.Get("to"),
 		TZ:         q.Get("tz"),
@@ -270,7 +270,16 @@ func (endpoints Endpoints) AdminSmsLogs(w http.ResponseWriter, r *http.Request) 
 }
 
 func (endpoints Endpoints) AdminSmsStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := endpoints.LogsUseCases.AdminSmsStats(r.URL.Query().Get("date"))
+	day := r.URL.Query().Get("date")
+	var (
+		stats authdto.SmsSendStats
+		err   error
+	)
+	if endpoints.LogsUseCases.AdminSmsStatsContext != nil {
+		stats, err = endpoints.LogsUseCases.AdminSmsStatsContext(r.Context(), day)
+	} else {
+		stats, err = endpoints.LogsUseCases.AdminSmsStats(day)
+	}
 	if err != nil {
 		httpx.FailError(w, err)
 		return

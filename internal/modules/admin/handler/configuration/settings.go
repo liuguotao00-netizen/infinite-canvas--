@@ -92,7 +92,7 @@ func (endpoints Endpoints) AdminSaveSiteSettings(w http.ResponseWriter, r *http.
 
 // AdminSavePublicSettings 保存公开设置并写审计。
 func (endpoints Endpoints) AdminSavePublicSettings(w http.ResponseWriter, r *http.Request) {
-	var settings settingsdto.PublicSetting
+	var settings settingsdto.AdminPublicSettingsPayload
 	if err := httpx.DecodeJSON(w, r, &settings); err != nil {
 		return
 	}

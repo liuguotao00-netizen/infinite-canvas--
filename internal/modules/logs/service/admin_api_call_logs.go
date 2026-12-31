@@ -35,7 +35,7 @@ func EncodeAPICallLogsCSV(logs []logsdto.APICallLogView) []byte {
 	var buffer bytes.Buffer
 	buffer.WriteString("\xEF\xBB\xBF")
 	writer := csv.NewWriter(&buffer)
-	_ = writer.Write(httpx.SafeCSVRow([]string{"时间", "用户", "用户账号", "渠道", "模型", "能力", "类型", "状态", "状态码", "轮询次数", "耗时毫秒", "输入Token", "输出Token", "缓存Token", "预授权(微积分)", "实收(微积分)", "账务状态", "错误码", "错误", "任务ID", "供应商任务ID", "请求方法", "请求路径"}))
+	_ = writer.Write(httpx.SafeCSVRow([]string{"时间", "用户", "用户账号", "渠道", "模型", "能力", "类型", "状态", "状态码", "轮询次数", "耗时毫秒", "输入Token", "输出Token", "缓存Token", "预授权(微积分)", "实收(微积分)", "账务状态", "错误码", "错误", "任务ID", "供应商任务ID", "请求方法", "请求路径", "渠道密钥", "首字延迟毫秒"}))
 	for _, logItem := range logs {
 		reserved, settled, billingStatus := "", "", ""
 		if logItem.BillingAvailable {
@@ -51,6 +51,10 @@ func EncodeAPICallLogsCSV(logs []logsdto.APICallLogView) []byte {
 			outputTokens = strconv.FormatInt(logItem.OutputTokens, 10)
 			cachedTokens = strconv.FormatInt(logItem.CachedTokens, 10)
 		}
+		firstTokenMs := ""
+		if logItem.FirstTokenMs > 0 {
+			firstTokenMs = strconv.FormatInt(logItem.FirstTokenMs, 10)
+		}
 		createdAt := logItem.StartedAt
 		if createdAt.IsZero() {
 			createdAt = logItem.CreatedAt
@@ -60,6 +64,7 @@ func EncodeAPICallLogsCSV(logs []logsdto.APICallLogView) []byte {
 			logsdto.APICallRequestKindLabel(logItem.RequestKind), string(logItem.Status), strconv.Itoa(logItem.StatusCode), strconv.Itoa(logItem.PollCount),
 			strconv.FormatInt(logItem.DurationMs, 10), inputTokens, outputTokens, cachedTokens, reserved, settled, billingStatus,
 			logItem.ErrorCode, logItem.Error, logItem.TaskID, logItem.ProviderRequestID, logItem.Method, logItem.Path,
+			logItem.ChannelKeyMasked, firstTokenMs,
 		}))
 	}
 	writer.Flush()

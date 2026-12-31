@@ -45,6 +45,8 @@ type ApiCallLog struct {
 	TraceID               string        `json:"traceId"`
 	RequestID             string        `json:"requestId"`
 	ChannelID             string        `json:"channelId"`
+	ChannelKeyID          string        `json:"channelKeyId,omitempty"`
+	ChannelKeyMasked      string        `json:"channelKeyMasked,omitempty"`
 	TaskID                string        `json:"taskId,omitempty"`
 	BillingOrderID        string        `json:"billingOrderId,omitempty"`
 	Source                string        `json:"source"`
@@ -59,6 +61,7 @@ type ApiCallLog struct {
 	Status                ApiCallStatus `json:"status"`
 	StatusCode            int           `json:"statusCode"`
 	DurationMs            int64         `json:"durationMs"`
+	FirstTokenMs          int64         `json:"firstTokenMs"`
 	PollCount             int           `json:"pollCount"`
 	ProviderStatus        string        `json:"providerStatus,omitempty"`
 	InputTokens           int64         `json:"inputTokens"`

@@ -17,6 +17,8 @@ type ProviderAnalyticsContext struct {
 	BillingOrderID        string
 	ChannelID             string
 	ChannelName           string
+	ChannelKeyID          string
+	ChannelKeyMasked      string
 	Model                 string
 	Capability            string
 	Operation             string

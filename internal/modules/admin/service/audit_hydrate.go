@@ -319,6 +319,8 @@ func hydrateAuditEventsDisplay(ctx context.Context, db *gorm.DB, items []audit.A
 			}
 		case audit.TargetTypeSystemSetting:
 			label = systemSettingTargetLabel(tid)
+		case audit.TargetTypeGatewayPolicy:
+			label = gatewayPolicyTargetLabel(tid)
 		case audit.TargetTypePaymentProvider:
 			label = paymentProviderTargetLabel(tid)
 		default:
@@ -454,6 +456,17 @@ func extractAuditTargetLabelFromMetadata(raw string) string {
 		}
 	}
 	return ""
+}
+
+func gatewayPolicyTargetLabel(targetID string) string {
+	switch strings.TrimSpace(targetID) {
+	case "route_policy", "default":
+		return "路由与熔断策略"
+	case "generation_policy":
+		return "网关生成策略"
+	default:
+		return strings.TrimSpace(targetID)
+	}
 }
 
 func auditMapKeys(set map[string]struct{}) []string {
