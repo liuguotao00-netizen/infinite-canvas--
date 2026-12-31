@@ -4,8 +4,8 @@
 后端原先按 handler/service/repository/model 技术层平铺，业务边界模糊且存在包级共享状态。重构要求后端按业务能力组织为模块化单体，依赖保持单向且无环；同时明确数据表所有权、只读查询投影与事务所有者，避免“Go import 看似解耦、SQL 与装配仍跨域”的隐式耦合。
 
 ## 决策
-- 业务模块位于 `internal/modules/<capability>/`：`model`、`dto`、`repository`、`service`、`application`、`handler` 按实际归属严格分层。**14 个业务模块彻底拆清 `model/` 与 `dto/`**：带 `gorm:` tag 的数据库表实体统一归各自模块 `model/`（实现 `model.Models() []any`），由 `internal/archtest/model_boundary_test.go` 的 `TestNoCrossModuleModelImport` 强制禁止跨模块导入对方 `model/`；对外 HTTP 与跨模块契约统一归 `dto/`（纯 `json:` tag），由 `TestNoGormTagInDTO` 强制禁止 `dto/` 含 `gorm:` tag（仅对外/跨模块传递的类型在 `dto/` 定义，严禁为纯内部表制造无用同名镜像 `dto`）。
-- 模块间只通过公开业务方法、显式依赖注入或窄业务端口协作，不跨模块导入其他模块的 `model`、`repository`，也不依赖旧技术层。模块依赖白名单（`internal/archtest/deps_test.go`）、循环检测、全 14 模块 `*/application` 禁直写 GORM（`TestNoDirectGormQueriesInApplication`）、全仓储透传上下文（`TestRepositoryRequiresContext`）、未托管裸协程门禁（`TestNoUnmanagedGoroutines`）、双向跨端契约（`TestCrossEndStrictContracts`）与事务参数纪律（`TestNoDiscardedTxParam`，覆盖模块及 `bootstrap`/`platform`，禁止丢弃 `*gorm.DB` 绕回外层连接池）由 `internal/archtest` 零容忍强制。
+- 业务模块位于 `internal/modules/<capability>/`：`model`、`dto`、`repository`、`service`、`application`、`handler` 按实际归属严格分层。**17 个业务模块彻底拆清 `model/` 与 `dto/`**：带 `gorm:` tag 的数据库表实体统一归各自模块 `model/`（实现 `model.Models() []any`），由 `internal/archtest/model_boundary_test.go` 的 `TestNoCrossModuleModelImport` 强制禁止跨模块导入对方 `model/`；对外 HTTP 与跨模块契约统一归 `dto/`（纯 `json:` tag），由 `TestNoGormTagInDTO` 强制禁止 `dto/` 含 `gorm:` tag（仅对外/跨模块传递的类型在 `dto/` 定义，严禁为纯内部表制造无用同名镜像 `dto`）。
+- 模块间只通过公开业务方法、显式依赖注入或窄业务端口协作，不跨模块导入其他模块的 `model`、`repository`，也不依赖旧技术层。模块依赖白名单（`internal/archtest/deps_test.go`）、循环检测、全 17 模块 `*/application` 禁直写 GORM（`TestNoDirectGormQueriesInApplication`）、全仓储透传上下文（`TestRepositoryRequiresContext`）、未托管裸协程门禁（`TestNoUnmanagedGoroutines`）、双向跨端契约（`TestCrossEndStrictContracts`）与事务参数纪律（`TestNoDiscardedTxParam`，覆盖模块及 `bootstrap`/`platform`，禁止丢弃 `*gorm.DB` 绕回外层连接池）由 `internal/archtest` 零容忍强制。
 - 模块公开 API 不提供 `service/operations.go` 隐藏 store 包装入口；`service/public_facade.go` 已全部删除，禁止任何 `type X = model.X` / `type X = repository.X` / `var X = repository.X` 重导出（`TestNoModuleFacadeReexports` 零容忍）；跨模块用例以显式 `store` 参数的公开函数、`Service` 方法或模块 `dto` 暴露。
 - 登录用户/操作者 DTO 统一在 `internal/shared/userprincipal`，各 handler/application 复用同一类型，禁止重复定义 `AuthUser`/`Actor` 并逐字段复制；`Actor` 含 `UserGroup` 字段，`users/dto.AdminUser` 仅复用 `users/dto.User` 并附加投影 `credits`。
 - `generation/application.Deps` 按领域拆分为 `IdentityDeps/SettingsDeps/ChannelDeps/WorkflowDeps/BillingDeps/LogDeps/StorageDeps/MediaDeps/RuntimeDeps/AdminDeps` 分组；handler/bootstrap 在任务、支付、设置、资源、会话日志等契约上直接消费模块 `dto`/公开 service 类型，禁止全字段 DTO 复制映射。
@@ -27,6 +27,6 @@
 - `internal/shared` 只保留纯共享类型与规则（无 GORM 与云厂商 SDK）；管理审计持久化归 `internal/platform/audit`，对象存储驱动归 `internal/platform/storage`。
 
 ## 结果
-当前 `internal/modules/{settings,logs,users,auth,storage,billing,channels,payment,generation,canvas,workflows,agent,analytics,admin}` 承载业务代码；其中 `agent` 为严格端口边界模块（`allowedModuleDeps["agent"] = {}`，外部能力全部由 `internal/bootstrap/agentadapters` 注入）；旧 `internal/service`、`internal/handler`、`internal/repository`、`internal/model` 不再参与构建。`analytics` 为只读聚合模块，不拥有写层/表，通过注入 reader 读取各域公开投影。
+当前 `internal/modules/{settings,knowledge,poselibrary,logs,users,auth,storage,billing,channels,payment,generation,canvas,workflows,bridge,agent,analytics,admin}` 承载业务代码；其中 `agent` 为严格端口边界模块（`allowedModuleDeps["agent"] = {}`，外部能力全部由 `internal/bootstrap/agentadapters` 注入），`bridge` 与 `agent` 保持零互导正交同级关系（仅经 `bootstrap/agentadapters` 的 `LocalBridgePort` 与 `ExternalAgentToolPort` 窄接口双向接线）；旧 `internal/service`、`internal/handler`、`internal/repository`、`internal/model` 不再参与构建。`analytics` 为只读聚合模块，不拥有写层/表，通过注入 reader 读取各域公开投影。
 
 仓储跨域 service 调用已清零并由 `archtest` 守卫；`bootstrap` 仅保留跨域 DTO 投影与端口映射，不作为新业务规则落点。

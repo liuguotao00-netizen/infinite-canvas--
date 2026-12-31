@@ -106,9 +106,11 @@ type agentWiringDeps struct {
 	GenerationApp generationapp.Service
 	UsersApp      usersapp.Service
 	ChannelsApp   channelsapp.Service
+	KnowledgeApp  *knowledgeapp.Service
 	Videos        *canvas.VideoAnalyses
 	StorageSvc    *storagesvc.Service
 	SettingsApp   settingsapp.Service
+	LocalBridge   agentdto.LocalBridgePort
 	Broker        *agentapp.EventBroker
 	Runner        runtime.Runner
 	BridgePort    agentapp.BridgePort
@@ -130,11 +132,17 @@ func wireAgentWithHealth(deps agentWiringDeps) *agentapp.Service {
 	if deps.StorageSvc != nil {
 		imagePreparePort = agentadapters.ImagePrepareAdapter{Storage: deps.StorageSvc}
 	}
+	knowledgeSvc := deps.KnowledgeApp
+	if knowledgeSvc == nil {
+		knowledgeSvc = knowledgeapp.New(deps.Store)
+	}
 	ports := agentapp.Ports{
 		Execution: agentapp.ExecutionPorts{
 			ModelStep:     modelStepAdapter,
 			Skills:        agentadapters.SkillAdapter{Store: deps.Store},
-			Knowledge:     agentadapters.KnowledgeAdapter{Knowledge: knowledgeapp.New(deps.Store)},
+			Knowledge:     agentadapters.KnowledgeAdapter{Knowledge: knowledgeSvc},
+			AnchorCards:   agentadapters.AnchorCardAdapter{Users: deps.UsersApp, Storage: deps.StorageSvc},
+			LocalBridge:   deps.LocalBridge,
 			RuntimePolicy: agentadapters.RuntimePolicyAdapter{Store: deps.Store},
 		},
 		Workspace: agentapp.WorkspacePorts{

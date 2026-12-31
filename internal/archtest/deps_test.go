@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,6 +110,7 @@ var allowedModuleDeps = map[string]map[string]bool{
 	},
 	"canvas":    {"generation": true, "storage": true, "logs": true, "settings": true},
 	"workflows": {"generation": true, "channels": true, "storage": true, "logs": true, "settings": true},
+	"bridge":    {"canvas": true, "users": true, "knowledge": true, "storage": true, "billing": true, "channels": true, "generation": true, "settings": true, "logs": true},
 	"analytics": {"logs": true, "generation": true, "billing": true, "users": true, "storage": true, "channels": true},
 	"agent":     {},
 	"admin": {
@@ -848,4 +851,252 @@ func TestNoModuleFacadeReexports(t *testing.T) {
 		}
 	}
 	assertNoViolations(t, "module-facade-reexport", "禁止模块门面重导出 model/repository（对外 DTO 归属 dto 包，窄能力为显式函数）", violations)
+}
+
+var (
+	rawSQLFromJoinTablePattern = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+(?:"?[a-zA-Z_][a-zA-Z0-9_]*"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)"?`)
+	rawSQLCTEAliasPattern      = regexp.MustCompile(`(?i)(?:\bWITH(?:\s+RECURSIVE)?|,)\s*"?([a-zA-Z_][a-zA-Z0-9_]*)"?\s*(?:\([^)]*\))?\s+AS\s*\(`)
+	rawSQLContextPattern       = regexp.MustCompile(`(?i)(?:\b(?:SELECT|DELETE|UPDATE|INSERT|WITH|WHERE|JOIN|GROUP\s+BY|ORDER\s+BY|HAVING|UNION|LIMIT|OFFSET|RETURNING|FOR\s+UPDATE|FOR\s+SHARE)\b|^\s*FROM\s+)`)
+)
+
+// foldConstantStringExpr 递归折叠常量字符串字面量与 `+` 二元拼接表达式（含括号），
+// 防止跨行字符串拼接绕过静态 SQL 扫描。
+func foldConstantStringExpr(expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		v, err := strconv.Unquote(e.Value)
+		if err != nil {
+			return "", false
+		}
+		return v, true
+	case *ast.ParenExpr:
+		return foldConstantStringExpr(e.X)
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		left, okL := foldConstantStringExpr(e.X)
+		if !okL {
+			return "", false
+		}
+		right, okR := foldConstantStringExpr(e.Y)
+		if !okR {
+			return "", false
+		}
+		return left + right, true
+	default:
+		return "", false
+	}
+}
+
+// collectAdditiveStringText 展开字符串 `+` 拼接树，折叠连续常量片段并以空格替代非常量插值，
+// 同时标记已消费的 `+` 节点与字符串字面量避免重复检查，非常量插值内部子表达式仍由外层遍历检查。
+func collectAdditiveStringText(expr ast.Expr, consumed map[ast.Node]bool) (string, bool) {
+	var b strings.Builder
+	hasStringLit := false
+	var walk func(n ast.Expr)
+	walk = func(n ast.Expr) {
+		switch e := n.(type) {
+		case *ast.ParenExpr:
+			walk(e.X)
+		case *ast.BinaryExpr:
+			if e.Op == token.ADD {
+				consumed[e] = true
+				walk(e.X)
+				walk(e.Y)
+				return
+			}
+			b.WriteByte(' ')
+		case *ast.BasicLit:
+			if e.Kind == token.STRING {
+				if v, err := strconv.Unquote(e.Value); err == nil {
+					consumed[e] = true
+					hasStringLit = true
+					b.WriteString(v)
+					return
+				}
+			}
+			b.WriteByte(' ')
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	walk(expr)
+	return b.String(), hasStringLit
+}
+
+// extractSQLCTEAliases 提取单条 SQL 语句中由 WITH [RECURSIVE] 声明的全部 CTE 局部别名（小写）。
+func extractSQLCTEAliases(sqlText string) map[string]bool {
+	aliases := map[string]bool{}
+	if !strings.Contains(strings.ToUpper(sqlText), "WITH") {
+		return aliases
+	}
+	for _, match := range rawSQLCTEAliasPattern.FindAllStringSubmatch(sqlText, -1) {
+		aliases[strings.ToLower(match[1])] = true
+	}
+	return aliases
+}
+
+// normalizeTableArgName 从 GORM .Table("...") 参数中提取主表名（剥离引号、schema 前缀及尾部别名）。
+func normalizeTableArgName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "(") {
+		return ""
+	}
+	first := strings.Fields(trimmed)[0]
+	if idx := strings.LastIndex(first, "."); idx >= 0 {
+		first = first[idx+1:]
+	}
+	first = strings.Trim(first, "\"'`")
+	return strings.ToLower(first)
+}
+
+func checkCrossLayerTableRef(fromModule, from, table string, tableOwner map[string]string, violations *[]violation) {
+	owner, known := tableOwner[table]
+	if !known || owner == fromModule {
+		return
+	}
+	if !allowedModuleDeps[fromModule][owner] {
+		*violations = append(*violations, violation{
+			Kind: "repo-raw-sql-cross-layer-join",
+			From: from,
+			To:   owner + "." + table,
+		})
+	}
+}
+
+func inspectRawSQLCrossLayerTables(fromModule, from string, file *ast.File, tableOwner map[string]string) []violation {
+	var violations []violation
+	consumed := map[ast.Node]bool{}
+
+	scanSQL := func(sqlText string) {
+		if !rawSQLContextPattern.MatchString(sqlText) {
+			return
+		}
+		cteAliases := extractSQLCTEAliases(sqlText)
+		for _, match := range rawSQLFromJoinTablePattern.FindAllStringSubmatch(sqlText, -1) {
+			table := strings.ToLower(match[1])
+			if cteAliases[table] {
+				continue
+			}
+			checkCrossLayerTableRef(fromModule, from, table, tableOwner, &violations)
+		}
+	}
+
+	ast.Inspect(file, func(node ast.Node) bool {
+		if node == nil {
+			return false
+		}
+		switch n := node.(type) {
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel != nil && sel.Sel.Name == "Table" && len(n.Args) >= 1 {
+				if rawTable, ok := foldConstantStringExpr(n.Args[0]); ok {
+					if table := normalizeTableArgName(rawTable); table != "" {
+						checkCrossLayerTableRef(fromModule, from, table, tableOwner, &violations)
+					}
+				}
+			}
+		case *ast.BinaryExpr:
+			if n.Op == token.ADD && !consumed[n] {
+				if folded, ok := collectAdditiveStringText(n, consumed); ok {
+					scanSQL(folded)
+				}
+			}
+		case *ast.BasicLit:
+			if n.Kind == token.STRING && !consumed[n] {
+				if sqlText, err := strconv.Unquote(n.Value); err == nil {
+					scanSQL(sqlText)
+				}
+			}
+		}
+		return true
+	})
+	return violations
+}
+
+// TestRepositoryRawSQLNoCrossLayerTableJoin 永久防反弹门禁：
+// 静态扫描全部业务模块 repository/ 与 service/ 包中的原生 SQL 字符串（含常量 `+` 拼接）与 GORM `.Table("...")` 调用，
+// 禁止任何模块越权引用不在 allowedModuleDeps 白名单内的其他业务模块表（自动排除本 SQL 内 WITH CTE 局部别名）。
+func TestRepositoryRawSQLNoCrossLayerTableJoin(t *testing.T) {
+	tableOwner := map[string]string{}
+	for _, model := range runtimeModelInstances() {
+		namer, ok := model.(tableNamer)
+		if !ok {
+			continue
+		}
+		typ := reflect.TypeOf(model)
+		for typ.Kind() == reflect.Ptr {
+			typ = typ.Elem()
+		}
+		if mod, ok := moduleName(typ.PkgPath()); ok {
+			tableOwner[namer.TableName()] = mod
+		}
+	}
+
+	graph := loadTestGraph(t)
+	const prefix = "mfncanvas/internal/modules/"
+	var violations []violation
+	for _, importPath := range graph.Order {
+		if !strings.HasPrefix(importPath, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(importPath, prefix)
+		parts := strings.Split(rest, "/")
+		if len(parts) < 2 || (parts[1] != "repository" && parts[1] != "service") {
+			continue
+		}
+		fromModule := parts[0]
+		pkg := graph.Packages[importPath]
+		for _, parsed := range parsePackageFiles(t, pkg) {
+			from := pkg.ImportPath + "/" + parsed.Name
+			violations = append(violations, inspectRawSQLCrossLayerTables(fromModule, from, parsed.File, tableOwner)...)
+		}
+	}
+	assertNoViolations(t, "repo-raw-sql-cross-layer-join", "repository/service 原生 SQL 与 .Table() 禁止跨模块越层引用不在 DAG 白名单内的表（请将聚合查询上移至顶层模块或由应用层组装）", violations)
+}
+
+// TestRepositoryRawSQLNoCrossLayerTableJoinDetectsBypassPatterns 验证加固后的门禁能精准拦截跨行拼接、FROM/JOIN、.Table() 且正确放行 CTE 别名与白名单表。
+func TestRepositoryRawSQLNoCrossLayerTableJoinDetectsBypassPatterns(t *testing.T) {
+	tableOwner := map[string]string{
+		"api_call_logs":  "logs",
+		"settings":       "settings",
+		"tasks":          "generation",
+		"billing_orders": "billing",
+		"users":          "users",
+	}
+	src := `package repository
+
+func queries(db any, cond string) {
+	// 1. 跨行 + 拼接 FROM 越权表（logs 不允许依赖 generation）
+	_ = "SELECT id " +
+		"FROM " +
+		"tasks WHERE " + cond
+	// 2. JOIN 越权表（logs 不允许依赖 billing）
+	_ = "SELECT a.id FROM api_call_logs a JOIN \"billing_orders\" b ON a.id = b.id"
+	// 3. .Table() 字面量越权表（logs 不允许依赖 users）
+	_ = db.Table("users AS u")
+	// 4. CTE 局部别名与业务表同名不应误报，合法白名单表 settings 也不应误报
+	_ = "WITH tasks AS (SELECT key FROM settings) SELECT * FROM tasks"
+	// 5. 普通英文错误提示不含 SQL 上下文，不应误报
+	_ = "failed to load state from tasks cache"
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "sample.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := inspectRawSQLCrossLayerTables("logs", "sample.go", file, tableOwner)
+	gotKeys := make([]string, 0, len(got))
+	for _, v := range got {
+		gotKeys = append(gotKeys, v.To)
+	}
+	sort.Strings(gotKeys)
+	want := []string{"billing.billing_orders", "generation.tasks", "users.users"}
+	if strings.Join(gotKeys, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected cross-layer SQL violations: got=%v want=%v", gotKeys, want)
+	}
 }

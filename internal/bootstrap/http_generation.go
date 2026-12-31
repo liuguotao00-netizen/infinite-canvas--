@@ -36,5 +36,12 @@ func bindGenerationHTTP(app generationapp.Service, runtime *genmod.Runtime) gene
 			ExecuteDirectVoiceDesign: app.ExecuteDirectVoiceDesign,
 			ExecuteDirectVoiceClone:  app.ExecuteDirectVoiceClone,
 		},
+		ProductCardVisionUseCases: generationhandler.ProductCardVisionUseCases{
+			AnalyzeProductCard: app.AnalyzeProductCard,
+		},
+		GenerationPolicyUseCases: generationhandler.GenerationPolicyUseCases{
+			AdminGetGenerationPolicy:  app.AdminGetGenerationPolicy,
+			AdminSaveGenerationPolicy: app.AdminSaveGenerationPolicy,
+		},
 	}
 }

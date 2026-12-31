@@ -11,6 +11,7 @@ import (
 	billingdto "mfncanvas/internal/modules/billing/dto"
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	canvassvc "mfncanvas/internal/modules/canvas/service"
+	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationdto "mfncanvas/internal/modules/generation/dto"
 	generationsvc "mfncanvas/internal/modules/generation/service"
 	logsdto "mfncanvas/internal/modules/logs/dto"
@@ -30,7 +31,8 @@ func newAnalyticsService(db *gorm.DB) analytics.Service {
 			return logssvc.AnalyticsCreateAPICallLogsPage(db.WithContext(ctx), filter, afterCreatedAt, afterID, limit)
 		},
 		Export: func(ctx context.Context, filter logsdto.AnalyticsFilter, afterCreatedAt time.Time, afterID string, limit int) ([]logsdto.CallMetric, error) {
-			return logssvc.AnalyticsAPICallLogsPage(db.WithContext(ctx), filter, afterCreatedAt, afterID, limit)
+			// 与仪表盘统计统一仅导出口径一致的 create 主请求，避免把轮询/取消日志混入运营报表。
+			return logssvc.AnalyticsCreateAPICallLogsPage(db.WithContext(ctx), filter, afterCreatedAt, afterID, limit)
 		},
 		Orders: func(ctx context.Context, f logsdto.AnalyticsFilter, afterCreatedAt, afterID string, limit int) ([]billingdto.OrderMetric, error) {
 			return billingsvc.AnalyticsSettledBillingOrdersPage(db.WithContext(ctx), billingdto.OrderFilter{
@@ -56,6 +58,16 @@ func newAnalyticsService(db *gorm.DB) analytics.Service {
 		},
 		Resources: func(ctx context.Context, ids []string, from, to time.Time) (map[string]int64, error) {
 			return storagesvc.ActivityCounts(db.WithContext(ctx), ids, from, to)
+		},
+		ModelPerformance: func(ctx context.Context, filter logsdto.ModelPerformanceFilter) (*logsdto.ModelPerformanceRawAggregate, error) {
+			return logssvc.ModelPerformanceAggregates(ctx, db, filter)
+		},
+		ModelPerformanceCredits: func(ctx context.Context, filter billingdto.ModelPerformanceCreditsFilter) (*billingdto.ModelPerformanceCreditsAggregate, error) {
+			return billingsvc.QuerySettledCreditsForPerformance(ctx, db, filter)
+		},
+		ChannelNames: func(ctx context.Context, ids []string) (map[string]string, error) {
+			_ = ids
+			return channelssvc.HistoricalSystemChannelNames(db.WithContext(ctx))
 		},
 	}
 }

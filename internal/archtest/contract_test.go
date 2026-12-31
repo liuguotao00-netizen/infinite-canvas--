@@ -127,25 +127,39 @@ func TestHighRiskHTTPContractJSONKeys(t *testing.T) {
 		}
 	}
 
-	// 3) 设置：公开设置/功能开关/运行时策略 DTO 与前端类型关键字段一致。
+	// 3) 设置：公开设置（前台 5 键 PublicSetting vs 管理端子域 4 键 AdminPublicSettingsPayload）/功能开关/运行时策略 DTO 与前端类型关键字段一致。
 	settingsSource := readRepoFile(t, "web/src/shared/types/public-settings.ts")
-	settingsTS := tsBlockKeys(tsTypeBlock(settingsSource, "AdminPublicSettings"))
-	for key := range tsBlockKeys(tsTypeBlock(settingsSource, "AdminPublicModelChannelSettings")) {
-		settingsTS[key] = true
+	adminPublicTS := tsBlockKeys(tsTypeBlock(settingsSource, "AdminPublicSettings"))
+	publicSettingsTS := map[string]bool{}
+	for key := range adminPublicTS {
+		publicSettingsTS[key] = true
+	}
+	if start := strings.Index(settingsSource, "export type PublicSettings ="); start >= 0 {
+		for key := range tsBlockKeys(settingsSource[start:]) {
+			publicSettingsTS[key] = true
+		}
+	}
+	modelChannelTS := tsBlockKeys(tsTypeBlock(settingsSource, "AdminPublicModelChannelSettings"))
+	for key := range structJSONKeys(reflect.TypeOf(settingsdto.AdminPublicSettingsPayload{})) {
+		if !adminPublicTS[key] {
+			t.Errorf("设置契约漂移：后端 AdminPublicSettingsPayload 字段 %q 未出现在前端 AdminPublicSettings", key)
+		}
+	}
+	if adminPublicTS["generationPolicy"] {
+		t.Error("设置契约漂移：前端 AdminPublicSettings 不得包含前台只读派生字段 generationPolicy")
 	}
 	for key := range structJSONKeys(reflect.TypeOf(settingsdto.PublicSetting{})) {
-		if !settingsTS[key] && key != "site" {
-			t.Errorf("设置契约漂移：后端 PublicSetting 字段 %q 未出现在前端 AdminPublicSettings", key)
+		if !publicSettingsTS[key] {
+			t.Errorf("设置契约漂移：后端 PublicSetting 字段 %q 未出现在前端 PublicSettings", key)
 		}
 	}
 	for key := range structJSONKeys(reflect.TypeOf(settingsdto.PublicModelChannelSetting{})) {
-		if !settingsTS[key] {
+		if !modelChannelTS[key] {
 			t.Errorf("设置契约漂移：后端 PublicModelChannelSetting 字段 %q 未出现在前端 AdminPublicModelChannelSettings", key)
 		}
 	}
-	featureTS := tsBlockKeys(tsTypeBlock(settingsSource, "AdminPublicSettings"))
 	for key := range structJSONKeys(reflect.TypeOf(settingsdto.PublicFeatureAvailability{})) {
-		if !featureTS[key] && !strings.Contains(settingsSource, key+":") {
+		if !adminPublicTS[key] && !strings.Contains(settingsSource, key+":") {
 			t.Errorf("设置契约漂移：后端 PublicFeatureAvailability 字段 %q 未出现在前端公开设置类型", key)
 		}
 	}
@@ -176,7 +190,7 @@ func TestHighRiskHTTPContractJSONKeys(t *testing.T) {
 		{"payment", reflect.TypeOf(settingsdto.PrivatePaymentSetting{}), "AdminPrivatePaymentSettings", adminSettingsSource},
 		{"sms", reflect.TypeOf(settingsdto.AdminSmsSettingsPayload{}), "AdminSmsSettingsSavePayload", adminSettingsSource},
 		{"storage", reflect.TypeOf(storagedto.AdminPrivateStorageSettingView{}), "AdminPrivateStorageSettings", adminSettingsSource},
-		{"public", reflect.TypeOf(settingsdto.PublicSetting{}), "AdminPublicSettings", settingsSource},
+		{"public", reflect.TypeOf(settingsdto.AdminPublicSettingsPayload{}), "AdminPublicSettings", settingsSource},
 	}
 	for _, check := range subDomainChecks {
 		tsKeys := tsBlockKeys(tsTypeBlock(check.source, check.tsType))
@@ -185,9 +199,6 @@ func TestHighRiskHTTPContractJSONKeys(t *testing.T) {
 			continue
 		}
 		for key := range structJSONKeys(check.goType) {
-			if check.name == "public" && key == "site" {
-				continue
-			}
 			if !tsKeys[key] {
 				t.Errorf("设置子域 %s 契约漂移：后端字段 %q 未出现在前端 %s", check.name, key, check.tsType)
 			}
@@ -627,7 +638,7 @@ func TestBillingReviewRoutesContract(t *testing.T) {
 // TestSettingsStrictAndFeatureContract 固化公开设置字段、严格解析与行锁并发保存实现。
 func TestSettingsStrictAndFeatureContract(t *testing.T) {
 	assertKeySets(t, "PublicFeatureAvailability", structJSONKeys(reflect.TypeOf(settingsdto.PublicFeatureAvailability{})),
-		[]string{"creditsEnabled", "frontendModelsEnabled", "pluginCenterEnabled", "systemPluginsVisibleToUsers"})
+		[]string{"creditsEnabled", "frontendModelsEnabled", "pluginCenterEnabled", "systemPluginsVisibleToUsers", "localBridgeEnabled"})
 	publicKeys := structJSONKeys(reflect.TypeOf(settingsdto.PublicSetting{}))
 	for _, key := range []string{"modelChannel", "auth", "site", "features"} {
 		if !publicKeys[key] {

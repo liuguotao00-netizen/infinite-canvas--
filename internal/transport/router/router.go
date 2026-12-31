@@ -9,6 +9,7 @@ import (
 	analyticshandler "mfncanvas/internal/modules/analytics/handler"
 	authhandler "mfncanvas/internal/modules/auth/handler"
 	billinghandlercredits "mfncanvas/internal/modules/billing/handler/credits"
+	bridgehandler "mfncanvas/internal/modules/bridge/handler"
 	canvashandler "mfncanvas/internal/modules/canvas/handler"
 	channelshandler "mfncanvas/internal/modules/channels/handler"
 	channelshandlerproxy "mfncanvas/internal/modules/channels/handler/proxy"
@@ -35,7 +36,6 @@ import (
 	"mfncanvas/internal/platform/ratelimit"
 	"mfncanvas/internal/shared/workspace"
 	"net/http"
-	"os"
 
 	platformredis "mfncanvas/internal/platform/redis"
 	"mfncanvas/internal/transport/middleware"
@@ -56,6 +56,7 @@ type Deps struct {
 	Admin         adminhandler.Endpoints
 	Analytics     analyticshandler.Endpoints
 	Agent         agenthandler.Endpoints
+	Bridge        bridgehandler.Endpoints
 	Proxy         channelshandlerproxy.Endpoints
 	Auth          authhandler.Endpoints
 	Billing       billinghandlercredits.Endpoints
@@ -99,7 +100,7 @@ func New(deps Deps) *gin.Engine {
 	}
 	limiter := deps.RateLimiter
 	// 未显式配置 GIN_MODE 时使用 release，避免 Gin 默认调试文本污染结构化 JSON 日志。
-	if config.Cfg.GinMode == "" && os.Getenv("GIN_MODE") == "" {
+	if config.Cfg.GinMode == "" {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	router := gin.New()
@@ -211,6 +212,12 @@ func New(deps Deps) *gin.Engine {
 	api.HEAD("/public/resources/:id/file", func(c *gin.Context) {
 		deps.Storage.PublicResourceFile(c.Writer, c.Request, c.Param("id"))
 	})
+	api.GET("/public/ephemeral-media/:date/:name", func(c *gin.Context) {
+		deps.Storage.PublicEphemeralMedia(c.Writer, c.Request, c.Param("date"), c.Param("name"))
+	})
+	api.HEAD("/public/ephemeral-media/:date/:name", func(c *gin.Context) {
+		deps.Storage.PublicEphemeralMedia(c.Writer, c.Request, c.Param("date"), c.Param("name"))
+	})
 	api.GET("/public/canvas-shares/:token", func(c *gin.Context) {
 		deps.Canvas.PublicCanvasShare(c.Writer, c.Request, c.Param("token"))
 	})
@@ -221,6 +228,7 @@ func New(deps Deps) *gin.Engine {
 		deps.Canvas.PublicCanvasShareResource(c.Writer, c.Request, c.Param("token"), c.Param("resourceId"))
 	})
 	registerPublicAPIRoutes(api, deps)
+	registerBridgeRoutes(api, deps)
 	registerV1Routes(api, deps)
 	registerAdminAPIRoutes(api, deps)
 

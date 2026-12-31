@@ -232,6 +232,33 @@ func newStorageService(
 		OutboundPool: pool,
 		Admission:    storageAdmissionAdapter{store: store},
 		Metrics:      metrics,
+		// 24h 孤儿 ready 资源兜底 GC 的跨模块活跃引用复核：
+		// StorageBlockingReferenceOwnerTypes 刻意不含作品历史日志，此处补查 image_generation_log 与 video_generation_log，
+		// 防止仅存在于用户 /image 或 /video 历史作品中的 ready 资源被孤儿 GC 误删。
+		IsResourceReferencedByOtherModules: func(tx *gorm.DB, resourceIDs []string) (map[string]bool, error) {
+			if len(resourceIDs) == 0 {
+				return map[string]bool{}, nil
+			}
+			db := tx
+			if db == nil {
+				db = store
+			}
+			txCtx := context.Background()
+			if db != nil && db.Statement != nil && db.Statement.Context != nil {
+				txCtx = db.Statement.Context
+			}
+			return storagesvc.BlockedResourceIDsTx(
+				txCtx,
+				db,
+				resourceIDs,
+				[]string{
+					storagedto.ResourceReferenceOwnerImageLog,
+					storagedto.ResourceReferenceOwnerVideoLog,
+				},
+				"",
+				nil,
+			)
+		},
 	})
 }
 

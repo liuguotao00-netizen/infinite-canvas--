@@ -25,6 +25,7 @@ func bindStorageHTTP(storageService storagesvc.Service) storagehandler.Endpoints
 			GetPublicReadyResource: func(ctx context.Context, id string, expires string, signature string, variant string) (storagedto.Resource, error) {
 				return storageService.WithContext(ctx).GetPublicReadyResource(id, expires, signature, variant)
 			},
+			OpenPublicEphemeralMedia: storageService.OpenPublicEphemeralMedia,
 			OpenResourceFile: func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error) {
 				return storageService.WithContext(ctx).OpenResourceFileContext(ctx, resource, variant, rangeHeader)
 			},

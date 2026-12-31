@@ -114,6 +114,9 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.GET("/channels/models/bindable-protocols", gin.WrapF(deps.Admin.AdminChannelModelBindableProtocols))
 	admin.GET("/channels/models", gin.WrapF(deps.Admin.AdminAllChannelModels))
 	admin.GET("/channels/models/health", gin.WrapF(deps.Admin.AdminChannelModelsHealth))
+	admin.POST("/channels/models/reference-pricing", gin.WrapF(deps.Channels.AdminLookupReferencePricing))
+	admin.GET("/channels/route-policy", gin.WrapF(deps.Channels.AdminGetRoutePolicy))
+	admin.PUT("/channels/route-policy", gin.WrapF(deps.Channels.AdminSaveRoutePolicy))
 	admin.POST("/channels/models/batch-update", gin.WrapF(deps.Admin.AdminBatchUpdateAllChannelModels))
 	admin.GET("/channels/model-capability-defaults", gin.WrapF(deps.Admin.AdminCapabilityDefaults))
 	admin.GET("/channels/model-capability-presets", gin.WrapF(deps.Channels.AdminVideoModelPresets))
@@ -128,11 +131,30 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	admin.DELETE("/channels/model-capability-templates/:id", func(c *gin.Context) {
 		deps.Admin.AdminCapabilityTemplateByID(c.Writer, c.Request, c.Param("id"))
 	})
+	admin.POST("/channels/monitor/run", gin.WrapF(deps.Channels.AdminRunChannelMonitor))
 	admin.PATCH("/channels/:id", func(c *gin.Context) {
 		deps.Admin.AdminUpdateChannel(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.DELETE("/channels/:id", func(c *gin.Context) {
 		deps.Admin.AdminDeleteChannel(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.GET("/channels/:id/keys", func(c *gin.Context) {
+		deps.Channels.AdminGetChannelKeyPool(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/channels/:id/keys", func(c *gin.Context) {
+		deps.Channels.AdminAddChannelKeys(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.PATCH("/channels/:id/keys/:keyId", func(c *gin.Context) {
+		deps.Channels.AdminUpdateChannelKey(c.Writer, c.Request, c.Param("id"), c.Param("keyId"))
+	})
+	admin.DELETE("/channels/:id/keys/:keyId", func(c *gin.Context) {
+		deps.Channels.AdminDeleteChannelKey(c.Writer, c.Request, c.Param("id"), c.Param("keyId"))
+	})
+	admin.POST("/channels/:id/keys/recover", func(c *gin.Context) {
+		deps.Channels.AdminRecoverChannelKeys(c.Writer, c.Request, c.Param("id"))
+	})
+	admin.POST("/channels/:id/probe", func(c *gin.Context) {
+		deps.Channels.AdminProbeChannelKeys(c.Writer, c.Request, c.Param("id"))
 	})
 	admin.POST("/channels/:id/duplicate", func(c *gin.Context) {
 		deps.Admin.AdminDuplicateChannel(c.Writer, c.Request, c.Param("id"))
@@ -279,6 +301,13 @@ func registerAdminAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	}}.AdminSaveBillingAutoRefundSetting))
 	admin.GET("/settings/features", gin.WrapF(deps.Settings.AdminFeatureAvailability))
 	admin.PUT("/settings/features", gin.WrapF(deps.Settings.AdminSaveFeatureAvailability))
+	admin.GET("/generation-policy", gin.WrapF(deps.Generation.AdminGenerationPolicy))
+	admin.PUT("/generation-policy", gin.WrapF(deps.Generation.AdminSaveGenerationPolicy))
+	admin.GET("/analytics/model-performance", func(c *gin.Context) {
+		deps.Analytics.AdminModelPerformance(c.Writer, c.Request, analytics.ModelPerformanceQuery{
+			Window: c.Query("window"), From: c.Query("from"), To: c.Query("to"), Capability: c.Query("capability"), ChannelID: c.Query("channelId"), Model: c.Query("model"), TZ: c.Query("tz"),
+		})
+	})
 	admin.GET("/analytics/overview", func(c *gin.Context) {
 		deps.Analytics.AdminAnalyticsOverview(c.Writer, c.Request, analytics.Query{
 			From: c.Query("from"), To: c.Query("to"), TZ: c.Query("tz"), UserID: c.Query("userId"), Model: c.Query("model"), ChannelID: c.Query("channelId"), Capability: c.Query("capability"),

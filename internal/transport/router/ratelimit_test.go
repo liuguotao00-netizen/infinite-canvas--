@@ -164,3 +164,80 @@ func TestRoutesHigh14RateLimitCoverageAndMetricsCounter(t *testing.T) {
 		})
 	}
 }
+
+func TestRoutesBridgeAndMCPRateLimits(t *testing.T) {
+	server := miniredis.RunT(t)
+	prevAddr, prevPrefix := config.Cfg.RedisAddr, config.Cfg.RedisPrefix
+	config.Cfg.RedisAddr, config.Cfg.RedisPrefix = server.Addr(), "test-router-rl-bridge"
+	t.Cleanup(func() {
+		config.Cfg.RedisAddr, config.Cfg.RedisPrefix = prevAddr, prevPrefix
+	})
+	redisManager := platformredis.NewManager()
+	t.Cleanup(func() { _ = redisManager.Close() })
+
+	metrics := observability.NewMetrics()
+	authUser := usersdto.AuthUser{ID: "user-rl-bridge", Username: "tester", Role: usersdto.UserRoleUser}
+	engine := New(Deps{
+		Redis:   redisManager,
+		Metrics: metrics,
+		CurrentUser: func(_ context.Context, token string) (usersdto.AuthUser, bool) {
+			if token == "valid-token" {
+				return authUser, true
+			}
+			return usersdto.AuthUser{}, false
+		},
+		RequireWritable: func(string) error { return nil },
+	})
+
+	cases := []struct {
+		name     string
+		method   string
+		path     string
+		token    string
+		attempts int
+		wantRule string
+	}{
+		{name: "bridge_pairing_create", method: http.MethodPost, path: "/api/bridge/device-authorizations", token: "", attempts: 15, wantRule: "bridge_pairing_create"},
+		{name: "bridge_pairing_poll", method: http.MethodPost, path: "/api/bridge/device-authorizations/token", token: "", attempts: 35, wantRule: "bridge_pairing_poll_refresh"},
+		{name: "bridge_pairing_code_shared", method: http.MethodGet, path: "/api/bridge/device-authorizations/preview?code=ABCD-EFGH", token: "valid-token", attempts: 15, wantRule: "bridge_pairing_code"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var hit429 bool
+			for i := 0; i < tc.attempts; i++ {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(tc.method, "http://canvas.example.com"+tc.path, strings.NewReader(`{}`))
+				req.Host = "canvas.example.com"
+				req.RemoteAddr = "198.51.100.88:44321"
+				if tc.token != "" {
+					req.Header.Set("Authorization", "Bearer "+tc.token)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				engine.ServeHTTP(rec, req)
+				if rec.Code == http.StatusTooManyRequests {
+					hit429 = true
+					break
+				}
+			}
+			if !hit429 {
+				t.Fatalf("expected %s %s to trigger 429 within %d requests", tc.method, tc.path, tc.attempts)
+			}
+			if got := metrics.SampleValue("mfncanvas_http_rate_limited_total", map[string]string{"rule": tc.wantRule}); got < 1 {
+				t.Fatalf("mfncanvas_http_rate_limited_total{rule=%q} = %v, want >= 1", tc.wantRule, got)
+			}
+		})
+	}
+
+	// 验证 preview 与 approve 共用同一个 bridge_pairing_code 限流桶（前面 preview 已耗尽该 User+IP 额度，立刻调 approve 也必须 429）
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://canvas.example.com/api/bridge/device-authorizations/approve", strings.NewReader(`{}`))
+	req.Host = "canvas.example.com"
+	req.RemoteAddr = "198.51.100.88:44321"
+	req.Header.Set("Authorization", "Bearer valid-token")
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected approve to share bridge_pairing_code bucket with preview and return 429, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

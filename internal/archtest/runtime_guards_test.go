@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"mfncanvas/internal/platform/observability"
 )
 
 func httpImportAlias(file *ast.File) (string, bool) {
@@ -230,6 +232,7 @@ var allowedManagedGoroutines = map[string]string{
 	"internal/modules/agent/handler/bridge/server.go:Server.startLocked":                                        "受控共享 Bridge HTTP Server 监听循环（Close 等待 serveDone）",
 	"internal/modules/agent/runtime/process_runner.go:Manager.Start":                                            "单次本地 Pi 子进程 stdin/stdout/stderr/wait 管道结构化并发",
 	"internal/modules/auth/service/sms/worker.go:RunWorker":                                                     "由 Lifecycle.GoWorker 托管的短信发送工作池",
+	"internal/modules/bridge/handler/device_v1_handler.go:Endpoints.Connect":                                    "mfn-bridge 设备 WSS 反向通道受管读泵（含 RecoverGoroutine，随连接断开与 ctx 结束退出）",
 	"internal/modules/canvas/handler/canvas_realtime.go:Handler.CanvasProjectRealtime":                          "WebSocket 读泵（随连接断开与 ctx 结束退出）",
 	"internal/modules/canvas/realtime.go:RealtimeHub.Open":                                                      "Redis PubSub 画布实时广播读泵（随 Hub.Close 退出）",
 	"internal/modules/generation/application/provider_task_recovery.go:Service.AdminBatchQueryFailedVideoTasks": "有界信号量 + sync.WaitGroup 批量并发恢复查询",
@@ -545,4 +548,62 @@ func TestNoPackageLevelMutableCache(t *testing.T) {
 		}
 	}
 	assertNoViolations(t, "package-mutable-var", "禁止包级可变缓存/单例，状态归模块实例所有并可 Reset/Close", violations)
+}
+
+// TestRecoverGoroutineComponentsRegistered AST 扫描全仓 internal/ 与 cmd/ 非测试 Go 文件，
+// 确保每一处 observability.RecoverGoroutine / RecoverGoroutineWith 传入的字面量组件名均已在
+// observability.NormalizePanicComponent 白名单登记（绝不意外落入 "other" 高基数黑洞）。
+func TestRecoverGoroutineComponentsRegistered(t *testing.T) {
+	fset := token.NewFileSet()
+	var offenders []string
+	walkNonTestGoFiles(t, []string{"internal", "cmd"}, true, func(relPath, absPath string) {
+		file, err := parser.ParseFile(fset, absPath, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", relPath, err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var fnName string
+			switch fn := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if fn.Sel != nil {
+					fnName = fn.Sel.Name
+				}
+			case *ast.Ident:
+				fnName = fn.Name
+			}
+			var argIdx int
+			switch fnName {
+			case "RecoverGoroutine":
+				argIdx = 0
+			case "RecoverGoroutineWith":
+				argIdx = 2
+			default:
+				return true
+			}
+			if len(call.Args) <= argIdx {
+				return true
+			}
+			lit, ok := call.Args[argIdx].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			val, unquoteErr := strconv.Unquote(lit.Value)
+			if unquoteErr != nil {
+				return true
+			}
+			if observability.NormalizePanicComponent(val) == "other" {
+				pos := fset.Position(lit.Pos())
+				offenders = append(offenders, relPath+":"+strconv.Itoa(pos.Line)+" -> "+val)
+			}
+			return true
+		})
+	})
+	sort.Strings(offenders)
+	if len(offenders) > 0 {
+		t.Fatalf("存在未在 observability.NormalizePanicComponent 登记的 RecoverGoroutine 组件名：%v", offenders)
+	}
 }

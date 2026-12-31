@@ -134,7 +134,20 @@ type CanvasProject = {
 ```ts
 type CanvasNodeData = {
   id: string;
-  type: "image" | "panorama" | "text" | "config" | "video" | "audio" | "director" | "group" | "colorgrade" | "media-conversion";
+  type:
+    | "image"
+    | "panorama"
+    | "text"
+    | "note"
+    | "character"
+    | "product"
+    | "config"
+    | "video"
+    | "audio"
+    | "director"
+    | "group"
+    | "colorgrade"
+    | "media-conversion";
   title: string;
   position: { x: number; y: number };
   width: number;
@@ -146,7 +159,7 @@ type CanvasNodeData = {
 通用字段：
 
 - `id`：节点 ID。
-- `type`：节点类型：`image`（图片）、`panorama`（全景图）、`text`（文本）、`config`（生成配置）、`video`（视频）、`audio`（音频）、`director`（导演台）、`group`（图片组）、`colorgrade`（调色）、`media-conversion`（图像预处理）。
+- `type`：13 类内置节点类型：`image`（图片）、`panorama`（全景图）、`text`（文本）、`note`（便笺）、`character`（角色卡）、`product`（商品卡）、`config`（生成配置）、`video`（视频）、`audio`（音频）、`director`（导演台）、`group`（分组/堆叠/图片组）、`colorgrade`（调色）、`media-conversion`（图像预处理）。
 - `title`：节点标题。
 - `position`：画布世界坐标，不是屏幕坐标。
 - `width` / `height`：画布世界坐标下的节点尺寸。
@@ -347,4 +360,14 @@ type UploadedImage = {
   2. 提取画布文档正文与 `canvas_media_versions`（主媒体/候选/生成配置/输入快照/回执）中的全部资源候选；
   3. 物理删除该画布的 `canvas_media_versions`、`canvas_media_version_counters`、`canvas_projects` 及反向引用记录；
   4. 调用 `storage.ReleaseUnreferencedResourcesTx` 在同一事务复核其他画布、素材、任务与历史/候选引用：仅对确实无其他引用的原件立即软删资源行并投递 `resource_deletion_jobs` outbox（共享同一对象身份的其他资源行只释放本次引用，不重复登记对象删除）；任一步失败整体回滚。
-- **提交后生效与后台兜底**：事务提交后立即失效账号存储用量缓存使配额释放生效，并广播实时房间失效；对象字节由 storage 删除 worker 在事务外按退避重试清理。后台 `canvas-project-cleanup` 调度器仅保留用于清理历史遗留软删画布行以及定期清理过期归档素材。
+- **账单与配额兜底**：对象字节由 storage 删除 worker 在事务外按退避重试清理。后台 `canvas-project-cleanup` 调度器仅保留用于清理历史遗留软删画布行以及定期清理过期归档素材。
+
+## 13 基础节点与角色卡 / 商品卡 / 便笺 / 堆叠数据结构
+
+画布节点已正式升级为 **13 基础节点**（`image`、`panorama`、`text`、`note`、`character`、`product`、`config`、`video`、`audio`、`colorgrade`、`media-conversion`、`director`、`group`），物理移除旧的 `text + workflowKind="character"` 变体双轨：
+
+- **`note`（便笺节点，默认 `260×220`，双向禁连线 `CanSource=false`、`CanTarget=false`）**：`metadata.content` 保存纯文本、`metadata.accentColor` 保存 7 色双主题纸感语义色板（`amber` / `green` / `blue` / `rose` / `violet` / `teal` / `slate`，默认 `amber`）、`metadata.fontSize` 保存 4 档字号（`13` / `15`〔默认〕 / `18` / `22`），支持画布原地点击即写与一键无损升级为 `text` 节点。
+- **`group`（分组与多节点堆叠）**：通过 `metadata.groupKind`（`"frame"` 默认逻辑分组 | `"stack"` 多节点堆叠）区分形态；堆叠容器继续复用既有 `metadata.groupId` 单源归属，成员使用 `metadata.stackOrder` 记录有序叠放序号，无需维护双轨 `children[]` 数组。公开分享（`canvas_share.go`）透传 `groupKind`、`stackOrder`、`groupFolderStyle` 供只读渲染。
+- **`character`（角色卡，默认 `280×360`，纯源锚点 `CanTarget=false`）**：`metadata.characterCard` 持久化角色档案、多套服装定妆照（`outfits[]`，每套含 `storageKey`/`previewUrl`/`prompt`）、`selectedOutfitId` 与可选个人音色绑定（`voiceId`/`voiceSampleResourceKey`），连线至下游图片/全景/视频/导演台/配置/文本/调色/预处理/音频节点时同时注入当前服装参考图与编译锁定提示词（`pairedText`）。
+- **`product`（商品卡，默认 `280×360`，纯源锚点 `CanTarget=false`，禁连音频）**：`metadata.productCard` 持久化 1–5 张多角度商品实拍图（含 `angle="cutout"` 透明主体槽位）、`activeImageIds`、`visualAnchor`、`verifiedSpecs`、`sellingPoints` 与 `avoidClaims`；连线至下游视觉/视频节点时按主图优先顺序注入勾选图与结构化锁定提示词，连线至文本节点时按需提供完整商品档案上下文。
+- **卡库快照、分享脱敏与资源扫描**：节点经 `metadata.sourceCardId` / `sourceCardRevision` / `cardSyncPolicy`（默认 `pinned`）与 `character_cards`/`product_cards` 独立表弱关联；公开分享（`canvas_share.go`）剥离 `sourceCardId` 与全部嵌套 `storageKey`/`voiceSampleResourceKey`，仅投影公开分享访问 URL 供只读展示，跨账号克隆经 `RewriteResourceIDsInAny` 自动重绑并跳过单图断链；前端 `collectCanvasMediaReferenceSets` 完整扫描嵌套卡片图片与音色资源键。

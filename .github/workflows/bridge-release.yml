@@ -1,0 +1,288 @@
+name: Build and Release mfn-bridge
+
+on:
+  push:
+    tags:
+      - "bridge-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 2.1.0)"
+        required: true
+        default: "2.1.0"
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.26"
+
+jobs:
+  verify-cli:
+    name: Verify mfn-bridge CLI & Guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: mfn-bridge/go.sum
+
+      - name: Install staticcheck & deadcode
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          go install golang.org/x/tools/cmd/deadcode@latest
+
+      - name: Run race tests, vet, staticcheck U1000 & deadcode
+        working-directory: mfn-bridge
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go vet ./...
+          staticcheck -checks U1000 ./...
+          deadcode -test -filter='^mfncanvas/bridge/' ./...
+          go test -race -count=1 ./...
+
+  build-desktop-macos:
+    name: Desktop & CLI macOS (${{ matrix.arch }})
+    needs: verify-cli
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+            dmg_arch: aarch64
+            rust_target: aarch64-apple-darwin
+          - runner: macos-13
+            arch: amd64
+            dmg_arch: x64
+            rust_target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#bridge-v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: mfn-bridge/go.sum
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build mfn-bridge sidecar & CLI tarball
+        shell: bash
+        run: |
+          mkdir -p dist mfn-bridge-desktop/src-tauri/binaries
+          (
+            cd mfn-bridge
+            CGO_ENABLED=0 GOOS=darwin GOARCH=${{ matrix.arch }} \
+              go build -trimpath -ldflags="-s -w" \
+              -o "../mfn-bridge-desktop/src-tauri/binaries/mfn-bridge-${{ matrix.rust_target }}" \
+              ./cmd/mfn-bridge
+          )
+          cp "mfn-bridge-desktop/src-tauri/binaries/mfn-bridge-${{ matrix.rust_target }}" dist/mfn-bridge
+          chmod +x dist/mfn-bridge "mfn-bridge-desktop/src-tauri/binaries/mfn-bridge-${{ matrix.rust_target }}"
+          tar -C dist -czf "dist/mfn-bridge_${{ steps.meta.outputs.version }}_darwin_${{ matrix.arch }}.tar.gz" mfn-bridge
+          rm -f dist/mfn-bridge
+
+      - name: Build Tauri 2 macOS App Bundle
+        working-directory: mfn-bridge-desktop
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bunx tauri build --target ${{ matrix.rust_target }} --bundles app
+
+      - name: Package macOS DMG with hdiutil
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          APP_BUNDLE="$(find "mfn-bridge-desktop/src-tauri/target/${{ matrix.rust_target }}/release/bundle/macos" -maxdepth 2 -type d -name '*.app' | head -n 1)"
+          chmod +x scripts/bridge/build-macos-dmg.sh
+          ./scripts/bridge/build-macos-dmg.sh "${{ steps.meta.outputs.version }}" "${{ matrix.dmg_arch }}" "$APP_BUNDLE" dist
+
+      - name: Notarize DMG (optional when Apple credentials are configured)
+        if: ${{ env.APPLE_ID != '' && env.APPLE_PASSWORD != '' && env.APPLE_TEAM_ID != '' }}
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          DMG_FILE="dist/Mfn-Bridge_${{ steps.meta.outputs.version }}_${{ matrix.dmg_arch }}.dmg"
+          xcrun notarytool submit "$DMG_FILE" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$DMG_FILE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-darwin-${{ matrix.arch }}
+          path: |
+            dist/Mfn-Bridge_*.dmg
+            dist/mfn-bridge_*.tar.gz
+
+  build-desktop-windows:
+    name: Desktop & CLI Windows (amd64)
+    needs: verify-cli
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ github.event.inputs.version }}"
+          } else {
+            "${{ github.ref_name }}" -replace "^bridge-v", ""
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: mfn-bridge/go.sum
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build mfn-bridge Windows CLI & sidecar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist, mfn-bridge-desktop/src-tauri/binaries | Out-Null
+          Push-Location mfn-bridge
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -trimpath -ldflags="-s -w" -o "../mfn-bridge-desktop/src-tauri/binaries/mfn-bridge-x86_64-pc-windows-msvc.exe" ./cmd/mfn-bridge
+          Pop-Location
+          Copy-Item "mfn-bridge-desktop/src-tauri/binaries/mfn-bridge-x86_64-pc-windows-msvc.exe" "dist/mfn-bridge_${{ steps.meta.outputs.version }}_windows_amd64.exe"
+
+      - name: Build Tauri 2 Windows NSIS installer
+        working-directory: mfn-bridge-desktop
+        shell: pwsh
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bunx tauri build --target x86_64-pc-windows-msvc --bundles nsis
+          $setup = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "未找到 NSIS 安装包" }
+          Copy-Item $setup.FullName "../dist/Mfn-Bridge_${{ steps.meta.outputs.version }}_x64-setup.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-windows-amd64
+          path: |
+            dist/Mfn-Bridge_*_x64-setup.exe
+            dist/mfn-bridge_*_windows_amd64.exe
+
+  build-cli-linux:
+    name: Headless CLI Linux (amd64 & arm64)
+    needs: verify-cli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#bridge-v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: mfn-bridge/go.sum
+
+      - name: Build Linux amd64 & arm64 tarballs
+        run: |
+          mkdir -p dist
+          for ARCH in amd64 arm64; do
+            (
+              cd mfn-bridge
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" \
+                go build -trimpath -ldflags="-s -w" -o "../dist/mfn-bridge" ./cmd/mfn-bridge
+            )
+            chmod +x dist/mfn-bridge
+            tar -C dist -czf "dist/mfn-bridge_${{ steps.meta.outputs.version }}_linux_${ARCH}.tar.gz" mfn-bridge
+            rm -f dist/mfn-bridge
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-linux
+          path: dist/mfn-bridge_*_linux_*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [build-desktop-macos, build-desktop-windows, build-cli-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version & tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+            TAG="bridge-v${VER}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${GITHUB_REF_NAME#bridge-v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Copy install scripts and generate SHA256SUMS
+        run: |
+          cp scripts/bridge/install.sh release-assets/install.sh
+          cp scripts/bridge/install.ps1 release-assets/install.ps1
+          sed -i "s/2\.1\.0/${{ steps.meta.outputs.version }}/g" release-assets/install.sh release-assets/install.ps1
+          (
+            cd release-assets
+            sha256sum Mfn-Bridge_* mfn-bridge_* > SHA256SUMS
+          )
+          cat release-assets/SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "mfn-bridge v${{ steps.meta.outputs.version }}"
+          draft: false
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
+          generate_release_notes: true
+          files: release-assets/*

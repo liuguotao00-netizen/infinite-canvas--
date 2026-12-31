@@ -85,7 +85,7 @@ func newBootstrapTestEnv(t testing.TB, store *gorm.DB) *bootstrapTestEnv {
 	}
 	providers := &provider.Registry{}
 	providers.Register(bailian.New())
-	settingsApp := newSettingsApplication(store, func() {}, func() {})
+	settingsApp := newSettingsApplication(store, func() {}, func() {}, nil)
 	storageRuntime := storageMod.NewRuntime()
 	paymentLifecycle := payment.NewLifecycle(paymentrepository.NewStore(store).ActivePaymentOrderCountForPlugin)
 	pluginsApp := adminapp.NewPlugins(store, center, paymentLifecycle, func(tx *gorm.DB, name string) (bool, error) {
@@ -101,7 +101,7 @@ func newBootstrapTestEnv(t testing.TB, store *gorm.DB) *bootstrapTestEnv {
 	writeAccess := storagesvc.WriteAccess(func(id string) (storageMod.AccountFileStorageUsage, error) {
 		return storageService.CachedAccountFileStorageUsage(id)
 	})
-	usersApp := newUsersApplication(store, storageRuntime, storageService.RequireStorageWritable, nil, agentAccountHooks{})
+	usersApp := newUsersApplication(store, storageRuntime, storageService.RequireStorageWritable, nil, nil, agentAccountHooks{})
 	settlement := billingsvc.SettlementSources{
 		VideoSeconds: func(tx *gorm.DB, taskID, userID string) (int64, error) {
 			return generationrepository.NewStore(tx).VideoSeconds(taskID, userID)
@@ -120,8 +120,12 @@ func newBootstrapTestEnv(t testing.TB, store *gorm.DB) *bootstrapTestEnv {
 	}
 	pricing := newPricingService(store, usersApp)
 	logsApp := newLogsApplication(store, center, nil)
-	channelsApp := newChannelsApplication(store, pool, &channels.Health{}, &channels.Catalog[channelssvc.RouteSnapshot]{}, channelssvc.NewRouteCircuitBreaker(nil), providers, pluginsApp, logsApp, usersApp, center, pricing, nil)
-	workflowsApp := newWorkflowsApplication(store, settingsApp, channelsApp, logsApp, pluginsApp, workflows.NewPoller(), pool, settlement, storageService, pricing, usersApp)
+	routePolicyHolder := channelssvc.NewRoutePolicyHolder(nil)
+	channelsApp, err := newChannelsApplication(store, pool, &channels.Health{}, &channels.Catalog[channelssvc.RouteSnapshot]{}, routePolicyHolder, channelssvc.NewRouteCircuitBreakerWithPolicy(nil, routePolicyHolder), channelssvc.NewRouteAffinityTracker(nil), providers, pluginsApp, logsApp, usersApp, center, pricing, nil, nil)
+	if err != nil {
+		t.Fatalf("newChannelsApplication: %v", err)
+	}
+	workflowsApp := newWorkflowsApplication(store, settingsApp, channelsApp, logsApp, pluginsApp, workflows.NewPoller(), pool, settlement, storageService, pricing, usersApp, nil)
 	protocols := protocolRegistryLoader(center)
 	runtime := genmod.NewRuntime(protocols)
 	t.Cleanup(runtime.Close)

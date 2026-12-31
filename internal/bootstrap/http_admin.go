@@ -6,6 +6,7 @@ import (
 
 	gorm "gorm.io/gorm"
 
+	adminapp "mfncanvas/internal/modules/admin/application"
 	admindto "mfncanvas/internal/modules/admin/dto"
 	adminhandler "mfncanvas/internal/modules/admin/handler"
 	adminsvc "mfncanvas/internal/modules/admin/service"
@@ -17,7 +18,6 @@ import (
 	channelsapp "mfncanvas/internal/modules/channels/application"
 	channelssvc "mfncanvas/internal/modules/channels/service"
 	generationapp "mfncanvas/internal/modules/generation/application"
-	logsapp "mfncanvas/internal/modules/logs/application"
 	settingssvc "mfncanvas/internal/modules/settings/service"
 	storagehandler "mfncanvas/internal/modules/storage/handler"
 	usersapp "mfncanvas/internal/modules/users/application"
@@ -42,7 +42,7 @@ func (promptSyncKVAdapter) SaveSettingByKey(db *gorm.DB, key string, value json.
 	return settingssvc.WritePolicy(db, key, value, updatedAt)
 }
 
-func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Service, authApp authapp.Service, redisManager *platformredis.Manager, logsApp logsapp.Service, generationApp generationapp.Service, storageHTTP storagehandler.Endpoints, channelsApp channelsapp.Service, userDetail adminsvc.UserDetailAggregator, promptSync *adminsvc.PromptSyncManager) adminhandler.Endpoints {
+func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Service, authApp authapp.Service, redisManager *platformredis.Manager, adminAPILogs adminapp.APILogs, generationApp generationapp.Service, storageHTTP storagehandler.Endpoints, channelsApp channelsapp.Service, userDetail adminsvc.UserDetailAggregator, promptSync *adminsvc.PromptSyncManager) adminhandler.Endpoints {
 	return adminhandler.Endpoints{
 		WriteResourceFile: storageHTTP.WriteResourceFile,
 		UserFromContext:   userssvc.UserFromContext,
@@ -162,12 +162,12 @@ func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Se
 			AdminSetUserGroup: usersApp.AdminSetUserGroup,
 		},
 		LogsUseCases: adminhandler.LogsUseCases{
-			AdminAPICallLogs:                        logsApp.AdminAPICallLogs,
-			AdminAPICallLog:                         logsApp.AdminAPICallLog,
-			AdminAPICallLogMediaResource:            logsApp.AdminAPICallLogMediaResource,
-			PrepareAdminAPICallLogReferenceDelivery: logsApp.PrepareAdminAPICallLogReferenceDelivery,
-			AdminAPICallLogsCSV:                     logsApp.AdminAPICallLogsCSV,
-			AdminDeleteAPICallLogs:                  logsApp.AdminDeleteAPICallLogs,
+			AdminAPICallLogs:                        adminAPILogs.AdminAPICallLogs,
+			AdminAPICallLog:                         adminAPILogs.AdminAPICallLog,
+			AdminAPICallLogMediaResource:            adminAPILogs.AdminAPICallLogMediaResource,
+			PrepareAdminAPICallLogReferenceDelivery: adminAPILogs.PrepareAdminAPICallLogReferenceDelivery,
+			AdminAPICallLogsCSV:                     adminAPILogs.AdminAPICallLogsCSV,
+			AdminDeleteAPICallLogs:                  adminAPILogs.AdminDeleteAPICallLogs,
 			AdminQueryFailedVideoTask:               generationApp.AdminQueryFailedVideoTask,
 			AdminRecoverVideoByURL:                  generationApp.AdminRecoverVideoByURL,
 			AdminRecoverTaskMedia:                   generationApp.AdminRecoverTaskMedia,
@@ -177,6 +177,9 @@ func bindAdminHTTP(store *gorm.DB, billing billingBindings, usersApp usersapp.Se
 				return authsvc.ListAdminSmsLogs(store.WithContext(ctx), q)
 			},
 			AdminSmsStats: func(day string) (authdto.SmsSendStats, error) { return authsvc.AdminSmsStats(store, day) },
+			AdminSmsStatsContext: func(ctx context.Context, day string) (authdto.SmsSendStats, error) {
+				return authsvc.AdminSmsStatsContext(ctx, store, day)
+			},
 			ListAdminLoginLogs: func(ctx context.Context, q kernel.Query) ([]authdto.LoginLog, int64, error) {
 				return authsvc.ListAdminLoginLogs(store.WithContext(ctx), q)
 			},

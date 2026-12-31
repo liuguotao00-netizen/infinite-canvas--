@@ -33,8 +33,8 @@ import (
 	usersapp "mfncanvas/internal/modules/users/application"
 )
 
-// newWorkflowsApplication 在装配层向 workflows 域注入渠道/计费/日志/用户等窄能力。
-func newWorkflowsApplication(store *gorm.DB, settingsApp settingsapp.Service, channelsApp channelsapp.Service, logsApp logsapp.Service, pluginsApp adminapp.Plugins, poller *workflows.Poller, pool *outbound.Pool, settlement billingsvc.SettlementSources, storageService storagesvc.Service, pricing billingsvc.Pricing, usersApp usersapp.Service) workflowsapp.Service {
+// newWorkflowsApplication 在装配层向 workflows 域注入渠道/计费/日志/审核/用户等窄能力。
+func newWorkflowsApplication(store *gorm.DB, settingsApp settingsapp.Service, channelsApp channelsapp.Service, logsApp logsapp.Service, pluginsApp adminapp.Plugins, poller *workflows.Poller, pool *outbound.Pool, settlement billingsvc.SettlementSources, storageService storagesvc.Service, pricing billingsvc.Pricing, usersApp usersapp.Service, moderateInput func(ctx context.Context, userID string, texts, imageURLs []string) error) workflowsapp.Service {
 	return workflowsapp.New(store, workflowsapp.Deps{
 		UserFromContext: func(ctx context.Context) (workflowsapp.Actor, bool) {
 			user, ok := userssvc.UserFromContext(ctx)
@@ -58,6 +58,17 @@ func newWorkflowsApplication(store *gorm.DB, settingsApp settingsapp.Service, ch
 		},
 		SelectModelChannel: func(store *gorm.DB, modelName string) (channelsdto.ChannelRuntime, error) {
 			return channelssvc.SelectRuntimeModelChannel(store, modelName, "")
+		},
+		AcquireChannelRuntime: channelsApp.AcquireChannelRuntime,
+		ModerateInput: func(ctx context.Context, texts []string, imageURLs []string) error {
+			if moderateInput == nil {
+				return nil
+			}
+			userID := ""
+			if user, ok := userssvc.UserFromContext(ctx); ok {
+				userID = user.ID
+			}
+			return moderateInput(ctx, userID, texts, imageURLs)
 		},
 		ListEnabledModels:  channelssvc.EnabledModelKeysByCapability,
 		LoadSystemChannels: channelssvc.ListRuntimeChannels,
@@ -202,6 +213,7 @@ func newWorkflowsApplication(store *gorm.DB, settingsApp settingsapp.Service, ch
 			return logsapp.WithProviderAnalytics(ctx, logssvc.ProviderAnalyticsContext{
 				UserID: meta.UserID, UserDisplayName: meta.UserDisplayName,
 				ChannelID: meta.ChannelID, ChannelName: meta.ChannelName,
+				ChannelKeyID: meta.ChannelKeyID, ChannelKeyMasked: meta.ChannelKeyMasked,
 				Model: meta.Model, Capability: meta.Capability, BillingOrderID: meta.BillingOrderID,
 				APICallProtocol: logsdto.APICallProtocol{
 					ProtocolPluginID:      meta.ProtocolPluginID,
@@ -227,6 +239,7 @@ func logsModelFromWorkflowEntry(entry workflowsapp.LogEntry) logsdto.ApiCallLog 
 		BillingOrderID: entry.BillingOrderID, Source: entry.Source, Path: entry.Path, Method: entry.Method,
 		UpstreamURL: entry.UpstreamURL,
 		Model:       entry.Model, ChannelID: entry.ChannelID,
+		ChannelKeyID: entry.ChannelKeyID, ChannelKeyMasked: entry.ChannelKeyMasked,
 		Capability: entry.Capability, RequestKind: entry.RequestKind, StatusCode: entry.StatusCode,
 		DurationMs: entry.DurationMs, RequestBody: entry.RequestBody, ResponseBody: entry.ResponseBody,
 		Error: entry.Error, Billable: entry.Billable,

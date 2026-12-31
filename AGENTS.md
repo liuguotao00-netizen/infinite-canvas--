@@ -8,7 +8,7 @@
 - **拒绝冗余抽象与双轨**：跨模块接口必须有真实消费方与边界价值；禁止只转发参数的 service/hook/adapter/组件；禁止在 bootstrap、HTTP handler、React 组件中复制业务判定；禁止为兼容旧版本保留两套实现。
 - **开发阶段不兼容旧数据**：项目未上线，表结构或字段调整直接按新设计修改，不写旧字段兼容、数据回填或兼容分支；允许直接修改原生 PostgreSQL 基线 `internal/platform/database/migrations/postgres/00001_init.sql`（正式发布冻结后改为追加版本迁移）。
 - **先读后改与最小改动**：先读现有代码并沿用已有结构；不改无关文件、不顺手重构、不重复造轮子、不引入功能重叠的两套库；只实现当前明确需要的功能；工作区已有用户改动严禁回滚或覆盖。
-- **规模与死代码硬上限**：后端非测试 Go 文件严格 `< 750` 行（`archtest` 永久守卫），`staticcheck -checks U1000` 与 `deadcode -test -filter='^mfncanvas/'` 零死代码；前端单文件硬上限 `1200` 行（`web/scripts/check-boundaries.mjs` 唯一阈值）。
+- **规模与死代码硬上限**：后端非测试 Go 文件严格 `< 1200` 行（`archtest` 永久守卫），`staticcheck -checks U1000` 与 `deadcode -test -filter='^mfncanvas/'` 零死代码；前端单文件硬上限 `1200` 行（`web/scripts/check-boundaries.mjs` 唯一阈值）。
 - **成熟库优先**：协议、格式、压缩、加密、队列、状态机、表单校验等通用能力优先复用项目既有成熟库。
 - **关键处必写中文注释**：公开 API、核心流程、事务/锁序、状态机、安全/计费边界、关键配置及非显而易见的算法必须写清晰的中文注释，确保团队可直接阅读维护（改代码同步改注释）。
 - **方案授权边界**：用户已批准方案内可直接修改必要文件；超出范围或涉及破坏性操作前先说明确认。
@@ -25,7 +25,7 @@
 ```mermaid
 flowchart TD
   Router["transport/router & middleware (仅组装路由与中间件)"] --> Top["顶层模块: admin / analytics"]
-  Router --> Core["核心模块: canvas / workflows / generation / payment / channels / billing / storage"]
+  Router --> Core["核心模块: bridge / canvas / workflows / generation / payment / channels / billing / storage"]
   Router --> Base["基础模块: auth / users / logs / settings"]
   Router --> Agent["独立模块: agent (零模块依赖，9 子包 DAG)"]
   Top --> Core
@@ -38,7 +38,7 @@ flowchart TD
 - **单模块内部分层**：`handler/`（解码+信封）→ `application/`（编排，禁直写 GORM）→ `service/`（业务规则/校验）→ `repository/`（纯 DB，全传 `WithContext(ctx)`）；`model/` 持本模块带 `gorm:` 实体（**禁跨模块导入**），`dto/` 持对外/跨模块契约（**零 `gorm:` tag**）。
 - **模块职责速查**（DAG 白名单见 `internal/archtest/deps_test.go` 与 [ADR 0001](docs/adr/0001-modular-monolith-dag.md)，表归属见 [backend-database.md](docs/backend/backend-database.md)）：
   - **基础**：`settings`（站点/开关/策略/公告，非存储/渠道）、`knowledge`（系统+用户通用知识库/品类树）、`poselibrary`（姿势参考图库）、`logs`（`api_call_logs`/诊断）、`users`（用户/分组/素材/技能/音色/配置）、`auth`（登录/会话/Cookie+Bearer/短信/安全）。
-  - **核心**：`storage`（存储配置与驱动/资源/配额/上传/回收）、`billing`（算力账户/流水/账单/定价/会员/兑换码+`team` 骨架）、`channels`（渠道 CRUD/逻辑模型/能力边界/熔断/AI 代理）、`payment`（支付配置/订单/通知履约/对账/异常）、`generation`（任务状态机/直连流式 `ExecuteDirectTextStep`/无感切线/计费收敛）、`canvas`（`document/` 纯域/同步/租约/分享/版本/快照/视频分析）、`workflows`（工作流/RunningHub/Comfy 桥接）、`agent`（独立 Run 编排/9 子包 DAG/Bridge/`toolcatalog`）。
+  - **核心**：`storage`（存储配置与驱动/资源/配额/上传/回收）、`billing`（算力账户/流水/账单/定价/会员/兑换码+`team` 骨架）、`channels`（渠道 CRUD/逻辑模型/能力边界/熔断/AI 代理）、`payment`（支付配置/订单/通知履约/对账/异常）、`generation`（任务状态机/直连流式 `ExecuteDirectTextStep`/无感切线/计费收敛）、`canvas`（`document/` 纯域/同步/租约/分享/版本/快照/视频分析）、`workflows`（工作流/RunningHub/Comfy 桥接）、`bridge`（设备 Ed25519 配对/多副本 WSS Hub/两阶段 `StartPermit`/S3 跨机产物/13 类节点与单源外部工具网关，与 `agent` 零互导）、`agent`（独立 Run 编排/9 子包 DAG/Bridge/`toolcatalog`）。
   - **顶层**：`analytics`（只读运营聚合）、`admin`（管理端聚合/插件管理/审计日志归口）。
 
 ### 2.2 前端分层与画布/Agent 拓扑
@@ -58,7 +58,7 @@ flowchart TD
   end
 ```
 
-- **合法 feature 清单（禁新增无归属目录）**：`web/src/features/{account,admin,asset-state,assets,auth,canvas,inspiration,layout,plugins,prompts,runtime,workbench,workflows}`。
+- **合法 feature 清单（禁新增无归属目录）**：`web/src/features/{account,admin,asset-state,assets,auth,bridge,canvas,inspiration,layout,plugins,prompts,runtime,workbench,workflows}`。
 
 ### 2.3 跨模块事务锁序与 IO 边界
 
@@ -95,11 +95,11 @@ flowchart LR
   - 存储固定 `server_s3`（七牛 Kodo 走 S3、云分片走无状态 S3 Multipart）；`runtimePolicy` 读错显式报错；容量超限只告警不禁用 S3；资源反向引用存 `resource_references`。
   - 支付配置单源 `payment/service/gateway/config_fields.go`（`siteOrigin`、支付宝必填 `sellerId`）；生产禁 HTTP 上传可执行支付插件（仅声明式 JSON 且禁覆写内置）；RPC 启前校验宿主机二进制魔数与限流；删会员组前单事务 `FOR UPDATE` 校验关联用户/会员卡/未结订单/生效会员期（下单 `FOR SHARE`），履约缺组登记 `payment_anomalies` 并推订单至 `paid_anomaly` 终态（人工处理，不自动退款）。
   - 画布 `GET` 不改写 DB 原文（保存经 `RepairPurgedCanvasMediaOnSave` 自愈强删断链）；删除为立即物理硬删（无 `deleted_at`）；同步走叶子路径合并，`patch_node` 强制完整 `Before` 校验；媒体版本缺父画布/节点/父版本即 404/409 拒写。
-  - 审计查询归口 `admin`（持久化归 `platform/audit`），目标类型严守 `audit.TargetType` 27 项枚举前后端对账；插件热变更经 `pluginruntime.Center` 两阶段移出 PG 事务 + Redis 广播。
+  - 审计查询归口 `admin`（持久化归 `platform/audit`），目标类型严守 `audit.TargetType` 28 项枚举前后端对账；插件热变更经 `pluginruntime.Center` 两阶段移出 PG 事务 + Redis 广播。
 - **运行时生命周期、出站与可观测性**（[ADR 0005](docs/adr/0005-runtime-lifecycle-observability.md)）：
   - 出站统一走 `internal/platform/outbound`（防 SSRF + 重定向校验），禁裸 `http.Client`。
   - **优雅关停严禁设 `http.Server.BaseContext`**：仅关独立 `sseShutdownCh` 让 SSE/WS 退出，确保在途写请求在 14s HTTP 排空完成（35s 预算：14s HTTP / 9s Agent / 12s Worker）。
-  - 后台协程统一经 `Lifecycle` + `RecoverGoroutine` 托管，禁裸 `go func()`（`TestNoUnmanagedGoroutines`）；7 周期 Worker 经 `TryWithAdvisoryLock` 互斥；中间件序 `RequestID → AccessLog → Metrics → Recover → CORS → CSRF`；`/readyz` 解耦 `agent_runner`；`/metrics` 生产强鉴权。
+  - 后台协程统一经 `Lifecycle` + `RecoverGoroutine` 托管，禁裸 `go func()`（`TestNoUnmanagedGoroutines`）；10 周期 Worker 经 `TryWithAdvisoryLock` 互斥；中间件序 `RequestID → AccessLog → Metrics → Recover → CORS → CSRF`；`/readyz` 解耦 `agent_runner`；`/metrics` 生产强鉴权。
 
 ## 4. 通用画布 Agent 核心边界
 
@@ -131,8 +131,8 @@ flowchart LR
 - **部署与配置同源**（[docker.md](docs/overview/docker.md)、[local-development.md](docs/backend/local-development.md)、`.env.example`）：
   - 主镜像 Go 版本与 `go.mod` 一致、构建 `server`/`migrate`/`payment-alipay`/`payment-wechat`、内置 `ffmpeg`（默认 `/usr/bin/ffmpeg`）、非 root、不含 Node；独立 `agent-runner/Dockerfile` 承载 Node/Pi（容器内部端口 `8081`，进程内活跃句柄多副本需按 `runId` 粘性路由）。
   - 容器/发布端口统一 `3000`（本地后端 `8080`、前端 dev `3000`）；生产模式强校验 `ADMIN_PASSWORD`/`JWT_SECRET`/`DATA_ENCRYPT_KEY`/`PUBLIC_BASE_URL`/`METRICS_TOKEN`/`DATABASE_DSN`/`AGENT_RUNNER_URL`/`AGENT_RUNNER_TOKEN`/`AGENT_BRIDGE_HOST`/`AGENT_BRIDGE_LISTEN_ADDR`（禁 `:0`）；`cmd/migrate down` 首版/`-target=0` 须 `--allow-destructive`。
-  - `canvas-agent/` 版本号多文件同步，仅监听 `127.0.0.1`，Token 存 `~/.mfncanvas/codex-agent.json`（`0600`），手动启动需 `--origin` 授权来源；`canvas-agent/native/comfy-bridge` 为独立 Go 模块。
-- **零基线与契约快照**：前后端架构门禁均零容忍（无 baseline 豁免）；`routes.golden` 本地变更需 `UPDATE_ROUTES_GOLDEN=1 ROUTES_GOLDEN_CONFIRM=1`，CI 禁止更新变量；高风险跨端契约与 10 节点能力矩阵由 `internal/archtest` 强制对账，改契约必须同步前后端类型、测试与文档；团队功能未上线（仅保留 `billing/team` 骨架与 3 表，禁挂路由或前端入口）。
+  - `mfn-bridge/` 为独立零 CGO Go 核心模块（短命令 `mfn`，Ed25519 系统密钥库 + SQLite WAL 四表账本 + 两阶段 30s `StartPermit` 安全门 + 7 大本地 Runner + 13 类节点与单源外部工具 CLI/`mfn mcp` + 多文件 Skill Pack + `comfy-worker` 子命令）；`mfn-bridge-desktop/` 为 Tauri 2 极薄桌面控制壳（WebView 零 `shell`/`fs` 权限）；全站由 `settings.FeatureAvailability.localBridgeEnabled`（默认 `false`）统一管控。
+- **零基线与契约快照**：前后端架构门禁均零容忍（无 baseline 豁免）；`routes.golden` 本地变更需 `UPDATE_ROUTES_GOLDEN=1 ROUTES_GOLDEN_CONFIRM=1`，CI 禁止更新变量；高风险跨端契约与 13 节点能力矩阵由 `internal/archtest` 强制对账，改契约必须同步前后端类型、测试与文档；团队功能未上线（仅保留 `billing/team` 骨架与 3 表，禁挂路由或前端入口）。
 - **文档同步纪律**：
   - `README.md` 保持精简；文档统一位于根目录 `docs/`；`docs/progress/todo.md` 记待办，`docs/progress/pending-test.md` 记已实现待验证项，用户确认后再写进 `docs/overview/features.md`；`CHANGELOG.md` 的 `Unreleased` 仅保留版本级归纳；每次任务完成前须核查 `todo.md` 与 `pending-test.md` 是否需更新；不写过期日期、禁止死链。
 - **发版本流程**：

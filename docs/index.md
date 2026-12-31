@@ -20,7 +20,7 @@
 - [数据库说明（PostgreSQL / 原生 SQL 版本化迁移）](backend/backend-database.md)
 - [画布数据结构](backend/canvas-data-structure.md)
 - [充值说明](backend/credit-recharge.md)
-- [Canvas Agent 与 Codex 插件](../canvas-agent/README.md)
+- [本地连接（mfn-bridge 与桌面客户端）](../mfn-bridge/README.md)
 - [Agent Go+Pi 运行架构](backend/agent-runtime.md)
 - [Agent 模块开发手册](../internal/modules/agent/README.md)
 

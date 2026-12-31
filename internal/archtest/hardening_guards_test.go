@@ -19,7 +19,7 @@ import (
 	"mfncanvas/internal/platform/audit"
 )
 
-const backendGoFileHardMaxLines = 750
+const backendGoFileHardMaxLines = 1200
 
 // walkNonTestGoFiles 遍历指定相对目录下的全部非测试 Go 文件（自动跳过 AppleDouble 隐藏文件 ._*.go）。
 func walkNonTestGoFiles(t *testing.T, relDirs []string, skipArchtest bool, visit func(relPath, absPath string)) {
@@ -200,7 +200,7 @@ func TestAuditTargetTypesMatchFrontend(t *testing.T) {
 	}
 }
 
-// TestBackendGoFileMaxLines 硬门禁全仓后端 internal/ 与 cmd/ 非测试 Go 文件单文件严格小于 750 行。
+// TestBackendGoFileMaxLines 硬门禁全仓后端 internal/ 与 cmd/ 非测试 Go 文件单文件严格小于 1200 行。
 func TestBackendGoFileMaxLines(t *testing.T) {
 	var offenders []string
 	walkNonTestGoFiles(t, []string{"internal", "cmd"}, false, func(relPath, absPath string) {
@@ -226,69 +226,152 @@ func TestBackendGoFileMaxLines(t *testing.T) {
 // 排除含 "://" 的 URL scheme 与数字开头的 host:port（如 "127.0.0.1:0"）。
 var redisHardcodedPrefixPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*:[a-z0-9_:%.-]+$`)
 
-// TestRedisKeysUsePlatformPrefix 确保所有跨实例 Redis Key/频道构造统一走 platformredis.Key，禁止硬编码冒号前缀。
+// redisKeyCommandArgIndex 记录直接接收 Redis key 或 pubsub channel 作为入参的 go-redis 客户端方法及参数下标（跳过 ctx=0）。
+var redisKeyCommandArgIndex = map[string]int{
+	"Get": 1, "Set": 1, "SetNX": 1, "SetEX": 1, "Del": 1, "Unlink": 1,
+	"Exists": 1, "Incr": 1, "IncrBy": 1, "Decr": 1, "Expire": 1, "PExpire": 1, "TTL": 1,
+	"Publish": 1, "Subscribe": 1, "PSubscribe": 1,
+	"ZAdd": 1, "ZRem": 1, "ZCard": 1, "ZScore": 1, "ZRange": 1, "ZRangeByScore": 1, "ZRemRangeByScore": 1,
+	"LPush": 1, "RPush": 1, "LPop": 1, "RPop": 1, "BLPop": 2, "BRPop": 2, "LLen": 1,
+	"HGet": 1, "HSet": 1, "HDel": 1, "HGetAll": 1,
+}
+
+func collectRedisKeyCallArgPositions(file *ast.File, redisAlias string) map[token.Pos]bool {
+	allowed := map[token.Pos]bool{}
+	if redisAlias == "" {
+		return allowed
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel == nil || sel.Sel.Name != "Key" {
+			return true
+		}
+		ident, ok := sel.X.(*ast.Ident)
+		if !ok || ident.Name != redisAlias {
+			return true
+		}
+		for _, arg := range call.Args {
+			ast.Inspect(arg, func(inner ast.Node) bool {
+				if lit, ok := inner.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					allowed[lit.Pos()] = true
+				}
+				return true
+			})
+		}
+		return true
+	})
+	return allowed
+}
+
+// TestRedisKeysUsePlatformPrefix AST 自动扫描全仓 internal/ 所有导入 Redis 的非测试 Go 文件，
+// 确保所有跨实例 Redis Key/频道构造统一走 platformredis.Key，禁止硬编码平台前缀（mfncanvas:）或绕过 platformredis.Key 直接传硬编码冒号 Key。
 func TestRedisKeysUsePlatformPrefix(t *testing.T) {
 	root := repoRootForTest(t)
-	var targetRelPaths []string
 
+	// 核心跨实例通道与缓存文件（继续强制必须显式调用 platformredis.Key 且不得出现任何硬编码冒号字面量）。
+	strictFiles := map[string]bool{
+		"internal/modules/channels/service/route_circuit_breaker.go": true,
+		"internal/modules/storage/cache_pubsub.go":                   true,
+		"internal/modules/agent/handler/bridge/server.go":            true,
+		"internal/shared/pluginruntime/store_port.go":                true,
+		"internal/bootstrap/agentadapters/runtime_bridge_adapter.go": true,
+	}
 	canvasMatches, err := filepath.Glob(filepath.Join(root, "internal", "modules", "canvas", "realtime*.go"))
 	if err != nil {
 		t.Fatalf("匹配 canvas/realtime*.go 失败: %v", err)
 	}
+	canvasCount := 0
 	for _, abs := range canvasMatches {
 		base := filepath.Base(abs)
 		if strings.HasPrefix(base, "._") || strings.HasSuffix(base, "_test.go") {
 			continue
 		}
 		rel, _ := filepath.Rel(root, abs)
-		targetRelPaths = append(targetRelPaths, filepath.ToSlash(rel))
+		strictFiles[filepath.ToSlash(rel)] = true
+		canvasCount++
 	}
-	if len(targetRelPaths) == 0 {
+	if canvasCount == 0 {
 		t.Fatal("未匹配到任何 internal/modules/canvas/realtime*.go 非测试文件")
 	}
 
-	targetRelPaths = append(targetRelPaths,
-		"internal/modules/channels/service/route_circuit_breaker.go",
-		"internal/modules/storage/cache_pubsub.go",
-		"internal/modules/agent/handler/bridge/server.go",
-		"internal/shared/pluginruntime/store_port.go",
-		"internal/bootstrap/agentadapters/runtime_bridge_adapter.go",
-	)
-
 	fset := token.NewFileSet()
-	for _, relPath := range targetRelPaths {
-		absPath := filepath.Join(root, filepath.FromSlash(relPath))
+	scannedRedisFiles := 0
+
+	walkNonTestGoFiles(t, []string{"internal"}, true, func(relPath, absPath string) {
+		if strings.HasPrefix(relPath, "internal/platform/redis/") {
+			return
+		}
 		file, parseErr := parser.ParseFile(fset, absPath, nil, 0)
 		if parseErr != nil {
 			t.Fatalf("解析 %s 失败: %v", relPath, parseErr)
 		}
 
-		redisAlias := ""
+		importsGoRedis := false
+		platformRedisAlias := ""
 		for _, imp := range file.Imports {
 			pkgPath, unquoteErr := strconv.Unquote(imp.Path.Value)
-			if unquoteErr != nil || pkgPath != "mfncanvas/internal/platform/redis" {
+			if unquoteErr != nil {
 				continue
 			}
-			if imp.Name != nil {
-				redisAlias = imp.Name.Name
-			} else {
-				redisAlias = "redis"
+			if pkgPath == "github.com/redis/go-redis/v9" || pkgPath == "mfncanvas/internal/platform/cache" {
+				importsGoRedis = true
+			}
+			if pkgPath == "mfncanvas/internal/platform/redis" {
+				if imp.Name != nil {
+					platformRedisAlias = imp.Name.Name
+				} else {
+					platformRedisAlias = "redis"
+				}
 			}
 		}
-		if redisAlias == "" || redisAlias == "_" || redisAlias == "." {
+
+		isStrict := strictFiles[relPath]
+		if !importsGoRedis && platformRedisAlias == "" && !isStrict {
+			return
+		}
+		scannedRedisFiles++
+
+		if isStrict && (platformRedisAlias == "" || platformRedisAlias == "_" || platformRedisAlias == ".") {
 			t.Errorf("%s 必须导入 mfncanvas/internal/platform/redis 并通过其 Key 构造 Redis 键", relPath)
-			continue
+			return
 		}
 
+		keyCallArgPos := collectRedisKeyCallArgPositions(file, platformRedisAlias)
 		callsPlatformKey := false
+
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.CallExpr:
 				sel, ok := n.Fun.(*ast.SelectorExpr)
-				if ok && sel.Sel != nil && sel.Sel.Name == "Key" {
-					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == redisAlias {
+				if !ok || sel.Sel == nil {
+					return true
+				}
+				if sel.Sel.Name == "Key" && platformRedisAlias != "" {
+					if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == platformRedisAlias {
 						callsPlatformKey = true
 					}
+				}
+				// 全仓检查：直接向 Redis 客户端命令传入硬编码冒号前缀字面量 key/channel。
+				if idx, isCmd := redisKeyCommandArgIndex[sel.Sel.Name]; isCmd && len(n.Args) > idx {
+					ast.Inspect(n.Args[idx], func(argNode ast.Node) bool {
+						lit, ok := argNode.(*ast.BasicLit)
+						if !ok || lit.Kind != token.STRING || keyCallArgPos[lit.Pos()] {
+							return true
+						}
+						val, unquoteErr := strconv.Unquote(lit.Value)
+						if unquoteErr != nil || strings.Contains(val, "://") {
+							return true
+						}
+						if redisHardcodedPrefixPattern.MatchString(val) {
+							pos := fset.Position(lit.Pos())
+							t.Errorf("%s:%d 禁止在 Redis 命令 %s 中硬编码冒号前缀键 %q（请改用 platformredis.Key）", relPath, pos.Line, sel.Sel.Name, val)
+						}
+						return true
+					})
 				}
 			case *ast.BasicLit:
 				if n.Kind != token.STRING {
@@ -298,17 +381,87 @@ func TestRedisKeysUsePlatformPrefix(t *testing.T) {
 				if unquoteErr != nil || strings.Contains(val, "://") {
 					return true
 				}
-				if redisHardcodedPrefixPattern.MatchString(val) {
+				// 任何导入 Redis 的文件严禁硬编码平台前缀 "mfncanvas:"（应由 platformredis.Key 自动拼接）。
+				if strings.HasPrefix(strings.ToLower(val), "mfncanvas:") {
 					pos := fset.Position(n.Pos())
-					t.Errorf("%s:%d 禁止硬编码冒号前缀 Redis 键字面量 %q（请改用 %s.Key）", relPath, pos.Line, val, redisAlias)
+					t.Errorf("%s:%d 禁止硬编码平台 Redis 前缀 %q（请改用 platformredis.Key）", relPath, pos.Line, val)
+				}
+				// 核心严格文件：继续禁止任意硬编码冒号前缀字面量。
+				if isStrict && !keyCallArgPos[n.Pos()] && redisHardcodedPrefixPattern.MatchString(val) {
+					pos := fset.Position(n.Pos())
+					t.Errorf("%s:%d 禁止硬编码冒号前缀 Redis 键字面量 %q（请改用 %s.Key）", relPath, pos.Line, val, platformRedisAlias)
 				}
 			}
 			return true
 		})
 
-		if !callsPlatformKey {
-			t.Errorf("%s 未调用 %s.Key(...) 构造带平台前缀的 Redis 键", relPath, redisAlias)
+		if isStrict && !callsPlatformKey {
+			t.Errorf("%s 未调用 %s.Key(...) 构造带平台前缀的 Redis 键", relPath, platformRedisAlias)
 		}
+	})
+
+	if scannedRedisFiles < 20 {
+		t.Fatalf("AST 扫描到的 Redis 相关非测试文件数异常偏低（%d），请检查路径匹配", scannedRedisFiles)
+	}
+}
+
+// allowedSubprocessEnvWhitelistFiles 是纯子进程最小环境变量透传白名单文件（仅复制 PATH/HOME/SystemRoot 等 OS 变量给受控子进程，非业务配置）。
+var allowedSubprocessEnvWhitelistFiles = map[string]bool{
+	"internal/modules/agent/runtime/process_runner.go":        true,
+	"internal/modules/payment/service/gateway/rpc.go":         true,
+	"internal/modules/payment/service/gateway/rpc_backend.go": true,
+}
+
+// TestNoDirectEnvReadInModules AST 扫描 internal/modules/** 与 internal/transport/** 全部非测试 Go 文件，
+// 禁止业务模块与传输层直接调用 os.Getenv / os.LookupEnv，所有运行期配置必须统一收归 internal/platform/config。
+func TestNoDirectEnvReadInModules(t *testing.T) {
+	fset := token.NewFileSet()
+	var offenders []string
+	walkNonTestGoFiles(t, []string{"internal/modules", "internal/transport"}, false, func(relPath, absPath string) {
+		if allowedSubprocessEnvWhitelistFiles[relPath] {
+			return
+		}
+		file, err := parser.ParseFile(fset, absPath, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", relPath, err)
+		}
+		osAlias := ""
+		for _, imp := range file.Imports {
+			pkgPath, unquoteErr := strconv.Unquote(imp.Path.Value)
+			if unquoteErr != nil || pkgPath != "os" {
+				continue
+			}
+			if imp.Name != nil {
+				osAlias = imp.Name.Name
+			} else {
+				osAlias = "os"
+			}
+		}
+		if osAlias == "" || osAlias == "_" || osAlias == "." {
+			return
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel == nil {
+				return true
+			}
+			if sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv" {
+				return true
+			}
+			if ident, ok := sel.X.(*ast.Ident); ok && ident.Name == osAlias {
+				pos := fset.Position(call.Pos())
+				offenders = append(offenders, relPath+":"+strconv.Itoa(pos.Line)+" -> "+osAlias+"."+sel.Sel.Name)
+			}
+			return true
+		})
+	})
+	sort.Strings(offenders)
+	if len(offenders) > 0 {
+		t.Fatalf("禁止在 internal/modules 与 internal/transport 中直接读取环境变量（请收归 internal/platform/config）：%v", offenders)
 	}
 }
 

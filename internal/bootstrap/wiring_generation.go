@@ -70,6 +70,7 @@ type generationBootstrapDeps struct {
 	pricing        billingsvc.Pricing
 	settlement     billingsvc.SettlementSources
 	protocols      func() (*protocol.Registry, error)
+	policyHolder   *generationsvc.GenerationPolicyHolder
 	metrics        *observability.Metrics
 	agentNode      generationapp.AgentDeps
 	onTaskTerminal func(taskID string, status taskstate.TaskStatus)
@@ -87,6 +88,57 @@ func generationTurnBudgetLimits(tx *gorm.DB, userID, agentTurnID string) (genera
 		MaxVideoSeconds:        limits.MaxVideoSeconds,
 		ExpiresAt:              limits.ExpiresAt,
 	}, true, nil
+}
+
+// newGenerationMediaDeps 构造生成域与内容审核共用的媒体读取/衍生发布端口，确保单源装配。
+func newGenerationMediaDeps(storageService storagesvc.Service) generationapp.MediaDeps {
+	return generationapp.MediaDeps{
+		LoadGenerationMedia: func(userID, resourceID string) (generationsvc.GenerationMediaObject, error) {
+			resource, err := storageService.GetReadyResource(userID, resourceID)
+			if err != nil {
+				return generationsvc.GenerationMediaObject{}, fmt.Errorf("读取任务参考资源失败：%w", err)
+			}
+			owner := strings.TrimSpace(resource.UserID)
+			return generationsvc.GenerationMediaObject{
+				ID: resource.ID, OwnerID: owner, MimeType: resource.MimeType, Size: resource.Size,
+				Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs,
+				Ready: resource.Status == "ready", ObjectStorage: !storagesvc.ResourceStoredLocally(resource.Provider),
+			}, nil
+		},
+		OpenGenerationMedia: func(ctx context.Context, object generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
+			resource, err := storageService.GetReadyResource(object.OwnerID, object.ID)
+			if err != nil {
+				return nil, fmt.Errorf("读取任务参考资源失败：%w", err)
+			}
+			stream, err := storageService.OpenResourceRangeContext(kernel.EnsureContext(ctx), resource, "")
+			if err != nil {
+				return nil, fmt.Errorf("读取任务参考资源失败：%w", err)
+			}
+			if stream.Body == nil {
+				return nil, errors.New("读取任务参考资源失败")
+			}
+			return stream.Body, nil
+		},
+		MediaByteLimit: func(tx *gorm.DB) (int64, error) {
+			policy, err := settingssvc.ReadRuntimePolicy(tx)
+			if err != nil {
+				return 0, fmt.Errorf("读取运行时策略失败: %w", err)
+			}
+			limit := settingssvc.Megabytes(policy.Resource.ResourceUploadMB)
+			if limit <= 0 {
+				limit = settingssvc.Megabytes(settingssvc.DefaultRuntimePolicy().Resource.ResourceUploadMB)
+			}
+			return limit, nil
+		},
+		ProviderResourceURL: func(tx *gorm.DB, object generationsvc.GenerationMediaObject) (string, error) {
+			resource, err := storageService.WithStore(tx).GetReadyResource(object.OwnerID, object.ID)
+			if err != nil {
+				return "", fmt.Errorf("读取任务参考资源失败：%w", err)
+			}
+			return storageService.WithStore(tx).ProviderResourceURL(resource, time.Time{})
+		},
+		PublishEphemeralMedia: storageService.PublishEphemeralProviderMedia,
+	}
 }
 
 // newGenerationApplication 装配 generation 域的唯一应用实例：HTTP、worker、管理层全部共享它。
@@ -137,6 +189,9 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 				}
 				return channel, true, nil
 			},
+			AcquireModelChannel: func(ctx context.Context, tx *gorm.DB, id string, opts channelssvc.KeySelectOptions) (channelsdto.ChannelRuntime, bool, error) {
+				return cfg.channelsApp.AcquireChannelRuntime(ctx, tx, id, opts)
+			},
 			GetChannelModel: func(tx *gorm.DB, channelID, modelKey string) (generationapp.ChannelModel, bool, error) {
 				row, found, err := channelssvc.GetChannelModel(tx, channelID, modelKey)
 				if err != nil || !found {
@@ -185,10 +240,11 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			ResolveLogicalModelSelectionExcluding: func(tx *gorm.DB, actor generationapp.Actor, logicalModelID string, input map[string]any, taskType, operation string, excludeRouteIDs []string) (map[string]any, *channelssvc.RoutedModel, error) {
 				return cfg.channelsApp.ResolveLogicalModelTaskSelectionExcluding(tx, actor.ID, logicalModelID, input, taskType, operation, excludeRouteIDs)
 			},
-			RecordRouteUpstreamFailure: cfg.channelsApp.RecordLogicalRouteUpstreamFailure,
-			SelectModelChannel: func(modelKey, channelID string) (channelsdto.ChannelRuntime, error) {
-				return channelssvc.SelectRuntimeModelChannel(store, modelKey, channelID)
-			},
+			RecordRouteUpstreamFailure:        cfg.channelsApp.RecordLogicalRouteUpstreamFailure,
+			RecordRouteUpstreamFailureWithKey: cfg.channelsApp.RecordLogicalRouteUpstreamFailureWithKey,
+			RecordRouteSuccess:                cfg.channelsApp.RecordLogicalRouteSuccess,
+			RecordChannelKeySuccess:           cfg.channelsApp.RecordChannelKeySuccess,
+			MaxFailoverAttempts:               cfg.channelsApp.MaxFailoverAttempts,
 			BuildChannelModelProtocolBinding: func(tx *gorm.DB, channel channelsdto.ChannelRuntime, modelKey string) (string, string) {
 				return channelssvc.BuildChannelModelProtocolBinding(tx, channelssvc.ModelChannelFromRuntime(channel), modelKey)
 			},
@@ -196,10 +252,17 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			ResolveSystemChannelModelSelection: func(store *gorm.DB, check func(string) (bool, error), actor generationapp.Actor, input map[string]any, taskType, operation string) (map[string]any, error) {
 				return cfg.channelsApp.ResolveSystemChannelModelSelection(store, check, actor, input, taskType, operation)
 			},
-			ValidateTaskCapability: cfg.channelsApp.ValidateTaskCapability,
-			ChannelMediaTransport:  channelssvc.ChannelRuntimeMediaTransport,
+			ValidateTaskCapability:            cfg.channelsApp.ValidateTaskCapability,
+			ValidateTaskCapabilityWithOptions: cfg.channelsApp.ValidateTaskCapabilityWithOptions,
+			ChannelMediaTransport:             channelssvc.ChannelRuntimeMediaTransport,
 			ApplyChannelModelOutboundAuth: func(req *http.Request, channel channelsdto.ChannelRuntime, modelKey string) error {
 				return cfg.channelsApp.ApplyChannelModelOutboundAuth(req, channelssvc.ModelChannelFromRuntime(channel), modelKey)
+			},
+			ListAgentTextModels: func(ctx context.Context, userID string) ([]channelssvc.AgentTextModelInfo, error) {
+				return cfg.channelsApp.WithContext(ctx).ListAgentTextModels(userID)
+			},
+			ResolveAgentTextModel: func(ctx context.Context, userID, model, channelID, providerModelKey string, excludeRouteIDs []string) (channelssvc.AgentTextModelInfo, error) {
+				return cfg.channelsApp.WithContext(ctx).ResolveAgentTextModel(userID, model, channelID, providerModelKey, excludeRouteIDs)
 			},
 		},
 		Workflows: generationapp.WorkflowDeps{
@@ -401,52 +464,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 				return outcome == storagesvc.ResourceReleaseRetained, nil
 			},
 		},
-		Media: generationapp.MediaDeps{
-			LoadGenerationMedia: func(userID, resourceID string) (generationsvc.GenerationMediaObject, error) {
-				resource, err := cfg.storageService.GetReadyResource(userID, resourceID)
-				if err != nil {
-					return generationsvc.GenerationMediaObject{}, fmt.Errorf("读取任务参考资源失败：%w", err)
-				}
-				owner := strings.TrimSpace(resource.UserID)
-				return generationsvc.GenerationMediaObject{
-					ID: resource.ID, OwnerID: owner, MimeType: resource.MimeType, Size: resource.Size,
-					Width: resource.Width, Height: resource.Height, DurationMs: resource.DurationMs,
-					Ready: resource.Status == "ready", ObjectStorage: !storagesvc.ResourceStoredLocally(resource.Provider),
-				}, nil
-			},
-			OpenGenerationMedia: func(ctx context.Context, object generationsvc.GenerationMediaObject) (io.ReadCloser, error) {
-				resource, err := cfg.storageService.GetReadyResource(object.OwnerID, object.ID)
-				if err != nil {
-					return nil, fmt.Errorf("读取任务参考资源失败：%w", err)
-				}
-				stream, err := cfg.storageService.OpenResourceRangeContext(kernel.EnsureContext(ctx), resource, "")
-				if err != nil {
-					return nil, fmt.Errorf("读取任务参考资源失败：%w", err)
-				}
-				if stream.Body == nil {
-					return nil, errors.New("读取任务参考资源失败")
-				}
-				return stream.Body, nil
-			},
-			MediaByteLimit: func(tx *gorm.DB) (int64, error) {
-				policy, err := settingssvc.ReadRuntimePolicy(tx)
-				if err != nil {
-					return 0, fmt.Errorf("读取运行时策略失败: %w", err)
-				}
-				limit := settingssvc.Megabytes(policy.Resource.ResourceUploadMB)
-				if limit <= 0 {
-					limit = settingssvc.Megabytes(settingssvc.DefaultRuntimePolicy().Resource.ResourceUploadMB)
-				}
-				return limit, nil
-			},
-			ProviderResourceURL: func(tx *gorm.DB, object generationsvc.GenerationMediaObject) (string, error) {
-				resource, err := cfg.storageService.WithStore(tx).GetReadyResource(object.OwnerID, object.ID)
-				if err != nil {
-					return "", fmt.Errorf("读取任务参考资源失败：%w", err)
-				}
-				return cfg.storageService.WithStore(tx).ProviderResourceURL(resource, time.Time{})
-			},
-		},
+		Media: newGenerationMediaDeps(cfg.storageService),
 		Runtime: generationapp.RuntimeDeps{
 			Wake:             cfg.runtime.Wake,
 			NotifyTerminal:   cfg.runtime.Notify,
@@ -455,6 +473,7 @@ func newGenerationApplication(cfg generationBootstrapDeps) generationapp.Service
 			RunWorker:        cfg.runtime.Run,
 			ProtocolRegistry: cfg.protocols,
 			Pool:             cfg.pool,
+			PolicyHolder:     cfg.policyHolder,
 		},
 		Admin: generationapp.AdminDeps{
 			AppendAdminAudit: func(tx *gorm.DB, actorID, action, resourceType, resourceID, summary string, details map[string]any) {
@@ -490,7 +509,8 @@ func logsCallFromGenerationEntry(entry generationdto.TaskLogEntry) logsdto.ApiCa
 		TraceID: entry.TraceID, RequestID: entry.RequestID, BillingOrderID: entry.BillingOrderID,
 		Source: entry.Source, Path: entry.Path, Method: entry.Method, RequestKind: entry.RequestKind,
 		Model: entry.Model, ChannelID: entry.ChannelID,
-		Capability: entry.Capability, StatusCode: entry.StatusCode, DurationMs: entry.DurationMs,
+		ChannelKeyID: entry.ChannelKeyID, ChannelKeyMasked: entry.ChannelKeyMasked,
+		Capability: entry.Capability, StatusCode: entry.StatusCode, DurationMs: entry.DurationMs, FirstTokenMs: entry.FirstTokenMs,
 		RequestBody: entry.RequestBody, ResponseBody: entry.ResponseBody, Error: entry.Error,
 		UpstreamURL: entry.UpstreamURL, RequestContentType: entry.RequestContentType,
 		Billable: entry.Billable, VideoSeconds: entry.VideoSeconds, RouteRun: entry.RouteRun,

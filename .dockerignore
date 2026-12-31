@@ -18,7 +18,8 @@ deep-agent-composer
 # 非生产镜像构建目录（根目录 scripts 不影响 web/scripts/check-boundaries.mjs）
 **/data
 docs
-canvas-agent
+mfn-bridge
+mfn-bridge-desktop
 assets
 testdata
 scripts

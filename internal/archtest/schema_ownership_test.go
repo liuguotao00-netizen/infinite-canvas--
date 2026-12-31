@@ -14,6 +14,7 @@ import (
 	authmodel "mfncanvas/internal/modules/auth/model"
 	billingmodel "mfncanvas/internal/modules/billing/model"
 	teammodel "mfncanvas/internal/modules/billing/team"
+	bridgemodel "mfncanvas/internal/modules/bridge/model"
 	canvasmodel "mfncanvas/internal/modules/canvas/model"
 	channelsmodel "mfncanvas/internal/modules/channels/model"
 	generationmodel "mfncanvas/internal/modules/generation/model"
@@ -30,7 +31,7 @@ import (
 
 type tableNamer interface{ TableName() string }
 
-// runtimeModelInstances 自动汇总 16 个业务模块 model.Models() + billing/team + platform/audit（共 98 张业务表）。
+// runtimeModelInstances 自动汇总 17 个业务模块 model.Models() + billing/team + platform/audit（共 113 张业务表）。
 // 每次新增/删除表必须同步对应模块的 model/Models()、internal/platform/database/migrations/postgres/00001_init.sql 与 docs/backend/backend-database.md。
 func runtimeModelInstances() []any {
 	groups := [][]any{
@@ -38,6 +39,7 @@ func runtimeModelInstances() []any {
 		agentmodel.Models(),
 		authmodel.Models(),
 		billingmodel.Models(),
+		bridgemodel.Models(),
 		canvasmodel.Models(),
 		channelsmodel.Models(),
 		generationmodel.Models(),
@@ -146,4 +148,58 @@ func relationNames(parsed *schema.Schema) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// TestBillingOrderAndAnchorCardSchemaMetadata 验证 P1-9（billing_orders 性能聚合部分索引）
+// 与 P1-11（character_cards/product_cards 的 timestamptz 时间戳列）在 GORM schema 解析层与 00001_init.sql 完全一致。
+func TestBillingOrderAndAnchorCardSchemaMetadata(t *testing.T) {
+	billingSchema := parseSchema(t, &billingmodel.BillingOrder{})
+	var perfIdx *schema.Index
+	for _, idx := range billingSchema.ParseIndexes() {
+		if idx.Name == "idx_billing_orders_settled_perf" {
+			perfIdx = idx
+			break
+		}
+	}
+	if perfIdx == nil {
+		t.Fatal("billing_orders 缺少部分索引 idx_billing_orders_settled_perf")
+	}
+	if perfIdx.Class != "" {
+		t.Fatalf("idx_billing_orders_settled_perf 应为普通部分索引，实际 class=%q", perfIdx.Class)
+	}
+	type colPart struct {
+		priority int
+		name     string
+	}
+	parts := make([]colPart, 0, len(perfIdx.Fields))
+	for _, f := range perfIdx.Fields {
+		parts = append(parts, colPart{priority: f.Priority, name: f.Field.DBName})
+	}
+	sort.SliceStable(parts, func(i, j int) bool { return parts[i].priority < parts[j].priority })
+	gotCols := make([]string, 0, len(parts))
+	for _, p := range parts {
+		gotCols = append(gotCols, p.name)
+	}
+	if got := fmt.Sprintf("%v", gotCols); got != "[settled_at channel_id model_key]" {
+		t.Fatalf("idx_billing_orders_settled_perf 列顺序漂移: got=%v", gotCols)
+	}
+	if gotWhere := normalizeSQLPredicate(perfIdx.Where); gotWhere != "status = 'settled'" {
+		t.Fatalf("idx_billing_orders_settled_perf WHERE 谓词漂移: got=%q", gotWhere)
+	}
+
+	for _, cardModel := range []any{&usersmodel.CharacterCard{}, &usersmodel.ProductCard{}} {
+		cardSchema := parseSchema(t, cardModel)
+		for _, col := range []string{"created_at", "updated_at"} {
+			field := cardSchema.LookUpField(col)
+			if field == nil {
+				t.Fatalf("%s 缺少列 %s", cardSchema.Table, col)
+			}
+			if !field.NotNull {
+				t.Errorf("%s.%s 必须声明 NOT NULL", cardSchema.Table, col)
+			}
+			if gotType := normalizePGTypeFamily(string(field.DataType)); gotType != "timestamptz" {
+				t.Errorf("%s.%s 期望 timestamptz，实际 DataType=%q (normalized=%q)", cardSchema.Table, col, field.DataType, gotType)
+			}
+		}
+	}
 }

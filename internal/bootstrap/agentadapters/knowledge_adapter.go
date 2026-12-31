@@ -57,7 +57,7 @@ func (a KnowledgeAdapter) SearchKnowledge(ctx context.Context, req agentdto.Know
 		Domain:             req.Domain,
 		Category:           req.Category,
 		Platform:           req.Platform,
-		Preset:             req.Preset,
+		Presets:            req.Presets,
 		AutoSystem:         req.AutoSystem,
 		PinnedSourceIDs:    req.PinnedSourceIDs,
 		MentionedSourceIDs: req.MentionedSourceIDs,

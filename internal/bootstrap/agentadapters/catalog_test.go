@@ -62,8 +62,12 @@ func TestCatalogAdapterPropagatesDatabaseErrors(t *testing.T) {
 	if err := sqlDB.Close(); err != nil {
 		t.Fatal(err)
 	}
+	chSvc, err := channelsapp.New(db, channelsapp.Deps{})
+	if err != nil {
+		t.Fatalf("channelsapp.New: %v", err)
+	}
 	adapter := CatalogAdapter{
-		Channels: channelsapp.New(db, channelsapp.Deps{}),
+		Channels: chSvc,
 	}
 	if _, err := adapter.ListMediaModels(context.Background(), "u1", "image", "", "", nil); err == nil {
 		t.Fatal("ListMediaModels must propagate database error instead of returning empty list")

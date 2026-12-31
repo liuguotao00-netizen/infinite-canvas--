@@ -108,11 +108,11 @@ func TestAgentSubdomainLayering(t *testing.T) {
 
 // TestAgentApplicationServiceScaleGuard 永久防反弹门禁：
 // 锁定 internal/modules/agent/application 根包的非测试文件数与 *Service 方法总数上限（当前精简后值 + 0 余量），
-// 防止新增编排或重复逻辑回流堆积在 application.Service 上，强制新能力下沉到独立子包。
+// 同时禁止包级函数以 *Service / Service 为参数来绕过方法数统计，防止重复逻辑回流堆积在 application 根包。
 func TestAgentApplicationServiceScaleGuard(t *testing.T) {
 	const (
 		maxRootNonTestFiles = 42
-		maxServiceMethods   = 168
+		maxServiceMethods   = 158
 	)
 	appDir := filepath.Join(repoRootForTest(t), "internal", "modules", "agent", "application")
 	entries, err := os.ReadDir(appDir)
@@ -122,6 +122,13 @@ func TestAgentApplicationServiceScaleGuard(t *testing.T) {
 	fset := token.NewFileSet()
 	fileCount := 0
 	methodCount := 0
+	isServiceTypeExpr := func(expr ast.Expr) bool {
+		if star, isPtr := expr.(*ast.StarExpr); isPtr {
+			expr = star.X
+		}
+		id, isIdent := expr.(*ast.Ident)
+		return isIdent && id.Name == "Service"
+	}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -137,15 +144,22 @@ func TestAgentApplicationServiceScaleGuard(t *testing.T) {
 		}
 		for _, decl := range parsed.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			if !ok {
 				continue
 			}
-			recv := fn.Recv.List[0].Type
-			if star, isPtr := recv.(*ast.StarExpr); isPtr {
-				recv = star.X
+			if fn.Recv != nil && len(fn.Recv.List) > 0 {
+				if isServiceTypeExpr(fn.Recv.List[0].Type) {
+					methodCount++
+				}
+				continue
 			}
-			if id, isIdent := recv.(*ast.Ident); isIdent && id.Name == "Service" {
-				methodCount++
+			// 禁止包级函数以 *Service / Service 作为参数变相规避方法数上限。
+			if fn.Type != nil && fn.Type.Params != nil {
+				for _, field := range fn.Type.Params.List {
+					if isServiceTypeExpr(field.Type) {
+						t.Errorf("agent/application/%s 包级函数 %s 禁止接收 *Service/Service 参数以规避门禁，请下沉至独立子包", name, fn.Name.Name)
+					}
+				}
 			}
 		}
 	}

@@ -22,6 +22,8 @@ import (
 	authsvc "mfncanvas/internal/modules/auth/service"
 	"mfncanvas/internal/modules/auth/service/sms"
 	billingsvc "mfncanvas/internal/modules/billing/service"
+	bridgeapp "mfncanvas/internal/modules/bridge/application"
+	bridgedto "mfncanvas/internal/modules/bridge/dto"
 	"mfncanvas/internal/modules/canvas"
 	canvasapp "mfncanvas/internal/modules/canvas/application"
 	"mfncanvas/internal/modules/channels"
@@ -42,6 +44,7 @@ import (
 	paymenthost "mfncanvas/internal/modules/payment/service/gateway"
 	poselibraryapp "mfncanvas/internal/modules/poselibrary/application"
 	settingsapp "mfncanvas/internal/modules/settings/application"
+	settingsdto "mfncanvas/internal/modules/settings/dto"
 	bannerhandler "mfncanvas/internal/modules/settings/handler"
 	settingssvc "mfncanvas/internal/modules/settings/service"
 	storageMod "mfncanvas/internal/modules/storage"
@@ -60,6 +63,7 @@ import (
 	"mfncanvas/internal/platform/ratelimit"
 	platformredis "mfncanvas/internal/platform/redis"
 	"mfncanvas/internal/shared/pluginruntime"
+	"mfncanvas/internal/shared/taskstate"
 	userprincipal "mfncanvas/internal/shared/userprincipal"
 	"mfncanvas/internal/shared/workspace"
 	"mfncanvas/internal/transport/router"
@@ -163,41 +167,44 @@ func initBootstrapInfra(ctx context.Context, cfg config.Config, logger *slog.Log
 
 // bootstrapApps 聚合装配完成的业务应用、运行时句柄与幂等关闭回调。
 type bootstrapApps struct {
-	capacity          *storageMod.Capacity
-	cleanupLogs       *logs.Cleanup
-	channelCatalog    *channels.Catalog[channelssvc.RouteSnapshot]
-	settingsApp       settingsapp.Service
-	knowledgeApp      *knowledgeapp.Service
-	poseLibraryApp    *poselibraryapp.Service
-	poller            *workflows.Poller
-	storageRuntime    *storageMod.Runtime
-	pluginsApp        adminapp.Plugins
-	paymentApp        paymentapp.Service
-	storageService    storagesvc.Service
-	agentBroker       *agentapp.EventBroker
-	agentRunner       agentruntime.Runner
-	agentBridge       *agentbridge.Server
-	usersApp          usersapp.Service
-	logsApp           logsapp.Service
-	videoPresets      *channelssvc.PresetCatalog
-	channelsApp       channelsapp.Service
-	workflowsApp      workflowsapp.Service
-	runtime           *genmod.Runtime
-	generationApp     generationapp.Service
-	membershipService billingsvc.MembershipService
-	topupService      billingsvc.TopupService
-	userDetailAgg     adminsvc.UserDetailAggregator
-	promptSync        *adminsvc.PromptSyncManager
-	authApp           authapp.Service
-	hub               *canvas.RealtimeHub
-	mediaClient       storageapp.MediaClient
-	videos            *canvas.VideoAnalyses
-	runnerHealth      *agentRunnerHealthMonitor
-	taskTerminalBus   *taskTerminalDispatcher
-	agentService      *agentapp.Service
-	projects          canvasapp.CanvasProjects
-	refunds           billingsvc.Refunds
-	billing           billingBindings
+	capacity              *storageMod.Capacity
+	cleanupLogs           *logs.Cleanup
+	channelCatalog        *channels.Catalog[channelssvc.RouteSnapshot]
+	settingsApp           settingsapp.Service
+	knowledgeApp          *knowledgeapp.Service
+	poseLibraryApp        *poselibraryapp.Service
+	poller                *workflows.Poller
+	storageRuntime        *storageMod.Runtime
+	pluginsApp            adminapp.Plugins
+	paymentApp            paymentapp.Service
+	storageService        storagesvc.Service
+	agentBroker           *agentapp.EventBroker
+	agentRunner           agentruntime.Runner
+	agentBridge           *agentbridge.Server
+	usersApp              usersapp.Service
+	logsApp               logsapp.Service
+	adminAPILogs          adminapp.APILogs
+	videoPresets          *channelssvc.PresetCatalog
+	channelsApp           channelsapp.Service
+	workflowsApp          workflowsapp.Service
+	runtime               *genmod.Runtime
+	generationApp         generationapp.Service
+	membershipService     billingsvc.MembershipService
+	topupService          billingsvc.TopupService
+	userDetailAgg         adminsvc.UserDetailAggregator
+	promptSync            *adminsvc.PromptSyncManager
+	authApp               authapp.Service
+	hub                   *canvas.RealtimeHub
+	mediaClient           storageapp.MediaClient
+	videos                *canvas.VideoAnalyses
+	runnerHealth          *agentRunnerHealthMonitor
+	taskTerminalBus       *taskTerminalDispatcher
+	bridgeApp             *bridgeapp.Service
+	bridgeExternalGateway *bridgeapp.ExternalToolGateway
+	agentService          *agentapp.Service
+	projects              canvasapp.CanvasProjects
+	refunds               billingsvc.Refunds
+	billing               billingBindings
 
 	closeHubOnce     sync.Once
 	closeVideosOnce  sync.Once
@@ -270,15 +277,23 @@ func assembleBootstrapApps(
 		_, err := apps.storageService.ReleaseUnreferencedResources(ctx, userID, resourceIDs)
 		return err
 	}
-	apps.logsApp = newLogsApplication(store, center, metrics).WithReleaseUnreferencedResources(releaseAPILogResources)
+	apps.logsApp = newLogsApplication(store, center, metrics)
+	apps.adminAPILogs = adminapp.NewAPILogs(store, center, releaseAPILogResources)
 	apps.cleanupLogs = logs.NewCleanup(func() (string, int, error) { return settingssvc.CleanupSchedule(store) }, func(ctx context.Context, days int) (int, error) {
 		runCtx := kernel.EnsureContext(ctx)
 		return logssvc.DeleteAPICallLogsOlderThan(store.WithContext(runCtx), days, releaseAPILogResources)
 	})
 	apps.channelCatalog = &channels.Catalog[channelssvc.RouteSnapshot]{}
 	apps.channelCatalog.AttachRedis(infra.cleanup.redis, config.InstanceID(), logger)
-	routeCircuitBreaker := channelssvc.NewRouteCircuitBreaker(infra.cleanup.redis)
-	apps.settingsApp = newSettingsApplication(store, apps.cleanupLogs.Refresh, apps.channelCatalog.Invalidate)
+	routePolicyHolder := channelssvc.NewRoutePolicyHolder(infra.cleanup.redis)
+	routeCircuitBreaker := channelssvc.NewRouteCircuitBreakerWithPolicy(infra.cleanup.redis, routePolicyHolder)
+	routeAffinity := channelssvc.NewRouteAffinityTracker(infra.cleanup.redis)
+	generationPolicyHolder := generationsvc.NewGenerationPolicyHolder(infra.cleanup.redis)
+	apps.settingsApp = newSettingsApplication(store, apps.cleanupLogs.Refresh, apps.channelCatalog.Invalidate, func() settingsdto.PublicGenerationPolicy {
+		return settingsdto.PublicGenerationPolicy{
+			ImageCompressEnabled: generationPolicyHolder.Snapshot().Decrypted.ImageCompress.Enabled,
+		}
+	})
 	apps.poller = workflows.NewPoller()
 	paymentLifecycle := payment.NewLifecycle(func(pluginID, pluginVersion string) (int64, error) {
 		return paymentsvc.ActivePaymentOrderCountForPlugin(store, pluginID, pluginVersion)
@@ -305,7 +320,7 @@ func assembleBootstrapApps(
 		},
 		IsUpstreamStatus: func(err error) bool {
 			var status generationsvc.ProtocolHTTPStatusError
-			return errors.As(err, &status)
+			return errors.As(err, &status) && !taskstate.IsDefinitiveRejectionStatus(status.StatusCode)
 		},
 		Metrics: metrics,
 	}
@@ -324,18 +339,31 @@ func assembleBootstrapApps(
 
 	agentHooks := newAgentAccountHooks(agentRunner, apps.agentBroker)
 	agentSupersede := agentapp.NewNodeSupersede(store, apps.agentBroker, metrics, logger)
-	apps.usersApp = newUsersApplication(store, apps.storageRuntime, apps.storageService.RequireStorageWritable, infra.cleanup.redis, agentHooks)
+	releaseUserResources := func(ctx context.Context, userID string, resourceIDs []string) {
+		if _, releaseErr := apps.storageService.ReleaseUnreferencedResources(ctx, userID, resourceIDs); releaseErr != nil {
+			logger.Warn("release unreferenced user resources failed", "userId", userID, "count", len(resourceIDs), "err", releaseErr)
+		}
+	}
+	apps.usersApp = newUsersApplication(store, apps.storageRuntime, apps.storageService.RequireStorageWritable, releaseUserResources, infra.cleanup.redis, agentHooks)
 	pricing := newPricingService(store, apps.usersApp)
 	videoPresets, err := channelssvc.NewPresetCatalog()
 	if err != nil {
 		return nil, fmt.Errorf("初始化视频能力预设失败: %w", err)
 	}
 	apps.videoPresets = videoPresets
-	apps.channelsApp = newChannelsApplication(store, pool, channelHealth, apps.channelCatalog, routeCircuitBreaker, providers, apps.pluginsApp, apps.logsApp, apps.usersApp, center, pricing, videoPresets)
+	channelsApp, err := newChannelsApplication(store, pool, channelHealth, apps.channelCatalog, routePolicyHolder, routeCircuitBreaker, routeAffinity, providers, apps.pluginsApp, apps.logsApp, apps.usersApp, center, pricing, videoPresets, metrics)
+	if err != nil {
+		return nil, fmt.Errorf("初始化模型渠道应用服务失败: %w", err)
+	}
+	apps.channelsApp = channelsApp
+	if loadErr := apps.channelsApp.LoadRoutePolicyFromStore(context.Background()); loadErr != nil {
+		logger.Warn("load channel route policy failed, using default policy", "err", loadErr)
+	}
 	// 全站任务终态零轮询异步有界事件总线：统一承接 generation 与 workflows 终态，
 	// 本机直推 Agent 观察池与批量调度器，跨实例经有界异步队列发布至 Redis Pub/Sub（0ms 阻塞任务结算）。
 	apps.taskTerminalBus = newTaskTerminalDispatcher(config.InstanceID(), redisClient, logger)
-	apps.workflowsApp = newWorkflowsApplication(store, apps.settingsApp, apps.channelsApp, apps.logsApp, apps.pluginsApp, apps.poller, pool, settlement, apps.storageService, pricing, apps.usersApp)
+	moderationEvaluator := generationapp.NewModerationEvaluator(store, generationPolicyHolder, newGenerationMediaDeps(apps.storageService), pool, metrics)
+	apps.workflowsApp = newWorkflowsApplication(store, apps.settingsApp, apps.channelsApp, apps.logsApp, apps.pluginsApp, apps.poller, pool, settlement, apps.storageService, pricing, apps.usersApp, moderationEvaluator)
 	apps.workflowsApp.SetOnTaskTerminal(apps.taskTerminalBus.Dispatch)
 	protocols := protocolRegistryLoader(center)
 	apps.runtime = genmod.NewRuntime(protocols)
@@ -344,6 +372,7 @@ func assembleBootstrapApps(
 		storageService: apps.storageService, storageRuntime: apps.storageRuntime,
 		usersApp: apps.usersApp, logsApp: apps.logsApp, workflowsApp: apps.workflowsApp, channelsApp: apps.channelsApp,
 		pricing: pricing, settlement: settlement, protocols: protocols,
+		policyHolder:   generationPolicyHolder,
 		metrics:        metrics,
 		onTaskTerminal: apps.taskTerminalBus.Dispatch,
 		agentNode: generationapp.AgentDeps{
@@ -356,11 +385,29 @@ func assembleBootstrapApps(
 			ProjectWaitingReady: agentSupersede.ProjectWaitingReady,
 		},
 	})
+	if loadErr := apps.generationApp.LoadGenerationPolicyFromStore(context.Background()); loadErr != nil {
+		logger.Warn("load generation policy failed, using default policy", "err", loadErr)
+	}
 	apps.membershipService = newMembershipService(store, apps.settingsApp, apps.usersApp)
 	apps.topupService = newTopupService(store, apps.settingsApp)
 	apps.userDetailAgg = newUserDetailAggregator(store, apps.usersApp, apps.storageService)
 	apps.promptSync = adminsvc.NewPromptSyncManager(store, promptSyncKVAdapter{}, pool.OutboundHTTPClient(45*time.Second))
-	apps.authApp = newAuthApplication(store, apps.usersApp, agentHooks)
+	apps.knowledgeApp = knowledgeapp.New(store)
+	authHooks := agentHooks
+	authHooks.PurgeUserDataTx = func(ctx context.Context, tx *gorm.DB, userID string) ([]string, error) {
+		runIDs, err := agentHooks.PurgeUserDataTx(ctx, tx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if err := apps.usersApp.PurgeUserCardsAndVoicesTx(ctx, tx, userID); err != nil {
+			return nil, err
+		}
+		if err := apps.knowledgeApp.PurgeUserKnowledgeTx(ctx, tx, userID); err != nil {
+			return nil, err
+		}
+		return runIDs, nil
+	}
+	apps.authApp = newAuthApplication(store, apps.usersApp, authHooks)
 	if err := channelssvc.BootstrapModelChannels(store); err != nil {
 		return nil, fmt.Errorf("初始化模型渠道失败: %w", err)
 	}
@@ -379,7 +426,6 @@ func assembleBootstrapApps(
 	if err := usersapp.EnsureDefaultAgentSkills(store); err != nil {
 		return nil, fmt.Errorf("初始化默认 Agent Skills 失败: %w", err)
 	}
-	apps.knowledgeApp = knowledgeapp.New(store)
 	apps.poseLibraryApp = poselibraryapp.New(store, apps.storageService, pool, logger)
 	if summary, err := apps.knowledgeApp.EnsureBuiltin(context.Background(), false); err != nil {
 		return nil, fmt.Errorf("初始化内置知识库失败: %w", err)
@@ -408,6 +454,27 @@ func assembleBootstrapApps(
 		},
 		Realtime: hub,
 	}
+	// 严格按单向无环顺序装配：1. bridgeApp（含只读窄端口与存储只读回调）→ 2. agentService（注入 LocalBridgeAdapter）→ 3. 不可变 ExternalToolGateway。
+	apps.bridgeApp = bridgeapp.NewService(bridgeapp.Dependencies{
+		DB:                    store,
+		RedisClient:           redisClient,
+		InstanceID:            config.InstanceID(),
+		BridgeVersion:         cfg.BridgeVersion,
+		BridgeDownloadBaseURL: cfg.BridgeDownloadBaseURL,
+		BridgeBinarySigned:    cfg.BridgeBinarySigned,
+		SettingsApp:           apps.settingsApp,
+		CanvasDocs:            canvasDocs,
+		StorageService:        &apps.storageService,
+		StorageRuntime:        apps.storageRuntime,
+		UsersApp:              apps.usersApp,
+		ChannelsApp:           apps.channelsApp,
+		GenerationApp:         apps.generationApp,
+		UserSummary:           bridgeUserSummaryAdapter{store: store},
+		CreditBalance:         bridgeCreditBalanceAdapter{store: store, settingsApp: apps.settingsApp},
+		AssetList:             bridgeAssetListAdapter{store: store},
+		CheckWritable:         newBridgeCheckWritable(apps.storageService.RequireStorageWritable),
+		Logger:                logger,
+	})
 	apps.agentService = wireAgentWithHealth(agentWiringDeps{
 		Cfg:           cfg,
 		Store:         store,
@@ -415,9 +482,11 @@ func assembleBootstrapApps(
 		GenerationApp: apps.generationApp,
 		UsersApp:      apps.usersApp,
 		ChannelsApp:   apps.channelsApp,
+		KnowledgeApp:  apps.knowledgeApp,
 		Videos:        apps.videos,
 		StorageSvc:    &apps.storageService,
 		SettingsApp:   apps.settingsApp,
+		LocalBridge:   agentadapters.LocalBridgeAdapter{Bridge: apps.bridgeApp},
 		Broker:        apps.agentBroker,
 		Runner:        agentRunner,
 		BridgePort:    agentBridge,
@@ -425,6 +494,14 @@ func assembleBootstrapApps(
 		Logger:        logger,
 		Metrics:       metrics,
 	})
+	var extToolPort bridgedto.ExternalAgentToolPort
+	if apps.agentService != nil {
+		extToolPort = agentadapters.ExternalAgentToolAdapter{
+			Agent:    apps.agentService,
+			Settings: apps.settingsApp,
+		}
+	}
+	apps.bridgeExternalGateway = bridgeapp.NewExternalToolGateway(apps.bridgeApp, extToolPort)
 	apps.taskTerminalBus.BindLocal(apps.agentService.NotifyTaskDone)
 	agentBridge.SetHandler(apps.agentService)
 	canvasActivity := agentadapters.CanvasAgentActivityAdapter{Agent: apps.agentService}
@@ -535,6 +612,12 @@ func startBootstrapWorkers(
 	businessMetrics := newBusinessMetricsRefresher(store, apps.paymentApp, apps.storageService, metrics, logger)
 	lifecycle.GoWorker("business-metrics", businessMetrics.Run)
 	lifecycle.GoWorker("channel-catalog-pubsub", apps.channelCatalog.RunInvalidationListener)
+	lifecycle.GoWorker("channels-route-policy-sync", apps.channelsApp.RunRoutePolicySync)
+	lifecycle.GoWorker("channels-circuit-clear-sync", apps.channelsApp.RunCircuitClearSync)
+	lifecycle.GoWorker("generation-policy-sync", apps.generationApp.RunGenerationPolicySync)
+	lifecycle.GoWorker("channel-monitor", func(workerCtx context.Context) error {
+		return apps.channelsApp.RunChannelMonitorWorker(workerCtx, apps.generationApp.RunChannelModelProbe)
+	})
 	lifecycle.GoWorker("comfy-bridge", func(ctx context.Context) error {
 		return apps.poller.Run(ctx, func(id string) (bool, error) { return apps.workflowsApp.ExpireComfyBridgeRequests(ctx, store, id) }, func(before, inspectBefore time.Time) error {
 			return workflowssvc.CleanupComfyBridgeRequests(store, before, inspectBefore)
@@ -582,6 +665,12 @@ func startBootstrapWorkers(
 	}
 	lifecycle.GoWorker("agent-recovery", apps.agentService.RunRecoveryWorker)
 	lifecycle.GoWorker("agent-cleanup", apps.agentService.RunCleanupWorker)
+	if apps.bridgeApp != nil {
+		lifecycle.GoWorker("bridge-sweep", apps.bridgeApp.RunSweepWorker)
+		if redisClient != nil {
+			lifecycle.GoWorker("bridge-control-pubsub", apps.bridgeApp.RunControlListener)
+		}
+	}
 	lifecycle.GoWorker("prompt-sync", func(ctx context.Context) error {
 		apps.promptSync.RunWorker(ctx)
 		return nil
@@ -631,20 +720,21 @@ func buildBootstrapHTTPServer(
 			return projected, true
 		},
 
-		Admin:         bindAdminHTTP(store, apps.billing, apps.usersApp, apps.authApp, infra.cleanup.redis, apps.logsApp, apps.generationApp, storageHTTP, apps.channelsApp, apps.userDetailAgg, apps.promptSync),
+		Admin:         bindAdminHTTP(store, apps.billing, apps.usersApp, apps.authApp, infra.cleanup.redis, apps.adminAPILogs, apps.generationApp, storageHTTP, apps.channelsApp, apps.userDetailAgg, apps.promptSync),
 		Analytics:     bindAnalyticsHTTP(store),
 		Agent:         bindAgentHTTP(apps.agentService, metrics, sseShutdownCh),
-		Proxy:         bindProxyHTTP(apps.channelsApp, apps.usersApp, apps.logsApp, apps.generationApp.UserOwnsVideoTask),
+		Bridge:        bindBridgeHTTP(apps.bridgeApp, apps.bridgeExternalGateway, apps.storageService.RequireStorageWritable, sseShutdownCh, logger),
+		Proxy:         bindProxyHTTP(store, apps.channelsApp, apps.usersApp, apps.logsApp, apps.generationApp),
 		Auth:          bindAuthHTTP(store, apps.authApp),
 		Billing:       bindBillingHTTP(store, apps.billing, apps.membershipService, apps.topupService, metrics),
 		Payment:       bindPaymentHTTP(store, apps.paymentApp),
 		Canvas:        canvasHTTP,
-		Channels:      bindChannelsHTTP(apps.channelsApp, apps.settingsApp, apps.generationApp.ActiveLogicalModelTasks, apps.videoPresets),
+		Channels:      bindChannelsHTTP(apps.channelsApp, apps.settingsApp, apps.generationApp.ActiveLogicalModelTasks, apps.videoPresets, apps.generationApp.RunChannelModelProbe),
 		Logs:          bindLogsHTTP(newGenerationLogs(store), apps.logsApp),
 		Plugins:       bindPluginsHTTP(apps.pluginsApp, apps.channelsApp, apps.workflowsApp),
 		Skills:        bindSkillsHTTP(store),
-		Knowledge:     bindKnowledgeHTTP(store, apps.knowledgeApp, logger),
-		PoseLibrary:   bindPoseLibraryHTTP(store, apps.poseLibraryApp, logger),
+		Knowledge:     bindKnowledgeHTTP(apps.knowledgeApp),
+		PoseLibrary:   bindPoseLibraryHTTP(apps.poseLibraryApp),
 		Settings:      bindSettingsHTTP(apps.settingsApp),
 		Prompts:       bindPromptsHTTP(store),
 		Configuration: bindConfigurationHTTP(apps.settingsApp),

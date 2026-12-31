@@ -1,7 +1,6 @@
 package bootstrap
 
 import (
-	"context"
 	json "encoding/json"
 
 	gorm "gorm.io/gorm"
@@ -63,18 +62,22 @@ func bindUsersHTTP(store *gorm.DB, usersApp usersapp.Service) usershandler.Endpo
 			DeleteUserGroup: usersApp.DeleteUserGroup,
 		},
 		UserVoicesUseCases: usershandler.UserVoicesUseCases{
-			ListUserVoices: func(ctx context.Context, actor usershandler.AuthUser) ([]usersdto.UserVoice, error) {
-				return userssvc.ListCurrentUserVoices(ctx, store, actor)
-			},
-			CreateUserVoice: func(ctx context.Context, actor usershandler.AuthUser, req usersdto.CreateUserVoiceRequest) (usersdto.UserVoice, error) {
-				return userssvc.CreateCurrentUserVoice(ctx, store, actor, req)
-			},
-			UpdateUserVoice: func(ctx context.Context, actor usershandler.AuthUser, id string, req usersdto.UpdateUserVoiceRequest) (usersdto.UserVoice, error) {
-				return userssvc.UpdateCurrentUserVoice(ctx, store, actor, id, req)
-			},
-			DeleteUserVoice: func(ctx context.Context, actor usershandler.AuthUser, id string) error {
-				return userssvc.DeleteCurrentUserVoice(ctx, store, actor, id)
-			},
+			ListUserVoices:  usersApp.ListUserVoices,
+			CreateUserVoice: usersApp.CreateUserVoice,
+			UpdateUserVoice: usersApp.UpdateUserVoice,
+			DeleteUserVoice: usersApp.DeleteUserVoice,
+		},
+		AnchorCardsUseCases: usershandler.AnchorCardsUseCases{
+			ListCharacterCards:  usersApp.ListCharacterCards,
+			CreateCharacterCard: usersApp.CreateCharacterCard,
+			GetCharacterCard:    usersApp.GetCharacterCard,
+			UpdateCharacterCard: usersApp.UpdateCharacterCard,
+			DeleteCharacterCard: usersApp.DeleteCharacterCard,
+			ListProductCards:    usersApp.ListProductCards,
+			CreateProductCard:   usersApp.CreateProductCard,
+			GetProductCard:      usersApp.GetProductCard,
+			UpdateProductCard:   usersApp.UpdateProductCard,
+			DeleteProductCard:   usersApp.DeleteProductCard,
 		},
 	}
 }

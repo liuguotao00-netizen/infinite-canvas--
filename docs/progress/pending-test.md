@@ -9,6 +9,249 @@ description: 当前版本可测项、真实命令结果与未验证环境
 
 ## 1. 全栈彻底根治与生产级终极收口（当前版本）
 
+## 1.19 本地连接四项关键补齐（一键分发与四平台 CI、`/bridge` 云端 MCP 解耦、MCP 工具补全与 `mfn update`）（当前版本待人工实机联调）
+
+- **客户端分发脚本与四平台 CI 发版流水线**：新增 `scripts/bridge/install.sh`、`scripts/bridge/install.ps1`、`scripts/bridge/build-macos-dmg.sh` 与 `.github/workflows/bridge-release.yml`（覆盖 `darwin/arm64`、`darwin/amd64`、`windows/amd64`、`linux/amd64|arm64`，带 `SHA256SUMS` 强校验、纯 `hdiutil` 无头 DMG 打包、可选 Apple 商业签名/公证与 ad-hoc 降级、发版前自动跑 `-race` + `staticcheck U1000` + `deadcode`）。
+- **`/bridge` 云端零安装 Remote MCP 解耦**：当 `localBridgeEnabled === false` 时，不再整页拦截为“暂未开放”，而是零 403 请求直接开放「云端零安装 Remote MCP（`/api/mcp`）+ 一键生成 `mfp_` PAT + 6 大 Agent 配置」面板，仅柔和提示本机桌面客户端与设备协同需管理员开启开关。
+- **云端与本地 MCP 工具补齐**：云端 Remote MCP（`12 -> 15` 工具）补齐 `mfn_list_resources`、`mfn_get_resource`、`mfn_platform_work`；本地 `mfn mcp`（`14 -> 16` 工具）补齐 `mfn_list_resources`、`mfn_get_resource`；同步更新 `skill_bundle.go`、`offline_bundle.go` 与前端 `cli-docs-data.ts`。
+- **`mfn update` 校验自更新**：在 `mfn-bridge` L2 新增 `internal/updater` 与 CLI 子命令 `mfn update [--check] [--version] [--base-url] [--server] [--force]`，支持语义版本比对、服务端期望版本探测、`SHA256SUMS` 强校验与原子原地替换。
+- **独立 OAuth 浏览器授权页（方案 B）与彻底移除手动输入授权**：
+  - PostgreSQL 基线 `00001_init.sql` 与 `bridge` 后端硬切将 `bridge_pairing_sessions.user_code_hash` 替换为 `authorize_token_hash`（256-bit `mfaz_` 令牌），新增 `callback_url`、`callback_state`、`auth_code_hash`、`auth_code_expires_at`，物理删除 8 位码生成与归一化逻辑，强校验纯 IP `127.0.0.1` / `[::1]`（1024..65535，`/callback`）防开放重定向；
+  - `mfn-bridge` 新增 `internal/cloudapi/loopback_auth.go` 实现 `127.0.0.1:0` 临时一次性回调与本地完成 HTML，CLI（`mfn login`）与桌面端 Sidecar 统一切换至「Loopback 毫秒级即时唤醒 + 3s Ed25519 私钥签名兜底（防 WSL/沙盒卡死）」，`--no-browser` 无头模式直接打印一次性授权链接；
+  - `mfn-bridge-desktop` 移除 8 位配对码提示，改为浏览器授权页状态与「重新打开 / 复制链接」；Web 新增独立居中 `/bridge/authorize` OAuth 授权确认页（前端二次纯 IP Loopback 校验），物理删除 `bridge-pair-modal.tsx`、`pair-page.tsx` 与全站所有手动输码弹窗和入口。
+- **对齐 `yingce` 单轨架构与 `/bridge` v2 极简重构**：
+  - 物理删除后端云端免安装 Remote MCP（`/api/mcp` 4 文件 + 3 路由）与个人访问令牌 PAT 体系（`user_api_tokens` 表、`/api/v1/auth/api-tokens*`、`mfp_` 鉴权与 `RequireSessionAuth` 中间件，全库基线同步收敛为 **113 张业务表 + 1 张 `schema_meta`**），同步更新 `routes.golden`、`schema_ownership_test.go` 与 `backend-database.md`；
+  - 物理删除前端 `shared/api/api-tokens.ts`、`api-tokens-section.tsx` 与旧平铺文档组件（`bridge-agent-docs.tsx`/`bridge-cli-reference.tsx`/`bridge-usage-guide.tsx`/`bridge-security-footer.tsx`），按「左轻导航（`我的电脑`/`AI 工具接入`/`运行记录`）+ 右单焦点列表 + 右侧滑配置抽屉」重构 `/bridge` 页面，彻底消除代码墙与多层嵌套 Tab，全站保留独立 OAuth 授权页 `/bridge/authorize` 与只读真实主机名。
+- **实机验证通过**：主后端 `gofmt`/`go build`/`go vet`/`staticcheck U1000`/`deadcode`/`archtest`（真实 PG 113 表物理比对）/`auth`/`bridge`/`users`/`transport`/`database`/`bootstrap`（`TestBridge`），`mfn-bridge` `vet`/`staticcheck`/`deadcode`/`-race`/三端交叉编译，`mfn-bridge-desktop` `bun run build` + `cargo check --locked` + macOS `.app`/`.dmg` 实机打包，前端 `typecheck`（0 错）/`test:boundaries`（30/30）/`check:boundaries`（1,609 源文件 0 违规）/`bridge.test.tsx` + `security-view.test.tsx`（12/12）/`bun run build`，以及 `sh -n`/`bash -n` 全部通过；实机端到端体验待人工确认。
+
+## 1.18 全栈 64 项审计缺陷与周边深层断层一次性彻底根治（当前版本待人工实机联调）
+
+- **认证凭据强类型边界与 9 处 PAT 生命周期联动**：
+  - `auth/service` 引入强类型 `AuthCredentialKind`（`CredentialSession` vs `CredentialAPIToken`），`middleware.AdminAuth` 与新增 `middleware.RequireSessionAuth` 硬性拦截 `mfp_` PAT 访问 `/api/admin/*`、`/api/auth/*` 账户安全组（设密/改密/换绑/注销/会话管理）、`/api/v1/auth/api-tokens*`、`/api/bridge/*` Web 控制组、`/api/v1/agent/actions/decide` 与 `/api/payment/orders*`（统一返回 `403 forbidden`）；
+  - `CreateAPIToken` 下沉至 `auth/service` 并在事务首行 `LockUserTx` 串行校验 20 活跃配额；`SetupPassword`、`ResetPassword`、`BindPhone`、`RevokeUserSessions`/`LogoutAll`、`AdminRevokeUserSessions`、`SaveUser`、`AdminBulkDisableUsers`、`DeleteUser`、`DeleteAccount` 共 9 处生命周期入口 100% 同事务吊销或清理 PAT 并驱逐 Redis `pat:hash:*`。
+- **5 个确定性挂包清零与组合根单向无环总装**：
+  - 修复 `DeleteUserGroup` / `EffectiveUserGroupCodeWith` 回调 `nil` fail-closed、`AdminPublicSettingsPayload`（4 键）与 `PublicSetting`（5 键）四处跨端同步、`canvas/document` 第 13 节点 `note` 能力单测、`migrate_test.go` 动态基线 `114` 表统计与 `audit_test.go` `28` 枚举断言；
+  - 拆分不可变 `bridgeapp.ExternalToolGateway` 并物理删除 `SetExternalAgentToolPort`，消除 `bridge/application` 5 处 `s.repo.DB()` 跨模块查询；`CANVAS_BRIDGE_*` 收归 `config.Config` + `.env.example`；补齐 `observability/recover.go` 8 个漏登受管协程组件名并升级 `archtest` 全仓 AST 协程白名单、Redis 前缀扫描与 `TestNoDirectEnvReadInModules` 永久门禁；临时衍生媒体删除任务升级 `ON CONFLICT DO UPDATE` 顺延 `next_attempt_at`；补齐 `knowledge`/`poselibrary`/`admin`/`logs`/`analytics`/`users` 6 项 P2 收敛。
+- **渠道熔断、逻辑模型工作流投影与画布后端保存/分享加固**：
+  - 熔断器、自动停 Key、路由亲和与策略广播统一 `context.WithoutCancel` + 有界短超时隔离客户端取消；`PublicLogicalModel` 按主活跃路线投影 `protocol: "workflow"` 与零 `workflowJson` 的脱敏 `workflow.fields`；补齐保存期工作流映射强校验与运行期 `"SELECT"`/`"LIST"`/`"INT"` 精度对齐、`RoutePolicyHolder` `FOR UPDATE` 行锁 + `LoadFromStore`、4 处零解密 `GetModelChannelMeta` 及 `DirectVoiceStudio` 多 Key 无感故障切线；
+  - `CanvasMediaAssetReference` 引入 `RequiresAssetBinding` 解除角色卡/商品卡画布保存 `409 canvas_media_assets_pending` 死锁并落入 `resource_references` 防 24h GC 误删；公开分享与断链自愈补齐 `media-conversion` 与 `colorGrade`。
+- **画布通用 Agent 核心与外部直通单次/批量生成（严守 `42/42` 文件与 `158/158` 方法硬上限）**：
+  - `media_batch_control` 硬切收回 `["api"]`，修通外部 `knowledge_search` 只读上下文，`arrange_nodes` 过滤 `Stack` 与折叠 `Group` 隐藏成员；
+  - 复用 `StagePlatformCall` 打通外部已鉴权创作通道（`remote-mcp`/`bridge-v1`）免网页审批直通画布落盘、单次扣费与 `generate_media_batch` 无金丝雀暂停（`Canary = false`、`RunID = ""`）直通排队批量生成（同时 100% 尊重显式保存的 `read_only`/`request_approval` 会话权限）；
+  - 终结 `Stage="bridge"` 观察 4xx 与终态 Run 孤儿卡片两条 15s 恢复死循环，删会话守卫纳入 `stage='bridge'`；内部批量自动放行严格先验租约落 `WaitingCall` 再物化节点；记忆治理二期冻结 `CandidateCardsEnabled`、统一密钥/越权正则拦截并升级 `ux_agent_memory_candidates_pending_fp` 部分唯一索引。
+- **本地桥接四端硬切去远程 Shell、并发刷 Token 锁与本地 HTTP MCP 防线**：
+  - 物理删除 `mfn-bridge/internal/runners/shell/`、`mfn grant`、IPC `/grant`、`adapters.Detect` 并四端原子剥离 `TrustProfile.{Shell,WorkspaceRoots}`（聚焦 5 大确定性本地创作能力）；
+  - `bridge_devices` 新增 `prev_refresh_token_hash` 列支撑 5s 并发旋转窄窗返回 409 可重试，客户端收口单源跨进程排他文件锁 `~/.mfn-bridge/refresh.lock`；
+  - 本地 `mfn mcp --transport http` 加固五层零信任防线（纯 IP Loopback `Host` 拒 `localhost`、硬拦跨站 `Origin`/`Sec-Fetch-Site`、`application/json` 强验、高熵 Bearer Token、Batch `<= 20`）；
+  - 后端补齐设备吊销/离线超时任务自动收敛、存储只读保护与 5 条限流规则（含 8 位码 `preview`/`approve` 共桶）、`disconnect_nodes`、`PhaseOffered` 延迟签发 15m 凭证与 WSS nonce 防重放；客户端与桌面端补齐 macOS `security -i` stdin 传密、同源浏览器校验、`procgroup` 进程树清理 + Tauri 崩溃退避重拉、`io.Pipe` 流式上传与 CI/Makefile 双端门禁。
+- **Web 无限画布 13 节点全链路、全站工作流动态参数 UI 拉齐与后台打磨**：
+  - 修复 `ColorGrade` / `MediaConversion` 9 处断链与 `inputSnapshot` 感知 `workflowFieldValues`；Agent 对话面板接入节点级单源聚合 `buildAssistantCanvasNodeReferences` 彻底解决多图商品卡芯片重复与 `@图片N` 覆盖错位；ZIP 导入导出补齐音色与涂鸦、离线删除涂鸦节点 `drawing_documents` 纳入 Undo/Redo 历史栈引用保护防 `Mod+Z` 丢矢量层、跨画布 IDB 扫描覆盖锚点卡与涂鸦；修复 `Stack` 拖入副作用/粘贴包围盒/只读分享展开/`onPointerCancel` 误触、Agent 面板收起动画/`<1024px` 覆盖抽屉/预览小窗 LRU、侧栏节点搜索单源化与 Safari 文件选择器防 GC；硬切清零 7 个文件旧伪 ID，拆瘦 `canvas-emotion-workspace.tsx`（818 行）与 `canvas-generation-context.ts`（744 行）；
+  - `WorkflowCustomFieldsPopover` 物理上提至 `shared/components/workbench/`，全站拉齐逻辑模型映射、ComfyUI `"INT"` 推断与 5 大生成入口（画布 `Config`、画布媒体底部面板与重生成、`/image`、`/video`、创意工作流 `submitWorkflowTask`）；Web `bridge` 改拉后端权威 `skill-bundle.json` 动态打包并清理假工具名与旧 Shell 文案；管理后台补齐前台策略即时同步、性能图空桶置 `null`、4 张表格刷新按钮、`p-queue(4)` 并发导入原地重试；消除 Vite 全部混合动静态导入 chunk 警告并一次性校准全仓 15 份文档数字与 `note` 枚举。
+- **实机自动化验证证据（全绿）**：
+  - 主后端：`gofmt`、`go build ./...`、`go vet ./...`、`staticcheck -checks U1000 ./...`（0 告警）、`deadcode -test -filter='^mfncanvas/' ./...`（0 死代码）、真实 PostgreSQL `TEST_DATABASE_DSN` 全量 `go test -p 2 -count=1 ./internal/... ./cmd/...`（**122 / 122 个有测 Go 包 100% PASS**，含 `internal/archtest` 真实 PG `114` 表物理比对与 `agent/application` `42/42` 文件、`158/158` 方法守卫）、核心并发包 `-race` 全绿；
+  - `mfn-bridge`：`gofmt`、`go vet`、`staticcheck U1000`（0 告警）、`deadcode`（0 死代码）、`go test -race ./...`、`darwin/arm64` + `linux/amd64` + `windows/amd64` 三端 `CGO_ENABLED=0` 交叉编译全绿；
+  - `mfn-bridge-desktop`：`bun run build` 与 `cargo check --locked` 全绿；
+  - Web 主前端：`bun run typecheck`（0 错）、`bun run test:boundaries`（30/30）、`bun run check:boundaries`（1,612 文件 0 违规/0 循环/0 死文件/0 未用导出）、`bun run test:run`（438/438 文件全绿）、`bun run build`（0 混合导入警告）。实机浏览器与桌面端端到端体验待人工验收。
+
+## 1.17 外部 Agent 零安装 Remote MCP、ComfyUI 可视化中文化映射与 Bridge 全栈硬切瘦身（当前版本待人工实机联调）
+
+- **个人访问令牌（PAT `mfp_`）与云端零安装 Remote MCP（`POST/GET/DELETE /api/mcp`）**：
+  - `auth` 模块新增 `user_api_tokens` 表（SHA-256 哈希存储、单用户 20 上限、30s Redis 正向缓存 + 吊销实时失效 + 封禁 fail-closed），挂载 `GET/POST/DELETE /api/v1/auth/api-tokens*`，无缝融入 `Authorization: Bearer` 双轨认证并自动豁免 CSRF；
+  - `bridge` 模块按严格单向分层新增云端 Streamable HTTP JSON-RPC 2.0 端点 `/api/mcp`（独立于 `localBridgeEnabled` 开关，零 `gin.H`/零裸 `json.NewDecoder`/显式强类型 Struct DTO，`GET` 405、`DELETE` 204、纯通知 202），默认暴露精简 12 个核心+单源平台扩展网关工具（`mfn_canvas_apply_ops` 单源复用 `canvas_ops_mapper.go` 覆盖全部 13 类内置节点；`mfn_call_platform_tool` 只读直查、写/计费强制走 `StagePlatformCall` 安全提案）；
+  - `mfn-bridge` 本地 `mfn mcp` 硬切对齐克制核心工具集并新增 `--transport http --addr 127.0.0.1:8765 --path /mcp`（强制 loopback 校验）；Web `/account/security` 新增个人 API 令牌管理卡片，`/bridge` 「Agent 与命令手册」首屏置顶「云端零安装 30 秒 HTTP MCP 直连」并支持页内一键生成 `mfp_` 令牌自动拼入 6 大 Agent 配置。
+- **ComfyUI 可视化中文化映射器、模型目录脱敏、画布动态 `fieldValues` 闭环与 Worker 回传硬切修复**：
+  - 物理删除 `mfn-bridge/internal/comfyworker/output_server.go`（旧 `:8189` 本地代理）及前端 `VITE_COMFY_BRIDGE_URL` 直连 `/upload` 旧逻辑，修复 `comfy-worker` 回传为服务端唯一权威契约 `{"media":[{"type":...,"dataUrl":...,"mimeType":...}]}`；
+  - 管理端新增纯 TS 语义词典 `comfy-workflow-domain.ts`（50+ ComfyUI 节点与 45+ 参数中文词典 + 连线过滤 + DAG 拓扑分层）与 `workflow-visual-mapper.tsx`（接入 `/api/admin/comfy-bridges/inspect` 与 `/api/admin/workflow-providers/runninghub/inspect`，轻量 SVG 拓扑 + 中文节点勾选 + 实时表单预览），工作流协议自动隐藏无关常规规格面板，渠道 Comfy Bridge 抽屉展示 `comfyOnline` 与管理员专用 `mfn comfy-worker` 启动命令；
+  - `channels/application/model_catalog.go` 前台下发模型目录时剥离敏感 `workflowJson`/`workflowGraph`，仅下发脱敏 `enabled` `fields` 契约；画布配置面板新增 L3 纯受控 `WorkflowCustomFieldsPopover` 并经 `canvas-generation-workflow.ts` 透传 `fieldValues` 至 `POST /api/v1/tasks`。
+- **Agent 工具目录引擎态描述瘦身（`toolgate/slim.go`）**：
+  - 在零 DB 纯子包 `agent/application/toolgate` 实现 `SlimToolDescription` 与 `SlimStepTools`（保持 `agent/application` 根包 42 文件 / 158 方法零增长，不改动 `specs/*.json` 与前端 Schema 契约）；`prepareModelStep` 先保留完整 `ExposedToolSchemas` 供传错纠偏，再瘦身发往 LLM 与 Token 估算器，Top 15 重度工具线缆体积减少 **37.6%**。
+- **全栈过重运维设计物理清零与桌面端 3 视图极简瘦身**：
+  - 数据库基线 `00001_init.sql`、`bridge` 模块与 `docs/backend/backend-database.md` 物理删除 `bridge_session_grants` 整表与 `bridge_devices.{roles_json,tags_json}` 列（当前基线 **114 张业务表 + 1 张 `schema_meta`**）；物理删除 13 条冗余/双轨路由（3 条 `session-grants`、6 条 `/v1/mcp/*` 别名、4 条 Web 手动产物管理路由）与 `LocalBridgePort.TryConsumeSessionGrant`（`bridge_submit_job` 非 Shell 受控能力直接遵循会话权限模式）；
+  - Web `/bridge` 物理删除 `bridge-jobs-and-grants.tsx`（切换为纯运行记录 `bridge-jobs-table.tsx`，隐藏日常对账列，仅 `outcome_unknown` 非终态显示人工核对）与设备角色/标签配置弹窗，从普通创作者 CLI 速查表移除管理员专用 `mfn comfy-worker`；
+  - `mfn-bridge` 改为探测在线默认就绪（仅保留 `Paused` 一键暂停，物理删除旧 `Enabled` 与 Dify/RAGFlow 企业 RAG 字段，ComfyUI 内置单机串行信号量防爆显存）；`mfn-bridge-desktop` 物理删除 `TrustScopeTab.tsx` 与 `AdaptersTab.tsx`，收敛为 3 个极简视图（连接与能力 / AI 工具接入 / 运行动态）。实机端到端交互待人工确认。
+
+## 1.16 Agent 工具面动态按需裁剪、记忆候选卡与按画布记忆治理开关（单轨硬切，当前版本待人工实机联调）
+
+- **工具面动态按需裁剪（`application/toolgate/surface.go` + `model_gateway_step.go`）**：
+  - 严守「硬准入（`Evaluate`）与模型步可见裁剪（`SelectStepTools`）」两层解耦；按画布节点类型、连线数、权限模式（`read_only` 全剔写/计费工具）、本轮意图与已调用工具粘性保留动态裁剪发往上游 LLM 的 49 工具 Schema，常规空白画布问答立省 `>= 45%` 工具 Schema 字节且对合法工具零误拒。
+- **最终回复尾部协议单轨硬切 + 对话后记忆候选卡 + 按画布记忆治理三开关**：
+  - 直接硬切 `␞` 最终回复尾部为唯一对象信封 `{"suggestions":[...],"memoryCandidates":[...]}`（删除旧顶层纯数组解析分支，零额外后台模型调用与隐式扣费）；
+  - PostgreSQL 基线新增 `agent_canvas_memory_settings` 与 `agent_memory_candidates` 2 张表（`agent` 模块 21 表，删画布与注销账号级联清理），并经 `TestPhysicalSchemaPostgres` 全库物理对账；
+  - `application/memory` 扩展画布级记忆治理三开关（对话后记忆候选卡 / 本画布专属偏好档案 / 跨画布历史工作回忆）与候选确认双目标分流（`global` 复用 `ApplyMemoryOperations` + 可撤销 Revision、`canvas` 按行去重合并入 `agent_profiles`、`dismiss` 记录指纹免重复弹出），同步控制 `BuildRunContext` 与 `memory_search` 跨画布硬隔离；保持 `agent/application` 根包 `42/42` 文件与 `158/158` 方法零增长；
+  - 前端按四层解耦新增 `AgentCanvasMemoryGovernance`（嵌入画布设置「画布偏好」页签）、L2 `useMemoryCandidates` 与 L3 纯受控 `CanvasMemoryCandidateCard`（逐条勾选 + 点击胶囊切换 `仅本画布` ⇄ `所有画布` + 严格双主题适配）。实机浏览器联调待人工验收。
+
+## 1.15 画布便笺轻节点（`note`）与多节点堆叠（`stack`）（当前版本待人工实机联调）
+
+- **13 节点跨端契约与严格单向分层**：
+  - `internal/shared/canvascap` 新增第 13 基础节点 `note`（默认 `260×220`，禁连线，支持 `metadata.content` / `metadata.accentColor` 7 色 / `metadata.fontSize`）并为 `group` 补充 `metadata.groupKind`（`frame | stack`）；同步更新 `query_canvas_nodes.json` + Agent 工具 Schema、`canvas_share.go` 分享白名单、`agent/service/layout.go` 与 `archtest/canvas_capability_contract_test.go` 13 节点双向机审。
+- **便笺轻节点（`lib/canvas-note.ts` + `canvas-note-node-content.tsx`）**：
+  - 双主题 7 色柔和纸感卡片（默认暖黄 `amber`）、顶部拖拽眉栏、画布内点击即写、4 档字号（13/15/18/22）、一键「转为文本节点」无损升级为可连线 `text` 节点；接入空白处右键/添加菜单与 `Mod+F` 搜索快筛。
+- **多节点堆叠（`lib/canvas-stack.ts` + `use-canvas-stack-actions.ts` + `canvas-stack-preview.tsx` + `canvas-stack-focus-overlay.tsx`）**：
+  - 复用 `CanvasNodeType.Group` + `metadata.groupKind: "stack"` 与 `metadata.groupId` / `stackOrder` 单源归属；支持选中 2~50 个普通节点建叠（多选工具条、右键菜单或快捷键 `Shift+S`）、画布三层叠卡封面（悬停微扇开、`buildStackCoverKey` 细粒度 memo 防重绘）、拖入追加、双击打开全屏扇开聚焦视图（轻点预览、悬停设封面、外拖 `>48px` 换算世界坐标落回画布、少于 2 张自动解散、展开期拦截全局快捷键防误删）、`Mod+F` 搜到叠内隐藏成员自动定位并展开、以及「加入 Agent 对话 / 批量下载」自动穿透展开叠内有序成员。实机浏览器联调待人工验收。
+
+## 1.14 `mfn-bridge` 一核双模本地连接体系移植与旧本地桥单轨清零（当前版本待人工实机联调）
+
+- **四端严格单向分层与零双轨落地**：
+  1. **主后端 `internal/modules/bridge`（标准六层，与 `agent` 零互导）**：新增 `bridge_devices`、`bridge_pairing_sessions`、`bridge_capability_snapshots`、`bridge_jobs`、`bridge_job_attempts`、`bridge_control_outboxes`、`bridge_job_events`、`bridge_artifacts`、`bridge_session_grants` 9 张表（PostgreSQL 基线升至 **112 张业务表 + 1 张 `schema_meta`**），挂载 **55 条** `/api/bridge/...` 路由；实现 Ed25519 三域挑战验签与旧 RefreshToken 重放熔断吊销、Redis 多副本在线租约与 `mfncanvas:bridge:control:v1` 控制总线、两阶段 30s `StartPermit` 安全门、`storage` 模块 `server_s3` + `bridge_artifact` 引用阻断跨机中转、13 类一等节点（含 `note` 便笺）原子编排网关及 `ExternalAgentToolPort` 正交委托后端单源 `external` 全量平台工具；
+  2. **云端 Agent 5 个本机桥接工具单源扩展（`44 -> 49` 工具）**：新增 `bridge_list_devices`、`bridge_list_capabilities`、`bridge_submit_job`、`bridge_get_job`、`bridge_cancel_job`，按 `local_bridge_available` 动态裁剪（未开启 `localBridgeEnabled` 或无活跃绑定设备时零 Token 暴露）；`Stage: "bridge"` 支持非自由 Shell `bridge_session_grants` 批授权直派，其余（含 `shell.exec` 在 `auto` 模式下）强制停驻人工 `waiting_approval` 并锁定 `CallHash`；
+  3. **零 CGO 跨平台单二进制核心 `mfn-bridge/`（短命令 `mfn`，四层子包 DAG，全文件 `< 600` 行）**：内置 macOS Keychain / Win DPAPI / Linux SecretService 密钥库、纯 Go SQLite WAL 四表账本、7 大本地 Runner（`shell`、`mcphost`、`probe`、`jianying`、`rag`、`comfyui`、`mediaqa`）、系统级共享 Comfy 算力桥 `comfy-worker` 子命令、正向 13 类节点与单源平台工具 CLI / `mfn mcp` stdio MCP、多文件 Skill Pack 及 Claude Code / Codex CLI / Cursor / Antigravity / Windsurf / OpenClaw 一键无损武装器；
+  4. **Tauri 2 极薄桌面控制壳 `mfn-bridge-desktop/`（5 模块 Rust + 5 视图 React 19，全源码 `< 510` 行）**：WebView 零 `shell`/`fs` 权限，防 `SIGPIPE` Sidecar 托管、22 个鉴权 IPC 命令、系统托盘常驻、开机自启与全局置顶越界三态确认弹窗；
+  5. **Web `features/bridge` 接入中心与旧双轨彻底清零**：上线 `/bridge` 双模式 4 步引导、浏览器端动态注入站点域名打包 6 文件 `mfn-bridge-skill.zip`、`/bridge/pair` 8 位分段防钓鱼配对确认、画布 L4 底栏连接状态胶囊与 `/admin/features` `localBridgeEnabled` 即切即存总闸门（默认关闭）；物理删除整个旧 `canvas-agent/` 目录与前端 **36 个**旧网页 Codex 双轨文件，孤儿导出 100% 归零。
+- **全栈自动化验证通过**：主后端 `gofmt` / `go build` / `go vet` / `staticcheck U1000` / `deadcode` / `internal/archtest`（含真实 PostgreSQL 112 表 `TestPhysicalSchemaPostgres`）/ `internal/bootstrap` 全量集成与 `bridge`/`agent` `-race` 全部通过；`mfn-bridge` `-race` 11 包单测、`staticcheck`/`deadcode` 与 `darwin`/`windows`/`linux` 三端 `CGO_ENABLED=0` 交叉编译通过；`mfn-bridge-desktop` `tsc && vite build` 与 `cargo check` 通过；Web 主前端 `typecheck`、`test:boundaries`（30/30）、`check:boundaries`（1589 源文件 0 违规 0 循环 0 死导出）、全量 `vitest`（433 文件 1947 用例）与 `vite build` 全部通过；实机桌面端与浏览器端到端体验待人工确认。
+
+## 1.13 全栈 74 项审计缺陷彻底根治与 7 大推翻重塑（当前版本待人工实机联调）
+
+- **7 大架构级推翻重塑（零胶水、零双轨、零死代码）**：
+  1. **渠道密钥零全池解密与单把按需读取**：物理消除 `attachChannelKeysToDTO` 回填非 `active` 死 Key、`GetModelChannelMeta` 替换选模/建单/代理 3 条高频热路径、全池仅在实际出站前经 `AcquireChannelRuntime` + `DecryptChannelAPIKeyByID` 单把解密；
+  2. **画布多槽位结构化字段替代 `${id}::voice` / `${id}::card-img::` 魔法伪 ID**：`CanvasNodeMetadata` 新增 `firstFrameSlotId` / `lastFrameSlotId` / `referenceAudioSlot`，仅保留只读兼容解析；
+  3. **强类型图片参数全链路（零 `String(raw)` 污染与 4 重 JSON 乒乓）**：`AiConfig.imageParameters`、`CanvasNodeMetadata.imageParameters`、`generation-contract.ts` 与工作台/画布全链路直存原生 `string | number | boolean`；
+  4. **12 节点单一能力注册表（L1 `CANVAS_NODE_REGISTRY`）全连通**：单源声明 `supportsVariant`、`minimapRole`、`extractPrimaryVisual`、`extractVisualList`、`extractSearchableText`，打通 3D 导演台、实时调色、图像预处理、音频配音、全屏预览、搜索、Minimap、分组折叠封面、全景参考、对比原图与 `Cmd+D` 深拷贝；
+  5. **锚点卡单向编辑协议**：移除画布内角色卡隐式 `instantMode` 跨库双写，统一为纯净画布单步 Undo + 显式清洗存库（`asset-repair` origin 不生空 Undo + 409 二选一弹窗）；
+  6. **`/admin/models` 显式正交 `PricingEditorState` 状态机**：顶层 `billingMode` 全局驱动、音频 `token` 框、一口价二次确认、扩缩维精准继承收敛、算力点恒定成本单位、外币成本汇率与售价系数彻底分离、全表单快照 `isDirty` + `useBlocker` + 列表 URL 筛选双向同步；
+  7. **生产衍生参考图按需对象化（方案 A）与站内音色复刻一条龙**：`ephemeral/provider-media/<yyyy-mm-dd>/<sha256>.<ext>` + `GET/HEAD /api/public/ephemeral-media/:date/:name` + EXIF 1~8 扶正 + 4 槽解码信号量 + 对数探针压缩；`POST /api/v1/tts/voices/clone` 支持 `sampleResourceKey` 同 Key 上传+复刻并兼容前台逻辑模型模式；24h 孤儿 `ready` 资源兜底 GC 接入 `image_generation_log`/`video_generation_log` 保护。
+- **工程基线与独立验收闭环（74/74 项逐条核验 100% PASS）**：
+  - 前后端单文件硬上限统一 `1200` 行；`TestRepositoryRawSQLNoCrossLayerTableJoin` 扩展至 `repository`+`service`、常量拼接折叠、CTE 排除与 `.Table(...)` 全覆盖；`00001_init.sql` 保持 **103 张业务表 + 1 张 `schema_meta`**（`character_cards`/`product_cards` 升级 `timestamptz`、`billing_orders` 新增 `idx_billing_orders_settled_perf` 部分索引）；
+  - 外部 Codex / MCP 工具桥基于 `toolcatalog/specs/*.json` 导出的 `domain` + `policy` 零胶水直连（物理删除前端旧 8 节点表、手写白名单与 200+ 行参数校验 `switch-case`）；
+  - 新增 4 项 Prometheus 低基数指标与 `channel_monitor`/`channel_key_probe` 白名单对齐；10 个周期 Worker 统一接入 `TryWithAdvisoryLock`（物理删除 `payment_worker_lock.go`）；
+  - **本地全栈自动化实测全部通过**：`gofmt`、`go build ./...`、`go vet ./...`、`staticcheck -checks U1000 ./...`（0 输出）、`deadcode -test -filter='^mfncanvas/' ./...`（0 输出）、`internal/archtest`（含真实 PostgreSQL `TestPhysicalSchemaPostgres` 103 表物理机审 PASS）、`internal/platform/database` 迁移测试、`internal/transport/router` 路由金标、Node `agent-runtime/pi`（29/29）与 `canvas-agent` 测试套件，以及前端 `typecheck`、`test:boundaries`（30/30）、`check:boundaries`（1602 源文件 0 违规 0 循环 0 死导出）、全量 `vitest`（438/438 文件）与 `vite build` 生产构建全部通过；实机浏览器端到端体验待人工确认。
+
+## 1.12 全栈架构根治硬切（Phase 1–6：双轨清零、跨层解耦、多模态收口与防反弹门禁）
+
+- **Phase 1–3（后端共享域、策略自治、多 Key 池与跨层 SQL 根治）**：
+  - `audit.TargetType` 增至 **28 项**（新增 `gateway_policy` 前后端强对账）；统一协议出站鉴权与声明式扩展选项；`internal/shared/anchorcard` 单源并清理分享脱敏与 `canvascap` 残留；
+  - VLM 识图归口 `generation` 模块，卡库与音色库补齐 `FOR UPDATE` 锁序与 `ResourceReferenceOwnerUserVoice` 引用阻断保护，`knowledge`/`poselibrary` 补齐同事务审计；
+  - 新增 `generation_policies` 独立表（全库升至 **103 张业务表 + 1 张 `schema_meta`**）并从 `settings` 迁出至 `generation` 模块自治；`channel_api_keys` 落地 `disabled_code` 结构化停用码；视频 4 项扩展参数打通后端全管线与 Agent；斩断 `logs` 原生 SQL 跨层 `JOIN` 高层业务表（管理端调用日志聚合上移 `admin`、性能大盘聚合下沉 `analytics` 并修复无感切线任务算力翻倍 Bug）与 `channels` 对 `pluginruntime.Center` 的反向依赖。
+- **Phase 4（后端 Agent 单源收口与强类型副作用）**：
+  - 补齐 `mediabatch`/`waiting` 后台协程 `RecoverGoroutine`；删除 `tool_policy.go` 重复规则改走唯一 `toolgate`；`waiting/engine.go` 统一 `DecideRunWakeUpTx` 覆盖 5 处唤醒入口；下沉规避门禁的 4 个包级 `*Service` 辅助函数；
+  - 新建唯一 `canvas_viewport.go`（硬切删除 `viewport["zoom"]` 与 `(320, 240)`）与 `media_node_spec.go`；引入强类型 `ToolSideEffects` / `toolTerminalSideEffects` 彻底消除 `_anchorCardSync`/`renameTo`/`__mutate_state`/`__canvas_changed` 魔法键；同步重生成前端 Agent 工具 Schema 与 `core.ts`。
+- **Phase 5（前端分层归位、双轨清零、视频工作台四参数与外部 Agent 修复）**：
+  - 物理删除 `shared/media/background-removal.ts`，迁至 `features/assets/services/background-removal.ts` 斩断 `shared -> runtime-bridge` 逆向依赖，新增永久门禁 `shared-no-runtime-bridge`；
+  - 新建 `shared/lib/anchor-cards.ts` 单源与 `use-anchor-card-library.ts` / `ecommerce-brief-compiler.ts`，修复企划浮层顶栏卡库卡片缩略图断链 Bug；
+  - 物理删除 991 行 `canvas-node-generation.ts`，拆为 L1 `generation/domain/node-input-expansion.ts`、L2 `media/adapters/color-grade-bake.ts`（修复 `sepia` 缓存键漏项并改为 64 条有界 LRU）与 `workspace/canvas-generation-context.ts`；
+  - 独立视频工作台 `/video` 全链路打通 4 项视频扩展参数（设置面板、工作流/常规提交、历史持久化与“做同款”回填）；
+  - 外部本地 Agent `canvas-agent/index.mjs` 对带 `x-canvas-agent-token` 的 `GET /config` 执行真实 `401` 校验，`disconnect()` 与退出登录联动清空内存 Token，移除 `use-codex-agent.ts` 错误态覆写；
+  - 管理端收口 `ChannelKeyPoolSummary` 单源、`CapabilityFilter` 补 `"audio"`、价档选择“任意”清空 `operation` 键、`testModelOnline` 复用 `buildSaveBody`、`channel-editor-drawer.tsx` 拆出 `use-channel-wizard-import.ts`（降至 646 行）、共享 `GatewayFieldLabel` 与 `AdminProtocolIcon` 复用 `model-logo-catalog.ts`。
+- **Phase 6（防反弹架构门禁与验证说明）**：
+  - 新增 `TestRepositoryRawSQLNoCrossLayerTableJoin` 静态扫描禁止跨层 SQL `JOIN`；`TestAgentApplicationServiceScaleGuard` 新增禁传 `*Service`/`Service` 包级函数守卫并将 `maxServiceMethods` 收紧至 `158`；
+  - **本地已验证通过**：`gofmt` / `go build ./...` / `go vet ./...` / `git diff --check`、`internal/archtest` 全量（含真实 PostgreSQL 103 表 `TestPhysicalSchemaPostgres`）、`shared/protocol` 声明式元数据全量（含官方插件实跑零跳过）、`channels/{service,application}` / `generation/{service,application,handler}` / `logs/application` / `admin/service` / `users/application` / `canvas/application` / `transport/router` / `agent/application/mediabatch -race` 与 `bootstrap` 切线熔断集成回归全部通过；前端 `typecheck`、`test:boundaries`（30/30）、`check:boundaries`（1589 文件 0 违规）、`test:run`（428/428）与 `bun run build` 全部通过；
+  - **待人工实机确认**：管理端与画布/视频工作台/外部 Agent 实机浏览器交互待人工联调确认。
+
+## 1.11 单渠道多 API Key 池、单 Key 独立熔断与被动探活恢复（当前版本待联调）
+
+- **唯一权威密钥表硬切与物理防漂移（零双轨）**：
+  - `00001_init.sql` 新增 `channel_api_keys` 表（每把 Key 独立 UUID、AES-GCM 密文、脱敏展示串、启停/自动停用状态与探测延迟），同步硬切移除 `model_channels.api_key` 旧单列并新增 `key_selection_mode`；`tasks` 与 `route_attempts` 新增 `channel_key_id`，`api_call_logs` 新增 `channel_key_id`/`channel_key_masked`；`channel_route_policies` 新增 `last_monitor_run_at`。
+- **多 Key 轮询、异步任务同 Key 粘性与单 Key 独立隔离**：
+  - `channels/service/key_selector.go` 提供无锁原子顺序轮询（`round_robin`）、随机（`random`）、亲和优先与 `PinnedKeyID` 锁定；`generation` 异步任务首次派发原子持久化 `tasks.channel_key_id`，后续轮询、上游取消与视频样片升成片严格锁定原 Key，杜绝跨账号查单；
+  - `RouteCircuitBreaker` 扩展 `channel-key:<keyId>` 单 Key 粒度：`401/403/429` 与欠费关键词精准隔离故障单 Key，同渠道仍有健康 Key 时 `ExecuteDirectTextStep` 原地无感秒切下一把 Key（零差价、零账单波动），全池耗尽才切备用渠道；`AutoDisableInvalidKey` 支持 `401`/欠费关键词持久化自动停用单 Key。
+- **分布式单例自动巡检与被动恢复（`passive_recovery`）**：
+  - `channels/application/channel_monitor.go` 经 `bootstrap.Lifecycle` + `TryWithAdvisoryLock("channel-monitor")` + `errgroup` 有界并发运行：支持 `passive_recovery`（默认推荐，对健康 Key 零额外消耗，故障半开锁定直至探活通过主动解封）与 `scheduled_all` 全量定时巡检；
+  - 管理端新增 7 条 Key 池与巡检接口，`/admin/channels` 升级展示实时 Key 池健康胶囊与抽屉内嵌多 Key 池编辑器（支持多行批量导入/启停/一键恢复/测活），`/admin/gateway-policy` 扩展第 3 分段「自动巡检与被动恢复」，`/admin/logs` 详情抽屉补齐脱敏命中密钥展示。实机浏览器联调待人工验收。
+
+## 1.10 官方协议包精读修复、视频扩展参数打通、插件/协议品牌图标与新增渠道三步式向导（当前版本待联调）
+
+- **全仓协议包精读修复（32 个 `.yingce-plugin` + `yingce-plugin-packages.lock.json` 同步）**：
+  - 修复 `zhipu-glm-chat`（`/v4/chat/completions`）、`bfl-flux`（`x-key` 鉴权 + `?id={{taskId}}` 轮询）、`vidu-video`（`Token` 鉴权 + `/ent/v2/{text2video,img2video,reference2video}`）、`runway-video` / `runway-image`（`X-Runway-Version` 请求头 + `promptText` / `ratio`）、`fal-queue-*` / `pika-via-fal`（`Key` 鉴权 + 默认轮询路径回退）、`pixverse-video`（`API-KEY` + `Ai-trace-id`）、`tencent-hunyuan-image` / `tencent-hunyuan-video`（默认 `X-TC-Action` + `POST /` 轮询）、`dashscope-qwen-image` / `qianwenai-maas-image`（`prompt_extend` 可配 + 2K/4K 像素映射）等，清空 `antigravity-proxy` / `muse2api-video` 硬编码裸 IP，补齐主流图片协议 `imageParameters` 并新增 `official_fixes_test.go` 契约守卫；
+  - `internal/shared/protocol/auth.go` 新增 `SplitAccessSecretPair`，支持 `volcengine-v4` / `tc3` / `aws-sigv4` 签名协议自动解析 `AK:SK` 组合密钥。
+- **视频扩展参数全链路打通**：
+  - `capabilityConfig.video` 新增 `promptExtend`、`outputFormat`、`cameraFixed`、`returnLastFrame` 四项一等参数，打通后台模型编辑页、用户侧视频设置面板与后端 `ProviderOptions` 自动透传。
+- **插件/协议品牌图标与新增渠道三步式向导**：
+  - 单一权威组件 `admin-protocol-icon.tsx` 统一为 `/admin/plugins`、`/admin/request-protocols`、`/admin/models` 展示厂商与支付品牌图标，协议选择与请求协议页支持 `官方内置 / 聚合中转 / 自定义` 分栏筛选；
+  - `/admin/channels` 按方案 A 重构完成：渠道列表从 7 列瘦身为 5 列（品牌图标 + 名称/域名、`密钥池`、`模型库存`、`状态`、操作收纳至 `···` 下拉），点击密钥池或模型库存均可直达对应 Tab；单抽屉清晰分离**新增渠道 3 步轻向导**与**已有渠道三 Tab（基础与连接 / 密钥池 / 模型目录）**；密钥池 Tab 采用顶部状态+策略条、**原地内联展开「追加 Key」（消除 Drawer 套 Modal）**与全高自适应表格，模型目录 Tab 全高自适应撑满并支持协议下拉与一键直达 `/admin/models?channelId=...`。实机浏览器联调待人工验收。
+
+## 1.9 网关调度亲和、动态关键词熔断、前置审核压缩、模型性能大盘（方案 B）与官方基准价同步（当前版本待联调）
+
+- **跨模块职责正交与数据库硬切**：
+  - `00001_init.sql` 新增 `channel_route_policies` 表（归属 `channels` 自治，绝不混入 `settings`）与 `api_call_logs.first_token_ms` 列（流式首字延迟 TTFT 毫秒数）；`platform/secret` 新增独立密钥域 `DomainGenerationModerationAPIKey`；`platform/kernel` 新增 `content_policy_violation` 规范错误码（映射 HTTP `400`）。
+- **渠道亲和性 + 动态容错与关键词熔断硬切（`channels` 模块四层闭环）**：
+  - 新建 `RouteAffinityTracker`（进程内有界 TTL + Redis 共享），直接复用全链路已有 `PromptCacheKey` / `conversationId` 粘性命中同最高优先级候选线路，成功调用刷新 TTL、故障切线成功后自动漂移指向新线路；
+  - 硬切移除 `RouteCircuitBreaker` 旧硬编码状态码 switch 与 `generation` 固定 `maxRouteSwitchAttempts = 4` 常量，升级为 `atomic.Pointer[CompiledRoutePolicy]` 热快照驱动：支持 HTTP 状态码区间熔断 + 上游报错正文关键词熔断（自动摘除返回 `200/400/500` 夹带 `insufficient_quota` / `余额不足` / `account_deactivated` 等欠费文案的渠道），严守 ADR 0007 仅确认未受理且流式未吐字前切线红线。
+- **Go 原生请求前置管线（`settings` 独立 `GenerationPolicy` + `generation/service` 纯域引擎）**：
+  - 与存储配额 `RuntimePolicy` 彻底解耦，提供 `GET/PUT /api/admin/generation-policy`（修改远程审核 URL 禁止沿用旧加密密钥，强制 `outbound.ValidateOutboundURL` 防 SSRF）；
+  - **事务前内容合规审核**：在 `CreateTask` 与 `ExecuteDirectTextStep` 开启计费预占事务前执行 L1 本地敏感词 + L2 OpenAI `/v1/moderations` 兼容审核，违规直接返回 `400 content_policy_violation`（零建单、零扣费、保护上游 Key）；
+  - **事务外参考图自动压缩**：在 `media_hydration.go` 接入 Go 原生内存缩放与重编码（带 Alpha 透明图保 PNG、不透明超大图转高质量 JPEG、像素炸弹防护与损坏图降级），仅收敛发往上游临时载荷，绝不改动用户 S3 与画布原图。
+- **模型性能与消耗监控大盘（方案 B，`/admin/model-performance`）**：
+  - `protocol_executor.go` 在流式首包到达时原子打点 `first_token_ms` 落库 `api_call_logs`；`logs/repository/model_performance.go` + `analytics/model_performance.go` 聚合 `1h / 24h / 7d` 成功率、平均/P95 耗时、流式 TTFT、输出速度（`tok/s`）、`RPM/TPM`、Token 消耗明细（输入/输出/缓存命中率）、多币种估算上游成本、关联已结算账单算力消耗与无感切线次数；
+  - 管理后台「运营监控 → 模型性能」上线独立大盘页，`/admin/logs` 详情抽屉同步展示单次请求 `TTFT` 与 `tok/s`。
+- **官方基准价一键同步与调度安全策略页**：
+  - 新增 `POST /api/admin/channels/models/reference-pricing`（双源：`models.dev/api.json` 1h 缓存实时 LLM 价 + `go:embed` 主流图片/视频/音频官方公开 SKU 成本目录），`/admin/models/:id`「定价与成本」栏新增按需挂载「同步官方基准价」Diff 弹窗（支持「仅填成本价」或「同步成本并按系数换算算力售价」）；
+  - 新增「模型与渠道 → 调度与安全策略（`/admin/gateway-policy`）」集中维护路由亲和/熔断策略与前置审核/参考图压缩策略。实机浏览器联调待人工验收。
+
+## 1.8 画布与 Agent 七大底层能力硬切升级 + 角色卡/商品卡减重与用户分组配额（当前版本待联调）
+
+- **角色卡 / 商品卡表单减重与用户分组配额扩展（全栈硬切）**：
+  - 数据库基线 `00001_init.sql` 物理移除 `product_cards.category` 与 `product_cards.facts_confirmed` 列，移除商品卡目标平台、价格/促销备忘、比例参照胶囊、安全区预览条（删除 `platform-specs.ts`）、卡片全屏预览按钮及弹窗「提示词预览」按钮；角色卡移除检索标签，将性别与年龄段拆分为并排双下拉框并放大分组标题；
+  - 取消商品卡卖点条数限制；在 `user_groups` 表新增 `max_character_cards` 与 `max_product_cards`（`integer NOT NULL DEFAULT 0`，`0` 表示不限）并打通管理端用户分组配置与建卡配额校验。
+- **域一（429 / 明确 4xx 同步拒单的派发与计费确定性闭环）**：
+  - `internal/shared/taskstate/submission.go` 新增 `UpstreamHTTPStatusError` 与 `IsDefinitiveUnsubmittedError`；`ProtocolHTTPStatusError` 实现状态码提取接口；
+  - 上游明确返回 HTTP `429` 或其他明确同步拒单 `4xx`（排除 `408/409/425`，无 `ProviderRequestID` 且租约 CAS 已回退 `ProviderDispatchState="pending"`）时，`RetryableReceiptLookup` 直接返回 `false`（跳过无意义回执反查），`BillingFailureUncertain` 与 `SettlementSources.BillingFailureRequiresReview`（含 `BillingModeImageUsage` 按量计费图片模型）均判定为 `SubmissionOutcomeNotSubmitted`，**100% 自动退回预占算力**并开放 `taskFacts.canRetry = true`，直连任务同步上报渠道/模型熔断器；仅 `5xx`、`408/409/425`、传输超时/断连或 HTTP 200 响应解析失败保持 `SubmissionOutcomeUnknown` + 账单 `uncertain`。
+- **域二（模型画幅比例 → 像素尺寸全路径单源自动归一化）**：
+  - 修复 `channels/service` 中禁用独立 `imageResolution` 参数但带多档位（`1k/2k/4k`）`Presets` 的像素编码模型被误判清空 `Presets` 的缺陷（统一单源 `activeImageSizePresets` 与 `DefaultTier -> "1k"` 档位回退）；
+  - 实现单一权威 `NormalizeImageSizeIntent(spec, intent)` 并在 `MatchCapability`、`PreflightMediaCandidates`、`PublicLogicalModels` 与逻辑模型多路线选路/价档匹配全路径生效，将比例字符串（如 `"1:1"`、`"9:16"`）自动映射为目标模型对应档位的真实像素尺寸（如 `"1024x1024"`、`"1024x1824"`），消除首轮 `capability_mismatch` 必败纠偏。
+- **域三（Agent 同 Run 多媒体等待屏障 Multi-Wait Barrier）**：
+  - `registerAutoMediaWait` 保护队首活跃 `waiting_call_id` 不被同轮后序并列媒体调用覆盖，并累积 `ActiveTaskIDs`；
+  - `projectApprovalWaiting`、`projectReadyWaitingCore` 与 `wakeWaitingRunIfNeeded` 引入同 Run 活跃等待屏障：单条媒体完成或 429 快速失败时立即投影 `tool_completed`/`tool_failed`，但只要同 Run 仍存在 `status=="waiting"` 的在途兄弟调用就保持 `waiting_media` 停驻绝不早醒；全部脱离 `waiting` 后通过 `BuildMultiResumeEnvelope` 一次性合并消费全部未消费 `ready` 回执；
+  - `agent-runtime/pi/lib/session-restore.mjs` 对同批混合 `terminate: true` 与同步失败工具统一标记 `terminate: true` 立即 `settled` 停驻；`completeRun` 优先检查活跃 `waiting` 原子停驻，彻底杜绝将仍在后台生成的兄弟调用错标为 `tool_deferred (cancelled: Run 已结束)`。
+- **域四（批量自建节点编组 + 429 指数退避重提 + 免猜 `workVersion` + 几何布局修复）**：
+  - `generate_media_batch` 支持省略 `nodeId` 直接传 `items: [{title, prompt, sourceNodeIds, size, ...}]` 与顶层 `groupTitle`（审批预览零脏写，获批激活经 `MaterializeOnActivate` 一次性自动创建规整节点、连线、干净 `generationSpec` 与 `Group` 编组），默认并发槽调优为 `2`，遇明确未建单可重试错误（如 429）在 `maxRetries` 内复用单一受控 Timer 自动指数退避（2.5s → 5s）重提；
+  - 硬切移除 `present_choices.json` 对 `workVersion` 的必填要求，API 模式在 `RunLeaseFence` 租约保护下自动对齐 `agent_conversation_work.version`；
+  - 修复 `NextNodeCenter`（普通 `text` 回归 `340×240`、回退锚点不丢弃组内节点、碰撞检测跳过 `group` 容器虚框）、`canvasCenterFromProjectRaw`（支持 `viewport.k`）与 `shared/canvaslayout` 跨组入边亲和映射（`projectCrossGroupEdges`）。
+- **域五（知识库多场景挂载与并集加权检索硬切）**：
+  - 前后端彻底移除单值 `preset: string`，硬切为多选数组 `presets: KnowledgePreset[]`（`[]` = 智能自动，支持同时挂载 `ecommerce_main` + `ecommerce_detail` 等）；后端 `scoreSystemEntry` 采用多场景并集 `maxBoost` 正向加分（仅对不属于任何已选域的互斥条目扣 `-12`），`KB19` 行业品类方法在非单选 `short_drama` 时保持开启；前端 `useKnowledgeStore` 提供 `setPresets`/`togglePreset`/`addPresets` 并排渲染多枚可独立移除芯片。
+- **域六（首轮锚点卡结构化投影、技能协同与 `auto` 权限自适应企划）**：
+  - `prompting/canvas_context.go` 修复 `product`/`character` 伪 `mediaUrl`，首轮直接投影结构化 `productCard`/`characterCard` 与顶层 `anchorCardIndex`；
+  - 升级 `core.md`、`ecom-visual-campaign-planner/SKILL.md` 与 `commerce-product-image/SKILL.md`（修正 `ask_user_form -> present_choices`，与 `auto` 权限解耦，套图批量首选 `generate_media_batch`）；
+  - `CanvasEcommerceBriefPopover` 调用 `addPresets` 并集增补知识库场景，直通输出绑定商品卡/角色卡规格卖点，并按会话 `permissionMode` 动态生成指令（`auto` 模式下商品卡已有事实则直接规划并调 `generate_media_batch` 出图+视觉质检，不写死停顿）。
+- **域七（Agent 生图与画布手动重试的唯一有效输入契约）**：
+  - 修复后端 `mediaGenerationSpec` 多图商品卡下标错位，统一写入 `textInputMode: "prompt-only"` 与 `generationType`；
+  - 前端 `buildNodeGenerationContext` 严格遵守 `textInputMode === "prompt-only"`（跳过 `source-text` 分镜内部规划备注，完整保留锚点卡 `pairedTexts` 一致性锁词与多张激活参考图），生成与重试执行器严格分离干净 `rawPrompt` 与请求 `effectivePrompt`，不再反向污染节点 `composerContent` 或清空 `referenceBindings`。
+- **全栈验证结果**：
+  - `go run ./cmd/gen-agent-tool-schemas`（44 工具 Schema 与 `skills/core.ts` 同步零漂移）；
+  - `gofmt`、`go build ./...`、`go vet ./...`、`staticcheck -checks U1000 ./...` 零错误零死代码；
+  - 真实 PostgreSQL 执行 `go test -count=1 ./internal/archtest ./internal/shared/... ./internal/modules/billing/... ./internal/modules/channels/... ./internal/modules/generation/... ./internal/modules/knowledge/... ./internal/modules/users/... ./internal/modules/agent/... ./internal/bootstrap/...` 全部通过（`agent/application` 根包 `42` 非测试文件、`*Service` 方法数降至 `158`）；`node --test agent-runtime/pi/test/*.test.mjs` **28/28** 通过；
+  - 前端 `bun run test:boundaries`（29/29）、`vitest`（419 文件 / 1908 用例）全部通过，涉及的 `src/shared` 与 `src/features/canvas` 等全部模块 0 类型错误、0 边界违规、0 循环依赖。实机浏览器联调待人工验收。
+
+## 1.7 画布 Agent 角色卡 / 商品卡库调用与自动建卡闭环（方向 A，当前版本待联调）
+
+- **唯一权威共享纯域底座（`internal/shared`）**：
+  - 新增 `internal/shared/adcompliance`（与前端 `ad-compliance.ts` 同源的 4 类广告法风险词表、最长匹配去重与安全替换词建议）与 `internal/shared/anchorcard`（`anchorcard.go` + `prompt.go`，零外部依赖，单源负责画布 `character`/`product` 节点解析、激活参考图提取、角色声音样本提取、锁定提示词编译与商品视觉模式 `priceNote` 物理隔离）；
+  - `internal/shared/effectiveinput/input_snapshot.go` 接入 `anchorcard.PrimaryImage`，消除下游引用角色卡/商品卡的输入快照偏差。
+- **4 个原生 API Agent 工具（`ExpectedToolCount`: `40 -> 44`）与确定性冻结审批闭环**：
+  - `toolcatalog/specs/` 新增 `anchor_card_search`、`place_anchor_card`（纳入 `apply_canvas_batch` 白名单，遵循 `CanTarget=false` 仅就近无重叠落位不建入边）、`upsert_character_card_node`、`upsert_product_card_node`（均声明 `"environments": ["api"]`）；
+  - `agent/dto/anchor_cards.go` 定义 `AnchorCardPort` 窄端口，经 `bootstrap/agentadapters/anchor_card_adapter.go` 桥接 `users` 与 `storage`（维持 `agent` 零业务模块依赖与 `agent/application` 根包 `42 文件 / 168 方法` 0 增量）；
+  - 审批冻结隔离与幂等落库：建卡即同步入库（无 `saveToLibrary` 开关），新建强制校验画布已就绪真实图片节点（拒绝无图空壳卡与越权资源）；`Preview` 冻结阶段零写卡库，预分配确定性 `ccard_*`/`pcard_*` ID 随 `frozenCanvas.AnchorCardSync` 落盘，批准认领/崩溃恢复后幂等写入卡库与画布；商品卡服务端恒强制 `factsConfirmed=false` 并回传广告法 `complianceWarnings`。
+- **全链路查询、看图、预检与图文声复合展开**：
+  - `get_canvas_summary` 新增紧凑 `anchorCardIndex` 并修正卡片节点 `hasMedia`/去伪 `mediaUrl`；`get_node`/`get_selected_nodes` 展开完整卡片定义；
+  - `mediainspect/image_preparer.go` 支持 `canvas_inspect_image` 直接查看 `character`/`product` 节点激活主图；
+  - `tools/media_anchor_inputs.go` 统一驱动 `preflight_media` 与 `generate_image`/`edit_image`/`generate_video`/`generate_audio` 展开多角度商品图、角色造型图、视频/音频模式下角色声音样本及锁定提示词（视觉模式物理隔离 `priceNote`，画布 `composerContent` 保持干净）。
+- **硬切清除旧文本设定卡双轨与前端展示同步**：
+  - 清理 `core.md`、`script.md`、`script.ts`、`ecom-visual-campaign-planner/SKILL.md` 及 `create_text_node.json` 中用文本节点冒充角色/产品设定的旧指引；
+  - 运行 `go run ./cmd/gen-agent-tool-schemas` 同步 44 个工具 Schema 与 `skills/core.ts`；补齐 `agent-tool-meta.ts`、`canvas-approval-presentation.ts` 与 `canvas-tool-call.tsx` 的中文展示与单测。实机浏览器联调待人工验收。
+
+## 1.6 管理后台 `/admin/models` 独立整页重构、横纵像素直改矩阵与定价直改表（当前版本待联调）
+
+- **独立整页路由单轨硬切与 1460px 黄金居中双栏**：新增 `/admin/models/new`（支持 `?channelId=` 预选渠道与上游协议自动推荐）与 `/admin/models/:id`（打开即直接编辑），彻底移除旧 `ChannelModelEditorModal`、`CapabilityConfigForm`、`CapabilitySectionsBar`、`AdminImageSizePresetsEditor` 与 `model-editor-modal.css` 弹窗双轨；列表页操作列新增带二次确认的「删除」按钮。
+- **5 大微提亮单层面板 + 抽屉式更换协议 + 底部固定操作栏**：
+  - 顶栏精简为单行透明面包屑 `← 模型管理 / 模型名`；左侧目录收敛为 5 项（`基础身份 / 输出规格 / 输入与限制 / 定价与成本 / 高级配置`）并与右侧双向 Scroll-Spy 联动；移除所有区块标题统计副文本与目录角标；
+  - 调用协议并入「基础身份」面板底部摘要条，点击带框实感按钮「更换协议」滑出右侧抽屉（`forceRender` 保持校验）；底部固定操作栏统一承载启停开关、「预览效果」（图片/视频）、「测试链接」与「保存修改」。
+- **输出规格直改像素矩阵、单轴设置行与定价行内直改表**：
+  - `ImageSizeMatrixEditor` 升级为行内直改矩阵：每格直接展示 `[宽] × [高]` 输入框与独立 `×` 禁用按钮（支持单个 K 档位独立禁用/启用某比例，已禁用格显示 `+ 启用`），`+ 添加比例 (N)` 通过 Portal 置于「输出规格」右上角工具栏与「从协议同步」并排；
+  - 图片扩展参数（`ImageParameterSchemaEditor` / 响应格式）与「输入与限制」（`CapabilityReferencesSection`）统一重构为 Linear 风格单轴设置行（左 `164px` 标签 + 右侧紧凑单行控件）；
+  - `ModelPricingSection` 与纯域 `pricing-sku-utils.ts` 升级为「自适应正交 SKU 矩阵 + 单条特例覆盖 + 默认兜底价」：覆盖图片（K 档像素矩阵勾选 `画幅 / 尺寸` 时按真实启用预设展开而不与分辨率瞎乘死组合，无 K 档离散尺寸模型直接展开尺寸维度）、视频（含 `modeLimits` 画幅合法过滤）、音频（`语音合成 / 音色设计 / 音色复刻` 三方式分价）与文本（极简一口价 + 分时规则）；表底支持按需添加高优先级「特例规格」与开关「保留默认兜底价」；同步修复后端 `admin_channel_models.go` 与前端 `channel-model-price-selector.ts` 对参数声明型图片 `operation` 及音频 `operation` 的保存校验对齐。
+- **验证结果**：后端 `go test -count=1 -run TestNormalizeImageParameterPriceTierOperationSelector ./internal/modules/channels/application` 通过；前端 `bun run test:boundaries`（29/29）、`bun run check:boundaries`（扫描 1563 个源文件，0 违规，0 运行时循环，0 死导出）、`vitest`（`src/features/admin/workspace/models/` 6 套 19 用例全绿）与 `vite build`（`✓ built in 29.98s`）全部通过。实机浏览器联调待人工验收。
+
+## 1.5 无限画布角色卡与商品卡硬切（12 基础节点 + 独立卡库 + 4 项搭车能力，当前版本待联调）
+
+- **12 基础节点硬切与独立卡库后端（`internal/modules/users`）**：
+  - 原生 PostgreSQL 基线 `00001_init.sql` 新增 `character_cards` 与 `product_cards`（全库升至 **100 张业务表 + 1 张 `schema_meta`**，含 `revision` 乐观锁与复合索引），所有写/删在同事务内经 `database.SyncResourceReferencesTx` 维护 `resource_references`（新增 `character_card`/`product_card` 阻断引用类型与存储引用中文标签），防存储回收误删卡片图片与音色；
+  - `canvascap` 正式硬切为 **12 基础节点**（新增一等 `character`、`product`，默认 `280×360`、`CanTarget=false`，彻底物理删除旧 `workflowKind="character"` 变体双轨），同步 `query_canvas_nodes.json`、`canvas-agent-tool-schemas.generated.ts`、`canvas_capability_contract_test.go` 与 `routes.golden`（新增 11 条 `/api/v1/character-cards*`、`/api/v1/product-cards*` 及 `POST /api/v1/product-cards/analyze` 路由）；
+  - VLM 一键识图填卡经 `bootstrap/users_anchor_cards.go` 窄端口注入 `generation/application.ExecuteDirectTextStep` 与 `storage`（严禁 `users -> generation/storage` 反向依赖），防幻觉 Prompt + 强韧 JSON 清洗且强制保持 `factsConfirmed=false`；
+  - 画布公开分享（`canvas_share.go`）放行并重写 `characterCard`/`productCard` 内嵌资源 URL，剥离 `sourceCardId` 与 `storageKey`，跨账号克隆自动重绑并安全跳过单图断链；画布摘要 `document/summary.go` 完整归纳角色卡/商品卡且隔离 `priceNote`。
+- **图文复合锚点、商品卡 3 项标配与 4 项搭车能力（前端全链路）**：
+  - **L0 共享纯底座**：引入 `shared/lib/ad-compliance.ts`（广告法词检与安全词一键替换）、`shared/lib/platform-specs.ts`（10 大平台规格与安全区矩形单源）与 `shared/api/anchor-cards.ts`；
+  - **L1 复合引用编译**：`canvas-anchor-cards.ts`、`canvas-resource-references.ts`、`canvas-node-generation.ts` 打通角色多服装/商品多图（最多 5 张主图优先）+ `pairedText` 图文复合上游注入（含 `scaleReference` 真实比例强注入与视觉模式 `priceNote` 严格隔离），`canvas-node-asset.ts` 补齐嵌套 `storageKey` 扫描；
+  - **共享卡库与 `/assets` 视图（严格 `canvas -> assets` 零循环 DAG）**：`features/assets/components/anchor-cards/` 导出 `AnchorCardLibraryPanel`、`CharacterCardEditorModal`、`ProductCardEditorModal`，同时服务 `/assets`（「素材库 / 角色卡 / 商品卡」三态切换）与画布卡库弹窗/编辑弹窗及只读分享页；商品卡编辑器内置 `cutout` 透明棋盘格衬底、复用单源去背模型一键抠图存为 `cutout`、AI 识图填卡、5 档比例参照芯片与实时违禁词高亮替换；
+  - **画布高频交互增强**：海报式角色卡（顶部服装切换条）与商品卡（多图角度勾选条 + `cutout` 棋盘格），左侧 `+`/右键/双击菜单新增「资产卡」分组，普通 `Image` 节点右键与 `⋯` 菜单支持零重复上传「转为角色卡 / 商品卡」，全屏预览 `canvas-fullscreen-preview.tsx` 新增「平台安全区参考线」开关（抖音/小红书/视频号/TikTok/Shorts 等）。实机浏览器联调待人工验收。
+
 ## 1.4 画布 Agent 聊天全链路性能优化（当前版本待联调）
 
 - **流式瞬态与画布持久态物理隔离（根治整张画布重渲染与持久化风暴）**：

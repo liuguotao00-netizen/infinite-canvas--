@@ -85,6 +85,8 @@ func (a CatalogAdapter) GenerationConfig(ctx context.Context, userID string, sel
 		"models": models, "selections": selections, "issues": issues,
 		"imageQuality": i.Quality, "imageSize": i.Size, "vquality": v.Vquality, "videoSize": v.Size,
 		"videoSeconds": v.Seconds, "videoDuration": videoDuration, "videoGenerateAudio": v.GenerateAudio,
+		"videoPromptExtend": v.PromptExtend, "videoOutputFormat": v.OutputFormat,
+		"videoCameraFixed": v.CameraFixed, "videoReturnLastFrame": v.ReturnLastFrame,
 		"audioVoice": audio.Voice, "audioFormat": audio.AudioFormat, "audioSpeed": audio.AudioSpeed,
 	}, nil
 }

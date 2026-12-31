@@ -29,8 +29,11 @@ web/public/MfnCanvas-ComfyBridge*
 .gocache/
 .gotmp/
 
-# local compiled backend binary
+# local compiled backend & bridge binaries
 /server
 /bin/
 /gen-agent-tool-schemas
-canvas-agent/native/comfy-bridge/comfy-bridge
+mfn-bridge/mfn-bridge*
+mfn-bridge-desktop/dist/
+mfn-bridge-desktop/src-tauri/target/
+mfn-bridge-desktop/src-tauri/binaries/mfn-bridge*

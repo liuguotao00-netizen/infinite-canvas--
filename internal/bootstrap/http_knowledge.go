@@ -2,29 +2,22 @@ package bootstrap
 
 import (
 	"context"
-	"log/slog"
-
-	"gorm.io/gorm"
 
 	knowledgeapp "mfncanvas/internal/modules/knowledge/application"
-	knowledgedto "mfncanvas/internal/modules/knowledge/dto"
 	knowledgehandler "mfncanvas/internal/modules/knowledge/handler"
 	userssvc "mfncanvas/internal/modules/users/service"
-	"mfncanvas/internal/platform/audit"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
-func bindKnowledgeHTTP(store *gorm.DB, svc *knowledgeapp.Service, logger *slog.Logger) knowledgehandler.Endpoints {
+func bindKnowledgeHTTP(svc *knowledgeapp.Service) knowledgehandler.Endpoints {
 	return knowledgehandler.Endpoints{
 		UseCases: knowledgehandler.UseCases{
-			CurrentUserID: func(ctx context.Context) (string, bool) {
+			CurrentActor: func(ctx context.Context) (userprincipal.Actor, bool) {
 				user, ok := userssvc.UserFromContext(ctx)
-				return user.ID, ok
-			},
-			RecordAudit: func(ctx context.Context, action, targetType, targetID, summary string, metadata map[string]any) {
-				actor, _ := userssvc.UserFromContext(ctx)
-				if err := audit.AppendAdminAudit(store, actor.ID, action, targetType, targetID, summary, metadata); err != nil && logger != nil {
-					logger.Warn("record knowledge admin audit failed", "action", action, "target_id", targetID, "err", err)
+				if !ok {
+					return userprincipal.Actor{}, false
 				}
+				return user.Actor(), true
 			},
 			ListUserSources:        svc.ListUserSources,
 			CreateUserSource:       svc.CreateUserSource,
@@ -37,16 +30,14 @@ func bindKnowledgeHTTP(store *gorm.DB, svc *knowledgeapp.Service, logger *slog.L
 			ListActiveStylePresets: svc.ListActiveStylePresets,
 			GetAdminStats:          svc.GetAdminStats,
 			SetSystemSourceEnabled: svc.SetSystemSourceEnabled,
-			ResyncBuiltinBundle: func(ctx context.Context) (knowledgedto.BootstrapSummary, error) {
-				return svc.EnsureBuiltin(ctx, true)
-			},
-			QueryAdminEntries:     svc.QueryAdminEntries,
-			CreateAdminEntry:      svc.CreateAdminEntry,
-			UpdateAdminEntry:      svc.UpdateAdminEntry,
-			DeleteAdminEntry:      svc.DeleteAdminEntry,
-			ReviewSystemEntry:     svc.ReviewSystemEntry,
-			BrowseAdminCategories: svc.BrowseAdminCategories,
-			ImportAdminEntries:    svc.ImportAdminEntries,
+			ResyncBuiltinBundle:    svc.ResyncBuiltin,
+			QueryAdminEntries:      svc.QueryAdminEntries,
+			CreateAdminEntry:       svc.CreateAdminEntry,
+			UpdateAdminEntry:       svc.UpdateAdminEntry,
+			DeleteAdminEntry:       svc.DeleteAdminEntry,
+			ReviewSystemEntry:      svc.ReviewSystemEntry,
+			BrowseAdminCategories:  svc.BrowseAdminCategories,
+			ImportAdminEntries:     svc.ImportAdminEntries,
 		},
 	}
 }

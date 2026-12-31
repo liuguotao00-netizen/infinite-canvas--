@@ -133,7 +133,10 @@ func TestStorageSettingsSaveIntegration(t *testing.T) {
 
 func TestSettingsChannelSaveIntegrationAndHTTPBinding(t *testing.T) {
 	db := testdb.OpenTestDB(t)
-	channelsApp := channelsapp.New(db, channelsapp.Deps{})
+	channelsApp, err := channelsapp.New(db, channelsapp.Deps{})
+	if err != nil {
+		t.Fatalf("channelsapp.New: %v", err)
+	}
 	settingsApp := settingsapp.New(db, settingsapp.Deps{})
 	adminActor := channelsapp.Actor{ID: "admin-channel-test", Role: "admin"}
 	created, err := channelsApp.AdminCreateChannel(adminActor, channelssvc.AdminChannelCreateInput{

@@ -19,17 +19,17 @@ import (
 	settingsdto "mfncanvas/internal/modules/settings/dto"
 	settingsservice "mfncanvas/internal/modules/settings/service"
 	"mfncanvas/internal/platform/audit"
+	"mfncanvas/internal/platform/observability"
 	"mfncanvas/internal/platform/outbound"
 	"mfncanvas/internal/shared/billingrules"
 	"mfncanvas/internal/shared/pluginruntime"
-	"mfncanvas/internal/shared/protocol"
 
 	billingsvc "mfncanvas/internal/modules/billing/service"
 	usersapp "mfncanvas/internal/modules/users/application"
 )
 
 // newSettingsApplication 构造 settings 域应用服务并注入跨域端口（存储设置已由 storage 模块自治）。
-func newSettingsApplication(store *gorm.DB, refreshCleanup func(), onChannelsSaved func()) settingsapp.Service {
+func newSettingsApplication(store *gorm.DB, refreshCleanup func(), onChannelsSaved func(), publicGenerationPolicy func() settingsdto.PublicGenerationPolicy) settingsapp.Service {
 	paymentRate := func(raw string) string {
 		micros, err := paymenthost.ParseUSDCnyRateMicros(raw)
 		if err != nil {
@@ -41,8 +41,9 @@ func newSettingsApplication(store *gorm.DB, refreshCleanup func(), onChannelsSav
 		NormalizePayment: func(value settingsdto.PrivatePaymentSetting) settingsdto.PrivatePaymentSetting {
 			return settingsservice.NormalizePrivatePaymentSetting(value, paymentRate)
 		},
-		RefreshLogCleanup: refreshCleanup,
-		OnChannelsSaved:   onChannelsSaved,
+		RefreshLogCleanup:      refreshCleanup,
+		OnChannelsSaved:        onChannelsSaved,
+		PublicGenerationPolicy: publicGenerationPolicy,
 	})
 }
 
@@ -101,18 +102,23 @@ func newBootstrapUserGroupAccess(store *gorm.DB, usersApp usersapp.Service, user
 
 func newChannelsApplication(
 	store *gorm.DB, pool *outbound.Pool, health *channels.Health, catalog *channels.Catalog[channelssvc.RouteSnapshot],
+	policyHolder *channelssvc.RoutePolicyHolder,
 	circuitBreaker *channelssvc.RouteCircuitBreaker,
+	routeAffinity *channelssvc.RouteAffinityTracker,
 	providers *provider.Registry, pluginsApp adminapp.Plugins, logsApp logsapp.Service,
 	usersApp usersapp.Service, center *pluginruntime.Center, pricing billingsvc.Pricing,
-	presets *channelssvc.PresetCatalog,
-) channelsapp.Service {
+	presets *channelssvc.PresetCatalog, metrics *observability.Metrics,
+) (channelsapp.Service, error) {
 	protocols := protocolRegistryLoader(center)
 	return channelsapp.New(store, channelsapp.Deps{
 		VideoModelPresets: presets,
 		Pool:              pool,
 		Health:            health,
 		Catalog:           catalog,
+		PolicyHolder:      policyHolder,
 		CircuitBreaker:    circuitBreaker,
+		RouteAffinity:     routeAffinity,
+		Metrics:           metrics,
 		ProviderDiscovery: func(baseURL, apiFormat string, headers map[string]string) []channelsapp.PluginCatalogModel {
 			if !channelssvc.IsProviderCatalogPluginsEnabled() || providers == nil {
 				return nil
@@ -133,32 +139,8 @@ func newChannelsApplication(
 			}
 			return out
 		},
-		ProtocolRegistry: protocols,
-		PluginProtocolCatalog: func(capability string) ([]channelsapp.PluginProtocolItem, error) {
-			items := pluginsApp.PluginProviderCatalog(string(protocol.SurfaceAdminSystemChannel), capability, true)
-			out := make([]channelsapp.PluginProtocolItem, 0, len(items))
-			for _, item := range items {
-				caps := make([]string, 0, len(item.Categories))
-				for _, category := range item.Categories {
-					caps = append(caps, string(category))
-				}
-				entry := channelsapp.PluginProtocolItem{
-					ID: item.ID, Name: item.Name, Version: item.Version, Enabled: item.Enabled,
-					UnavailableReason: item.UnavailableReason, Categories: caps,
-					ImageParameters: item.ImageParameters, VideoModes: item.VideoModes, VideoOutputs: item.VideoOutputs,
-					VideoDrafts: item.VideoDrafts,
-				}
-				for _, release := range item.Releases {
-					entry.Releases = append(entry.Releases, channelsapp.PluginProtocolRelease{
-						PluginID: release.PluginID, Version: release.Version, Current: release.Current,
-						ImageParameters: release.ImageParameters, VideoModes: release.VideoModes, VideoOutputs: release.VideoOutputs,
-						VideoDrafts: release.VideoDrafts,
-					})
-				}
-				out = append(out, entry)
-			}
-			return out, nil
-		},
+		PluginCenter:           center,
+		ProtocolRegistry:       protocols,
 		WorkflowPluginStatuses: pluginsApp.WorkflowPluginStatuses,
 		AppendAudit:            audit.AppendAdminAudit,
 		ModelHealthAggregates: func(from, to time.Time, channelIDs []string) ([]channels.HealthAggregate, error) {
@@ -221,11 +203,10 @@ func newChannelsApplication(
 		ConvertPrice: func(rateMicrocredits int64, raw int64) (int64, error) {
 			return billingsvc.GroupPricing{RateMicrocredits: rateMicrocredits}.ConvertPrice(raw)
 		},
-		CreditAmount:               billingrules.CreditAmount,
-		QuoteModelPrice:            modelPriceQuoteAdapter(pricing),
-		ApplyProtocolAuth:          generationapp.ApplyProtocolAuth,
-		RequestProtocolRecords:     pluginsApp.RequestProtocolRecords,
-		PublishDeclarativeProtocol: pluginsApp.PublishDeclarativeProtocolForAdmin,
-		ActiveChannelModelTasks:    (generationapp.Service{}).ActiveChannelModelTasks,
+		CreditAmount:                    billingrules.CreditAmount,
+		QuoteModelPrice:                 modelPriceQuoteAdapter(pricing),
+		PublishDeclarativeProtocol:      pluginsApp.PublishDeclarativeProtocolForAdmin,
+		ActiveChannelModelTasks:         (generationapp.Service{}).ActiveChannelModelTasks,
+		CountActiveTasksUsingChannelKey: generationapp.CountActiveTasksUsingChannelKey,
 	})
 }

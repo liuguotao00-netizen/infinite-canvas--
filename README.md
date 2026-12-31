@@ -9,7 +9,7 @@
 - **创作工作台**：生图工作台与视频创作台，任务刷新恢复、历史结果合并、分类管理与素材复用
 - **参考素材与媒体**：服务器素材库、我的素材、本地图片缓存；存储配额事务预留与上传分片失败重试/云存储清理 outbox；系统对象存储（S3/火山 TOS/阿里云 OSS/腾讯 COS/七牛）与资源台账 `resources`
 - **3D 导演台与全景图**：独立 3D 场景布置角色/模型/机位、截图与时间轴关键帧、全景背景
-- **Agent 与 Codex 插件**：画布内创作 Agent 与本地 `@mfncanvas/canvas-agent`（MCP/Codex 插件）协同操作画布；统一工具准入、会话权限与画布/单次付费审批、持久等待表单续接、确定性项目检查点、计划/撤销/任务恢复与可选编排（停用 Agent 不影响普通画布/上传/生成/计费）
+- **Agent 与本地连接（`mfn-bridge`）**：画布内云端创作 Agent 与免浏览器一核双模本地桥 `mfn-bridge`（Tauri 2 桌面端 + 反向 5 大确定性本地创作能力〔本机 ComfyUI / 剪映草稿 / FFmpeg 媒体质检 / 本地 RAG / 本地 MCP Host，彻底移除远程 Shell 与 `WorkspaceRoots`〕，以及正向 `mfn` CLI + stdio MCP + 多文件 Skill Pack 一键武装 6 大终端 Agent）双向协同；统一 49 工具准入、会话权限与画布/单次付费/本地桥接审批、持久等待表单续接、确定性项目检查点、计划/撤销/任务恢复与可选编排（停用 Agent 不影响普通画布/上传/生成/计费）
 - **提示词与工作流**：提示词库管理、公开/个人创作工作流模板、系统/用户 Skill
 - **管理后台**：用户（严格 DTO）、模型与渠道、支付/账单/对账/支付异常人工处理、充值/兑换码、日志与审计、存储设置、功能开关与运行时配额
 
@@ -95,6 +95,7 @@ cd web && bun install && bun run dev   # http://localhost:3000
 - `REDIS_ADDR` 等 Redis 配置：必需；`TRUSTED_PROXIES`：可信反向代理，默认不信任转发头；`CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS`：普通上游/对象存储私网出站白名单 `host[:port]`；`MCP_ALLOWED_PRIVATE_HOSTS`：MCP 专用私网白名单（独立）；`PAYMENT_PLUGIN_DEV_BUILD`：仅本地显式开启支付插件运行时构建（生产禁止）。
 - 端口与探针：Docker/Compose/Render/发布包 `PORT=3000`，本地默认 `8080`；`/readyz` 为就绪探针，`/metrics` 生产需 Bearer Token。
 - 插件与媒体：`DATA_DIR`、`CANVAS_OFFICIAL_PLUGIN_DIR`、`PAYMENT_PLUGIN_PACKAGES_DIR`、`PLUGIN_RUNTIME_DATA_DIR`、`CANVAS_VIDEO_FFMPEG_PATH`。
+- 本地桥接（`mfn-bridge`）：`CANVAS_BRIDGE_VERSION`（默认 `0.1.0`）、`CANVAS_BRIDGE_DOWNLOAD_BASE_URL`（可选，`http://` 或 `https://`）、`CANVAS_BRIDGE_SIGNED`（默认 `false`）。
 - 已移除：`JWT_EXPIRE_HOURS`、`PROMPT_DATA_DIR`、`CANVAS_PUBLIC_BASE_URL`、`CANVAS_ALLOW_PRIVATE_UPSTREAMS`、`CANVAS_MCP_ALLOWED_PRIVATE_HOSTS`。
 
 ## 目录结构
@@ -108,7 +109,7 @@ cd web && bun install && bun run dev   # http://localhost:3000
 │   ├── payment-alipay/        # 支付宝支付 RPC 插件可执行体
 │   └── payment-wechat/        # 微信支付 RPC 插件可执行体
 ├── internal/
-│   ├── modules/           # 业务模块（14）：settings/logs/users/auth/storage/billing/channels/payment/generation/canvas/workflows/agent/analytics/admin
+│   ├── modules/           # 业务模块（17）：settings/knowledge/poselibrary/logs/users/auth/storage/billing/channels/payment/generation/canvas/workflows/bridge/agent/analytics/admin
 │   ├── platform/          # config/database/httpx/kernel/observability/outbound/redis/secret/audit/storage
 │   ├── shared/            # assets/protocol/pluginruntime/billingrules/pricing/workspace/userprincipal 等纯共享包
 │   ├── transport/         # middleware 与 router（仅装配与 DTO 适配）
@@ -116,7 +117,8 @@ cd web && bun install && bun run dev   # http://localhost:3000
 │   ├── archtest/          # 架构约束测试（DAG/边界/无包级可变缓存等）
 │   └── webdist/           # 托管 Vite 静态产物与 SPA 回退
 ├── web/                   # Vite + React Router 前端（app / features / shared）
-├── canvas-agent/          # 本地 Agent 与 Codex 插件（npm @mfncanvas/canvas-agent）及 native/comfy-bridge 独立 Go 模块
+├── mfn-bridge/            # 跨平台零 CGO 本地连接核心（短命令 mfn：守护进程 / CLI / stdio MCP / Skill 武装器 / comfy-worker）
+├── mfn-bridge-desktop/    # Tauri 2 极薄桌面控制壳（五视图控制台、托盘驻留、越界确认弹窗）
 ├── agent-runner/          # 独立 Agent Node 运行时镜像/服务（生产必选，与主镜像分离）
 ├── agent-runtime/pi/      # Pi SDK 运行时与依赖（本地内嵌或独立 runner 使用）
 ├── plugin-packages/       # 官方协议/支付插件包（.yingce-plugin）
@@ -150,6 +152,6 @@ cd web && bun install && bun run dev   # http://localhost:3000
 - [系统配置数据结构](docs/backend/system-settings.md)
 - [画布数据结构](docs/backend/canvas-data-structure.md)
 - 架构决策记录：[0001 模块化单体 DAG](docs/adr/0001-modular-monolith-dag.md)、[0002 认证双轨](docs/adr/0002-auth-cookie-bearer.md)、[0003 版本化迁移](docs/adr/0003-versioned-migrations.md)、[0004 存储一致性](docs/adr/0004-storage-consistency.md)、[0005 运行时生命周期与可观测性](docs/adr/0005-runtime-lifecycle-observability.md)、[0006 工作流任务两阶段提交](docs/adr/0006-workflow-task-two-phase-commit.md)、[0007 任务交付与计费待核对](docs/adr/0007-task-delivery-billing-reconciliation.md)、[0008 前端本地优先同步](docs/adr/0008-frontend-local-first-sync.md)、[0009 通用画布 Agent 执行边界](docs/adr/0009-agent-execution.md)、[0010 Agent 记忆架构](docs/adr/0010-agent-memory-architecture.md)
-- Canvas Agent：[canvas-agent/README.md](canvas-agent/README.md)
+- 本地连接（`mfn-bridge`）：[mfn-bridge/README.md](mfn-bridge/README.md)
 - 模块开发手册：[internal/modules/agent/README.md](internal/modules/agent/README.md)
 - Agent Go+Pi 运行架构：[docs/backend/agent-runtime.md](docs/backend/agent-runtime.md)

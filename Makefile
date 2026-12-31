@@ -1,12 +1,13 @@
 # 没烦恼创作（mfncanvas）权威命令入口（极薄封装，无额外隐藏逻辑）
 .PHONY: fmt check test test-race web-check web-test web-build edge-test e2e-list
 
-GO_DIRS := cmd internal canvas-agent/native/comfy-bridge payment-sdk payment-plugins
+GO_DIRS := cmd internal mfn-bridge payment-sdk payment-plugins
 RACE_PKGS := \
 	./internal/bootstrap/... \
 	./internal/platform/... \
 	./internal/transport/middleware/... \
 	./internal/modules/agent/... \
+	./internal/modules/bridge/... \
 	./internal/modules/billing/... \
 	./internal/modules/generation/... \
 	./internal/modules/workflows/... \
@@ -54,12 +55,12 @@ web-test:
 web-build:
 	cd web && bun run build
 
-# 边缘子系统测试（comfy-bridge / agent-runtime / agent-runner / canvas-agent）
+# 边缘子系统测试（mfn-bridge / mfn-bridge-desktop / agent-runtime / agent-runner）
 edge-test:
-	(cd canvas-agent/native/comfy-bridge && go test -race -count=1 ./...)
+	(cd mfn-bridge && go vet ./... && staticcheck -checks U1000 ./... && test -z "$$(deadcode -test -filter='^mfncanvas/bridge/' ./...)" && go test -race -count=1 ./...)
+	(cd mfn-bridge-desktop && bun run build && cargo check --manifest-path src-tauri/Cargo.toml --locked)
 	(cd agent-runtime/pi && node --test test/*.test.mjs)
 	(cd agent-runner && node --test *.test.mjs)
-	(cd canvas-agent && node --test test/*.test.mjs)
 
 # 列出 Playwright E2E 用例清单（不启动服务）
 e2e-list:

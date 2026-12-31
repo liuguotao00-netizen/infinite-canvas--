@@ -37,11 +37,12 @@ func registerPublicAPIRoutes(api *gin.RouterGroup, deps Deps) {
 	payment := api.Group("/payment", func(c *gin.Context) { middleware.UserAuth(deps.CurrentUser, c) })
 	payment.GET("/providers", gin.WrapF(deps.Payment.ListPaymentProviders))
 	payment.GET("/settings", gin.WrapF(deps.Payment.PublicPaymentSettings))
-	payment.POST("/orders", gin.WrapF(deps.Payment.CreatePaymentOrder))
-	payment.GET("/orders/:id", func(c *gin.Context) {
+	paymentOrders := payment.Group("/orders")
+	paymentOrders.POST("", gin.WrapF(deps.Payment.CreatePaymentOrder))
+	paymentOrders.GET("/:id", func(c *gin.Context) {
 		deps.Payment.GetPaymentOrder(c.Writer, c.Request, c.Param("id"))
 	})
-	payment.POST("/orders/:id/pay", func(c *gin.Context) {
+	paymentOrders.POST("/:id/pay", func(c *gin.Context) {
 		deps.Payment.RefreshPaymentOrderPay(c.Writer, c.Request, c.Param("id"))
 	})
 	api.GET("/credits/summary", func(c *gin.Context) { middleware.UserAuth(deps.CurrentUser, c) }, gin.WrapF(deps.Payment.UserCreditsSummary))

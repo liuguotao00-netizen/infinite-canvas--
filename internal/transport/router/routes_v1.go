@@ -62,9 +62,13 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	// 长期记忆与分层偏好：查询走只读组，所有写操作受存储只读保护。
 	v1.GET("/agent/memory", gin.WrapF(agentHTTP.GetMemory))
 	v1.GET("/agent/memory/revisions", gin.WrapF(agentHTTP.MemoryRevisions))
+	v1.GET("/agent/memory/canvas-settings", gin.WrapF(agentHTTP.CanvasMemorySettings))
+	v1.GET("/agent/memory/candidates", gin.WrapF(agentHTTP.MemoryCandidates))
 	v1.GET("/agent/profile", gin.WrapF(agentHTTP.AgentProfile))
 	v1Writable.PUT("/agent/memory", gin.WrapF(agentHTTP.SaveMemory))
 	v1Writable.PATCH("/agent/memory/settings", gin.WrapF(agentHTTP.UpdateMemorySettings))
+	v1Writable.PATCH("/agent/memory/canvas-settings", gin.WrapF(agentHTTP.UpdateCanvasMemorySettings))
+	v1Writable.POST("/agent/memory/candidates/decide", gin.WrapF(agentHTTP.DecideMemoryCandidates))
 	v1Writable.POST("/agent/memory/revisions/:id/undo", func(c *gin.Context) {
 		agentHTTP.UndoMemoryRevision(c.Writer, c.Request, c.Param("id"))
 	})
@@ -82,6 +86,30 @@ func registerV1Routes(api *gin.RouterGroup, deps Deps) {
 	})
 	v1Writable.DELETE("/voices/:id", func(c *gin.Context) {
 		deps.Users.DeleteUserVoice(c.Writer, c.Request, c.Param("id"))
+	})
+	// 跨画布独立角色卡库、商品卡库 CRUD 与 VLM 一键识图填卡（11 条路由）。
+	v1.GET("/character-cards", gin.WrapF(deps.Users.ListCharacterCards))
+	v1Writable.POST("/character-cards", gin.WrapF(deps.Users.CreateCharacterCard))
+	v1.GET("/character-cards/:id", func(c *gin.Context) {
+		deps.Users.GetCharacterCard(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.PATCH("/character-cards/:id", func(c *gin.Context) {
+		deps.Users.UpdateCharacterCard(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.DELETE("/character-cards/:id", func(c *gin.Context) {
+		deps.Users.DeleteCharacterCard(c.Writer, c.Request, c.Param("id"))
+	})
+	v1.GET("/product-cards", gin.WrapF(deps.Users.ListProductCards))
+	v1Writable.POST("/product-cards", gin.WrapF(deps.Users.CreateProductCard))
+	v1Writable.POST("/product-cards/analyze", aiTaskCreateLimit, gin.WrapF(deps.Generation.AnalyzeProductCard))
+	v1.GET("/product-cards/:id", func(c *gin.Context) {
+		deps.Users.GetProductCard(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.PATCH("/product-cards/:id", func(c *gin.Context) {
+		deps.Users.UpdateProductCard(c.Writer, c.Request, c.Param("id"))
+	})
+	v1Writable.DELETE("/product-cards/:id", func(c *gin.Context) {
+		deps.Users.DeleteProductCard(c.Writer, c.Request, c.Param("id"))
 	})
 	v1.POST("/canvas/tasks/stop", gin.WrapF(canvasTasks.StopCanvasTask))
 	v1Writable.POST("/canvas-shares/:token/clone", uploadLimit, func(c *gin.Context) {

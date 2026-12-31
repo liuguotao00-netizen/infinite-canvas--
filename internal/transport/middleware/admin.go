@@ -2,23 +2,21 @@ package middleware
 
 import (
 	"context"
-
-	"mfncanvas/internal/modules/auth/sessionhttp"
-	userssvc "mfncanvas/internal/modules/users/service"
-
-	usersdto "mfncanvas/internal/modules/users/dto"
-	"mfncanvas/internal/platform/httpx"
-	"mfncanvas/internal/platform/kernel"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
+	"mfncanvas/internal/modules/auth/sessionhttp"
+	usersdto "mfncanvas/internal/modules/users/dto"
+	userssvc "mfncanvas/internal/modules/users/service"
+	"mfncanvas/internal/platform/httpx"
+	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/workspace"
 )
 
 type CurrentUser func(context.Context, string) (usersdto.AuthUser, bool)
 
-// AdminAuth 先按严格规则解析 Bearer/Cookie，再校验会话有效与管理员角色。
+// AdminAuth 按严格规则解析 Bearer/Cookie，再校验会话有效与管理员角色。
 func AdminAuth(lookup CurrentUser, c *gin.Context) {
 	user, err := authenticateRequest(lookup, c.Request)
 	if err != nil {
@@ -38,7 +36,7 @@ func AdminAuth(lookup CurrentUser, c *gin.Context) {
 		httpx.FailError(c.Writer, err)
 		return
 	}
-	c.Request = c.Request.WithContext(workspace.WithUserID(userssvc.WithUser(c.Request.Context(), user), user.ID))
+	attachAuthenticatedContext(c, user)
 	c.Next()
 }
 
@@ -54,7 +52,7 @@ func UserAuth(lookup CurrentUser, c *gin.Context) {
 		httpx.FailError(c.Writer, sessionhttp.UnauthorizedTokenError())
 		return
 	}
-	c.Request = c.Request.WithContext(workspace.WithUserID(userssvc.WithUser(c.Request.Context(), user), user.ID))
+	attachAuthenticatedContext(c, user)
 	c.Next()
 }
 
@@ -67,13 +65,18 @@ func OptionalAuth(lookup CurrentUser, c *gin.Context) {
 		return
 	}
 	if user.ID != "" {
-		c.Request = c.Request.WithContext(workspace.WithUserID(userssvc.WithUser(c.Request.Context(), user), user.ID))
+		attachAuthenticatedContext(c, user)
 	}
 	c.Next()
 }
 
 func NotFoundJSON(c *gin.Context) {
 	httpx.FailWithStatus(c.Writer, http.StatusNotFound, "接口不存在")
+}
+
+func attachAuthenticatedContext(c *gin.Context, user usersdto.AuthUser) {
+	ctx := workspace.WithUserID(userssvc.WithUser(c.Request.Context(), user), user.ID)
+	c.Request = c.Request.WithContext(ctx)
 }
 
 func authenticateRequest(lookup CurrentUser, r *http.Request) (usersdto.AuthUser, error) {

@@ -77,7 +77,7 @@ cd web && bun install && bun run dev     # 前端 http://localhost:3000，代理
 - 如需云存储，在管理后台配置对象存储并完成连接测试；未配置时使用服务器本地存储。
 - 如需开放注册或开启短信登录，在「基础设置 / 短信设置」中配置（短信仅启用一家厂商，Redis 必需）。
 - 如需维护系统提示词，可进入管理后台 `/admin/prompts` 进行增删改查与分类管理。
-- 需要 Codex 画布助手时，按网页连接面板或 [canvas-agent/README.md](../../canvas-agent/README.md) 启动 `npx -y @mfncanvas/canvas-agent@latest`。
+- 需要本机连接（桌面客户端 / `mfn` CLI / stdio MCP / 终端 Agent Skill）时，先在管理后台 `/admin/features` 开启「本地连接」，再访问 `/bridge` 或参阅 [mfn-bridge/README.md](../../mfn-bridge/README.md)。
 
 ## 说明
 

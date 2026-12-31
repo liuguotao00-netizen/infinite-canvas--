@@ -18,23 +18,25 @@ description: settings 模块公开/私有配置字段、功能开关、并发保
 | `feature_availability` | 功能开放开关（单独一行；不写入 `public` 行） |
 | `credit_policy` | 积分/计费策略（billing 模块读取） |
 | `billing_auto_refund` | 账单自动退款配置（billing 模块读取；默认关闭，仅开启时 `billing-auto-refund` worker 才会处理符合条件订单） |
+| `agent_tool_policy` | Agent 平台工具治理策略配置（agent 模块读取） |
+| `model_group_order_v1` | 模型管理页分组排序持久化（channels 模块读取） |
 | `agent-skills-initialized` | 系统 Skill 首次 seed 标记 |
 | `creative-workflows-official-initialized` | 官方创作工作流首次 seed 标记 |
 
 - `runtime-policy` 由 `private.runtime` 持久化，管理端通过 `/api/admin/runtime-policy` 读取、保存与重置。
-- 独立表 `banner_announcements` 存常驻通知；`storage_settings`/`storage_locations` 存对象存储配置与位置快照（归 storage 模块）；渠道级参考素材发送方式持久化在 `model_channels.media_transport_json`（归 channels 模块）；`settings` 表只保留 settings 域自身键，不承载跨模块任意 KV。
+- 独立表 `banner_announcements` 存常驻通知；`storage_settings`/`storage_locations` 存对象存储配置与位置快照（归 storage 模块）；渠道级参考素材发送方式持久化在 `model_channels.media_transport_json`、渠道路由亲和性与容错熔断策略持久化在 `channel_route_policies`（均归 channels 模块，`GET/PUT /api/admin/channels/route-policy`）；生成前置内容合规审核与参考图内存压缩策略持久化在 `generation_policies`（归 generation 模块自治，`GET/PUT /api/admin/generation-policy`）；`settings` 表只保留 settings 域自身键，不承载跨模块任意 KV。
 - **并发保存**：所有设置保存走事务内 `GetSettingsLocked`（PostgreSQL `SELECT ... FOR UPDATE`）读取当前行 → 应用本次分区 patch → 保存并写管理员审计（同一事务）；不同分区/同分区并发保存不会互相覆盖。
 - **严格解析**：`settings` 行 JSON 为空或解析失败时显式返回错误（`解析设置 <key> 失败`），不静默当作零值；功能开关 JSON 无效同样返回错误。
 - 原始值校验先于默认化：例如 `apiLog.cleanup` 的非正数保留天数、非法 cron 表达式直接拒绝，不被默认值掩盖。
 
 ## 2. 公开配置（`GET /api/settings`）
 
+前台 `GET /api/settings` 返回 5 键结构 `PublicSetting`（`modelChannel` / `auth` / `site` / `features` / `generationPolicy`）；其中匿名接口的 `modelChannel.channels` 固定返回 `[]`（永不暴露内部渠道信息），`generationPolicy` 为来自 `generation_policies` 表的只读派生投影（不写入 `settings.public` 行）。管理端 `GET/POST /api/admin/settings/public` 保持纯粹 4 键对称契约 `AdminPublicSettingsPayload`（`modelChannel` / `auth` / `site` / `features`），不包含 `generationPolicy`。
+
 ```json
 {
   "modelChannel": {
-    "channels": [
-      { "id": "ch_xxx", "apiFormat": "openai", "name": "默认渠道", "baseUrl": "https://api.example.com", "models": ["gpt-image-2"], "timeout": 600, "enabled": true, "remark": "" }
-    ],
+    "channels": [],
     "systemPrompt": "",
     "systemPrompts": { "image": "", "video": "", "text": "", "workflow": "", "workflowAgent": "" }
   },
@@ -48,7 +50,11 @@ description: settings 模块公开/私有配置字段、功能开关、并发保
     "creditsEnabled": true,
     "frontendModelsEnabled": false,
     "pluginCenterEnabled": false,
-    "systemPluginsVisibleToUsers": true
+    "systemPluginsVisibleToUsers": true,
+    "localBridgeEnabled": false
+  },
+  "generationPolicy": {
+    "imageCompressEnabled": false
   }
 }
 ```
@@ -57,11 +63,11 @@ description: settings 模块公开/私有配置字段、功能开关、并发保
 
 ### modelChannel
 
-渠道模型目录公开投影与系统提示词；`channels` 只输出启用、已配置 BaseURL 且有模型的渠道公开字段，不包含密钥。默认模型、画布默认张数、流式/Base64/Codex CLI 兼容和视频音频默认值不再在公开配置中维护。
+系统提示词与公开占位投影；匿名 `GET /api/settings` 与 `GET /api/admin/settings/public` 的 `modelChannel.channels` 固定返回 `[]`（创作模型以 `channel_models` 与登录态前台目录为准，不通过公开设置暴露渠道列表或密钥）。默认模型、画布默认张数、流式/Base64/Codex CLI 兼容和视频音频默认值不再在公开配置中维护。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `channels` | object[] | 公开渠道投影（`id`/`apiFormat`/`name`/`baseUrl`/`models`/`timeout`/`enabled`/`remark`） |
+| `channels` | object[] | 固定返回 `[]`（渠道管理完全归口 `/api/admin/channels`，公开接口永不下发内部渠道信息） |
 | `systemPrompt` / `systemPrompts` | string / object | 总览与分能力系统提示词（image/video/text/workflow/workflowAgent） |
 
 执行协议、能力合同与价档的唯一真相源是 `channel_models`（配 `channel_model_price_tiers`、`logical_model*`），在管理端「模型管理」维护；`public.modelChannel.channels` 与 `channel_models` 的关系由后端投影，不再支持渠道级 `protocol`、`availableWorkflows`、渠道级 `workflows`、`parameterTranslation` 等旧字段。
@@ -85,8 +91,9 @@ description: settings 模块公开/私有配置字段、功能开关、并发保
 | `auth.legal.termsUrl` / `privacyUrl` | string | 用户协议与隐私政策链接 |
 | `site.homeBanners` | object[] | 首页走马灯 `{imageUrl, videoUrl, linkUrl, alt, enabled}`；显式空数组表示清空 |
 | `features` | object | 由 `feature_availability` 行实时拼装，不写入 `public` 行 |
+| `generationPolicy` | object | 仅前台 `GET /api/settings` 附带的只读派生投影（`{imageCompressEnabled}`），源自 `generation_policies` 表，不写入 `public` 行，亦不包含在 `/api/admin/settings/public` 中 |
 
-功能开关字段固定为四个：`creditsEnabled`、`frontendModelsEnabled`、`pluginCenterEnabled`、`systemPluginsVisibleToUsers`。默认值：`creditsEnabled=true`、`frontendModelsEnabled=false`、`pluginCenterEnabled=false`、`systemPluginsVisibleToUsers=true`。管理端使用 `PUT /api/admin/settings/features` **增量 patch**（只覆盖传入字段；未知字段名返回错误），`GET /api/admin/settings/features` 读取当前值。本地/自定义渠道已整体下线，不再提供对应功能开关。管理端功能开关读取失败与「已关闭」明确区分：失败时管理布局保留全部入口、提示「功能开关读取失败」且不重定向，功能开放页展示读取失败与重试入口；明确关闭时才隐藏对应入口。
+功能开关字段固定为五个：`creditsEnabled`、`frontendModelsEnabled`、`pluginCenterEnabled`、`systemPluginsVisibleToUsers`、`localBridgeEnabled`。默认值：`creditsEnabled=true`、`frontendModelsEnabled=false`、`pluginCenterEnabled=false`、`systemPluginsVisibleToUsers=true`、`localBridgeEnabled=false`。管理端使用 `PUT /api/admin/settings/features` **增量 patch**（只覆盖传入字段；未知字段名返回错误），`GET /api/admin/settings/features` 读取当前值。本地/自定义渠道已整体下线，不再提供对应功能开关。管理端功能开关读取失败与「已关闭」明确区分：失败时管理布局保留全部入口、提示「功能开关读取失败」且不重定向，功能开放页展示读取失败与重试入口；明确关闭时才隐藏对应入口。
 
 `frontendModelsEnabled`（前台模型目录开关）的实际行为：
 - 开启后管理端侧栏显示「前台模型」、功能开放页显示「配置前台模型」链接，可进入 `/admin/logical-models`。
@@ -173,7 +180,7 @@ description: settings 模块公开/私有配置字段、功能开关、并发保
 
 | 方法与路径 | 请求与响应契约说明 |
 | --- | --- |
-| `GET|POST /api/admin/settings/public` | 读取/保存公开配置页负责字段：仅读写 `modelChannel.systemPrompt` 与 `systemPrompts`（`image/video/text/workflow/workflowAgent`）；`modelChannel.channels` 固定返回 `[]`（渠道管理完全归口 `/api/admin/channels`，匿名 `GET /api/settings` 永不暴露内部渠道 `baseUrl`/`remark`/`id`/`models`），`auth`/`site`/`features` 不由此入口覆盖；写操作强制审计 |
+| `GET|POST /api/admin/settings/public` | 纯粹 4 键对称契约 `AdminPublicSettingsPayload`（`modelChannel` / `auth` / `site` / `features`，不含前台 `GET /api/settings` 附带的只读 `generationPolicy`）：读取/保存公开配置页负责字段，仅读写 `modelChannel.systemPrompt` 与 `systemPrompts`（`image/video/text/workflow/workflowAgent`）；`modelChannel.channels` 固定返回 `[]`（渠道管理完全归口 `/api/admin/channels`，匿名 `GET /api/settings` 永不暴露内部渠道 `baseUrl`/`remark`/`id`/`models`），`auth`/`site`/`features` 不由此入口覆盖；写操作强制审计 |
 | `GET|POST /api/admin/settings/basic` | 最小 DTO `AdminBasicSettingsPayload`（`{auth, apiLog}`）：读取/保存注册/法务与 API 日志清理配置（先校验原始值；写审计），响应仅返回规范化后的 `{auth, apiLog}` |
 | `GET|POST /api/admin/settings/sms` | 最小 DTO `AdminSmsSettingsPayload`（`{enabled, sms}`）：读取/保存短信登录开关与厂商配置（密钥留空沿用旧值；写审计），响应仅返回脱敏后的 `{enabled, sms}` |
 | `GET|POST /api/admin/settings/storage`、`POST /api/admin/storage/*` | 由 storage 模块提供；读写平铺最小存储 DTO（`{mode, serverPublicBaseUrl, allowPrivateProxy, localOffloadBudgetBytes, offloadEnabled, providers, capacityCheck, capacityLimitBytes}`，其中 `mode` 为 `server_s3` 等现行枚举），写审计并仅返回 storage 模块自有的脱敏存储配置视图 |

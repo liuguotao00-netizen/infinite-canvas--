@@ -95,7 +95,7 @@ go run ./cmd/migrate down -target=0 --allow-destructive   # 清空全部表（�
 - **迁移锁与超时保护**：PostgreSQL 使用 goose session 级 advisory lock（`lock.NewPostgresSessionLocker()`），并在迁移锁持有期间自动执行 `SET statement_timeout = 0`（解锁前 `RESET`），避免大表 DDL 受 15s 会话超时中断。多进程/多实例同时迁移会串行执行，不会重复建表。
 - **破坏性回滚保护**：首版 `down` 与 `down -target=0` 默认拒绝，需显式 `--allow-destructive` 或 `MIGRATE_ALLOW_DESTRUCTIVE=1`。
 - **`00001_init.sql` 是未发布前可改的新基线**：当前项目尚未发布，schema 变更直接同步对应模块的 `model/` 结构体与原生 PostgreSQL SQL 基线 `internal/platform/database/migrations/postgres/00001_init.sql`（已删除旧 `00001_init.go` 与 `initschema/`）。启动与迁移预检（`preflightFingerprint`）只读校验 `goose_db_version` 最新版本与 `schema_meta.baseline_sha256`（对嵌入 `00001_init.sql` 的 SHA-256 指纹）；旧库（含旧同号 v1 或指纹不一致）拒绝原地升级或回滚，请保留原库，另配空库初始化。
-- 迁移机制、最终 schema、无 FK 约定与 **92 表 / 348 索引**归属清单见 [数据库说明](backend-database.md)。
+- 迁移机制、最终 schema、无 FK 约定与 **114 表 / 403 索引**归属清单见 [数据库说明](backend-database.md)。
 
 ## 4. 启动后端
 
@@ -109,7 +109,7 @@ go run ./cmd/server
 
 - 存活探针：`GET http://127.0.0.1:8080/healthz`（仅进程存活）
 - 就绪探针：`GET http://127.0.0.1:8080/readyz`（检查主站核心依赖 database/redis/migrations/storage/workers 与关停状态，未就绪返回 503；**已解耦独立 `agent_runner`**，runner 探活改由后台每 15s 更新 `mfncanvas_agent_runner_up`）
-- 指标：`GET http://127.0.0.1:8080/metrics`（配置 `METRICS_TOKEN` 后需带 `Authorization: Bearer <token>`，否则 401；共注册 46 个 Prometheus 业务指标，含 `mfncanvas_http_rate_limited_total`、`mfncanvas_payment_anomalies_open`、`mfncanvas_billing_orders_uncertain`、`mfncanvas_ws_active_connections`、`mfncanvas_agent_runner_up`、`mfncanvas_storage_capacity_exceeded` 等）
+- 指标：`GET http://127.0.0.1:8080/metrics`（配置 `METRICS_TOKEN` 后需带 `Authorization: Bearer <token>`，否则 401；共注册 50 个 Prometheus 业务指标，含 `mfncanvas_http_rate_limited_total`、`mfncanvas_payment_anomalies_open`、`mfncanvas_billing_orders_uncertain`、`mfncanvas_ws_active_connections`、`mfncanvas_agent_runner_up`、`mfncanvas_storage_capacity_exceeded`、`mfncanvas_channel_circuit_trips_total`、`mfncanvas_channel_key_events_total`、`mfncanvas_channel_monitor_runs_total`、`mfncanvas_generation_moderation_total` 等）
 
 首次启动且数据库中不存在管理员时，按 `ADMIN_USERNAME` / `ADMIN_PASSWORD` / 可选 `ADMIN_PHONE` 创建默认管理员；已存在则忽略，不覆盖密码。
 
@@ -147,7 +147,7 @@ go test -count=1 ./...
 go test -race -count=1 ./internal/bootstrap ./internal/modules/agent/... ./internal/modules/generation/... ./internal/modules/billing/... ./internal/modules/workflows/...
 ```
 
-- `internal/archtest` 同时运行 14 模块 `model/`/`dto/` 边界（`TestNoCrossModuleModelImport`、`TestNoGormTagInDTO`）、事务参数与上下文纪律（`TestNoDiscardedTxParam` 含 `bootstrap`/`platform`、`TestRepositoryRequiresContext`、`TestNoDirectGormQueriesInApplication` 全 14 模块）、未托管裸协程门禁（`TestNoUnmanagedGoroutines`）、双向跨端契约（`TestCrossEndStrictContracts`）、schema ownership（**92 表**双向对齐与无 FK）、真实 PostgreSQL **92 表 / 348 索引**物理 schema 校验（`TestPhysicalSchemaPostgres`）、架构规则与契约测试。
+- `internal/archtest` 同时运行 17 模块 `model/`/`dto/` 边界（`TestNoCrossModuleModelImport`、`TestNoGormTagInDTO`）、事务参数与上下文纪律（`TestNoDiscardedTxParam` 含 `bootstrap`/`platform`、`TestRepositoryRequiresContext`、`TestNoDirectGormQueriesInApplication` 全 17 模块）、未托管裸协程门禁（`TestNoUnmanagedGoroutines`）、双向跨端契约（`TestCrossEndStrictContracts`）、schema ownership（**114 表**双向对齐与无 FK）、真实 PostgreSQL **114 表 / 403 索引**物理 schema 校验（`TestPhysicalSchemaPostgres`）、架构规则与契约测试。
 - 零基线与路由快照治理：前后端架构门禁均为零容忍模式（已彻底删除旧 `baseline.txt` 与 `check-boundaries.baseline.json` 豁免脚手架）；路由快照本地变更需 `UPDATE_ROUTES_GOLDEN=1 ROUTES_GOLDEN_CONFIRM=1`，CI 环境禁止设置更新变量并在 diff 中拒绝快照漂移。
 
 前端（`web/` 目录）：
@@ -182,10 +182,11 @@ bash scripts/build-release.sh
 BASE_URL=http://127.0.0.1:8080 SMOKE_USER=admin SMOKE_PASS=... bash scripts/auth-smoke.sh
 ```
 
-Comfy Bridge 独立 Go 模块：
+mfn-bridge 独立 Go 核心与 Tauri 2 桌面端：
 
 ```bash
-cd canvas-agent/native/comfy-bridge && go vet ./... && go test -count=1 ./...
+cd mfn-bridge && go vet ./... && go test -race -count=1 ./...
+cd ../mfn-bridge-desktop && bun install && bun run build && cd src-tauri && cargo check
 ```
 
 插件包归档锁校验：
@@ -201,7 +202,7 @@ python3 scripts/verify-plugin-packages-lock.py
   - 画布与存储/通信：`canvas-project-cleanup`（画布删除已硬切为立即物理硬删，本调度器仅保留清理历史遗留软删行与过期归档素材）、`resource-offload`（按 `origin_instance_id` 仅认领本实例落盘任务）、`resource-deletion`、`upload-cleanup`、`storage-capacity`（只读局部更新观测列与超限指标，绝不禁用生产 S3）、`api-log-cleanup`、`sms`、`payment`、`comfy-bridge`；
   - 多实例集群同步与观测：`plugin-cluster-sync`（Redis 广播插件热同步）、`storage-cache-invalidation`、`channel-catalog-pubsub`、`agent-runner-health`（每 15s 探活独立 runner 更新 `mfncanvas_agent_runner_up`）、`agent-cancel-listener`（跨实例远程取消 Run）、`business-metrics`（周期采集 `uncertain` 账单与 `open` 支付异常指标）；
   - Agent（装配 Agent 时注册）：`agent-event-pubsub`（单连接复用精确订阅 Delta 与检查点唤醒）、`agent-recovery`、`agent-cleanup`。
-  - **7 个周期 Worker PG 咨询锁互斥**：`billing-reconcile`、`task-content-cleanup`、`api-log-cleanup`、`payment`、`storage-capacity`、`upload-cleanup`、`workflow-prepared-recovery` 统一经 `database.TryWithAdvisoryLock` 在 PG 独占连接上使用会话级非阻塞咨询锁互斥防多实例重复扫。
+  - **10 个周期 Worker PG 咨询锁互斥**：`channel-monitor`、`billing-reconcile`、`task-content-cleanup`、`api-log-cleanup`、`client-diagnostic-cleanup`、`payment`、`resource-deletion`、`storage-capacity`、`upload-cleanup`、`workflow-prepared-recovery` 统一经 `database.TryWithAdvisoryLock` 在 PG 独占连接上使用会话级非阻塞咨询锁互斥防多实例重复扫。
 - 本地手动自测任务/草稿/隐藏语义：
   1. `POST /api/v1/tasks` 不传 `idempotencyKey` → 400；同一 `idempotencyKey` 重试同参数请求应返回同一任务，不同参数返回 409 `idempotency_key_conflict`；关闭 `features.creditsEnabled` 后重复上述请求仍防重，且新任务不产生账单/预扣。
   2. `DELETE /api/v1/tasks/:id` 只把任务从历史隐藏（重复删除幂等、不取消、不退款）；`GET /api/v1/tasks`、详情/批量/文本流不再返回该任务；需要停止运行请另调 `POST /api/v1/tasks/:id/cancel`。

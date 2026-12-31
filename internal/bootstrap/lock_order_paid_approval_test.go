@@ -209,7 +209,7 @@ func TestPaidApprovalLockOrderDualDB(t *testing.T) {
 				if got := drainLockOrderInvalidates(lf.observer); got != 0 {
 					t.Fatalf("等待配额锁期间不得广播: invalidates=%d", got)
 				}
-				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State == "claimed" || attempt.State == "unconfirmed" {
+				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State == "claimed" || attempt.State == "unconfirmed" || attempt.State == agentdto.AttemptStateRunning {
 					t.Fatalf("等待配额锁期间不得消费授权: %+v", attempt)
 				}
 				account, err := billingrepository.NewStore(store).GetOrCreateCreditAccount(f.userID)
@@ -229,7 +229,7 @@ func TestPaidApprovalLockOrderDualDB(t *testing.T) {
 					t.Fatal("收费审批提交后应至少广播一次 invalidate")
 				}
 				assertLockOrderAccountState(t, store, f.userID, 99_000_000, 1_000_000)
-				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State != "unconfirmed" || !strings.Contains(attempt.Receipt, "taskId") {
+				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State != agentdto.AttemptStateRunning || !strings.Contains(attempt.Receipt, "taskId") {
 					t.Fatalf("收费审批应消费授权并保留真实提交回执: %+v", attempt)
 				}
 				if approval := loadLockOrderApproval(t, store, card.Approval.ID); approval.State != "approved" {
@@ -284,7 +284,7 @@ func TestPaidApprovalLockOrderDualDB(t *testing.T) {
 					t.Fatal("并发同键批准后应广播 invalidate")
 				}
 				assertLockOrderAccountState(t, store, f.userID, 98_000_000, 2_000_000)
-				if attempt := loadLockOrderAttempt(t, store, card2.Intent.ID); attempt.State != "unconfirmed" || !strings.Contains(attempt.Receipt, "taskId") {
+				if attempt := loadLockOrderAttempt(t, store, card2.Intent.ID); attempt.State != agentdto.AttemptStateRunning || !strings.Contains(attempt.Receipt, "taskId") {
 					t.Fatalf("并发同键批准后授权回执被破坏: %+v", attempt)
 				}
 
@@ -565,8 +565,8 @@ func TestPaidApprovalLockOrderDualDB(t *testing.T) {
 					t.Fatal("审批提交后应广播 invalidate")
 				}
 				assertLockOrderAccountState(t, store, f.userID, 99_000_000, 1_000_000)
-				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State != "unconfirmed" {
-					t.Fatalf("审批提交后授权应已消费并保留待核对回执: %+v", attempt)
+				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State != agentdto.AttemptStateRunning {
+					t.Fatalf("审批提交后授权应已消费并保留在途回执: %+v", attempt)
 				}
 				banned, ok, err := userssvc.FindAuthAccountByID(store, f.userID)
 				if err != nil || !ok || banned.Status != userssvc.AuthStatusBan {
@@ -664,7 +664,7 @@ func TestPaidApprovalLockOrderDualDB(t *testing.T) {
 				if accountAfter.AvailableMicrocredits != accountBefore.AvailableMicrocredits || accountAfter.ReservedMicrocredits != accountBefore.ReservedMicrocredits {
 					t.Fatalf("停用后审批不得预占余额: before=%+v after=%+v", accountBefore, accountAfter)
 				}
-				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State == "claimed" || attempt.State == "unconfirmed" {
+				if attempt := loadLockOrderAttempt(t, store, card.Intent.ID); attempt.State == "claimed" || attempt.State == "unconfirmed" || attempt.State == agentdto.AttemptStateRunning {
 					t.Fatalf("停用后审批不得消费授权: %+v", attempt)
 				}
 				if approval := loadLockOrderApproval(t, store, card.Approval.ID); approval.State != "invalidated" {

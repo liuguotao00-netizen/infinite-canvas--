@@ -40,8 +40,11 @@ description: 当前项目已实现的主要功能与前端模块归属
 - **导演台节点（`director`）**：独立 3D 场景，支持角色/群演/基础几何体/机位、全景背景、时间轴关键帧与截图/视频导出
 - **分组 / 图片组节点（`group`）**：支持将多个节点组织为逻辑分组，也用于承载多图批量生成的结果组（叠卡预览、展开查看、主图切换与版本管理）
 - **调色节点（`colorgrade`）**：接收上游图片做非破坏性实时调色预览（亮度/对比度/饱和度/色相），下游生成时自动烘焙为视觉参考
-- **图像预处理节点（`media-conversion`）**：浏览器端本地离线转换上游图片为灰度图、Canny 边缘线稿、反色线稿或 Sobel 素描底图（多输入冲突阻断，结果支持一键下载 PNG）
-- 节点支持拖拽移动与自动对齐吸附辅助线、四角缩放、查看基础信息和 JSON、锁定/解锁、删除/复制/粘贴、左右连接点建立上下游关系
+- **图像预处理节点（`media-conversion`）**：浏览器端本地离线转换上游视觉节点为灰度图、Canny 边缘线稿、白底线稿或 Sobel 素描底图（多输入冲突阻断，支持灵敏度与分辨率档位调节，结果支持一键下载 PNG）
+- **便笺节点（`note`）**：轻量画布批注节点（默认 `260×220`，双向禁连线 `CanSource=false`/`CanTarget=false`），提供 7 色双主题纸感语义色板（`amber`/`green`/`blue`/`rose`/`violet`/`teal`/`slate`）与 4 档字号（`13`/`15`/`18`/`22`），支持原地即写与一键无损转为 `text` 节点
+- **角色卡节点（`character`）**：跨画布角色/模特档案锚点（默认 `280×360`，仅作起点 `CanTarget=false`），支持最多 12 套服装定妆照与音色绑定
+- **商品卡节点（`product`）**：跨画布商品/SKU 事实锚点（默认 `280×360`，仅作起点且禁连音频），支持 1–5 张多角度实拍图（含透明抠图槽位）与结构化卖点/约束锁词
+- 以上共计 **13 类内置节点**，均支持拖拽移动与自动对齐吸附辅助线、四角缩放、查看基础信息和 JSON、锁定/解锁、删除/复制/粘贴（支持连线的节点通过左右连接点建立上下游关系）
 
 ### 摄像机
 
@@ -87,21 +90,21 @@ description: 当前项目已实现的主要功能与前端模块归属
 - 出站安全：统一 `platform/outbound` 处理 HostPort（默认端口/IPv6/host:port）、本地 DNS 解析与全地址校验、代理 IP 直连保留 SNI/Host、多 IP 失败切换；`MCP_ALLOWED_PRIVATE_HOSTS` 与 `CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS` 相互独立；AI 视频代理写响应头前校验状态、`video/*` 内容类型与 Content-Length，超限返回 413 或中断响应，不伪装完整 200
 - 管理端存储设置：连接测试票据（HMAC `testTicket`，不落库）、密钥加密与脱敏（仅返回 `hasSecretAccessKey`/`hasSessionToken`）、公网地址与私网代理默认关闭
 
-## Agent、Codex 与本地插件
+## Agent 与本地连接（`mfn-bridge`）
 
 - 画布内创作 Agent（Go+Pi 服务端持久化 Run）：支持文本问答、同步流式 LLM 思考步（零延迟直传 SSE，脱离异步 `tasks` 队列）、生成图片/视频/音频/文本、读取选中节点与上游引用、三档会话权限（`request_approval`/`read_only`/`auto`）与逐笔收费审批、持久等待表单与审批续接、确定性项目检查点、长期记忆/画像、原生工具调用与逐调用参数纠偏、历史会话重命名与不可复用墓碑删除、重试、插入画布、Skill 选择与七类上下文用量统计
-- 视频分析：登录用户可通过视频引用/Skill 分析本地文件、已有 URL 与账号存储视频画面，服务端按来源解析并用 FFmpeg 取帧（Codex 本地模式保留本机取帧），按时间戳返回画面观察；模型不支持视觉时明确提示而不是假装已看图
-- 画布支持切换创作 Agent 与 Codex；Codex 经本机服务运行，支持模型/推理强度选择、流式回复、停止、授权与补充问题
-- 本地服务与 Codex 插件：`npx -y @mfncanvas/canvas-agent@latest`（当前版本 `0.1.6`）；插件市场 `canvas-agent@mfncanvas` 自动启动服务并经 MCP 确认画布
-- 本地 Token 策略：首次启动生成并保存到 `~/.mfncanvas/codex-agent.json`（`0600`），服务只监听 `127.0.0.1`，HTTP/SSE 使用常量时间 Token 校验；网页端连接信息仅用于本机会话，站点登录态仅由 HttpOnly Cookie 承载，本地 Agent Token 不写入 localStorage
-- `canvas-agent/native/comfy-bridge` 为独立 Go 模块（不随 npm 包发布），由 CI 独立执行 gofmt/vet/test；未接入构建的原 `build-comfy-bridge.ts` 死代码已删除
+- 视频分析：登录用户可通过视频引用/Skill 分析本地文件、已有 URL 与账号存储视频画面，服务端按来源解析并用 FFmpeg 取帧，按时间戳返回画面观察；模型不支持视觉时明确提示而不是假装已看图
+- 一核双模本地连接（`mfn-bridge` & `mfn-bridge-desktop`，后台 `localBridgeEnabled` 总控开关默认关闭）：
+  - **方式一（桌面客户端 + 反向 5 大本地创作能力 + 本地 MCP Host）**：Tauri 2 极薄桌面壳（WebView 零 `shell`/`fs` 权限）+ 零 CGO Go 核心，经 OAuth Device Code 与本机 Ed25519 密钥对（系统密钥库）建立 `WSS /api/bridge/v1/connect`，通过两阶段 30s `StartPermit` 安全门与网页/桌面双层审批安全调度本机 **5 大确定性创作能力**（本机 ComfyUI、剪映草稿工程导出、FFmpeg 音视频媒体质检、本地参考资料库 RAG、本地第三方 MCP 插件宿主，另含基础硬件探测；已彻底移除远程 Shell 与 `WorkspaceRoots`）；
+  - **方式二（CLI + stdio MCP + 多文件 Skill Pack）**：短命令 `mfn` 与 `mfn mcp` 免浏览器直连 `/api/bridge/v1/*`，原生支持 13 类一等节点（含 `note` 便笺）画布读写编排、资源上传下载、模型 Schema 探查及服务端单源 `external` 全量工具调用，一键探测并无损武装 Claude Code、Codex CLI、Cursor、Antigravity、Windsurf、OpenClaw 6 大终端 Agent；
+  - `mfn-bridge comfy-worker` 子命令统一承载管理后台系统级共享 ComfyUI 工作流渠道客户端轮询与恢复
 
 ## 提示词、素材与 Skill
 
 - **提示词库**：前台按标题搜索、标签/来源筛选、查看详情/封面/结果图、复制、加入我的素材；管理端支持提示词与分类的增删改查维护
 - **我的素材**：支持文本/图片素材新增、编辑、删除、搜索、类型筛选、分页、复制/下载；未登录保存在游客 IndexedDB scope，登录后同步到账号；云端优先返回 `resource:`；支持文件夹分类
 - **服务器素材库**：按标题/类型/标签搜索筛选、查看详情、复制文本或图片链接、加入我的素材或插入画布；管理端可维护
-- **Agent Skill**：系统 Skill、登录用户 Skill 与游客本地 Skill 统一选择（最多 5 个）；系统 Skill 支持目录与 Markdown/文本附属文件（全仓内置 Skill 均适配平台真实 39 工具，不含不可执行外部脚本）；单个根内容/附属文件最多 20000 Unicode 字符；全新数据库首次启动事务内 seed 内置 Skill
+- **Agent Skill**：系统 Skill、登录用户 Skill 与游客本地 Skill 统一选择（最多 5 个）；系统 Skill 支持目录与 Markdown/文本附属文件（全仓内置 Skill 均适配平台真实 49 工具，不含不可执行外部脚本）；单个根内容/附属文件最多 20000 Unicode 字符；全新数据库首次启动事务内 seed 内置 Skill
 
 ## 账号、认证与后台
 
@@ -124,6 +127,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 | `workflows` | 创作工作流列表、编辑、变量表单与执行 |
 | `inspiration` | 灵感/案例内容浏览 |
 | `plugins` | 插件中心与用户插件状态 |
+| `bridge` | 本地连接中心（`/bridge`、`/bridge/pair`）：双模式接入引导、防钓鱼配对确认、设备/本地 MCP/运行记录/人工核对管理、Skill `.zip` 动态打包与画布底栏连接胶囊 |
 | `layout` | 顶栏、侧栏、账号弹窗、全局初始化与主题 |
 | `runtime` | 运行时组合根：显式构造并安装具名强类型端口（session/canvas/assets/generation）、绑定账号会话协调与状态端口适配；无字符串注册表 |
 | `admin` | 管理后台全部页面与管理端 API/表单 |
@@ -140,7 +144,7 @@ description: 当前项目已实现的主要功能与前端模块归属
 
 ## 收口状态
 
-- 后端按 14 个业务模块（`settings/logs/users/auth/storage/billing/channels/payment/generation/canvas/workflows/agent/analytics/admin`）与前端按 13 个 feature 组织；旧 `internal/service`、`internal/handler`、`internal/repository`、`internal/model` 不再参与构建，数据表归属与公开 DTO 约定见 [ADR 0001](../adr/0001-modular-monolith-dag.md) 与 [数据库说明](../backend/backend-database.md)。
+- 后端按 17 个业务模块（`settings/knowledge/poselibrary/logs/users/auth/storage/billing/channels/payment/generation/canvas/workflows/bridge/agent/analytics/admin`）与前端按 14 个 feature 组织；旧 `internal/service`、`internal/handler`、`internal/repository`、`internal/model` 不再参与构建，数据表归属与公开 DTO 约定见 [ADR 0001](../adr/0001-modular-monolith-dag.md) 与 [数据库说明](../backend/backend-database.md)。
 - 本版本已落地任务幂等/执行归属/隐藏与正文清理/后台收敛、AI 工作流草稿 24 小时取回与全站计费开关、账单核查/批量审核/显式补扣免除与只读查单接入、支付渠道流水号部分唯一索引、前端具名强类型运行时端口/稳定操作键/历史移除与账号隔离；用户可见行为与接口以上文及 [接口响应约定](../backend/api-response.md) 为准。
 - 真实切换/发版前的生产窗口、在途数据核对与回滚演练按计划需单独授权；当前未执行部署或清库。
 - 当前可测项、实际执行过的验证命令结果、已知待人工确认项与未验证环境（真实支付/云存储凭据、托管 CI、生产切换等）统一记录在 [待测试](../progress/pending-test.md) 与 [TODO](../progress/todo.md)。

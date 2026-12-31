@@ -32,7 +32,7 @@ func TestAgentCanvasStepUndoEndToEndWithRealCanvasService(t *testing.T) {
 
 	// 写入初始聊天记录与视口（set_field 严格校验 beforeValue 基线）。
 	initChats := json.RawMessage(`[{"id":"chat-init","title":"初始会话"}]`)
-	initViewport := json.RawMessage(`{"x":10,"y":20,"zoom":1}`)
+	initViewport := json.RawMessage(`{"x":10,"y":20,"k":1}`)
 	if _, err := f.projects.ApplyCanvasOperations(ctx, f.canvasID, canvassvc.CanvasOperationsRequest{
 		MutationID:   "seed-chat-viewport",
 		BaseRevision: 1,
@@ -114,7 +114,7 @@ func TestAgentCanvasStepUndoEndToEndWithRealCanvasService(t *testing.T) {
 		BaseRevision: metaBeforeUndo.Revision,
 		Operations: []document.Operation{
 			{Type: "set_field", Field: "chatSessions", Value: json.RawMessage(`[{"id":"chat-init","title":"初始会话"},{"id":"chat-latest","title":"撤销前最新对话"}]`), BeforeValue: initChats},
-			{Type: "set_field", Field: "viewport", Value: json.RawMessage(`{"x":555,"y":666,"zoom":1.5}`), BeforeValue: initViewport},
+			{Type: "set_field", Field: "viewport", Value: json.RawMessage(`{"x":555,"y":666,"k":1.5}`), BeforeValue: initViewport},
 		},
 	}); err != nil {
 		t.Fatalf("update chat/viewport before undo failed: %v", err)

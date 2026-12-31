@@ -2,10 +2,12 @@ package bootstrap
 
 import (
 	"context"
+	adminapp "mfncanvas/internal/modules/admin/application"
 	"mfncanvas/internal/modules/analytics"
 	logsapp "mfncanvas/internal/modules/logs/application"
 	logssvc "mfncanvas/internal/modules/logs/service"
 	storagesvc "mfncanvas/internal/modules/storage/service"
+	userprincipal "mfncanvas/internal/shared/userprincipal"
 
 	logsrepository "mfncanvas/internal/modules/logs/repository"
 
@@ -68,7 +70,6 @@ func TestLogAPICallMergesPollIntoCreateRoot(t *testing.T) {
 func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
 	store := openTestStore(t)
 	env := newBootstrapTestEnv(t, store)
-	appEnv := newBootstrapTestEnv(t, store)
 
 	actor := admissionTestActor(store, t)
 	db := openAdmissionTestDB(store, t)
@@ -84,7 +85,9 @@ func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	page, err := appEnv.logs.AdminAPICallLogs(context.Background(), logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, logsapp.APICallLogQuery{AnalyticsQuery: logsapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
+	adminAPILogs := adminapp.NewAPILogs(store, nil, nil)
+	adminActor := userprincipal.Actor{ID: actor.ID, Role: string(actor.Role)}
+	page, err := adminAPILogs.AdminAPICallLogs(context.Background(), adminActor, adminapp.APICallLogQuery{AnalyticsQuery: adminapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +97,14 @@ func TestAdminAPICallLogsHidesBodiesAndCSVExports(t *testing.T) {
 	if page.Logs[0].RequestBody != "" || page.Logs[0].ResponseBody != "" {
 		t.Fatalf("list should hide bodies: %+v", page.Logs[0])
 	}
-	detail, err := appEnv.logs.AdminAPICallLog(logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, "list-log")
+	detail, err := adminAPILogs.AdminAPICallLog(context.Background(), adminActor, "list-log")
 	if err != nil || detail == nil {
 		t.Fatalf("detail=%v err=%v", detail, err)
 	}
 	if detail.RequestBody == "" || detail.ResponseBody == "" {
 		t.Fatalf("detail should include bodies: %+v", detail)
 	}
-	csvData, err := appEnv.logs.AdminAPICallLogsCSV(context.Background(), logsapp.Actor{ID: actor.ID, Role: string(actor.Role)}, logsapp.APICallLogQuery{AnalyticsQuery: logsapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
+	csvData, err := adminAPILogs.AdminAPICallLogsCSV(context.Background(), adminActor, adminapp.APICallLogQuery{AnalyticsQuery: adminapp.AnalyticsQuery{From: now.Add(-time.Hour).Format(time.DateOnly), To: now.Add(time.Hour).Format(time.DateOnly)}})
 	if err != nil {
 		t.Fatal(err)
 	}

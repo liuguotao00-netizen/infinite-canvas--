@@ -15,19 +15,19 @@ import (
 )
 
 // TestCanvasCapabilityCrossEndContract 永久双向对账后端 canvascap.BuiltinRegistry() 与前端：
-// 1. web/src/shared/types/canvas-node.ts + web/src/features/canvas/editor/node-registry.ts 的 10 种 CanvasNodeType 与默认宽高；
+// 1. web/src/shared/types/canvas-node.ts + web/src/features/canvas/editor/node-registry.ts 的 12 种 CanvasNodeType 与默认宽高；
 // 2. web/src/features/canvas/connection/policy.ts 的连线策略矩阵；
 // 3. internal/modules/agent/toolcatalog/specs/query_canvas_nodes.json 的 type.enum；
-// 4. 角色卡变体 workflowKind="character" 前后端保护一致；
+// 4. 角色卡（character）与商品卡（product）作为一等基础节点与 group 分组补丁字段前后端保护一致；
 // 5. Agent NodeSize 与单步 CAS 撤销 DTO 契约完整且旧 ReverseCanvas 双轨已物理移除。
 func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 	reg := canvascap.BuiltinRegistry()
 	backendTypes := reg.Types()
-	if len(backendTypes) != 10 {
-		t.Fatalf("BuiltinRegistry 应声明精确 10 种基础节点类型，实际 %d: %v", len(backendTypes), backendTypes)
+	if len(backendTypes) != 13 {
+		t.Fatalf("BuiltinRegistry 应声明精确 13 种基础节点类型，实际 %d: %v", len(backendTypes), backendTypes)
 	}
 
-	// 1. 解析前端 CanvasNodeType 枚举定义并双向核对 8 种类型名。
+	// 1. 解析前端 CanvasNodeType 枚举定义并双向核对 12 种基础类型名。
 	canvasNodeTS := readRepoFile(t, "web/src/shared/types/canvas-node.ts")
 	enumMatch := regexp.MustCompile(`export\s+enum\s+CanvasNodeType\s*\{([\s\S]*?)\}`).FindStringSubmatch(canvasNodeTS)
 	if len(enumMatch) != 2 {
@@ -35,7 +35,7 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 	}
 	entryRe := regexp.MustCompile(`([A-Za-z0-9_]+)\s*=\s*"([a-z0-9_-]+)"`)
 	enumMemberToType := map[string]string{}
-	frontendTypes := make([]string, 0, 8)
+	frontendTypes := make([]string, 0, 12)
 	for _, m := range entryRe.FindAllStringSubmatch(enumMatch[1], -1) {
 		enumMemberToType[m[1]] = m[2]
 		frontendTypes = append(frontendTypes, m[2])
@@ -45,7 +45,7 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 		t.Fatalf("前后端基础节点类型枚举漂移: frontend=%v backend=%v", frontendTypes, backendTypes)
 	}
 
-	// 2. 解析 web/src/features/canvas/editor/node-registry.ts 的 PANORAMA_NODE_SIZE 与 8 节点默认宽高。
+	// 2. 解析 web/src/features/canvas/editor/node-registry.ts 的 PANORAMA_NODE_SIZE 与 13 节点默认宽高。
 	registryTS := readRepoFile(t, "web/src/features/canvas/editor/node-registry.ts")
 	panoMatch := regexp.MustCompile(`PANORAMA_NODE_SIZE\s*=\s*\{\s*width:\s*(\d+)\s*,\s*height:\s*(\d+)\s*\}`).FindStringSubmatch(registryTS)
 	if len(panoMatch) != 3 {
@@ -111,17 +111,20 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 		}
 	}
 
-	// 3. 核对 web/src/features/canvas/connection/policy.ts 与 canvascap 连线矩阵 100% 一致。
+	// 3. 核对 web/src/features/canvas/connection/policy.ts 与 canvascap 13 节点连线矩阵 100% 一致。
 	policyTS := readRepoFile(t, "web/src/features/canvas/connection/policy.ts")
 	for _, snippet := range []string{
 		`node.type === Type.Image || node.type === Type.Panorama || node.type === Type.ColorGrade || node.type === Type.MediaConversion`,
+		`const isAnchorCard = (node: Node) => node.type === Type.Character || node.type === Type.Product;`,
 		`first.type === Type.Group || second.type === Type.Group`,
+		`first.type === Type.Note || second.type === Type.Note`,
 		`first.type === Type.Config && second.type === Type.Config`,
-		`target.type === Type.Director && !visual(source)`,
+		`target.type === Type.Character || target.type === Type.Product`,
+		`target.type === Type.Director && !visual(source) && !isAnchorCard(source)`,
 		`source.type === Type.Director && !visual(target) && target.type !== Type.Video`,
 		`capability === "image" && input.videoCount`,
 		`(capability === "image" || capability === "text") && input.audioCount`,
-		`capability === "audio" && input.videoCount`,
+		`capability === "audio" && (input.videoCount || input.productCount)`,
 	} {
 		if !strings.Contains(policyTS, snippet) {
 			t.Errorf("前端连线策略 policy.ts 缺少权威约束片段: %s", snippet)
@@ -140,21 +143,38 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 			t.Errorf("连线 %s -> %s 应拒绝，但被放行", fromType, toType)
 		}
 	}
-	// group 全部禁连。
+	// group 与 note 全部禁连。
 	for _, other := range backendTypes {
 		assertConn("group", other, false)
 		assertConn(other, "group", false)
+		assertConn("note", other, false)
+		assertConn(other, "note", false)
+	}
+	// character 与 product 均为纯源锚点节点（CanTarget=false），任意节点连入全部拒绝。
+	for _, other := range backendTypes {
+		assertConn(other, "character", false)
+		assertConn(other, "product", false)
 	}
 	// config ↔ config 禁连。
 	assertConn("config", "config", false)
-	// director 仅可接收视觉节点（image / panorama / colorgrade / media-conversion），作为 source 允许输出至视觉节点或 video。
+	// director 作为目标仅接受视觉节点（image / panorama / colorgrade / media-conversion）及资产卡（character / product），
+	// 作为源仅允许输出至视觉节点或 video。
 	isVisual := func(t string) bool {
 		return t == "image" || t == "panorama" || t == "colorgrade" || t == "media-conversion"
 	}
 	for _, other := range backendTypes {
 		assertConn("director", other, isVisual(other) || other == "video")
-		assertConn(other, "director", isVisual(other))
+		assertConn(other, "director", isVisual(other) || other == "character" || other == "product")
 	}
+	// character 作为源可连入视觉、视频、文本、配置、导演台、调色、预处理与音频；
+	// product 作为源可连入上述除音频外的全部下游节点，连入音频拒绝。
+	for _, target := range []string{"image", "panorama", "video", "text", "config", "director", "colorgrade", "media-conversion", "audio"} {
+		assertConn("character", target, true)
+	}
+	for _, target := range []string{"image", "panorama", "video", "text", "config", "director", "colorgrade", "media-conversion"} {
+		assertConn("product", target, true)
+	}
+	assertConn("product", "audio", false)
 	// 媒体目标输入拒绝矩阵。
 	assertConn("video", "image", false)
 	assertConn("audio", "image", false)
@@ -197,9 +217,32 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 		t.Fatalf("query_canvas_nodes.json type.enum 与 canvascap 漂移: spec=%v backend=%v", specEnum, backendTypes)
 	}
 
-	// 5. 角色卡变体 workflowKind="character" 与 group 分组补丁字段前后端保护一致。
-	if !strings.Contains(canvasNodeTS, `workflowKind?: "character"`) {
-		t.Fatal("canvas-node.ts 缺少 workflowKind character 变体类型声明")
+	// 5. 角色卡（character）/ 商品卡（product）一等基础节点与 group 分组补丁字段前后端保护一致。
+	if strings.Contains(canvasNodeTS, `workflowKind?: "character"`) {
+		t.Fatal("canvas-node.ts 禁止残留旧 workflowKind?: \"character\" 变体类型声明")
+	}
+	for _, cardDecl := range []string{
+		`characterCard?: CanvasCharacterCardData;`,
+		`productCard?: CanvasProductCardData;`,
+	} {
+		if !strings.Contains(canvasNodeTS, cardDecl) {
+			t.Fatalf("canvas-node.ts 缺少资产卡字段类型声明: %s", cardDecl)
+		}
+	}
+	for _, cardType := range []string{"character", "product"} {
+		cardDesc, ok := reg.Resolve(cardType)
+		if !ok || cardDesc.Type != cardType {
+			t.Fatalf("canvascap 缺少一等基础节点 %q: ok=%v desc=%+v", cardType, ok, cardDesc)
+		}
+		if cardDesc.DefaultWidth != 280 || cardDesc.DefaultHeight != 360 {
+			t.Fatalf("节点 %q 默认尺寸应为 280×360，实际 %.0f×%.0f", cardType, cardDesc.DefaultWidth, cardDesc.DefaultHeight)
+		}
+		if cardDesc.Connection.CanTarget {
+			t.Fatalf("节点 %q 禁止作为连线目标 (CanTarget 必须为 false)", cardType)
+		}
+		if _, forbidden := cardDesc.PatchFields["metadata.content"]; forbidden {
+			t.Fatalf("节点 %q 禁止暴露 metadata.content 补丁字段", cardType)
+		}
 	}
 	groupDesc, ok := reg.Resolve("group")
 	if !ok {
@@ -233,19 +276,12 @@ func TestCanvasCapabilityCrossEndContract(t *testing.T) {
 	if !strings.Contains(canvasNodeTS, `expandedHeight?: number;`) {
 		t.Fatal("canvas-node.ts 缺少 expandedHeight?: number 类型声明")
 	}
-	mediaToolsTS := readRepoFile(t, "web/src/features/canvas/editor/media-tools.ts")
-	if !strings.Contains(mediaToolsTS, `node.metadata?.workflowKind !== "character"`) {
-		t.Fatal("media-tools.ts 缺少 character 变体保护逻辑")
+	groupKindField, hasGroupKind := groupDesc.PatchFields["metadata.groupKind"]
+	if !hasGroupKind || groupKindField.Kind != "enum" || len(groupKindField.EnumValues) != 2 {
+		t.Fatalf("group metadata.groupKind 定义异常: %+v", groupKindField)
 	}
-	charDesc, ok := reg.ResolveNode("text", "character")
-	if !ok || charDesc.Variant == nil || charDesc.Variant.BaseType != "text" || charDesc.Variant.WorkflowKind != "character" {
-		t.Fatalf("canvascap 缺少 text/character 语义变体: ok=%v desc=%+v", ok, charDesc)
-	}
-	if _, forbidden := charDesc.PatchFields["metadata.content"]; forbidden {
-		t.Fatal("character 变体禁止暴露 metadata.content 补丁字段")
-	}
-	if _, exposedAsBase := reg.Resolve("character"); exposedAsBase {
-		t.Fatal("character 变体不得作为基础类型暴露给 Resolve()")
+	if !strings.Contains(canvasNodeTS, `groupKind?: CanvasGroupKind;`) {
+		t.Fatal("canvas-node.ts 缺少 groupKind?: CanvasGroupKind 类型声明")
 	}
 
 	// 6. POST /api/v1/agent/runs/:id/undo 与单步撤销回执前后端双向契约强校验。
