@@ -441,7 +441,26 @@ func (svc Service) guardAssetMutationTx(tx *gorm.DB, userID string, existing use
 }
 
 func assetInUseError(conflicts []AssetUseConflict) *kernel.AppError {
-	err := kernel.NewBusinessError(kernel.ReasonAssetInUse, "素材正在被画布使用，请先解除引用后再替换、归档或删除")
+	hasCanvas := false
+	hasCardsOrVoices := false
+	for _, c := range conflicts {
+		if len(c.CanvasIDs) > 0 {
+			hasCanvas = true
+		}
+		for _, scope := range c.Scopes {
+			switch scope {
+			case "character_card", "product_card", "user_voice":
+				hasCardsOrVoices = true
+			}
+		}
+	}
+	message := "素材正在被画布使用，请先解除引用后再替换、归档或删除"
+	if hasCardsOrVoices && hasCanvas {
+		message = "素材正在被画布、角色卡/商品卡或个人音色库使用，请先解除引用后再替换、归档或删除"
+	} else if hasCardsOrVoices {
+		message = "素材正在被角色卡、商品卡或个人音色库使用，请先解除引用后再替换、归档或删除"
+	}
+	err := kernel.NewBusinessError(kernel.ReasonAssetInUse, message)
 	if len(conflicts) > 0 {
 		err.Details = map[string]any{"assets": conflicts}
 	}

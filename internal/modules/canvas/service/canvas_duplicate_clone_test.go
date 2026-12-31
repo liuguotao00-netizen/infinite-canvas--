@@ -956,3 +956,255 @@ func TestCloneSharedCanvasProjectToleratesPurgedNodeStripsNestedAssetIDAndKeepsV
 		t.Fatalf("expected exactly 2 healthy cloned resource references (image + video poster), got %v", refs)
 	}
 }
+
+// TestCloneAndDuplicateCanvasWithCharacterAndProductCards 验证角色卡与商品卡在嵌套资源重写、跨账号克隆与同账号复制中的完整行为：
+// 1. RewriteResourceIDsInAny 能直接重绑 characterCard.outfits[].storageKey / voiceSampleResourceKey 与 productCard.images[].storageKey；
+// 2. 跨账号克隆（CloneSharedCanvasProject）正确重绑健康嵌套资源、剥离 sourceCardId，单图断链安全跳过不中断，且克隆后画布可二次分享；
+// 3. 同账号复制（DuplicateCanvasProject）保留健康卡片资源引用并温和剥离已强删单图断链。
+func TestCloneAndDuplicateCanvasWithCharacterAndProductCards(t *testing.T) {
+	// 1. 验证 sharedassets.RewriteResourceIDsInAny 对嵌套卡片 storageKey / voiceSampleResourceKey 自动重绑。
+	rawCardDoc := map[string]any{
+		"nodes": []any{
+			map[string]any{
+				"id":   "c1",
+				"type": "character",
+				"metadata": map[string]any{
+					"characterCard": map[string]any{
+						"name":                   "林晓",
+						"voiceSampleResourceKey": "resource:old-voice",
+						"outfits": []any{
+							map[string]any{"id": "o1", "label": "日常", "storageKey": "resource:old-outfit"},
+						},
+					},
+				},
+			},
+			map[string]any{
+				"id":   "p1",
+				"type": "product",
+				"metadata": map[string]any{
+					"productCard": map[string]any{
+						"name": "星云杯",
+						"images": []any{
+							map[string]any{"id": "i1", "angle": "cutout", "storageKey": "resource:old-prod"},
+						},
+					},
+				},
+			},
+		},
+	}
+	rewrittenDoc := sharedassets.RewriteResourceIDsInAny(rawCardDoc, map[string]string{
+		"old-voice":  "new-voice",
+		"old-outfit": "new-outfit",
+		"old-prod":   "new-prod",
+	}).(map[string]any)
+	rewrittenNodes := rewrittenDoc["nodes"].([]any)
+	rwChar := rewrittenNodes[0].(map[string]any)["metadata"].(map[string]any)["characterCard"].(map[string]any)
+	if rwChar["voiceSampleResourceKey"] != "resource:new-voice" {
+		t.Fatalf("voiceSampleResourceKey not rewritten: %#v", rwChar["voiceSampleResourceKey"])
+	}
+	if rwChar["outfits"].([]any)[0].(map[string]any)["storageKey"] != "resource:new-outfit" {
+		t.Fatalf("outfit storageKey not rewritten: %#v", rwChar["outfits"])
+	}
+	rwProd := rewrittenNodes[1].(map[string]any)["metadata"].(map[string]any)["productCard"].(map[string]any)
+	if rwProd["images"].([]any)[0].(map[string]any)["storageKey"] != "resource:new-prod" {
+		t.Fatalf("product image storageKey not rewritten: %#v", rwProd["images"])
+	}
+
+	// 2. 准备真实本地对象与测试数据库，构造含健康图 + 单图断链的角色卡与商品卡画布。
+	store := testdb.OpenTestDB(t)
+	t.Setenv("DATA_DIR", t.TempDir())
+
+	const sourceOwner = "owner-card-clone-src"
+	const targetOwner = "owner-card-clone-dst"
+	const sourceID = "canvas-card-clone-src"
+
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde}
+	imgBytes := append(append([]byte(nil), pngHeader...), bytes.Repeat([]byte{'c'}, 256)...)
+	mp3Bytes := append([]byte{'I', 'D', '3', 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb, 0x90, 0x00}, bytes.Repeat([]byte{0x00}, 256)...)
+	for _, item := range []struct {
+		id       string
+		kind     string
+		fileName string
+		mimeType string
+		payload  []byte
+	}{
+		{"res-card-voice", "audio", "voice.mp3", "audio/mpeg", mp3Bytes},
+		{"res-card-outfit-ok", "image", "outfit.png", "image/png", imgBytes},
+		{"res-card-prod-ok", "image", "prod.png", "image/png", imgBytes},
+	} {
+		objKey := storagesvc.LocalResourceObjectKey(sourceOwner, item.kind, item.fileName, item.mimeType, now)
+		if err := storagesvc.PutLocalObject(objKey, item.payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := storagerepository.NewStore(store).CreateResource(&storagedto.Resource{
+			ID: item.id, UserID: sourceOwner, Kind: item.kind, Status: storagedto.ResourceStatusReady,
+			Provider: "local", ObjectKey: objKey, MimeType: item.mimeType, Size: int64(len(item.payload)),
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 故意不创建 res-card-outfit-purged 与 res-card-prod-purged，模拟单张卡片图片已强删断链。
+
+	sourceData := `{
+		"id":"` + sourceID + `",
+		"title":"角色与商品卡克隆画布",
+		"nodes":[
+			{
+				"id":"node-char",
+				"type":"character",
+				"title":"女主角色卡",
+				"metadata":{
+					"sourceCardId":"private-card-char-99",
+					"sourceCardRevision":3,
+					"characterCard":{
+						"name":"林晓",
+						"role":"女主",
+						"voiceId":"v-1",
+						"voiceSampleResourceKey":"resource:res-card-voice",
+						"selectedOutfitId":"outfit-ok",
+						"outfits":[
+							{"id":"outfit-ok","label":"健康服装","storageKey":"resource:res-card-outfit-ok"},
+							{"id":"outfit-bad","label":"已删断链服装","storageKey":"resource:res-card-outfit-purged"}
+						]
+					}
+				}
+			},
+			{
+				"id":"node-prod",
+				"type":"product",
+				"title":"核心商品卡",
+				"metadata":{
+					"sourceCardId":"private-card-prod-88",
+					"sourceCardRevision":5,
+					"productCard":{
+						"name":"星云保温杯",
+						"category":"水杯",
+						"activeImageIds":["img-ok","img-bad"],
+						"sellingPoints":["24小时保温"],
+						"images":[
+							{"id":"img-ok","angle":"cutout","label":"主体抠图","storageKey":"resource:res-card-prod-ok"},
+							{"id":"img-bad","angle":"front","label":"断链正面图","storageKey":"resource:res-card-prod-purged"}
+						]
+					}
+				}
+			}
+		],
+		"connections":[]
+	}`
+	if _, err := canvasrepo.NewStore(store).SaveUserCanvasProject(canvasmodel.CanvasProject{
+		OwnerKey: sourceOwner, ID: sourceID, ProjectData: sourceData, Revision: 1, CreatedAt: nowStr, UpdatedAt: nowStr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	shareStatus, err := CreateCanvasShare(store, sourceOwner, sourceID, CanvasShareRequest{ExpiresDays: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	storageSvc := storagesvc.NewService(store, storagesvc.ServiceDeps{
+		Settings:   staticStorageSettingsGateway{policy: storagesvc.DefaultRuntimePolicy()},
+		References: noopStorageReferenceLookup{},
+	})
+
+	// 跨账号克隆：单图断链安全跳过、健康嵌套资源全部重绑、sourceCardId 零泄露。
+	clonedSummary, err := CloneSharedCanvasProject(context.Background(), store, CanvasShareCloneDeps{
+		StorageService: &storageSvc,
+	}, targetOwner, targetOwner, shareStatus.Token)
+	if err != nil {
+		t.Fatalf("CloneSharedCanvasProject with character/product broken image failed: %v", err)
+	}
+	cloned, found, err := canvasrepo.NewStore(store).FindUserCanvasProject(targetOwner, clonedSummary.ID)
+	if err != nil || !found {
+		t.Fatalf("cloned project missing: found=%v err=%v", found, err)
+	}
+	for _, forbidden := range []string{
+		"sourceCardId", "private-card-char-99", "private-card-prod-88",
+		"res-card-voice", "res-card-outfit-ok", "res-card-prod-ok",
+		"res-card-outfit-purged", "res-card-prod-purged",
+		"/api/public/canvas-shares/",
+	} {
+		if strings.Contains(cloned.ProjectData, forbidden) {
+			t.Fatalf("cloned card canvas leaked %q: %s", forbidden, cloned.ProjectData)
+		}
+	}
+
+	var clonedDoc map[string]any
+	if err := json.Unmarshal([]byte(cloned.ProjectData), &clonedDoc); err != nil {
+		t.Fatal(err)
+	}
+	clonedNodes := clonedDoc["nodes"].([]any)
+	clonedCharMeta := clonedNodes[0].(map[string]any)["metadata"].(map[string]any)
+	clonedChar := clonedCharMeta["characterCard"].(map[string]any)
+	if !strings.HasPrefix(canvasStringValue(clonedChar["voiceSampleUrl"]), "/api/resources/") {
+		t.Fatalf("cloned voiceSampleUrl should point to target resource: %#v", clonedChar)
+	}
+	if !strings.HasPrefix(canvasStringValue(clonedChar["voiceSampleResourceKey"]), "resource:") {
+		t.Fatalf("cloned voiceSampleResourceKey should be backfilled with target resource key: %#v", clonedChar)
+	}
+	clonedOutfits := clonedChar["outfits"].([]any)
+	if len(clonedOutfits) != 2 {
+		t.Fatalf("expected 2 outfits preserved in structure, got %d", len(clonedOutfits))
+	}
+	if !strings.HasPrefix(canvasStringValue(clonedOutfits[0].(map[string]any)["previewUrl"]), "/api/resources/") {
+		t.Fatalf("healthy cloned outfit[0] lost previewUrl: %#v", clonedOutfits[0])
+	}
+	if _, exists := clonedOutfits[1].(map[string]any)["previewUrl"]; exists {
+		t.Fatalf("purged cloned outfit[1] must strip previewUrl: %#v", clonedOutfits[1])
+	}
+
+	clonedProdMeta := clonedNodes[1].(map[string]any)["metadata"].(map[string]any)
+	clonedProd := clonedProdMeta["productCard"].(map[string]any)
+	clonedImages := clonedProd["images"].([]any)
+	if len(clonedImages) != 2 {
+		t.Fatalf("expected 2 product images preserved in structure, got %d", len(clonedImages))
+	}
+	if !strings.HasPrefix(canvasStringValue(clonedImages[0].(map[string]any)["previewUrl"]), "/api/resources/") {
+		t.Fatalf("healthy cloned product image[0] lost previewUrl: %#v", clonedImages[0])
+	}
+	if _, exists := clonedImages[1].(map[string]any)["previewUrl"]; exists {
+		t.Fatalf("purged cloned product image[1] must strip previewUrl: %#v", clonedImages[1])
+	}
+
+	targetRefs := listCanvasReferenceResourceIDs(t, store, targetOwner, clonedSummary.ID)
+	if len(targetRefs) != 3 {
+		t.Fatalf("expected 3 healthy target resource_references (voice + outfit + prod), got %v", targetRefs)
+	}
+
+	// 验证跨账号克隆后的画布再次公开分享时，3 个健康资源仍被自动纳入新分享白名单与公开 URL。
+	reshareView, reshareAllowed, err := PublicCanvasProject(cloned, "tok-reshare-card")
+	if err != nil {
+		t.Fatalf("re-sharing cloned card canvas failed: %v", err)
+	}
+	if len(reshareAllowed) != 3 {
+		t.Fatalf("re-shared cloned canvas expected 3 allowed resources, got %v", reshareAllowed)
+	}
+	reshareRaw, _ := json.Marshal(reshareView)
+	if !strings.Contains(string(reshareRaw), "/api/public/canvas-shares/tok-reshare-card/resources/") {
+		t.Fatalf("re-shared cloned canvas missing new public resource URLs: %s", string(reshareRaw))
+	}
+
+	// 3. 同账号复制（DuplicateCanvasProject）：保留健康卡片资源引用并温和剥离单图断链。
+	dupSummary, err := DuplicateCanvasProject(context.Background(), store, CanvasDuplicateDeps{
+		AdmitSaveTx: func(_ *gorm.DB, _, _ string, _ int64, _ bool) error { return nil },
+	}, sourceOwner, sourceOwner, sourceID, "卡片画布同账号副本")
+	if err != nil {
+		t.Fatalf("DuplicateCanvasProject with card broken image failed: %v", err)
+	}
+	duplicated, found, err := canvasrepo.NewStore(store).FindUserCanvasProject(sourceOwner, dupSummary.ID)
+	if err != nil || !found {
+		t.Fatalf("duplicated card project missing: found=%v err=%v", found, err)
+	}
+	for _, purged := range []string{"res-card-outfit-purged", "res-card-prod-purged"} {
+		if strings.Contains(duplicated.ProjectData, purged) {
+			t.Fatalf("duplicated card canvas still contains purged ref %q: %s", purged, duplicated.ProjectData)
+		}
+	}
+	dupRefs := listCanvasReferenceResourceIDs(t, store, sourceOwner, dupSummary.ID)
+	if len(dupRefs) != 3 || dupRefs[0] != "res-card-outfit-ok" || dupRefs[1] != "res-card-prod-ok" || dupRefs[2] != "res-card-voice" {
+		t.Fatalf("unexpected duplicated card resource_references: %v", dupRefs)
+	}
+}

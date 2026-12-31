@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,7 +12,9 @@ import (
 	"mfncanvas/internal/modules/poselibrary/dto"
 	"mfncanvas/internal/modules/poselibrary/model"
 	"mfncanvas/internal/modules/poselibrary/repository"
+	"mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 // Stats 返回姿势库全局汇总统计。
@@ -117,8 +120,18 @@ func (s *Service) adminItem(ctx context.Context, id string) (*model.PoseLibraryI
 	return item, nil
 }
 
-// CreateCustomItem 保存管理员上传的单张自建姿势图：校验格式、探测尺寸、生成缩略图并双写对象存储。
-func (s *Service) CreateCustomItem(ctx context.Context, req dto.CreateItemRequest) (dto.AdminItem, error) {
+func requirePoseAdmin(actor userprincipal.Actor) error {
+	if !actor.IsAdmin() {
+		return kernel.Forbidden("权限不足")
+	}
+	return nil
+}
+
+// CreateCustomItem 保存管理员上传的单张自建姿势图：事务外双写对象存储，事务内原子落库并写强枚举审计。
+func (s *Service) CreateCustomItem(ctx context.Context, actor userprincipal.Actor, req dto.CreateItemRequest) (dto.AdminItem, error) {
+	if err := requirePoseAdmin(actor); err != nil {
+		return dto.AdminItem{}, err
+	}
 	name := clip(req.Name, 200)
 	if name == "" {
 		return dto.AdminItem{}, kernel.BadRequest("请填写姿势名称")
@@ -155,9 +168,6 @@ func (s *Service) CreateCustomItem(ctx context.Context, req dto.CreateItemReques
 		Attribution: "本站管理员上传",
 		CreatedAt:   now,
 		UpdatedAt:   now,
-	}
-	if err := s.repo.UpsertSource(ctx, source); err != nil {
-		return dto.AdminItem{}, err
 	}
 	maxOrder, err := s.repo.MaxSortOrder(ctx)
 	if err != nil {
@@ -208,15 +218,31 @@ func (s *Service) CreateCustomItem(ctx context.Context, req dto.CreateItemReques
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := s.repo.CreateItem(ctx, item); err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		txRepo := s.repo.WithTx(tx)
+		if err := txRepo.UpsertSource(ctx, source); err != nil {
+			return err
+		}
+		if err := txRepo.CreateItem(ctx, item); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "pose_library.item.create", string(audit.TargetTypePoseLibraryItem), item.ID, "新增姿势参考图："+item.Name, map[string]any{
+			"system":   item.SystemName,
+			"category": item.Category,
+			"angle":    item.Angle,
+		})
+	}); err != nil {
 		s.deletePoseObjectsBestEffort(ctx, imageKey, thumbKey)
 		return dto.AdminItem{}, err
 	}
 	return toAdminItem(*item), nil
 }
 
-// UpdateItem 更新单条姿势元数据与启停状态。
-func (s *Service) UpdateItem(ctx context.Context, id string, req dto.UpdateItemRequest) (dto.AdminItem, error) {
+// UpdateItem 单事务更新单条姿势元数据与启停状态并写入强枚举审计日志。
+func (s *Service) UpdateItem(ctx context.Context, actor userprincipal.Actor, id string, req dto.UpdateItemRequest) (dto.AdminItem, error) {
+	if err := requirePoseAdmin(actor); err != nil {
+		return dto.AdminItem{}, err
+	}
 	item, err := s.adminItem(ctx, id)
 	if err != nil {
 		return dto.AdminItem{}, err
@@ -267,23 +293,42 @@ func (s *Service) UpdateItem(ctx context.Context, id string, req dto.UpdateItemR
 	}
 	item.UpdatedAt = time.Now().UTC()
 	fields["updated_at"] = item.UpdatedAt
-	affected, err := s.repo.UpdateItemFields(ctx, item.ID, fields)
-	if err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		affected, err := s.repo.WithTx(tx).UpdateItemFields(ctx, item.ID, fields)
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return kernel.NotFound("姿势不存在")
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "pose_library.item.update", string(audit.TargetTypePoseLibraryItem), item.ID, "更新姿势参考图："+item.Name, map[string]any{
+			"system":  item.SystemName,
+			"enabled": item.Enabled,
+		})
+	}); err != nil {
 		return dto.AdminItem{}, err
-	}
-	if affected == 0 {
-		return dto.AdminItem{}, kernel.NotFound("姿势不存在")
 	}
 	return toAdminItem(*item), nil
 }
 
-// DeleteItem 删除单条姿势记录，并在 DB 删除后清理姿势库对象存储文件（不影响用户已复制资源）。
-func (s *Service) DeleteItem(ctx context.Context, id string) (dto.AdminItem, error) {
+// DeleteItem 单事务删除单条姿势记录并写入强枚举审计，提交后再事务外清理姿势库对象存储文件。
+func (s *Service) DeleteItem(ctx context.Context, actor userprincipal.Actor, id string) (dto.AdminItem, error) {
+	if err := requirePoseAdmin(actor); err != nil {
+		return dto.AdminItem{}, err
+	}
 	item, err := s.adminItem(ctx, id)
 	if err != nil {
 		return dto.AdminItem{}, err
 	}
-	if _, err := s.repo.DeleteItemsByIDs(ctx, []string{item.ID}); err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := s.repo.WithTx(tx).DeleteItemsByIDs(ctx, []string{item.ID}); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "pose_library.item.delete", string(audit.TargetTypePoseLibraryItem), item.ID, "删除姿势参考图："+item.Name, map[string]any{
+			"sourceKey": item.SourceKey,
+			"system":    item.SystemName,
+		})
+	}); err != nil {
 		return dto.AdminItem{}, err
 	}
 	// DB 提交删除后在事务外清理对象存储，避免长 IO 持锁；失败记告警日志。
@@ -291,8 +336,11 @@ func (s *Service) DeleteItem(ctx context.Context, id string) (dto.AdminItem, err
 	return toAdminItem(*item), nil
 }
 
-// Bulk 按来源与体系批量执行 enable / disable / resync / delete。
-func (s *Service) Bulk(ctx context.Context, req dto.BulkRequest) (dto.BulkResult, error) {
+// Bulk 在单一事务内按来源与体系批量执行 enable / disable / resync / delete 并原子写入强枚举审计。
+func (s *Service) Bulk(ctx context.Context, actor userprincipal.Actor, req dto.BulkRequest) (dto.BulkResult, error) {
+	if err := requirePoseAdmin(actor); err != nil {
+		return dto.BulkResult{}, err
+	}
 	action := strings.TrimSpace(req.Action)
 	switch action {
 	case "enable", "disable", "resync", "delete":
@@ -322,25 +370,42 @@ func (s *Service) Bulk(ctx context.Context, req dto.BulkRequest) (dto.BulkResult
 	}
 	now := time.Now().UTC()
 	var affected int64
-	switch action {
-	case "enable":
-		affected, err = s.repo.SetItemsEnabled(ctx, ids, true, now)
-	case "disable":
-		affected, err = s.repo.SetItemsEnabled(ctx, ids, false, now)
-	case "resync":
-		affected, err = s.repo.RequeueItems(ctx, ids, now)
-	case "delete":
-		affected, err = s.repo.DeleteItemsByIDs(ctx, ids)
-		if err == nil {
-			keys := make([]string, 0, len(items)*2)
-			for _, item := range items {
-				keys = append(keys, item.ImageStorageKey, item.ThumbStorageKey)
-			}
-			s.deletePoseObjectsBestEffort(ctx, keys...)
-		}
+	targetID := sourceKey
+	if targetID == "" {
+		targetID = system
 	}
-	if err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		txRepo := s.repo.WithTx(tx)
+		switch action {
+		case "enable":
+			affected, err = txRepo.SetItemsEnabled(ctx, ids, true, now)
+		case "disable":
+			affected, err = txRepo.SetItemsEnabled(ctx, ids, false, now)
+		case "resync":
+			affected, err = txRepo.RequeueItems(ctx, ids, now)
+		case "delete":
+			affected, err = txRepo.DeleteItemsByIDs(ctx, ids)
+		}
+		if err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "pose_library.system.bulk", string(audit.TargetTypePoseLibrarySource), targetID,
+			fmt.Sprintf("姿势库体系批量操作（%s）：%s，影响 %d 条", action, system, affected),
+			map[string]any{
+				"action":    action,
+				"sourceKey": sourceKey,
+				"system":    system,
+				"affected":  affected,
+			})
+	}); err != nil {
 		return dto.BulkResult{}, err
+	}
+	if action == "delete" {
+		keys := make([]string, 0, len(items)*2)
+		for _, item := range items {
+			keys = append(keys, item.ImageStorageKey, item.ThumbStorageKey)
+		}
+		s.deletePoseObjectsBestEffort(ctx, keys...)
 	}
 	return dto.BulkResult{Affected: affected}, nil
 }

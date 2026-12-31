@@ -14,6 +14,8 @@ func TestUserVoicesCRUDAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	alice := userprincipal.AuthUser{ID: "u-alice"}
 	bob := userprincipal.AuthUser{ID: "u-bob"}
+	seedAnchorCardTestUser(t, db, alice.ID)
+	seedAnchorCardTestUser(t, db, bob.ID)
 
 	// 1. 参数校验：收藏音色必须提供 voiceId
 	if _, err := CreateCurrentUserVoice(ctx, db, alice, usersdto.CreateUserVoiceRequest{
@@ -51,7 +53,7 @@ func TestUserVoicesCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected favorite source to default isFavorite=true")
 	}
 
-	// 3. 列表排序：收藏优先
+	// 3. 列表排序：收藏优先；单条精准解析
 	list, err := ListCurrentUserVoices(ctx, db, alice)
 	if err != nil {
 		t.Fatalf("list voices: %v", err)
@@ -59,22 +61,26 @@ func TestUserVoicesCRUDAndIsolation(t *testing.T) {
 	if len(list) != 2 || list[0].ID != favorite.ID {
 		t.Fatalf("expected favorite voice first, got %+v", list)
 	}
+	resolved, err := ResolveCurrentUserVoice(ctx, db, alice.ID, favorite.VoiceID)
+	if err != nil || resolved.ID != favorite.ID {
+		t.Fatalf("ResolveCurrentUserVoice by voiceId failed: got=%+v err=%v", resolved, err)
+	}
 
 	// 4. 跨用户隔离：Bob 不能修改或删除 Alice 的音色
 	newName := "越权修改"
-	if _, err := UpdateCurrentUserVoice(ctx, db, bob, designed.ID, usersdto.UpdateUserVoiceRequest{
+	if _, _, err := UpdateCurrentUserVoice(ctx, db, bob, designed.ID, usersdto.UpdateUserVoiceRequest{
 		Name: &newName,
 	}); err == nil {
 		t.Fatalf("expected not found when bob updates alice voice")
 	}
-	if err := DeleteCurrentUserVoice(ctx, db, bob, designed.ID); err == nil {
+	if _, err := DeleteCurrentUserVoice(ctx, db, bob, designed.ID); err == nil {
 		t.Fatalf("expected not found when bob deletes alice voice")
 	}
 
 	// 5. Alice 更新并删除
 	favTrue := true
 	updatedName := "电影感女声旁白"
-	updated, err := UpdateCurrentUserVoice(ctx, db, alice, designed.ID, usersdto.UpdateUserVoiceRequest{
+	updated, _, err := UpdateCurrentUserVoice(ctx, db, alice, designed.ID, usersdto.UpdateUserVoiceRequest{
 		Name:       &updatedName,
 		IsFavorite: &favTrue,
 	})
@@ -85,7 +91,7 @@ func TestUserVoicesCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected updated voice: %+v", updated)
 	}
 
-	if err := DeleteCurrentUserVoice(ctx, db, alice, designed.ID); err != nil {
+	if _, err := DeleteCurrentUserVoice(ctx, db, alice, designed.ID); err != nil {
 		t.Fatalf("delete voice: %v", err)
 	}
 	remaining, err := ListCurrentUserVoices(ctx, db, alice)
@@ -112,10 +118,10 @@ func TestUserVoicesCRUDAndIsolation(t *testing.T) {
 		t.Fatalf("expected forbidden error for unowned sampleResourceKey")
 	}
 	if _, err := CreateCurrentUserVoice(ctx, db, alice, usersdto.CreateUserVoiceRequest{
-		Name:       "站内托管资源样本",
+		Name:       "外链音频样本",
 		SourceType: usersdto.UserVoiceSourceCloned,
-		SampleURL:  "/api/resources/res-demo/file",
+		SampleURL:  "https://cdn.example.com/voice-demo.mp3",
 	}); err != nil {
-		t.Fatalf("expected /api/resources/ sampleUrl to be allowed, got %v", err)
+		t.Fatalf("expected https sampleUrl to be allowed, got %v", err)
 	}
 }

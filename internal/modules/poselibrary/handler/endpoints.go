@@ -1,9 +1,8 @@
-// Package handler 提供 poselibrary 模块的用户侧与管理端 HTTP 端点，仅负责解码、鉴权提取、审计记录与统一信封响应。
+// Package handler 提供 poselibrary 模块的用户侧与管理端 HTTP 端点，仅负责解码、鉴权提取与统一信封响应。
 package handler
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,28 +10,27 @@ import (
 
 	"mfncanvas/internal/modules/poselibrary/dto"
 	"mfncanvas/internal/modules/poselibrary/service"
-	"mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/httpx"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 // UseCases 抽象 poselibrary 端点所需的业务用例与上下文注入能力。
 type UseCases struct {
-	CurrentActor func(ctx context.Context) (userID string, isAdmin bool, ok bool)
-	RecordAudit  func(ctx context.Context, action, targetType, targetID, summary string, metadata map[string]any)
+	CurrentActor func(ctx context.Context) (userprincipal.Actor, bool)
 
 	Catalog              func(ctx context.Context, query dto.CatalogQuery) (dto.CatalogPage, error)
 	ReadItemFileWithETag func(ctx context.Context, isAdmin bool, id, variant, ifNoneMatch string) (dto.ItemFileData, error)
 	CopyToUserResources  func(ctx context.Context, userID string, isAdmin bool, req dto.CopyRequest) (dto.CopyResponse, error)
 
 	AdminList        func(ctx context.Context, query dto.AdminQuery) (dto.AdminPage, error)
-	CreateCustomItem func(ctx context.Context, req dto.CreateItemRequest) (dto.AdminItem, error)
-	UpdateItem       func(ctx context.Context, id string, req dto.UpdateItemRequest) (dto.AdminItem, error)
-	DeleteItem       func(ctx context.Context, id string) (dto.AdminItem, error)
-	Bulk             func(ctx context.Context, req dto.BulkRequest) (dto.BulkResult, error)
+	CreateCustomItem func(ctx context.Context, actor userprincipal.Actor, req dto.CreateItemRequest) (dto.AdminItem, error)
+	UpdateItem       func(ctx context.Context, actor userprincipal.Actor, id string, req dto.UpdateItemRequest) (dto.AdminItem, error)
+	DeleteItem       func(ctx context.Context, actor userprincipal.Actor, id string) (dto.AdminItem, error)
+	Bulk             func(ctx context.Context, actor userprincipal.Actor, req dto.BulkRequest) (dto.BulkResult, error)
 	PreviewImport    func(ctx context.Context, req dto.ImportPreviewRequest) (dto.ImportPreviewResult, error)
-	Import           func(ctx context.Context, req dto.ImportRequest) (dto.ImportResult, error)
-	SyncImages       func(ctx context.Context, req dto.SyncRequest) (dto.SyncResult, error)
+	Import           func(ctx context.Context, actor userprincipal.Actor, req dto.ImportRequest) (dto.ImportResult, error)
+	SyncImages       func(ctx context.Context, actor userprincipal.Actor, req dto.SyncRequest) (dto.SyncResult, error)
 }
 
 // Endpoints 暴露给 transport/router 挂载。
@@ -40,29 +38,24 @@ type Endpoints struct {
 	UseCases
 }
 
-func (e Endpoints) requireActor(w http.ResponseWriter, r *http.Request) (string, bool, bool) {
+func (e Endpoints) requireActor(w http.ResponseWriter, r *http.Request) (userprincipal.Actor, bool) {
 	if e.CurrentActor == nil {
 		httpx.FailError(w, kernel.Unauthorized("未登录"))
-		return "", false, false
+		return userprincipal.Actor{}, false
 	}
-	uid, isAdmin, ok := e.CurrentActor(r.Context())
-	if !ok || strings.TrimSpace(uid) == "" {
+	actor, ok := e.CurrentActor(r.Context())
+	if !ok || strings.TrimSpace(actor.ID) == "" {
 		httpx.FailError(w, kernel.Unauthorized("未登录"))
-		return "", false, false
+		return userprincipal.Actor{}, false
 	}
-	return strings.TrimSpace(uid), isAdmin, true
-}
-
-func (e Endpoints) audit(ctx context.Context, action string, targetType audit.TargetType, targetID, summary string, metadata map[string]any) {
-	if e.RecordAudit != nil {
-		e.RecordAudit(ctx, action, string(targetType), targetID, summary, metadata)
-	}
+	actor.ID = strings.TrimSpace(actor.ID)
+	return actor, true
 }
 
 // ==================== 用户侧端点 ====================
 
 func (e Endpoints) UserCatalog(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := e.requireActor(w, r); !ok {
+	if _, ok := e.requireActor(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -84,13 +77,13 @@ func (e Endpoints) UserCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e Endpoints) UserItemFile(w http.ResponseWriter, r *http.Request, id string) {
-	_, isAdmin, ok := e.requireActor(w, r)
+	actor, ok := e.requireActor(w, r)
 	if !ok {
 		return
 	}
 	variant := strings.TrimSpace(r.URL.Query().Get("variant"))
 	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
-	fileData, err := e.ReadItemFileWithETag(r.Context(), isAdmin, id, variant, ifNoneMatch)
+	fileData, err := e.ReadItemFileWithETag(r.Context(), actor.Role == "admin", id, variant, ifNoneMatch)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -122,7 +115,7 @@ func (e Endpoints) UserItemFile(w http.ResponseWriter, r *http.Request, id strin
 }
 
 func (e Endpoints) UserCopy(w http.ResponseWriter, r *http.Request) {
-	uid, isAdmin, ok := e.requireActor(w, r)
+	actor, ok := e.requireActor(w, r)
 	if !ok {
 		return
 	}
@@ -130,7 +123,7 @@ func (e Endpoints) UserCopy(w http.ResponseWriter, r *http.Request) {
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	res, err := e.CopyToUserResources(r.Context(), uid, isAdmin, req)
+	res, err := e.CopyToUserResources(r.Context(), actor.ID, actor.Role == "admin", req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
@@ -160,6 +153,10 @@ func (e Endpoints) AdminList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e Endpoints) AdminCreateItem(w http.ResponseWriter, r *http.Request) {
+	actor, ok := e.requireActor(w, r)
+	if !ok {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, service.MaxImageBytes+(1<<20))
 	if err := r.ParseMultipartForm(service.MaxImageBytes); err != nil {
 		httpx.FailError(w, kernel.BadRequest("上传表单解析失败或文件超过 20 MB 限制"))
@@ -184,7 +181,7 @@ func (e Endpoints) AdminCreateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	item, err := e.CreateCustomItem(r.Context(), dto.CreateItemRequest{
+	item, err := e.CreateCustomItem(r.Context(), actor, dto.CreateItemRequest{
 		Name:     r.FormValue("name"),
 		System:   r.FormValue("system"),
 		Category: r.FormValue("category"),
@@ -198,66 +195,52 @@ func (e Endpoints) AdminCreateItem(w http.ResponseWriter, r *http.Request) {
 		httpx.FailError(w, err)
 		return
 	}
-	e.audit(r.Context(), "pose_library.item.create", audit.TargetTypePoseLibraryItem, item.ID, "新增姿势参考图："+item.Name, map[string]any{
-		"system":   item.System,
-		"category": item.Category,
-		"angle":    item.Angle,
-	})
 	httpx.OK(w, item)
 }
 
 func (e Endpoints) AdminUpdateItem(w http.ResponseWriter, r *http.Request, id string) {
+	actor, ok := e.requireActor(w, r)
+	if !ok {
+		return
+	}
 	var req dto.UpdateItemRequest
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	item, err := e.UpdateItem(r.Context(), id, req)
+	item, err := e.UpdateItem(r.Context(), actor, id, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	e.audit(r.Context(), "pose_library.item.update", audit.TargetTypePoseLibraryItem, item.ID, "更新姿势参考图："+item.Name, map[string]any{
-		"system":  item.System,
-		"enabled": item.Enabled,
-	})
 	httpx.OK(w, item)
 }
 
 func (e Endpoints) AdminDeleteItem(w http.ResponseWriter, r *http.Request, id string) {
-	deleted, err := e.DeleteItem(r.Context(), id)
-	if err != nil {
+	actor, ok := e.requireActor(w, r)
+	if !ok {
+		return
+	}
+	if _, err := e.DeleteItem(r.Context(), actor, id); err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	e.audit(r.Context(), "pose_library.item.delete", audit.TargetTypePoseLibraryItem, deleted.ID, "删除姿势参考图："+deleted.Name, map[string]any{
-		"sourceKey": deleted.SourceKey,
-		"system":    deleted.System,
-	})
 	httpx.OK(w, true)
 }
 
 func (e Endpoints) AdminBulk(w http.ResponseWriter, r *http.Request) {
+	actor, ok := e.requireActor(w, r)
+	if !ok {
+		return
+	}
 	var req dto.BulkRequest
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return
 	}
-	res, err := e.Bulk(r.Context(), req)
+	res, err := e.Bulk(r.Context(), actor, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	targetID := strings.TrimSpace(req.SourceKey)
-	if targetID == "" {
-		targetID = strings.TrimSpace(req.System)
-	}
-	e.audit(r.Context(), "pose_library.system.bulk", audit.TargetTypePoseLibrarySource, targetID,
-		fmt.Sprintf("姿势库体系批量操作（%s）：%s，影响 %d 条", req.Action, req.System, res.Affected),
-		map[string]any{
-			"action":    req.Action,
-			"sourceKey": req.SourceKey,
-			"system":    req.System,
-			"affected":  res.Affected,
-		})
 	httpx.OK(w, res)
 }
 
@@ -275,44 +258,35 @@ func (e Endpoints) AdminImportPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e Endpoints) AdminImport(w http.ResponseWriter, r *http.Request) {
+	actor, ok := e.requireActor(w, r)
+	if !ok {
+		return
+	}
 	var req dto.ImportRequest
 	if err := httpx.DecodeJSONWithLimit(w, r, &req, service.MaxImportBytes+(1<<20)); err != nil {
 		return
 	}
-	res, err := e.Import(r.Context(), req)
+	res, err := e.Import(r.Context(), actor, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	e.audit(r.Context(), "pose_library.source.import", audit.TargetTypePoseLibrarySource, res.Source.Key,
-		fmt.Sprintf("导入姿势库来源 %s：新增 %d，更新 %d，跳过 %d", res.Source.Name, res.Created, res.Updated, res.Skipped),
-		map[string]any{
-			"format":  res.Format,
-			"created": res.Created,
-			"updated": res.Updated,
-			"skipped": res.Skipped,
-			"systems": req.Systems,
-		})
 	httpx.OK(w, res)
 }
 
 func (e Endpoints) AdminSync(w http.ResponseWriter, r *http.Request) {
+	actor, ok := e.requireActor(w, r)
+	if !ok {
+		return
+	}
 	var req dto.SyncRequest
 	if err := httpx.DecodeOptionalJSON(w, r, &req); err != nil {
 		return
 	}
-	res, err := e.SyncImages(r.Context(), req)
+	res, err := e.SyncImages(r.Context(), actor, req)
 	if err != nil {
 		httpx.FailError(w, err)
 		return
 	}
-	e.audit(r.Context(), "pose_library.sync", audit.TargetTypePoseLibrarySource, "sync",
-		fmt.Sprintf("同步姿势库图片：处理 %d，成功 %d，失败 %d", res.Processed, res.Succeeded, res.Failed),
-		map[string]any{
-			"processed":   res.Processed,
-			"succeeded":   res.Succeeded,
-			"failed":      res.Failed,
-			"retryFailed": req.RetryFailed,
-		})
 	httpx.OK(w, res)
 }

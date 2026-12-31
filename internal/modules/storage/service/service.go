@@ -96,6 +96,9 @@ type ServiceDeps struct {
 	RefreshCapacity  func()
 	WriteAccess      WriteAccess
 	Admission        MediaTaskAdmission
+	// IsResourceReferencedByOtherModules 可选的跨模块活跃引用兜底校验器：
+	// 在回收创建满 24h 且 resource_references 为空的 ready 孤儿资源时，于同事务复核是否仍被其他业务表引用。
+	IsResourceReferencedByOtherModules func(tx *gorm.DB, resourceIDs []string) (map[string]bool, error)
 }
 
 // Service 承接存储业务用例（配置/资源/上传/配额/授权/补传），不直接跨模块读仓储或模型。

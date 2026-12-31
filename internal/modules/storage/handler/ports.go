@@ -30,6 +30,7 @@ type ResourceUseCases struct {
 	GetPublicReadyResource            func(ctx context.Context, id string, expires string, signature string, variant string) (storagedto.Resource, error)
 	OpenResourceFile                  func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error)
 	HeadResourceFile                  func(ctx context.Context, resource storagedto.Resource, variant string, rangeHeader string) (storage.ObjectStream, error)
+	OpenPublicEphemeralMedia          func(ctx context.Context, dateStr, fileName, expiresRaw, signature string) (storagesvc.SystemObjectStream, error)
 }
 
 type ResourceAccessUseCases struct {

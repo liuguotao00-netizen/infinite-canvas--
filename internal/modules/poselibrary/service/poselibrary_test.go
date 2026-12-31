@@ -18,8 +18,11 @@ import (
 
 	"mfncanvas/internal/modules/poselibrary/dto"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 	"mfncanvas/internal/testutil/testdb"
 )
+
+var testPoseAdminActor = userprincipal.Actor{ID: "admin-pose-test", Role: "admin"}
 
 // memoryObjectStore 是测试用内存对象存储桩，避免姿势库测试触碰本地磁盘。
 type memoryObjectStore struct {
@@ -208,7 +211,7 @@ func TestImportPreviewAndIdempotentImportTwoFormats(t *testing.T) {
 	}
 
 	// 只勾选「全身单人」导入
-	imp1, err := svc.Import(ctx, dto.ImportRequest{
+	imp1, err := svc.Import(ctx, testPoseAdminActor, dto.ImportRequest{
 		Data:    upstreamJSON,
 		BaseURL: "https://poses.example.com/assets",
 		Systems: []string{"全身单人"},
@@ -221,7 +224,7 @@ func TestImportPreviewAndIdempotentImportTwoFormats(t *testing.T) {
 	}
 
 	// 再次幂等导入同一体系：全部计入 updated，不产生重复行
-	imp2, err := svc.Import(ctx, dto.ImportRequest{
+	imp2, err := svc.Import(ctx, testPoseAdminActor, dto.ImportRequest{
 		Data:    upstreamJSON,
 		BaseURL: "https://poses.example.com/assets",
 		Systems: []string{"全身单人"},
@@ -255,7 +258,7 @@ func TestImportPreviewAndIdempotentImportTwoFormats(t *testing.T) {
 	if genPreview.Format != dto.PackFormatYingce || genPreview.Source.Key != "studio-pack" || len(genPreview.Systems) != 1 {
 		t.Fatalf("unexpected generic preview: %+v", genPreview)
 	}
-	genImp, err := svc.Import(ctx, dto.ImportRequest{
+	genImp, err := svc.Import(ctx, testPoseAdminActor, dto.ImportRequest{
 		Data:    genericJSON,
 		Systems: []string{"时尚棚拍"},
 	})
@@ -327,7 +330,7 @@ func TestAdultContentAndSSRFBlocking(t *testing.T) {
 	if len(adultPreview.Systems) != 1 || adultPreview.Systems[0].Name != "全身单人" || len(adultPreview.Invalid) != 1 {
 		t.Fatalf("expected adult entry filtered out, got systems=%+v invalid=%+v", adultPreview.Systems, adultPreview.Invalid)
 	}
-	if _, err := mockSvc.Import(ctx, dto.ImportRequest{
+	if _, err := mockSvc.Import(ctx, testPoseAdminActor, dto.ImportRequest{
 		Data:    adultJSON,
 		BaseURL: "https://poses.example.com/",
 		Systems: []string{"R18 成人姿势"},
@@ -336,7 +339,7 @@ func TestAdultContentAndSSRFBlocking(t *testing.T) {
 	}
 
 	pngBytes := makeTestPNG(t, 120, 180, color.RGBA{R: 100, G: 120, B: 200, A: 255})
-	if _, err := mockSvc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	if _, err := mockSvc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name:   "NSFW 姿态",
 		System: "自建",
 		Data:   pngBytes,
@@ -357,7 +360,7 @@ func TestCustomUploadAndThumbnailGeneration(t *testing.T) {
 
 	// 上传一张 1000x600 的透明 PNG，验证缩略图被等比缩至 480x288 且转为 JPEG
 	bigPNG := makeTestPNG(t, 1000, 600, color.RGBA{R: 220, G: 80, B: 60, A: 200})
-	item, err := svc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	item, err := svc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name:     "奔跑瞬间",
 		System:   "运动动态",
 		Category: "跑步",
@@ -392,7 +395,7 @@ func TestCustomUploadAndThumbnailGeneration(t *testing.T) {
 	}
 
 	// 非法图片内容应被拒收
-	if _, err := svc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	if _, err := svc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name:   "伪装脚本",
 		System: "测试",
 		Data:   []byte("<html>not an image</html>"),
@@ -442,7 +445,7 @@ func TestSyncBatchAndRetryFailed(t *testing.T) {
 		{"id":"sync_P1_front","体系":"同步测试","姿势编号":"P1","分类":"站姿","姿势名称":"姿势一","角度":"正面","缩略图":"","原图":"p1.jpg"},
 		{"id":"sync_P2_front","体系":"同步测试","姿势编号":"P2","分类":"站姿","姿势名称":"姿势二","角度":"正面","缩略图":"","原图":"p2.jpg"}
 	]`
-	if _, err := svc.Import(ctx, dto.ImportRequest{
+	if _, err := svc.Import(ctx, testPoseAdminActor, dto.ImportRequest{
 		Data:    packJSON,
 		BaseURL: "https://poses.example.com/img/",
 		Systems: []string{"同步测试"},
@@ -451,7 +454,7 @@ func TestSyncBatchAndRetryFailed(t *testing.T) {
 	}
 
 	// 第一批同步：1 成功 1 失败
-	sync1, err := svc.SyncImages(ctx, dto.SyncRequest{Limit: 12})
+	sync1, err := svc.SyncImages(ctx, testPoseAdminActor, dto.SyncRequest{Limit: 12})
 	if err != nil {
 		t.Fatalf("SyncImages first batch failed: %v", err)
 	}
@@ -466,7 +469,7 @@ func TestSyncBatchAndRetryFailed(t *testing.T) {
 	mu.Lock()
 	failSecond = false
 	mu.Unlock()
-	sync2, err := svc.SyncImages(ctx, dto.SyncRequest{Limit: 12, RetryFailed: true})
+	sync2, err := svc.SyncImages(ctx, testPoseAdminActor, dto.SyncRequest{Limit: 12, RetryFailed: true})
 	if err != nil {
 		t.Fatalf("SyncImages retry failed: %v", err)
 	}
@@ -490,25 +493,25 @@ func TestCatalogFacetsVisibilityBulkAndUserCopyIsolation(t *testing.T) {
 	imgB := makeTestJPEG(t, 600, 900, color.RGBA{R: 40, G: 50, B: 60, A: 255})
 
 	// 创建同组双视角 + 另一分类 + 另一体系
-	p1Front, err := svc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	p1Front, err := svc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name: "单人站姿", System: "全身单人", Category: "站姿", Angle: "正面", Code: "G1", Data: imgA,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p1Back, err := svc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	p1Back, err := svc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name: "单人站姿", System: "全身单人", Category: "站姿", Angle: "背面", Code: "G1", Data: imgB,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p2Sit, err := svc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	p2Sit, err := svc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name: "单人坐姿", System: "全身单人", Category: "坐姿", Angle: "侧面", Code: "G2", Data: imgA,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p3Couple, err := svc.CreateCustomItem(ctx, dto.CreateItemRequest{
+	p3Couple, err := svc.CreateCustomItem(ctx, testPoseAdminActor, dto.CreateItemRequest{
 		Name: "双人合影", System: "双人互动", Category: "站姿", Angle: "俯视", Code: "G3", Data: imgB,
 	})
 	if err != nil {
@@ -533,7 +536,7 @@ func TestCatalogFacetsVisibilityBulkAndUserCopyIsolation(t *testing.T) {
 
 	// 停用 p2Sit：普通用户目录不可见且读图返回 404，管理员可预览
 	disabled := false
-	if _, err := svc.UpdateItem(ctx, p2Sit.ID, dto.UpdateItemRequest{Enabled: &disabled}); err != nil {
+	if _, err := svc.UpdateItem(ctx, testPoseAdminActor, p2Sit.ID, dto.UpdateItemRequest{Enabled: &disabled}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.ReadItemFile(ctx, false, p2Sit.ID, dto.FileVariantImage); err == nil {
@@ -571,11 +574,11 @@ func TestCatalogFacetsVisibilityBulkAndUserCopyIsolation(t *testing.T) {
 	}
 
 	// 记录姿势库对象键，测试按体系批量操作 disable / enable / delete
-	bulkDis, err := svc.Bulk(ctx, dto.BulkRequest{Action: "disable", SourceKey: dto.SourceCustom, System: "双人互动"})
+	bulkDis, err := svc.Bulk(ctx, testPoseAdminActor, dto.BulkRequest{Action: "disable", SourceKey: dto.SourceCustom, System: "双人互动"})
 	if err != nil || bulkDis.Affected != 1 {
 		t.Fatalf("bulk disable failed: res=%+v err=%v", bulkDis, err)
 	}
-	bulkEn, err := svc.Bulk(ctx, dto.BulkRequest{Action: "enable", SourceKey: dto.SourceCustom, System: "双人互动"})
+	bulkEn, err := svc.Bulk(ctx, testPoseAdminActor, dto.BulkRequest{Action: "enable", SourceKey: dto.SourceCustom, System: "双人互动"})
 	if err != nil || bulkEn.Affected != 1 {
 		t.Fatalf("bulk enable failed: res=%+v err=%v", bulkEn, err)
 	}
@@ -585,7 +588,7 @@ func TestCatalogFacetsVisibilityBulkAndUserCopyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.DeleteItem(ctx, p1Front.ID); err != nil {
+	if _, err := svc.DeleteItem(ctx, testPoseAdminActor, p1Front.ID); err != nil {
 		t.Fatalf("DeleteItem failed: %v", err)
 	}
 	if objStore.has(p1Rec.ImageStorageKey) || objStore.has(p1Rec.ThumbStorageKey) {
@@ -595,7 +598,7 @@ func TestCatalogFacetsVisibilityBulkAndUserCopyIsolation(t *testing.T) {
 		t.Fatalf("expected copied user resources to remain intact after pose item deletion")
 	}
 
-	bulkDel, err := svc.Bulk(ctx, dto.BulkRequest{Action: "delete", SourceKey: dto.SourceCustom, System: "双人互动"})
+	bulkDel, err := svc.Bulk(ctx, testPoseAdminActor, dto.BulkRequest{Action: "delete", SourceKey: dto.SourceCustom, System: "双人互动"})
 	if err != nil || bulkDel.Affected != 1 {
 		t.Fatalf("bulk delete failed: res=%+v err=%v", bulkDel, err)
 	}
@@ -610,5 +613,26 @@ func TestCatalogFacetsVisibilityBulkAndUserCopyIsolation(t *testing.T) {
 	}
 	if adminPage.Total != 2 || adminPage.Stats.Total != 2 || adminPage.Stats.Ready != 2 || adminPage.Stats.Enabled != 1 {
 		t.Fatalf("unexpected admin stats: total=%d stats=%+v", adminPage.Total, adminPage.Stats)
+	}
+
+	// 验证非管理员调用姿势库管理写方法一律被拒绝。
+	nonAdmin := userprincipal.Actor{ID: "u-normal", Role: "user"}
+	if _, err := svc.CreateCustomItem(ctx, nonAdmin, dto.CreateItemRequest{Name: "p", System: "s"}); err == nil {
+		t.Fatal("CreateCustomItem must reject non-admin actor")
+	}
+	if _, err := svc.UpdateItem(ctx, nonAdmin, p3Couple.ID, dto.UpdateItemRequest{}); err == nil {
+		t.Fatal("UpdateItem must reject non-admin actor")
+	}
+	if _, err := svc.DeleteItem(ctx, nonAdmin, p3Couple.ID); err == nil {
+		t.Fatal("DeleteItem must reject non-admin actor")
+	}
+	if _, err := svc.Bulk(ctx, nonAdmin, dto.BulkRequest{Action: "enable", System: "单人"}); err == nil {
+		t.Fatal("Bulk must reject non-admin actor")
+	}
+	if _, err := svc.Import(ctx, nonAdmin, dto.ImportRequest{Data: "[]"}); err == nil {
+		t.Fatal("Import must reject non-admin actor")
+	}
+	if _, err := svc.SyncImages(ctx, nonAdmin, dto.SyncRequest{}); err == nil {
+		t.Fatal("SyncImages must reject non-admin actor")
 	}
 }

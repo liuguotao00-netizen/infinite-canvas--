@@ -52,16 +52,6 @@ func (store *Store) LockUserGroupByIDTx(id string) (*usersdto.UserGroup, error) 
 	return &group, nil
 }
 
-// CountAllMembershipProductsByGroup 统计引用指定用户组的全部会员卡（不论启停），
-// 防止管理员停用会员卡后误删用户组导致已购或待付订单失配。
-func (store *Store) CountAllMembershipProductsByGroup(groupCode string) (int64, error) {
-	var count int64
-	err := store.DB().Table("topup_products").
-		Where("kind = ? AND membership_group = ?", "membership", groupCode).
-		Count(&count).Error
-	return count, err
-}
-
 func (store *Store) GetUserGroupByCode(code string) (*usersdto.UserGroup, error) {
 	db := store.DB()
 	var row usersmodel.UserGroup

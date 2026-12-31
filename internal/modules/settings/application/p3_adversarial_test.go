@@ -22,7 +22,7 @@ func TestP3_BB1_PublicSettingsNeverLeaksChannels(t *testing.T) {
 		t.Fatalf("GET /api/settings channels must be empty slice [], got %#v", public.ModelChannel.Channels)
 	}
 	// 即使保存公开设置时传入 channels 载荷，响应也必须固定为空切片。
-	saved, err := svc.SaveAdminPublicSettings("admin-bb1", settingsdto.PublicSetting{
+	saved, err := svc.SaveAdminPublicSettings("admin-bb1", settingsdto.AdminPublicSettingsPayload{
 		ModelChannel: settingsdto.PublicModelChannelSetting{
 			Channels: []settingsdto.PublicModelChannelInfo{
 				{ID: "leak-ch", Name: "secret-ch", BaseURL: "https://internal.vendor", Enabled: true, Models: []string{"m1"}},
@@ -127,7 +127,7 @@ func TestP3_MB3_BasicPayloadOmitsReadonlySmsAndAuditUsesRealSubdomainTargetID(t 
 	if _, err := svc.SaveAdminSiteSettings("admin-target", settingsdto.PublicSiteSetting{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SaveAdminPublicSettings("admin-target", settingsdto.PublicSetting{}); err != nil {
+	if _, err := svc.SaveAdminPublicSettings("admin-target", settingsdto.AdminPublicSettingsPayload{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.SaveAdminBasicSettings("admin-target", settingsdto.AdminBasicSettingsPayload{

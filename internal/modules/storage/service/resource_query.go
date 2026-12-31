@@ -42,6 +42,17 @@ func (svc Service) GetReadyResource(userID, id string) (storagedto.Resource, err
 // BatchGetReadyResources 按归属用户批量读取就绪资源（单次 IN 查询），供多产物结果登记/归一化消除 N+1。
 // 仅返回归属当前用户且状态为 ready 的资源；调用方自行判定缺失项。
 func (svc Service) BatchGetReadyResources(userID string, ids []string) (map[string]storagedto.Resource, error) {
+	return BatchGetReadyResourcesContext(context.Background(), svc.store, userID, ids)
+}
+
+// BatchGetReadyResourcesContext 沿请求 ctx 按归属用户批量读取就绪资源（单次 IN 查询，零 N+1），
+// 供上层业务与 Agent 适配器（如 AnchorCardAdapter.VerifyMediaResources）透传请求取消与超时。
+func (svc Service) BatchGetReadyResourcesContext(ctx context.Context, userID string, ids []string) (map[string]storagedto.Resource, error) {
+	return BatchGetReadyResourcesContext(ctx, svc.store, userID, ids)
+}
+
+// BatchGetReadyResourcesContext 按归属用户与上下文批量读取就绪资源（单次 IN 查询，零 N+1）。
+func BatchGetReadyResourcesContext(ctx context.Context, db *gorm.DB, userID string, ids []string) (map[string]storagedto.Resource, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, kernel.Forbidden("无权访问该资源")
@@ -49,7 +60,11 @@ func (svc Service) BatchGetReadyResources(userID string, ids []string) (map[stri
 	if len(ids) == 0 {
 		return map[string]storagedto.Resource{}, nil
 	}
-	rows, err := storagerepository.NewStore(svc.store).ResourcesForUserIDsTx(svc.store, userID, ids)
+	scoped := db
+	if ctx != nil {
+		scoped = db.WithContext(ctx)
+	}
+	rows, err := storagerepository.NewStore(scoped).ResourcesForUserIDsTx(scoped, userID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +316,12 @@ func formatStructuredStorageObjectRef(row storagedto.ResourceReference) storaged
 		kind = "生成任务"
 	case storagedto.ResourceReferenceOwnerAsset:
 		kind = "素材"
+	case storagedto.ResourceReferenceOwnerCharacterCard:
+		kind = "角色卡"
+	case storagedto.ResourceReferenceOwnerProductCard:
+		kind = "商品卡"
+	case storagedto.ResourceReferenceOwnerUserVoice:
+		kind = "个人音色库"
 	case storagedto.ResourceReferenceOwnerOfficialAsset:
 		kind = "官方素材"
 	case storagedto.ResourceReferenceOwnerAgentSkill:
@@ -312,6 +333,8 @@ func formatStructuredStorageObjectRef(row storagedto.ResourceReference) storaged
 	case storagedto.ResourceReferenceOwnerAPICallLog:
 		kind = "请求日志"
 		title = "生成请求快照引用"
+	case storagedto.ResourceReferenceOwnerBridgeArtifact:
+		kind = "跨机产物"
 	}
 	return storagedto.StorageObjectRef{Kind: kind, ID: refID, Title: title}
 }
@@ -380,4 +403,63 @@ func (svc Service) InvalidateAccountStorageUsage(userID string) {
 		return
 	}
 	svc.runtime().Invalidate(userID)
+}
+
+// UserAssetBlockingRef 描述单个资源被用户自身角色卡、商品卡或个人音色库引用的占用明细，
+// 供 users 模块 AssetUseGuard 在删除素材前向用户返回清晰的引用阻断提示。
+type UserAssetBlockingRef struct {
+	ResourceID string `json:"resourceId"`
+	OwnerType  string `json:"ownerType"`
+	OwnerID    string `json:"ownerId"`
+}
+
+// FindBlockingUserAssetReferences 在调用方事务 tx 内查询指定用户的候选资源是否仍被
+// 角色卡（character_card）、商品卡（product_card）或个人音色（user_voice）引用。
+func FindBlockingUserAssetReferences(tx *gorm.DB, userID string, resourceIDs []string) ([]UserAssetBlockingRef, error) {
+	if tx == nil {
+		return nil, errors.New("查询素材引用占用缺少事务连接")
+	}
+	userID = strings.TrimSpace(userID)
+	cleaned := normalizeResourceIDs(resourceIDs)
+	if userID == "" || len(cleaned) == 0 {
+		return []UserAssetBlockingRef{}, nil
+	}
+	txCtx := context.Background()
+	if tx.Statement != nil && tx.Statement.Context != nil {
+		txCtx = tx.Statement.Context
+	}
+	ownerTypes := []string{
+		storagedto.ResourceReferenceOwnerCharacterCard,
+		storagedto.ResourceReferenceOwnerProductCard,
+		storagedto.ResourceReferenceOwnerUserVoice,
+	}
+	refs, err := storagerepository.NewStore(tx).ListResourceReferencesByResourcesAndOwnerTypesTx(
+		txCtx, tx, userID, cleaned, ownerTypes, 500,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]UserAssetBlockingRef, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, UserAssetBlockingRef{
+			ResourceID: ref.ResourceID,
+			OwnerType:  ref.OwnerType,
+			OwnerID:    ref.OwnerID,
+		})
+	}
+	return out, nil
+}
+
+// DeleteResourceReferencesByUserAndOwnerTypesTx 在调用方事务内按用户与引用类型批量删除结构化资源引用，
+// 供删号/注销级联清理角色卡、商品卡与个人音色库索引使用。
+func DeleteResourceReferencesByUserAndOwnerTypesTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	userID string,
+	ownerTypes []string,
+) error {
+	if tx == nil {
+		return errors.New("删除用户结构化资源引用缺少事务连接")
+	}
+	return storagerepository.NewStore(tx).DeleteResourceReferencesByUserAndOwnerTypesTx(ctx, tx, userID, ownerTypes)
 }

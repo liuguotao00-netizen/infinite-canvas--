@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"hash/fnv"
 	usersdto "mfncanvas/internal/modules/users/dto"
@@ -66,8 +67,16 @@ func (store *Store) CountActiveAdminsExcept(excludeUserID string) (int64, error)
 
 // LockUserRowTx 在事务内以 FOR UPDATE 锁定用户行，用于串行化会员续期等并发写。
 func (store *Store) LockUserRowTx(tx *gorm.DB, userID string) error {
+	return store.LockUserRowForUpdateTx(context.Background(), tx, userID)
+}
+
+// LockUserRowForUpdateTx 在事务内携带 ctx 以 FOR UPDATE 锁定用户行，严格遵守锁序并串行化单账号配额校验。
+func (store *Store) LockUserRowForUpdateTx(ctx context.Context, tx *gorm.DB, userID string) error {
 	if tx == nil {
 		tx = store.DB()
+	}
+	if ctx != nil {
+		tx = tx.WithContext(ctx)
 	}
 	var locked usersmodel.User
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ?", userID).First(&locked).Error

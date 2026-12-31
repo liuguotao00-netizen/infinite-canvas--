@@ -79,7 +79,7 @@ func TestAllAdminSettingsWriteOperationsRequireActorAndWriteAudit(t *testing.T) 
 	for _, emptyActor := range []string{"", "   "} {
 		_, err := svc.SaveAdminSiteSettings(emptyActor, settingsdto.PublicSiteSetting{})
 		assertMissingActorForbidden(t, "SaveAdminSiteSettings", err)
-		_, err = svc.SaveAdminPublicSettings(emptyActor, settingsdto.PublicSetting{})
+		_, err = svc.SaveAdminPublicSettings(emptyActor, settingsdto.AdminPublicSettingsPayload{})
 		assertMissingActorForbidden(t, "SaveAdminPublicSettings", err)
 		_, err = svc.SaveAdminBasicSettings(emptyActor, validBasic)
 		assertMissingActorForbidden(t, "SaveAdminBasicSettings", err)
@@ -105,7 +105,7 @@ func TestAllAdminSettingsWriteOperationsRequireActorAndWriteAudit(t *testing.T) 
 	if _, err := svc.SaveAdminSiteSettings(actor, settingsdto.PublicSiteSetting{}); err != nil {
 		t.Fatalf("site: %v", err)
 	}
-	if _, err := svc.SaveAdminPublicSettings(actor, settingsdto.PublicSetting{}); err != nil {
+	if _, err := svc.SaveAdminPublicSettings(actor, settingsdto.AdminPublicSettingsPayload{}); err != nil {
 		t.Fatalf("public: %v", err)
 	}
 	if _, err := svc.SaveAdminBasicSettings(actor, validBasic); err != nil {

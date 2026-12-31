@@ -25,6 +25,8 @@ type UserGroupRequest struct {
 	PointsPerUSDMicrocredits int64                             `json:"pointsPerUsdMicrocredits"`
 	PointsPerCNYMicrocredits int64                             `json:"pointsPerCnyMicrocredits"`
 	AllChannels              bool                              `json:"allChannels"`
+	MaxCharacterCards        int                               `json:"maxCharacterCards"`
+	MaxProductCards          int                               `json:"maxProductCards"`
 	ChannelIDs               []string                          `json:"channelIds"`
 	ModelOverrides           []usersdto.UserGroupModelOverride `json:"modelOverrides"`
 }
@@ -63,6 +65,12 @@ func ValidateUserGroupRequest(req UserGroupRequest, creating bool) error {
 	}
 	if req.PointsPerUSDMicrocredits < 0 || req.PointsPerCNYMicrocredits < 0 {
 		return kernel.BadRequest("汇率配置不能为负数")
+	}
+	if req.MaxCharacterCards < 0 || req.MaxCharacterCards > 1_000_000 {
+		return kernel.BadRequest("角色卡上限需在 0 至 1000000 之间（0 表示不限）")
+	}
+	if req.MaxProductCards < 0 || req.MaxProductCards > 1_000_000 {
+		return kernel.BadRequest("商品卡上限需在 0 至 1000000 之间（0 表示不限）")
 	}
 	if len(req.ModelOverrides) > 500 {
 		return kernel.BadRequest("模型覆盖最多 500 条")
@@ -113,4 +121,44 @@ func ToUserGroupView(store *gorm.DB, group usersdto.UserGroup) (UserGroupView, e
 		UserGroup: group, IsDefault: group.Code == usersdto.DefaultUserGroupCode,
 		ChannelIDs: channels, ModelOverrides: overrides, UserCount: count,
 	}, nil
+}
+
+// ListUserGroups 查询全部用户组。
+func ListUserGroups(store *gorm.DB) ([]usersdto.UserGroup, error) {
+	return usersrepository.NewStore(store).ListUserGroups()
+}
+
+// GetUserGroupByID 按主键读取用户组。
+func GetUserGroupByID(store *gorm.DB, id string) (*usersdto.UserGroup, error) {
+	return usersrepository.NewStore(store).GetUserGroupByID(id)
+}
+
+// CreateUserGroupTx 在事务内创建用户组及渠道绑定。
+func CreateUserGroupTx(tx *gorm.DB, group *usersdto.UserGroup, channelIDs []string) error {
+	return usersrepository.NewStore(tx).CreateUserGroup(group, channelIDs)
+}
+
+// UpdateUserGroupTx 在事务内更新用户组及渠道绑定。
+func UpdateUserGroupTx(tx *gorm.DB, group *usersdto.UserGroup, channelIDs []string) error {
+	return usersrepository.NewStore(tx).UpdateUserGroup(group, channelIDs)
+}
+
+// LockUserGroupByIDTx 在事务内以 FOR UPDATE 锁定用户组行。
+func LockUserGroupByIDTx(tx *gorm.DB, id string) (*usersdto.UserGroup, error) {
+	return usersrepository.NewStore(tx).LockUserGroupByIDTx(id)
+}
+
+// CountUsersInGroupTx 统计分组下关联用户数。
+func CountUsersInGroupTx(tx *gorm.DB, groupCode string) (int64, error) {
+	return usersrepository.NewStore(tx).CountUsersInGroup(groupCode)
+}
+
+// DeleteUserGroupTx 在事务内删除用户组。
+func DeleteUserGroupTx(tx *gorm.DB, id string) error {
+	return usersrepository.NewStore(tx).DeleteUserGroup(id)
+}
+
+// UpdateUserGroupCodeTx 在事务内更新指定用户的用户组代码。
+func UpdateUserGroupCodeTx(tx *gorm.DB, userID, groupCode string) error {
+	return usersrepository.NewStore(tx).UpdateUserGroupCode(userID, groupCode)
 }

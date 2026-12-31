@@ -8,6 +8,7 @@ import (
 
 	"mfncanvas/internal/modules/knowledge/dto"
 	"mfncanvas/internal/modules/knowledge/service"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 // Service 编排 knowledge 模块的全部对外用例。
@@ -21,6 +22,10 @@ func New(db *gorm.DB) *Service {
 
 func (s *Service) EnsureBuiltin(ctx context.Context, force bool) (dto.BootstrapSummary, error) {
 	return service.EnsureBuiltinKnowledge(ctx, s.db, force)
+}
+
+func (s *Service) ResyncBuiltin(ctx context.Context, actor userprincipal.Actor) (dto.BootstrapSummary, error) {
+	return service.ResyncBuiltinKnowledge(ctx, s.db, actor)
 }
 
 func (s *Service) Search(ctx context.Context, input dto.SearchInput) (dto.SearchResult, error) {
@@ -63,28 +68,28 @@ func (s *Service) GetAdminStats(ctx context.Context) (dto.AdminStatsResponse, er
 	return service.GetAdminStats(ctx, s.db)
 }
 
-func (s *Service) SetSystemSourceEnabled(ctx context.Context, sourceID string, enabled bool) (dto.SourceItem, error) {
-	return service.SetSystemSourceEnabled(ctx, s.db, sourceID, enabled)
+func (s *Service) SetSystemSourceEnabled(ctx context.Context, actor userprincipal.Actor, sourceID string, enabled bool) (dto.SourceItem, error) {
+	return service.SetSystemSourceEnabled(ctx, s.db, actor, sourceID, enabled)
 }
 
 func (s *Service) QueryAdminEntries(ctx context.Context, req dto.AdminEntryPageRequest) (dto.AdminEntryPageResponse, error) {
 	return service.QueryAdminEntries(ctx, s.db, req)
 }
 
-func (s *Service) ReviewSystemEntry(ctx context.Context, entryID, status string) (dto.EntryItem, error) {
-	return service.ReviewSystemEntry(ctx, s.db, entryID, status)
+func (s *Service) ReviewSystemEntry(ctx context.Context, actor userprincipal.Actor, entryID, status string) (dto.EntryItem, error) {
+	return service.ReviewSystemEntry(ctx, s.db, actor, entryID, status)
 }
 
-func (s *Service) CreateAdminEntry(ctx context.Context, req dto.AdminCreateEntryRequest) (dto.EntryItem, error) {
-	return service.CreateAdminEntry(ctx, s.db, req)
+func (s *Service) CreateAdminEntry(ctx context.Context, actor userprincipal.Actor, req dto.AdminCreateEntryRequest) (dto.EntryItem, error) {
+	return service.CreateAdminEntry(ctx, s.db, actor, req)
 }
 
-func (s *Service) UpdateAdminEntry(ctx context.Context, entryID string, req dto.AdminUpdateEntryRequest) (dto.EntryItem, error) {
-	return service.UpdateAdminEntry(ctx, s.db, entryID, req)
+func (s *Service) UpdateAdminEntry(ctx context.Context, actor userprincipal.Actor, entryID string, req dto.AdminUpdateEntryRequest) (dto.EntryItem, error) {
+	return service.UpdateAdminEntry(ctx, s.db, actor, entryID, req)
 }
 
-func (s *Service) DeleteAdminEntry(ctx context.Context, entryID string) error {
-	return service.DeleteAdminEntry(ctx, s.db, entryID)
+func (s *Service) DeleteAdminEntry(ctx context.Context, actor userprincipal.Actor, entryID string) error {
+	return service.DeleteAdminEntry(ctx, s.db, actor, entryID)
 }
 
 func (s *Service) BrowseAdminCategories(req dto.AdminCategoryPageRequest) (dto.AdminCategoryPageResponse, error) {
@@ -95,6 +100,12 @@ func (s *Service) ListActiveStylePresets(ctx context.Context) ([]dto.StylePreset
 	return service.ListActiveStylePresets(ctx, s.db)
 }
 
-func (s *Service) ImportAdminEntries(ctx context.Context, req dto.AdminImportEntriesRequest) (dto.AdminImportEntriesResponse, error) {
-	return service.ImportAdminEntries(ctx, s.db, req)
+func (s *Service) ImportAdminEntries(ctx context.Context, actor userprincipal.Actor, req dto.AdminImportEntriesRequest) (dto.AdminImportEntriesResponse, error) {
+	return service.ImportAdminEntries(ctx, s.db, actor, req)
+}
+
+// PurgeUserKnowledgeTx 在删号/注销外层事务内级联删除指定用户的私有 knowledge_entries 与 knowledge_sources，
+// 供 bootstrap 装配接入 auth.PurgeUserDataTx。
+func (s *Service) PurgeUserKnowledgeTx(ctx context.Context, tx *gorm.DB, userID string) error {
+	return service.PurgeUserKnowledgeTx(ctx, tx, userID)
 }

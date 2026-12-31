@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+
 	"mfncanvas/internal/platform/config"
 	platformredis "mfncanvas/internal/platform/redis"
 
@@ -32,7 +33,7 @@ func ParseToken(tokenText string) (TokenClaims, error) {
 	return claims, nil
 }
 
-// ActiveUserIDContext 仅返回已通过签名和会话校验的用户标识，角色与封禁状态由用户模块实时读取。
+// ActiveUserIDContext 仅返回已通过签名与会话校验的用户标识，角色与封禁状态由用户模块实时读取。
 func ActiveUserIDContext(ctx context.Context, db *gorm.DB, cache *platformredis.Manager, token string) (string, bool) {
 	claims, err := ParseToken(token)
 	if err != nil || claims.SessionID == "" || !SessionActiveContext(ctx, db, cache, claims.SessionID) {

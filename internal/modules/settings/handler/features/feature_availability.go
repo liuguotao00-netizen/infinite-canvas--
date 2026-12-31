@@ -42,7 +42,7 @@ func (endpoints Endpoints) AdminSaveFeatureAvailability(w http.ResponseWriter, r
 		return
 	}
 	patch, ok := decodeFeatureAvailabilityPatch(payload)
-	if !ok || (patch.CreditsEnabled == nil && patch.FrontendModelsEnabled == nil && patch.PluginCenterEnabled == nil && patch.SystemPluginsVisibleToUsers == nil) {
+	if !ok || (patch.CreditsEnabled == nil && patch.FrontendModelsEnabled == nil && patch.PluginCenterEnabled == nil && patch.SystemPluginsVisibleToUsers == nil && patch.LocalBridgeEnabled == nil) {
 		httpx.Fail(w, "请求参数无效")
 		return
 	}

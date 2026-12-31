@@ -124,6 +124,67 @@ func (store *Store) DeleteResourceReferencesByResourcesAndOwnerTypesTx(
 		Delete(&storagemodel.ResourceReference{}).Error
 }
 
+// DeleteResourceReferencesByUserAndOwnerTypesTx 在调用方事务内按用户与引用类型批量删除结构化资源引用，
+// 供删号/注销级联清理角色卡、商品卡、个人音色等附属实体索引使用。
+func (store *Store) DeleteResourceReferencesByUserAndOwnerTypesTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	userID string,
+	ownerTypes []string,
+) error {
+	userID = strings.TrimSpace(userID)
+	cleanedTypes := uniqueTrimmedResourceRefIDs(ownerTypes)
+	if userID == "" || len(cleanedTypes) == 0 {
+		return nil
+	}
+	db, err := store.queryDB(tx)
+	if err != nil {
+		return err
+	}
+	db = applyTxContext(db, ctx)
+	return db.Where("user_id = ? AND owner_type IN ?", userID, cleanedTypes).
+		Delete(&storagemodel.ResourceReference{}).Error
+}
+
+// ListResourceReferencesByResourcesAndOwnerTypesTx 在调用方事务内按用户、资源集合与多个引用类型查询结构化引用明细，
+// 供 AssetUseGuard 检查素材是否仍被角色卡/商品卡/个人音色等实体占用。
+func (store *Store) ListResourceReferencesByResourcesAndOwnerTypesTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	userID string,
+	resourceIDs []string,
+	ownerTypes []string,
+	limit int,
+) ([]storagedto.ResourceReference, error) {
+	cleanedIDs := uniqueTrimmedResourceRefIDs(resourceIDs)
+	cleanedTypes := uniqueTrimmedResourceRefIDs(ownerTypes)
+	if len(cleanedIDs) == 0 || len(cleanedTypes) == 0 {
+		return []storagedto.ResourceReference{}, nil
+	}
+	if limit <= 0 || limit > maxResourceReferenceQueryLimit {
+		limit = maxResourceReferenceQueryLimit
+	}
+	db, err := store.queryDB(tx)
+	if err != nil {
+		return nil, err
+	}
+	db = applyTxContext(db, ctx)
+	query := db.Model(&storagemodel.ResourceReference{}).
+		Where("resource_id IN ? AND owner_type IN ?", cleanedIDs, cleanedTypes)
+	if trimmedUser := strings.TrimSpace(userID); trimmedUser != "" {
+		query = query.Where("user_id = ?", trimmedUser)
+	}
+	var rows []storagemodel.ResourceReference
+	if err := query.Order("resource_id ASC, owner_type ASC, owner_id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]storagedto.ResourceReference, len(rows))
+	for i, row := range rows {
+		out[i] = storagedto.ResourceReference(row)
+	}
+	return out, nil
+}
+
 // ListResourceReferencesByResources 按 (resource_id, user_id) 复合索引批量查询结构化引用记录，
 // ownerType 或 userID 为空表示不过滤该维度，结果受安全上限约束。
 func (store *Store) ListResourceReferencesByResources(ctx context.Context, userID, ownerType string, resourceIDs []string, limit int) ([]storagedto.ResourceReference, error) {

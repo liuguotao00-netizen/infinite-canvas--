@@ -12,7 +12,9 @@ import (
 	"mfncanvas/internal/modules/knowledge/model"
 	"mfncanvas/internal/modules/knowledge/repository"
 	"mfncanvas/internal/modules/knowledge/taxonomy"
+	"mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 // GetAdminStats 返回管理后台知识库治理概览数据。
@@ -47,8 +49,18 @@ func GetAdminStats(ctx context.Context, db *gorm.DB) (dto.AdminStatsResponse, er
 	}, nil
 }
 
-// SetSystemSourceEnabled 启用或停用指定系统知识源。
-func SetSystemSourceEnabled(ctx context.Context, db *gorm.DB, sourceID string, enabled bool) (dto.SourceItem, error) {
+func requireKnowledgeAdmin(actor userprincipal.Actor) error {
+	if !actor.IsAdmin() {
+		return kernel.Forbidden("权限不足")
+	}
+	return nil
+}
+
+// SetSystemSourceEnabled 在单一事务内启用或停用指定系统知识源并写入强枚举审计日志。
+func SetSystemSourceEnabled(ctx context.Context, db *gorm.DB, actor userprincipal.Actor, sourceID string, enabled bool) (dto.SourceItem, error) {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return dto.SourceItem{}, err
+	}
 	store := repository.NewStore(db)
 	src, found, err := store.GetSourceByID(ctx, strings.TrimSpace(sourceID))
 	if err != nil {
@@ -58,22 +70,34 @@ func SetSystemSourceEnabled(ctx context.Context, db *gorm.DB, sourceID string, e
 		return dto.SourceItem{}, kernel.NotFound("系统知识源不存在")
 	}
 	status := dto.StatusDisabled
+	action := "knowledge.source.disable"
+	summary := "停用系统知识源：" + src.Name
 	if enabled {
 		status = dto.StatusActive
+		action = "knowledge.source.enable"
+		summary = "启用系统知识源：" + src.Name
 	}
 	now := time.Now().UTC()
-	if _, err := store.UpdateSourceFields(ctx, src.ID, map[string]any{
-		"status":     status,
-		"updated_at": now,
+	var cnt int64
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		txStore := store.WithTx(tx)
+		if _, err := txStore.UpdateSourceFields(ctx, src.ID, map[string]any{
+			"status":     status,
+			"updated_at": now,
+		}); err != nil {
+			return err
+		}
+		if err := audit.AppendAdminAudit(tx, actor.ID, action, string(audit.TargetTypeKnowledgeSource), src.ID, summary, map[string]any{"enabled": enabled}); err != nil {
+			return err
+		}
+		var cntErr error
+		cnt, cntErr = txStore.CountEntriesBySource(ctx, src.ID)
+		return cntErr
 	}); err != nil {
 		return dto.SourceItem{}, err
 	}
 	src.Status = status
 	src.UpdatedAt = now
-	cnt, err := store.CountEntriesBySource(ctx, src.ID)
-	if err != nil {
-		return dto.SourceItem{}, err
-	}
 	return sourceToDTO(*src, cnt), nil
 }
 
@@ -113,8 +137,11 @@ func QueryAdminEntries(ctx context.Context, db *gorm.DB, req dto.AdminEntryPageR
 	}, nil
 }
 
-// ReviewSystemEntry 更新系统知识条目的审核状态。
-func ReviewSystemEntry(ctx context.Context, db *gorm.DB, entryID, reviewStatus string) (dto.EntryItem, error) {
+// ReviewSystemEntry 在单一事务内更新系统知识条目的审核状态并写入强枚举审计日志。
+func ReviewSystemEntry(ctx context.Context, db *gorm.DB, actor userprincipal.Actor, entryID, reviewStatus string) (dto.EntryItem, error) {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return dto.EntryItem{}, err
+	}
 	status := strings.TrimSpace(reviewStatus)
 	if status != dto.ReviewApproved && status != dto.ReviewPending && status != dto.ReviewRejected {
 		return dto.EntryItem{}, kernel.BadRequest("审核状态无效")
@@ -128,9 +155,16 @@ func ReviewSystemEntry(ctx context.Context, db *gorm.DB, entryID, reviewStatus s
 		return dto.EntryItem{}, kernel.NotFound("系统知识条目不存在")
 	}
 	now := time.Now().UTC()
-	if _, err := store.UpdateEntryFields(ctx, item.ID, map[string]any{
-		"review_status": status,
-		"updated_at":    now,
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := store.WithTx(tx).UpdateEntryFields(ctx, item.ID, map[string]any{
+			"review_status": status,
+			"updated_at":    now,
+		}); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "knowledge.entry.review", string(audit.TargetTypeKnowledgeEntry), item.ID, "审核系统知识条目："+item.Title, map[string]any{
+			"reviewStatus": status,
+		})
 	}); err != nil {
 		return dto.EntryItem{}, err
 	}
@@ -143,8 +177,11 @@ func ReviewSystemEntry(ctx context.Context, db *gorm.DB, entryID, reviewStatus s
 	return entryToDTO(*item, srcName), nil
 }
 
-// CreateAdminEntry 由管理员新建一条系统知识条目。
-func CreateAdminEntry(ctx context.Context, db *gorm.DB, req dto.AdminCreateEntryRequest) (dto.EntryItem, error) {
+// CreateAdminEntry 在单一事务内由管理员新建一条系统知识条目（含按需创建默认自定义知识源）并写入强枚举审计日志。
+func CreateAdminEntry(ctx context.Context, db *gorm.DB, actor userprincipal.Actor, req dto.AdminCreateEntryRequest) (dto.EntryItem, error) {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return dto.EntryItem{}, err
+	}
 	title := strings.TrimSpace(req.Title)
 	guidance := strings.TrimSpace(req.Guidance)
 	if title == "" || guidance == "" {
@@ -156,28 +193,23 @@ func CreateAdminEntry(ctx context.Context, db *gorm.DB, req dto.AdminCreateEntry
 	store := repository.NewStore(db)
 	sourceID := strings.TrimSpace(req.SourceID)
 	var srcName string
+	var pendingSource *model.KnowledgeSource
+	now := time.Now().UTC()
 	if sourceID == "" {
 		sourceID = "ks-admin-custom"
-		if _, found, err := store.GetSourceByID(ctx, sourceID); err != nil {
-			return dto.EntryItem{}, err
-		} else if !found {
-			now := time.Now().UTC()
-			if err := store.CreateSource(ctx, &model.KnowledgeSource{
-				ID:          sourceID,
-				Scope:       dto.ScopeSystem,
-				Name:        "平台人工精编知识库",
-				Description: "管理员在后台直接录入和维护的系统级规则与行业规范",
-				Domain:      "general",
-				SourceType:  dto.SourceTypeManual,
-				License:     "Internal",
-				Status:      dto.StatusActive,
-				CreatedAt:   now,
-				UpdatedAt:   now,
-			}); err != nil {
-				return dto.EntryItem{}, err
-			}
-		}
 		srcName = "平台人工精编知识库"
+		pendingSource = &model.KnowledgeSource{
+			ID:          sourceID,
+			Scope:       dto.ScopeSystem,
+			Name:        srcName,
+			Description: "管理员在后台直接录入和维护的系统级规则与行业规范",
+			Domain:      "general",
+			SourceType:  dto.SourceTypeManual,
+			License:     "Internal",
+			Status:      dto.StatusActive,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
 	} else {
 		src, found, err := store.GetSourceByID(ctx, sourceID)
 		if err != nil {
@@ -189,7 +221,6 @@ func CreateAdminEntry(ctx context.Context, db *gorm.DB, req dto.AdminCreateEntry
 		srcName = src.Name
 	}
 
-	now := time.Now().UTC()
 	reviewStatus := strings.TrimSpace(req.ReviewStatus)
 	if reviewStatus != dto.ReviewPending && reviewStatus != dto.ReviewRejected {
 		reviewStatus = dto.ReviewApproved
@@ -220,14 +251,35 @@ func CreateAdminEntry(ctx context.Context, db *gorm.DB, req dto.AdminCreateEntry
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := store.CreateEntry(ctx, entry); err != nil {
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		txStore := store.WithTx(tx)
+		if pendingSource != nil {
+			if _, found, err := txStore.GetSourceByID(ctx, pendingSource.ID); err != nil {
+				return err
+			} else if !found {
+				if err := txStore.CreateSource(ctx, pendingSource); err != nil {
+					return err
+				}
+			}
+		}
+		if err := txStore.CreateEntry(ctx, entry); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "knowledge.entry.create", string(audit.TargetTypeKnowledgeEntry), entry.ID, "新建系统知识条目："+entry.Title, map[string]any{
+			"sourceId": entry.SourceID,
+			"domain":   entry.KnowledgeDomain,
+		})
+	}); err != nil {
 		return dto.EntryItem{}, err
 	}
 	return entryToDTO(*entry, srcName), nil
 }
 
-// UpdateAdminEntry 由管理员编辑系统知识条目。
-func UpdateAdminEntry(ctx context.Context, db *gorm.DB, entryID string, req dto.AdminUpdateEntryRequest) (dto.EntryItem, error) {
+// UpdateAdminEntry 在单一事务内由管理员编辑系统知识条目并写入强枚举审计日志。
+func UpdateAdminEntry(ctx context.Context, db *gorm.DB, actor userprincipal.Actor, entryID string, req dto.AdminUpdateEntryRequest) (dto.EntryItem, error) {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return dto.EntryItem{}, err
+	}
 	store := repository.NewStore(db)
 	item, found, err := store.GetEntryByID(ctx, strings.TrimSpace(entryID))
 	if err != nil {
@@ -306,7 +358,14 @@ func UpdateAdminEntry(ctx context.Context, db *gorm.DB, entryID string, req dto.
 	item.DedupHash = computeDedupHash(item.SourceID, item.Title, item.ContentJSON)
 	fields["dedup_hash"] = item.DedupHash
 
-	if _, err := store.UpdateEntryFields(ctx, item.ID, fields); err != nil {
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := store.WithTx(tx).UpdateEntryFields(ctx, item.ID, fields); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "knowledge.entry.update", string(audit.TargetTypeKnowledgeEntry), item.ID, "编辑系统知识条目："+item.Title, map[string]any{
+			"reviewStatus": item.ReviewStatus,
+		})
+	}); err != nil {
 		return dto.EntryItem{}, err
 	}
 	srcName := ""
@@ -316,8 +375,11 @@ func UpdateAdminEntry(ctx context.Context, db *gorm.DB, entryID string, req dto.
 	return entryToDTO(*item, srcName), nil
 }
 
-// DeleteAdminEntry 删除指定系统知识条目。
-func DeleteAdminEntry(ctx context.Context, db *gorm.DB, entryID string) error {
+// DeleteAdminEntry 在单一事务内删除指定系统知识条目并写入强枚举审计日志。
+func DeleteAdminEntry(ctx context.Context, db *gorm.DB, actor userprincipal.Actor, entryID string) error {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return err
+	}
 	store := repository.NewStore(db)
 	item, found, err := store.GetEntryByID(ctx, strings.TrimSpace(entryID))
 	if err != nil {
@@ -326,8 +388,12 @@ func DeleteAdminEntry(ctx context.Context, db *gorm.DB, entryID string) error {
 	if !found || item.Scope != dto.ScopeSystem {
 		return kernel.NotFound("系统知识条目不存在")
 	}
-	_, err = store.DeleteEntry(ctx, item.ID)
-	return err
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := store.WithTx(tx).DeleteEntry(ctx, item.ID); err != nil {
+			return err
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "knowledge.entry.delete", string(audit.TargetTypeKnowledgeEntry), item.ID, "删除系统知识条目："+item.Title, nil)
+	})
 }
 
 // BrowseAdminCategories 按层级钻取或中英文搜索 64,292 节点行业品类树及其细分创作方法。

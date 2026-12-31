@@ -12,8 +12,12 @@ import (
 
 	"mfncanvas/internal/modules/poselibrary/dto"
 	"mfncanvas/internal/modules/poselibrary/model"
+	"mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/shared/userprincipal"
+
+	"gorm.io/gorm"
 )
 
 type importEntry struct {
@@ -391,7 +395,10 @@ func (s *Service) sourceSortBase(ctx context.Context, existing map[string]model.
 }
 
 // Import 按管理员显式勾选的体系幂等导入姿势元数据：新条目进入 pending，已有条目仅更新元数据，保留已同步对象。
-func (s *Service) Import(ctx context.Context, req dto.ImportRequest) (dto.ImportResult, error) {
+func (s *Service) Import(ctx context.Context, actor userprincipal.Actor, req dto.ImportRequest) (dto.ImportResult, error) {
+	if err := requirePoseAdmin(actor); err != nil {
+		return dto.ImportResult{}, err
+	}
 	pack, err := parseImportPack(req.Data)
 	if err != nil {
 		return dto.ImportResult{}, err
@@ -556,7 +563,17 @@ func (s *Service) Import(ctx context.Context, req dto.ImportRequest) (dto.Import
 	source.ID = kernel.PrefixedID("psrc")
 	source.CreatedAt = now
 	source.UpdatedAt = now
-	if err := s.repo.SaveImport(ctx, &source, created, updated); err != nil {
+	if err := s.repo.SaveImport(ctx, &source, created, updated, func(tx *gorm.DB) error {
+		return audit.AppendAdminAudit(tx, actor.ID, "pose_library.source.import", string(audit.TargetTypePoseLibrarySource), source.SourceKey,
+			fmt.Sprintf("导入姿势库来源 %s：新增 %d，更新 %d，跳过 %d", source.Name, len(created), len(updated), result.Skipped),
+			map[string]any{
+				"format":  result.Format,
+				"created": len(created),
+				"updated": len(updated),
+				"skipped": result.Skipped,
+				"systems": req.Systems,
+			})
+	}); err != nil {
 		return dto.ImportResult{}, err
 	}
 	result.Source = toSourceView(source)

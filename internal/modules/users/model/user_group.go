@@ -13,6 +13,8 @@ type UserGroup struct {
 	PointsPerUSDMicrocredits int64  `json:"pointsPerUsdMicrocredits"`
 	PointsPerCNYMicrocredits int64  `json:"pointsPerCnyMicrocredits"`
 	AllChannels              bool   `json:"allChannels"`
+	MaxCharacterCards        int    `json:"maxCharacterCards" gorm:"type:integer;not null;default:0"` // 0 表示不限
+	MaxProductCards          int    `json:"maxProductCards" gorm:"type:integer;not null;default:0"`   // 0 表示不限
 	ModelOverridesJSON       string `json:"-" gorm:"type:text"`
 	CreatedAt                string `json:"createdAt" gorm:"size:64"`
 	UpdatedAt                string `json:"updatedAt" gorm:"size:64"`

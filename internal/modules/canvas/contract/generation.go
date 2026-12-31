@@ -39,6 +39,10 @@ type Options struct {
 	Resolution            *string  `json:"resolution,omitempty" node:"vquality" task:"vquality" modes:"video"`
 	GenerateAudio         *bool    `json:"generateAudio,omitempty" node:"generateAudio" task:"videoGenerateAudio" modes:"video"`
 	Watermark             *bool    `json:"watermark,omitempty" node:"watermark" task:"videoWatermark" modes:"video"`
+	PromptExtend          *bool    `json:"promptExtend,omitempty" node:"videoPromptExtend" task:"videoPromptExtend" modes:"video"`
+	VideoOutputFormat     *string  `json:"videoOutputFormat,omitempty" node:"videoOutputFormat" task:"videoOutputFormat" modes:"video"`
+	CameraFixed           *bool    `json:"cameraFixed,omitempty" node:"videoCameraFixed" task:"videoCameraFixed" modes:"video"`
+	ReturnLastFrame       *bool    `json:"returnLastFrame,omitempty" node:"videoReturnLastFrame" task:"videoReturnLastFrame" modes:"video"`
 	AudioVoice            *string  `json:"audioVoice,omitempty" node:"audioVoice" task:"audioVoice" modes:"audio"`
 	AudioMode             *string  `json:"audioMode,omitempty" node:"audioMode" task:"audioMode" modes:"audio"`
 	AudioFormat           *string  `json:"audioFormat,omitempty" node:"audioFormat" task:"audioFormat" modes:"audio"`

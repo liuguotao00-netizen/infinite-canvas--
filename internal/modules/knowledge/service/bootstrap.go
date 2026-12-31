@@ -13,12 +13,26 @@ import (
 	"mfncanvas/internal/modules/knowledge/dto"
 	"mfncanvas/internal/modules/knowledge/model"
 	"mfncanvas/internal/modules/knowledge/repository"
+	"mfncanvas/internal/platform/audit"
+	"mfncanvas/internal/shared/userprincipal"
 )
+
+// ResyncBuiltinKnowledge 由管理员手动补齐内置离线知识包，并在同一事务内原子记录强枚举审计日志。
+func ResyncBuiltinKnowledge(ctx context.Context, db *gorm.DB, actor userprincipal.Actor) (dto.BootstrapSummary, error) {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return dto.BootstrapSummary{}, err
+	}
+	return ensureBuiltinKnowledgeInternal(ctx, db, true, &actor)
+}
 
 // EnsureBuiltinKnowledge 幂等引导内嵌 MIT 离线知识包到 PostgreSQL。
 // 若相同 bundleHash 已存在且 force=false 则直接跳过；升级时只插入缺失条目并刷新源元信息，
 // 绝不覆盖管理员已设置的知识源停用状态（status）或条目审核状态（review_status）。
 func EnsureBuiltinKnowledge(ctx context.Context, db *gorm.DB, force bool) (dto.BootstrapSummary, error) {
+	return ensureBuiltinKnowledgeInternal(ctx, db, force, nil)
+}
+
+func ensureBuiltinKnowledgeInternal(ctx context.Context, db *gorm.DB, force bool, actor *userprincipal.Actor) (dto.BootstrapSummary, error) {
 	manifest, err := bundle.LoadManifest()
 	if err != nil {
 		return dto.BootstrapSummary{}, err
@@ -143,6 +157,13 @@ func EnsureBuiltinKnowledge(ctx context.Context, db *gorm.DB, force bool) (dto.B
 			return insertEntErr
 		}
 		summary.EntriesInserted = insertedEntries
+		if actor != nil {
+			return audit.AppendAdminAudit(tx, actor.ID, "knowledge.bundle.resync", string(audit.TargetTypeKnowledgeSource), "builtin", "手动补齐内置知识库离线包", map[string]any{
+				"bundleHash":      summary.BundleHash,
+				"sourcesInserted": summary.SourcesInserted,
+				"entriesInserted": summary.EntriesInserted,
+			})
+		}
 		return nil
 	})
 	if err != nil {

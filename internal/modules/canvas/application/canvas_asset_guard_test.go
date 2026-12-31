@@ -465,3 +465,161 @@ func TestCanvasApplicationRestoreHistoryAgentBusyAndDuplicateQuota(t *testing.T)
 		t.Fatalf("second duplicate exceeding count limit must return canvas_count_exceeded, got %v", err)
 	}
 }
+
+// TestSaveCanvasAllowsCharacterProductAndMediaConversionWithoutAssetBindingAndRegistersRefs 验证 T2.5：
+//  1. 新建角色卡（造型图 + 音色样本）、商品卡（多角度图）与 media-conversion 产出图未写入 user_assets 时，
+//     只要底层资源归属当前用户且为 ready，保存画布不报 409 canvas_media_assets_pending，且全部同步写入 resource_references 防 24h GC 误删；
+//  2. 普通 image 节点未绑定 assetId 时仍严格报 409 canvas_media_assets_pending；
+//  3. 角色卡/商品卡引用跨用户资源时仍严格报 canvas_resources_missing 拒绝。
+func TestSaveCanvasAllowsCharacterProductAndMediaConversionWithoutAssetBindingAndRegistersRefs(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	projects := newCanvasSyncTestProjects(store)
+	// 显式返回空 user_assets 集合，模拟角色卡/商品卡/预处理资源未入库 user_assets 的真实场景。
+	projects.ActiveAssets = func(_ *gorm.DB, _ string, _ []string) (map[string]string, error) {
+		return map[string]string{}, nil
+	}
+	const owner = "owner-anchor-no-409"
+	const canvasID = "canvas-anchor-no-409"
+	ctx := canvasSyncTestContext(owner)
+	now := time.Now().UTC()
+
+	for _, res := range []struct {
+		id, userID, kind, mime string
+	}{
+		{"res-char-outfit", owner, "image", "image/png"},
+		{"res-char-voice", owner, "audio", "audio/mpeg"},
+		{"res-prod-front", owner, "image", "image/png"},
+		{"res-mc-edge", owner, "image", "image/png"},
+		{"res-plain-img", owner, "image", "image/png"},
+		{"res-other-user", "other-owner", "image", "image/png"},
+	} {
+		if err := storagerepository.NewStore(store).CreateResource(&storagedto.Resource{
+			ID: res.id, UserID: res.userID, Kind: res.kind, Status: storagedto.ResourceStatusReady,
+			Provider: "local", ObjectKey: "anchor/" + res.id, MimeType: res.mime, Size: 64,
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed resource %s: %v", res.id, err)
+		}
+	}
+
+	createSyncTestCanvas(t, projects, ctx, canvasID)
+
+	charNode, _ := json.Marshal(map[string]any{
+		"id": "n-char", "type": "character", "title": "林晓",
+		"position": map[string]any{"x": 10, "y": 10},
+		"metadata": map[string]any{
+			"characterCard": map[string]any{
+				"name":                   "林晓",
+				"selectedOutfitId":       "outfit-1",
+				"voiceSampleResourceKey": "resource:res-char-voice",
+				"voiceSampleUrl":         "/api/resources/res-char-voice/file",
+				"outfits": []any{
+					map[string]any{
+						"id":         "outfit-1",
+						"label":      "日常装",
+						"storageKey": "resource:res-char-outfit",
+						"previewUrl": "/api/resources/res-char-outfit/file",
+					},
+				},
+			},
+		},
+	})
+	prodNode, _ := json.Marshal(map[string]any{
+		"id": "n-prod", "type": "product", "title": "保温杯",
+		"position": map[string]any{"x": 200, "y": 10},
+		"metadata": map[string]any{
+			"productCard": map[string]any{
+				"name":           "保温杯",
+				"activeImageIds": []any{"img-1"},
+				"images": []any{
+					map[string]any{
+						"id":         "img-1",
+						"angle":      "front",
+						"storageKey": "resource:res-prod-front",
+						"previewUrl": "/api/resources/res-prod-front/file",
+					},
+				},
+			},
+		},
+	})
+	mcNode, _ := json.Marshal(map[string]any{
+		"id": "n-mc", "type": "media-conversion", "title": "线稿转换",
+		"position": map[string]any{"x": 400, "y": 10},
+		"metadata": map[string]any{
+			"status":     "success",
+			"storageKey": "resource:res-mc-edge",
+			"content":    "/api/resources/res-mc-edge/file",
+			"mediaConversion": map[string]any{
+				"operation": "edge-canny",
+				"status":    "completed",
+			},
+		},
+	})
+
+	if _, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "m-anchor-save", BaseRevision: 1,
+		Operations: []document.Operation{
+			{Type: "create_node", Node: charNode},
+			{Type: "create_node", Node: prodNode},
+			{Type: "create_node", Node: mcNode},
+		},
+	}); err != nil {
+		t.Fatalf("expected character/product/media-conversion save succeed without 409, got: %v", err)
+	}
+
+	// 验证全部 4 个资源均已登记进 resource_references 防 24h GC 误删。
+	ownerID := sharedassets.CanvasProjectReferenceOwnerID(owner, canvasID)
+	var savedRefs []string
+	if err := store.Table("resource_references").
+		Where("owner_type = ? AND owner_id = ?", storagedto.ResourceReferenceOwnerCanvasProject, ownerID).
+		Order("resource_id ASC").
+		Pluck("resource_id", &savedRefs).Error; err != nil {
+		t.Fatalf("query resource_references: %v", err)
+	}
+	wantRefs := []string{"res-char-outfit", "res-char-voice", "res-mc-edge", "res-prod-front"}
+	if !reflect.DeepEqual(savedRefs, wantRefs) {
+		t.Fatalf("resource_references = %v, want %v", savedRefs, wantRefs)
+	}
+
+	// 普通 image 节点缺 assetId 仍必须严格报 409 canvas_media_assets_pending。
+	plainImgNode, _ := json.Marshal(map[string]any{
+		"id": "n-plain-img", "type": "image", "title": "未绑素材图片",
+		"position": map[string]any{"x": 600, "y": 10},
+		"metadata": map[string]any{
+			"storageKey": "resource:res-plain-img",
+			"content":    "/api/resources/res-plain-img/file",
+		},
+	})
+	var appErr *kernel.AppError
+	if _, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "m-plain-img-pending", BaseRevision: 2,
+		Operations: []document.Operation{{Type: "create_node", Node: plainImgNode}},
+	}); !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasMediaAssetsPending {
+		t.Fatalf("plain image without assetId must return canvas_media_assets_pending, got %v", err)
+	}
+
+	// 商品卡引用他人资源必须严格报 canvas_resources_missing。
+	crossUserProdNode, _ := json.Marshal(map[string]any{
+		"id": "n-prod-cross", "type": "product", "title": "越权商品",
+		"position": map[string]any{"x": 700, "y": 10},
+		"metadata": map[string]any{
+			"productCard": map[string]any{
+				"name":           "越权商品",
+				"activeImageIds": []any{"img-x"},
+				"images": []any{
+					map[string]any{
+						"id":         "img-x",
+						"angle":      "front",
+						"storageKey": "resource:res-other-user",
+					},
+				},
+			},
+		},
+	})
+	if _, err := projects.ApplyCanvasOperations(ctx, canvasID, canvassvc.CanvasOperationsRequest{
+		MutationID: "m-cross-user-prod", BaseRevision: 2,
+		Operations: []document.Operation{{Type: "create_node", Node: crossUserProdNode}},
+	}); !errors.As(err, &appErr) || appErr.Reason != kernel.ReasonCanvasResourcesMissing {
+		t.Fatalf("product card with other user's resource must return canvas_resources_missing, got %v", err)
+	}
+}

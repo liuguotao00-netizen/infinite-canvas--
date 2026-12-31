@@ -11,6 +11,7 @@ import (
 
 	"mfncanvas/internal/modules/knowledge/dto"
 	"mfncanvas/internal/modules/knowledge/model"
+	"mfncanvas/internal/shared/userprincipal"
 	"mfncanvas/internal/testutil/testdb"
 )
 
@@ -183,8 +184,9 @@ func TestAdminGovernancePreservesDisabledAndRejectedAcrossResync(t *testing.T) {
 	db := openKnowledgeTestDB(t)
 	ctx := context.Background()
 
+	adminActor := userprincipal.Actor{ID: "admin-test", Role: "admin"}
 	// 管理端手动新建、审核、编辑与统计
-	created, err := CreateAdminEntry(ctx, db, dto.AdminCreateEntryRequest{
+	created, err := CreateAdminEntry(ctx, db, adminActor, dto.AdminCreateEntryRequest{
 		KnowledgeDomain: "KB08",
 		EntryType:       "platform_rule",
 		Title:           "小红书封面构图测试条目",
@@ -194,10 +196,10 @@ func TestAdminGovernancePreservesDisabledAndRejectedAcrossResync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAdminEntry failed: %v", err)
 	}
-	if _, err := ReviewSystemEntry(ctx, db, created.ID, dto.ReviewRejected); err != nil {
+	if _, err := ReviewSystemEntry(ctx, db, adminActor, created.ID, dto.ReviewRejected); err != nil {
 		t.Fatalf("ReviewSystemEntry failed: %v", err)
 	}
-	if _, err := SetSystemSourceEnabled(ctx, db, created.SourceID, false); err != nil {
+	if _, err := SetSystemSourceEnabled(ctx, db, adminActor, created.SourceID, false); err != nil {
 		t.Fatalf("SetSystemSourceEnabled failed: %v", err)
 	}
 	stats, err := GetAdminStats(ctx, db)
@@ -297,9 +299,10 @@ func TestAdminImportJSONAndMarkdownDedupAndStylePresets(t *testing.T) {
 	db := openKnowledgeTestDB(t)
 	ctx := context.Background()
 
+	adminActor := userprincipal.Actor{ID: "admin-import", Role: "admin"}
 	// 1. JSON 批量导入 + 重复导入自动去重
 	jsonPayload := `{"entries":[{"title":"得物主图白底规则","guidance":"纯白底居中占画面 75%，禁止任何促销角标。","knowledgeDomain":"KB08","entryType":"platform_rule","platforms":["dewu"]},{"title":"得物主图白底规则","guidance":"纯白底居中占画面 75%，禁止任何促销角标。","knowledgeDomain":"KB08","entryType":"platform_rule","platforms":["dewu"]}]}`
-	first, err := ImportAdminEntries(ctx, db, dto.AdminImportEntriesRequest{
+	first, err := ImportAdminEntries(ctx, db, adminActor, dto.AdminImportEntriesRequest{
 		Format:              "json",
 		Content:             jsonPayload,
 		DefaultReviewStatus: dto.ReviewPending,
@@ -310,7 +313,7 @@ func TestAdminImportJSONAndMarkdownDedupAndStylePresets(t *testing.T) {
 	if first.Imported != 1 || first.Duplicates != 1 {
 		t.Fatalf("unexpected first import stats: %+v", first)
 	}
-	second, err := ImportAdminEntries(ctx, db, dto.AdminImportEntriesRequest{
+	second, err := ImportAdminEntries(ctx, db, adminActor, dto.AdminImportEntriesRequest{
 		SourceID: first.SourceID,
 		Format:   "json",
 		Content:  jsonPayload,
@@ -323,7 +326,7 @@ func TestAdminImportJSONAndMarkdownDedupAndStylePresets(t *testing.T) {
 	}
 
 	// 2. Markdown 拆条导入
-	mdRes, err := ImportAdminEntries(ctx, db, dto.AdminImportEntriesRequest{
+	mdRes, err := ImportAdminEntries(ctx, db, adminActor, dto.AdminImportEntriesRequest{
 		SourceName:    "短剧运营手册",
 		Format:        "markdown",
 		Content:       "## 竖屏字幕区\n底部 18% 留白不遮挡面部。\n\n## 角色服装锁定\n连续分镜保持外套与配饰一致。",
@@ -346,5 +349,133 @@ func TestAdminImportJSONAndMarkdownDedupAndStylePresets(t *testing.T) {
 	}
 	if len(styles) != 20 {
 		t.Fatalf("expected 20 active style presets, got %d", len(styles))
+	}
+}
+
+func TestSearchKnowledgeMultiPresetUnionMaxBoostAndKB19Switch(t *testing.T) {
+	// 1. 纯打分函数级验证：主图(+8) + 详情(+10) 并集取 maxBoost，共有 quality_rule 得 +10 而非 +18；
+	//    电商 + 短剧并选时两边正向加分且互不扣 -12。
+	qualityEntry := model.KnowledgeEntry{
+		ID: "ke-q", Scope: dto.ScopeSystem, KnowledgeDomain: "KB11",
+		EntryType: "quality_rule", Title: "通用质检规则", TrustLevel: dto.TrustFirstParty,
+	}
+	mainOnlyEntry := model.KnowledgeEntry{
+		ID: "ke-m", Scope: dto.ScopeSystem, KnowledgeDomain: "KB08",
+		EntryType: "platform_rule", Title: "首图规范", TrustLevel: dto.TrustFirstParty,
+	}
+	detailOnlyEntry := model.KnowledgeEntry{
+		ID: "ke-d", Scope: dto.ScopeSystem, KnowledgeDomain: "KB10",
+		EntryType: "detail_page_pattern", Title: "详情首屏结构", TrustLevel: dto.TrustFirstParty,
+	}
+	dramaEntry := model.KnowledgeEntry{
+		ID: "ke-sd", Scope: dto.ScopeSystem, KnowledgeDomain: "short_drama",
+		EntryType: "storyboard_rule", Title: "短剧竖屏构图", TrustLevel: dto.TrustFirstParty,
+	}
+
+	baseScore := scoreSystemEntry(qualityEntry, "", nil, "", "", "", nil) // 2 + 8 = 10
+	unionEcomSet := normalizeSearchPresets([]string{" AUTO ", "Ecommerce_Main", "ecommerce_detail", "ecommerce_main"})
+	if len(unionEcomSet) != 2 || !unionEcomSet[dto.PresetEcommerceMain] || !unionEcomSet[dto.PresetEcommerceDetail] {
+		t.Fatalf("unexpected normalized preset set: %+v", unionEcomSet)
+	}
+	if got := scoreSystemEntry(mainOnlyEntry, "", nil, "", "", "", unionEcomSet); got != baseScore+8 {
+		t.Fatalf("expected main-only entry score %d (+8), got %d", baseScore+8, got)
+	}
+	if got := scoreSystemEntry(detailOnlyEntry, "", nil, "", "", "", unionEcomSet); got != baseScore+10 {
+		t.Fatalf("expected detail-only entry score %d (+10), got %d", baseScore+10, got)
+	}
+	if got := scoreSystemEntry(qualityEntry, "", nil, "", "", "", unionEcomSet); got != baseScore+10 {
+		t.Fatalf("expected shared quality_rule maxBoost score %d (+10, not +18), got %d", baseScore+10, got)
+	}
+	if got := scoreSystemEntry(dramaEntry, "", nil, "", "", "", unionEcomSet); got != baseScore-12 {
+		t.Fatalf("expected short_drama penalized -12 when only ecommerce presets selected, got %d", got)
+	}
+
+	// 同时勾选电商主图 + 短剧：两边均获正向加分，互不扣 -12
+	ecomAndDramaSet := normalizeSearchPresets([]string{"ecommerce_main", "short_drama"})
+	if got := scoreSystemEntry(mainOnlyEntry, "", nil, "", "", "", ecomAndDramaSet); got != baseScore+8 {
+		t.Fatalf("expected ecommerce entry +8 without -12 penalty when combined with short_drama, got %d", got)
+	}
+	if got := scoreSystemEntry(dramaEntry, "", nil, "", "", "", ecomAndDramaSet); got != baseScore+26 {
+		t.Fatalf("expected short_drama entry +26 without -12 penalty when combined with ecommerce_main, got %d", got)
+	}
+
+	// 2. 端到端检索验证 KB19 行业品类树注入开关
+	db := openKnowledgeTestDB(t)
+	ctx := context.Background()
+
+	hasIndustryHit := func(hits []dto.SearchHit) bool {
+		for _, h := range hits {
+			if h.KnowledgeDomain == "KB19" && h.EntryType == "industry_method" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// (a) ecommerce_main + ecommerce_detail 并选 -> 允许注入 KB19
+	resUnionEcom, err := SearchKnowledge(ctx, db, dto.SearchInput{
+		Query:      "智能马桶 卫浴主图与详情页",
+		Presets:    []string{dto.PresetEcommerceMain, dto.PresetEcommerceDetail},
+		AutoSystem: true,
+		Limit:      6,
+	})
+	if err != nil {
+		t.Fatalf("SearchKnowledge union ecom failed: %v", err)
+	}
+	if !hasIndustryHit(resUnionEcom.Hits) {
+		t.Fatalf("expected KB19 industry_method injected for ecommerce_main+ecommerce_detail, got %+v", resUnionEcom.Hits)
+	}
+
+	// (b) ecommerce_main + short_drama 并选 -> 包含非 short_drama 场景，仍允许注入 KB19
+	resMixed, err := SearchKnowledge(ctx, db, dto.SearchInput{
+		Query:      "智能马桶 带货短剧主图",
+		Presets:    []string{dto.PresetEcommerceMain, dto.PresetShortDrama},
+		AutoSystem: true,
+		Limit:      6,
+	})
+	if err != nil {
+		t.Fatalf("SearchKnowledge mixed presets failed: %v", err)
+	}
+	if !hasIndustryHit(resMixed.Hits) {
+		t.Fatalf("expected KB19 industry_method injected when ecommerce_main+short_drama both selected, got %+v", resMixed.Hits)
+	}
+
+	// (c) 仅选 short_drama -> 跳过电商 KB19 注入
+	resDramaOnly, err := SearchKnowledge(ctx, db, dto.SearchInput{
+		Query:      "智能马桶 剧情道具",
+		Presets:    []string{dto.PresetShortDrama},
+		AutoSystem: true,
+		Limit:      6,
+	})
+	if err != nil {
+		t.Fatalf("SearchKnowledge short_drama only failed: %v", err)
+	}
+	if hasIndustryHit(resDramaOnly.Hits) {
+		t.Fatalf("expected KB19 industry_method skipped when only short_drama selected, got %+v", resDramaOnly.Hits)
+	}
+}
+
+func TestKnowledgeAdminWritesRequireAdminActor(t *testing.T) {
+	db := testdb.OpenTestDB(t)
+	ctx := context.Background()
+	nonAdmin := userprincipal.Actor{ID: "u-regular", Role: "user"}
+
+	if _, err := CreateAdminEntry(ctx, db, nonAdmin, dto.AdminCreateEntryRequest{Title: "t", Guidance: "g"}); err == nil {
+		t.Fatal("CreateAdminEntry must reject non-admin actor")
+	}
+	if _, err := ImportAdminEntries(ctx, db, nonAdmin, dto.AdminImportEntriesRequest{Format: "markdown", Content: "# h\nbody"}); err == nil {
+		t.Fatal("ImportAdminEntries must reject non-admin actor")
+	}
+	if _, err := SetSystemSourceEnabled(ctx, db, nonAdmin, "ks-1", false); err == nil {
+		t.Fatal("SetSystemSourceEnabled must reject non-admin actor")
+	}
+	if _, err := ReviewSystemEntry(ctx, db, nonAdmin, "ke-1", dto.ReviewApproved); err == nil {
+		t.Fatal("ReviewSystemEntry must reject non-admin actor")
+	}
+	if _, err := UpdateAdminEntry(ctx, db, nonAdmin, "ke-1", dto.AdminUpdateEntryRequest{}); err == nil {
+		t.Fatal("UpdateAdminEntry must reject non-admin actor")
+	}
+	if err := DeleteAdminEntry(ctx, db, nonAdmin, "ke-1"); err == nil {
+		t.Fatal("DeleteAdminEntry must reject non-admin actor")
 	}
 }

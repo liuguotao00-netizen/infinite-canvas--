@@ -18,6 +18,8 @@ type Deps struct {
 	RefreshLogCleanup func()
 	// OnChannelsSaved 在系统渠道保存事务提交后失效渠道路由缓存（由 bootstrap 注入 channels 的 Catalog.Invalidate）。
 	OnChannelsSaved func()
+	// PublicGenerationPolicy 读取生成域的公开策略只读投影（如是否开启服务端大图自动压缩）。
+	PublicGenerationPolicy func() settingsdto.PublicGenerationPolicy
 }
 
 // Service 承载设置聚合的读写、校验、脱敏与功能开关用例。

@@ -58,10 +58,27 @@ type PublicFeatureAvailability struct {
 	FrontendModelsEnabled       bool `json:"frontendModelsEnabled"`
 	PluginCenterEnabled         bool `json:"pluginCenterEnabled"`
 	SystemPluginsVisibleToUsers bool `json:"systemPluginsVisibleToUsers"`
+	LocalBridgeEnabled          bool `json:"localBridgeEnabled"`
 }
 
-// PublicSetting 公开配置。公开存储配置唯一来源为 /api/storage/config，不再在公开设置中投影 storage。
+// PublicGenerationPolicy 生成前置策略的只读公开投影，供前端按服务端配置对齐参考图上传阈值，不写入 public 配置行。
+type PublicGenerationPolicy struct {
+	ImageCompressEnabled bool `json:"imageCompressEnabled"`
+}
+
+// PublicSetting 前台公开配置（5 键：modelChannel / auth / site / features / generationPolicy）。
+// 公开存储配置唯一来源为 /api/storage/config，不再在公开设置中投影 storage。
 type PublicSetting struct {
+	ModelChannel     PublicModelChannelSetting `json:"modelChannel"`
+	Auth             PublicAuthSetting         `json:"auth"`
+	Site             PublicSiteSetting         `json:"site"`
+	Features         PublicFeatureAvailability `json:"features"`
+	GenerationPolicy PublicGenerationPolicy    `json:"generationPolicy"`
+}
+
+// AdminPublicSettingsPayload 管理端公开配置子域（GET/POST /api/admin/settings/public）纯粹 4 键对称 DTO，
+// 不含前台只读派生投影 generationPolicy。
+type AdminPublicSettingsPayload struct {
 	ModelChannel PublicModelChannelSetting `json:"modelChannel"`
 	Auth         PublicAuthSetting         `json:"auth"`
 	Site         PublicSiteSetting         `json:"site"`

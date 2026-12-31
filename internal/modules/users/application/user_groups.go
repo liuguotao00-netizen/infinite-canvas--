@@ -9,7 +9,6 @@ import (
 
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
-	usersrepository "mfncanvas/internal/modules/users/repository"
 	userssvc "mfncanvas/internal/modules/users/service"
 	audit "mfncanvas/internal/platform/audit"
 	kernel "mfncanvas/internal/platform/kernel"
@@ -28,7 +27,7 @@ func (svc Service) ListUserGroups(actor usersdto.Actor) (userssvc.UserGroupListV
 	if err := requireAdminActor(actor); err != nil {
 		return userssvc.UserGroupListView{}, err
 	}
-	groups, err := usersrepository.NewStore(store).ListUserGroups()
+	groups, err := userssvc.ListUserGroups(store)
 	if err != nil {
 		return userssvc.UserGroupListView{}, err
 	}
@@ -61,13 +60,14 @@ func (svc Service) CreateUserGroup(actor usersdto.Actor, req userssvc.UserGroupR
 		BadgeStyle:  userssvc.NormalizeBadgeStyle(req.BadgeStyle), SortOrder: req.SortOrder,
 		RatioBasisPoints: req.RatioBasisPoints, PointsPerUSDMicrocredits: req.PointsPerUSDMicrocredits,
 		PointsPerCNYMicrocredits: req.PointsPerCNYMicrocredits, AllChannels: req.AllChannels,
+		MaxCharacterCards: req.MaxCharacterCards, MaxProductCards: req.MaxProductCards,
 		ModelOverridesJSON: string(overrides), CreatedAt: now, UpdatedAt: now,
 	}
 	if err := store.Transaction(func(tx *gorm.DB) error {
-		if err := usersrepository.NewStore(tx).CreateUserGroup(&group, req.ChannelIDs); err != nil {
+		if err := userssvc.CreateUserGroupTx(tx, &group, req.ChannelIDs); err != nil {
 			return err
 		}
-		return audit.AppendAdminAudit(tx, actor.ID, "user_group.create", "user_group", group.ID, "创建用户组", map[string]any{"code": group.Code})
+		return audit.AppendAdminAudit(tx, actor.ID, "user_group.create", string(audit.TargetTypeUserGroup), group.ID, "创建用户组", map[string]any{"code": group.Code})
 	}); err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (svc Service) UpdateUserGroup(actor usersdto.Actor, id string, req userssvc
 	if err := userssvc.ValidateUserGroupRequest(req, false); err != nil {
 		return nil, err
 	}
-	group, err := usersrepository.NewStore(store).GetUserGroupByID(id)
+	group, err := userssvc.GetUserGroupByID(store, id)
 	if err != nil {
 		return nil, err
 	}
@@ -99,13 +99,15 @@ func (svc Service) UpdateUserGroup(actor usersdto.Actor, id string, req userssvc
 	group.PointsPerUSDMicrocredits = req.PointsPerUSDMicrocredits
 	group.PointsPerCNYMicrocredits = req.PointsPerCNYMicrocredits
 	group.AllChannels = req.AllChannels
+	group.MaxCharacterCards = req.MaxCharacterCards
+	group.MaxProductCards = req.MaxProductCards
 	group.ModelOverridesJSON = string(overrides)
 	group.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := store.Transaction(func(tx *gorm.DB) error {
-		if err := usersrepository.NewStore(tx).UpdateUserGroup(group, req.ChannelIDs); err != nil {
+		if err := userssvc.UpdateUserGroupTx(tx, group, req.ChannelIDs); err != nil {
 			return err
 		}
-		return audit.AppendAdminAudit(tx, actor.ID, "user_group.update", "user_group", group.ID, "更新用户组", map[string]any{"code": group.Code})
+		return audit.AppendAdminAudit(tx, actor.ID, "user_group.update", string(audit.TargetTypeUserGroup), group.ID, "更新用户组", map[string]any{"code": group.Code})
 	}); err != nil {
 		return nil, err
 	}
@@ -121,44 +123,40 @@ func (svc Service) DeleteUserGroup(actor usersdto.Actor, id string) error {
 		return err
 	}
 	return store.Transaction(func(tx *gorm.DB) error {
-		repo := usersrepository.NewStore(tx)
-		group, err := repo.LockUserGroupByIDTx(id)
+		group, err := userssvc.LockUserGroupByIDTx(tx, id)
 		if err != nil {
 			return err
 		}
 		if group.Code == usersdto.DefaultUserGroupCode {
 			return kernel.BadRequest("不能删除默认用户组")
 		}
-		count, err := repo.CountUsersInGroup(group.Code)
+		count, err := userssvc.CountUsersInGroupTx(tx, group.Code)
 		if err != nil {
 			return err
 		}
 		if count > 0 {
 			return kernel.NewBusinessError(kernel.ReasonUserGroupInUse, "用户组仍有用户，无法删除")
 		}
-		if svc.deps.CountMembershipProductsByGroup != nil {
-			if cards, err := svc.deps.CountMembershipProductsByGroup(tx, group.Code); err != nil {
-				return err
-			} else if cards > 0 {
-				return kernel.Conflict("仍有会员卡引用该用户组，无法删除")
-			}
+		if svc.deps.CountMembershipProductsByGroup == nil {
+			return kernel.InternalError("用户组会员商品引用检查依赖未初始化")
 		}
-		if allCards, err := repo.CountAllMembershipProductsByGroup(group.Code); err != nil {
+		if cards, err := svc.deps.CountMembershipProductsByGroup(tx, group.Code); err != nil {
 			return err
-		} else if allCards > 0 {
+		} else if cards > 0 {
 			return kernel.Conflict("仍有会员卡引用该用户组，无法删除")
 		}
-		if svc.deps.CountActiveMembershipPaymentOrdersByGroup != nil {
-			if activeOrders, err := svc.deps.CountActiveMembershipPaymentOrdersByGroup(tx, group.Code, time.Now().UTC()); err != nil {
-				return err
-			} else if activeOrders > 0 {
-				return kernel.Conflict("仍有未完成或未到期的会员支付订单引用该用户组，无法删除")
-			}
+		if svc.deps.CountActiveMembershipPaymentOrdersByGroup == nil {
+			return kernel.InternalError("用户组活跃会员订单引用检查依赖未初始化")
 		}
-		if err := repo.DeleteUserGroup(id); err != nil {
+		if activeOrders, err := svc.deps.CountActiveMembershipPaymentOrdersByGroup(tx, group.Code, time.Now().UTC()); err != nil {
+			return err
+		} else if activeOrders > 0 {
+			return kernel.Conflict("仍有未完成或未到期的会员支付订单引用该用户组，无法删除")
+		}
+		if err := userssvc.DeleteUserGroupTx(tx, id); err != nil {
 			return err
 		}
-		return audit.AppendAdminAudit(tx, actor.ID, "user_group.delete", "user_group", id, "删除用户组", map[string]any{"code": group.Code})
+		return audit.AppendAdminAudit(tx, actor.ID, "user_group.delete", string(audit.TargetTypeUserGroup), id, "删除用户组", map[string]any{"code": group.Code})
 	})
 }
 
@@ -169,21 +167,22 @@ func (svc Service) EffectiveUserGroupCodeForUser(store *gorm.DB, user usersdto.U
 }
 
 // EffectiveUserGroupCodeWith 允许只持有会员解析函数的调用方复用同一生效用户组规则。
-// 会员读取失败必须显式向上返回错误（fail-closed），避免报价/权限/权益降级到基础组。
+// 会员解析依赖缺失或读取失败必须显式向上返回错误（fail-closed），避免报价/权限/权益降级到基础组。
 func EffectiveUserGroupCodeWith(store *gorm.DB, user usersdto.User, now time.Time, activeMembership func(*gorm.DB, string, time.Time) (string, string, bool, error)) (string, string, error) {
+	if activeMembership == nil {
+		return "", "", kernel.InternalError("活跃会员查询依赖未初始化")
+	}
 	code := strings.TrimSpace(user.UserGroup)
 	if code == "" {
 		code = usersdto.DefaultUserGroupCode
 	}
 	endsAt := ""
-	if activeMembership != nil {
-		groupCode, groupEnd, ok, err := activeMembership(store, user.ID, now)
-		if err != nil {
-			return "", "", err
-		}
-		if ok {
-			return groupCode, groupEnd, nil
-		}
+	groupCode, groupEnd, ok, err := activeMembership(store, user.ID, now)
+	if err != nil {
+		return "", "", err
+	}
+	if ok {
+		return groupCode, groupEnd, nil
 	}
 	if user.MembershipUntil != "" {
 		if until, err := time.Parse(time.RFC3339, user.MembershipUntil); err == nil && now.Before(until) && code != usersdto.DefaultUserGroupCode {
@@ -203,14 +202,14 @@ func (svc Service) AdminSetUserGroup(actor usersdto.Actor, userID, groupCode str
 	if code == "" {
 		code = usersdto.DefaultUserGroupCode
 	}
-	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
+	group, err := userssvc.GetUserGroupByCode(store, code)
 	if err != nil {
 		return userssvc.AdminSetUserGroupResult{}, err
 	}
 	if group == nil {
 		return userssvc.AdminSetUserGroupResult{}, kernel.NotFound("用户组不存在")
 	}
-	user, ok, err := usersrepository.NewStore(store).GetUserByID(strings.TrimSpace(userID))
+	user, ok, err := userssvc.GetUserByID(store, strings.TrimSpace(userID))
 	if err != nil {
 		return userssvc.AdminSetUserGroupResult{}, err
 	}
@@ -218,10 +217,10 @@ func (svc Service) AdminSetUserGroup(actor usersdto.Actor, userID, groupCode str
 		return userssvc.AdminSetUserGroupResult{}, kernel.NotFound("用户不存在")
 	}
 	if err := store.Transaction(func(tx *gorm.DB) error {
-		if err := usersrepository.NewStore(tx).UpdateUserGroupCode(user.ID, group.Code); err != nil {
+		if err := userssvc.UpdateUserGroupCodeTx(tx, user.ID, group.Code); err != nil {
 			return err
 		}
-		return audit.AppendAdminAudit(tx, actor.ID, "user.set_group", "user", user.ID, "设置用户组", map[string]any{"groupCode": group.Code})
+		return audit.AppendAdminAudit(tx, actor.ID, "user.set_group", string(audit.TargetTypeUser), user.ID, "设置用户组", map[string]any{"groupCode": group.Code})
 	}); err != nil {
 		return userssvc.AdminSetUserGroupResult{}, err
 	}
@@ -240,7 +239,7 @@ func ResolvePublicUserGroup(store *gorm.DB, user usersdto.User, now time.Time, a
 	if err != nil {
 		return usersdto.PublicUserGroup{}, err
 	}
-	group, err := usersrepository.NewStore(store).GetUserGroupByCode(code)
+	group, err := userssvc.GetUserGroupByCode(store, code)
 	if err != nil {
 		return usersdto.PublicUserGroup{}, err
 	}

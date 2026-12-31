@@ -34,12 +34,22 @@ func (svc Service) PublicSettings() (settingsdto.PublicSetting, error) {
 		return settingsdto.PublicSetting{}, err
 	}
 	settings.Public.Features = features
+	settings.Public.GenerationPolicy = svc.publicGenerationPolicy()
 	return settings.Public, nil
 }
 
-// AdminPublicSettings 返回管理端公开配置子域视图（GET /api/admin/settings/public）。
-func (svc Service) AdminPublicSettings() (settingsdto.PublicSetting, error) {
-	return svc.PublicSettings()
+// AdminPublicSettings 返回管理端公开配置子域纯粹 4 键视图（GET /api/admin/settings/public）。
+func (svc Service) AdminPublicSettings() (settingsdto.AdminPublicSettingsPayload, error) {
+	public, err := svc.PublicSettings()
+	if err != nil {
+		return settingsdto.AdminPublicSettingsPayload{}, err
+	}
+	return settingsdto.AdminPublicSettingsPayload{
+		ModelChannel: public.ModelChannel,
+		Auth:         public.Auth,
+		Site:         public.Site,
+		Features:     public.Features,
+	}, nil
 }
 
 // AdminBasicSettings 返回管理端基础设置子域脱敏视图（GET /api/admin/settings/basic）。
@@ -100,8 +110,8 @@ func (svc Service) SaveAdminSiteSettings(actorID string, site settingsdto.Public
 }
 
 // SaveAdminPublicSettings 只更新公开配置页负责的字段（提示词等），
-// 用户访问开关与站点展示保持原样；公开响应永不下发系统渠道信息。
-func (svc Service) SaveAdminPublicSettings(actorID string, public settingsdto.PublicSetting) (settingsdto.PublicSetting, error) {
+// 用户访问开关与站点展示保持原样；返回纯粹 4 键管理端子域视图且永不下发系统渠道信息。
+func (svc Service) SaveAdminPublicSettings(actorID string, public settingsdto.AdminPublicSettingsPayload) (settingsdto.AdminPublicSettingsPayload, error) {
 	saved, err := svc.updateSettingsAudited(actorID, "settings.public.update", "public", "保存公开设置", func(tx *gorm.DB, current *settingsdto.Settings) error {
 		input := public.ModelChannel
 		modelChannel := &current.Public.ModelChannel
@@ -116,9 +126,14 @@ func (svc Service) SaveAdminPublicSettings(actorID string, public settingsdto.Pu
 		return nil
 	})
 	if err != nil {
-		return settingsdto.PublicSetting{}, err
+		return settingsdto.AdminPublicSettingsPayload{}, err
 	}
-	return saved.Public, nil
+	return settingsdto.AdminPublicSettingsPayload{
+		ModelChannel: saved.Public.ModelChannel,
+		Auth:         saved.Public.Auth,
+		Site:         saved.Public.Site,
+		Features:     saved.Public.Features,
+	}, nil
 }
 
 // SaveAdminBasicSettings 更新基础设置（访问开关、登录协议与 AI 日志）并返回规范化后的本域最小 DTO。
@@ -235,6 +250,7 @@ func publicFeatureAvailability(db *gorm.DB) (settingsdto.PublicFeatureAvailabili
 		FrontendModelsEnabled:       features.FrontendModelsEnabled,
 		PluginCenterEnabled:         features.PluginCenterEnabled,
 		SystemPluginsVisibleToUsers: features.SystemPluginsVisibleToUsers,
+		LocalBridgeEnabled:          features.LocalBridgeEnabled,
 	}, nil
 }
 
@@ -255,6 +271,13 @@ func (svc Service) refreshLogCleanup() {
 	if svc.deps.RefreshLogCleanup != nil {
 		svc.deps.RefreshLogCleanup()
 	}
+}
+
+func (svc Service) publicGenerationPolicy() settingsdto.PublicGenerationPolicy {
+	if svc.deps.PublicGenerationPolicy != nil {
+		return svc.deps.PublicGenerationPolicy()
+	}
+	return settingsdto.PublicGenerationPolicy{}
 }
 
 // mutateSettingsAudited 面向无需在回调中额外查询 DB 的纯内存分区配置修改，复用统一事务加锁与审计逻辑。

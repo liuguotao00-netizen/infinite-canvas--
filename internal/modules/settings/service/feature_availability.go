@@ -18,6 +18,7 @@ const (
 	FeatureFrontendModels = "frontendModels"
 	FeaturePluginCenter   = "pluginCenter"
 	FeatureSystemPlugins  = "systemPluginsVisibleToUsers"
+	FeatureLocalBridge    = "localBridge"
 )
 
 // FeatureAvailability 功能开放开关，存 settings key=feature_availability。
@@ -26,6 +27,7 @@ type FeatureAvailability struct {
 	FrontendModelsEnabled       bool `json:"frontendModelsEnabled"`
 	PluginCenterEnabled         bool `json:"pluginCenterEnabled"`
 	SystemPluginsVisibleToUsers bool `json:"systemPluginsVisibleToUsers"`
+	LocalBridgeEnabled          bool `json:"localBridgeEnabled"`
 }
 
 // DefaultFeatureAvailability 缺配置时的产品默认值。
@@ -35,6 +37,7 @@ func DefaultFeatureAvailability() FeatureAvailability {
 		FrontendModelsEnabled:       false,
 		PluginCenterEnabled:         false,
 		SystemPluginsVisibleToUsers: true,
+		LocalBridgeEnabled:          false,
 	}
 }
 
@@ -65,6 +68,8 @@ func (value FeatureAvailability) Enabled(name string) (bool, error) {
 		return value.PluginCenterEnabled, nil
 	case FeatureSystemPlugins:
 		return value.SystemPluginsVisibleToUsers, nil
+	case FeatureLocalBridge, "localBridgeEnabled":
+		return value.LocalBridgeEnabled, nil
 	default:
 		return false, errors.New("未知功能开放配置")
 	}
@@ -76,6 +81,7 @@ type FeatureAvailabilityPatch struct {
 	FrontendModelsEnabled       *bool `json:"frontendModelsEnabled"`
 	PluginCenterEnabled         *bool `json:"pluginCenterEnabled"`
 	SystemPluginsVisibleToUsers *bool `json:"systemPluginsVisibleToUsers"`
+	LocalBridgeEnabled          *bool `json:"localBridgeEnabled"`
 }
 
 // ApplyFeatureAvailabilityPatch 在当前配置上覆盖传入字段。
@@ -91,6 +97,9 @@ func ApplyFeatureAvailabilityPatch(current FeatureAvailability, patch FeatureAva
 	}
 	if patch.SystemPluginsVisibleToUsers != nil {
 		current.SystemPluginsVisibleToUsers = *patch.SystemPluginsVisibleToUsers
+	}
+	if patch.LocalBridgeEnabled != nil {
+		current.LocalBridgeEnabled = *patch.LocalBridgeEnabled
 	}
 	return current
 }

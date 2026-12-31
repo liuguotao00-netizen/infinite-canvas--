@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	storageservice "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/anchorcard"
 	sharedassets "mfncanvas/internal/shared/assets"
 	"slices"
 	"sort"
@@ -20,6 +21,9 @@ type CanvasMediaAssetReference struct {
 	AssetID    string
 	ResourceID string
 	NodeID     string
+	// RequiresAssetBinding 为 true 时表示该主媒体节点必须绑定活跃 user_assets 记录（如普通 image/video/audio/panorama）；
+	// 角色卡造型图/音色、商品卡多角度图及本地预处理 media-conversion 产出图直接归属 resources，设为 false，仅校验本人 ready 资源并写入 resource_references。
+	RequiresAssetBinding bool
 }
 
 // CanvasAssetReference 是画布文档中的一条素材/资源引用；Scope 区分主媒体、历史版本与预览/其他引用。
@@ -68,17 +72,39 @@ func CanvasMediaAssetReferencesFromDoc(payload map[string]any) ([]CanvasMediaAss
 		if node == nil {
 			return
 		}
+		nodeID := canvasStringValue(node["id"])
 		nodeType := canvasStringValue(node["type"])
+		metadata, _ := node["metadata"].(map[string]any)
+		if nodeType == "character" || nodeType == "product" {
+			// 角色卡服装图、音色样本与商品卡多角度图独立归属锚点卡库，无需写入 user_assets，
+			// 仅校验本人 ready 资源归属并纳入 resource_references 防 24h GC 误删。
+			imgKeys, audioKeys := anchorcard.AllReferencedMediaResources(nodeType, metadata)
+			for _, rawKey := range append(imgKeys, audioKeys...) {
+				if resourceID := storageservice.ParseResourceID(rawKey); resourceID != "" {
+					references = append(references, CanvasMediaAssetReference{
+						ResourceID:           resourceID,
+						NodeID:               nodeID,
+						RequiresAssetBinding: false,
+					})
+					resourceIDs[resourceID] = struct{}{}
+				}
+			}
+			return
+		}
 		if !isCanvasMediaKind(nodeType) {
 			return
 		}
-		metadata, _ := node["metadata"].(map[string]any)
 		resourceID := firstCanvasResourceID(canvasStringValue(metadata["storageKey"]), canvasStringValue(metadata["content"]))
 		if resourceID == "" {
 			return
 		}
+		assetID := strings.TrimSpace(canvasStringValue(metadata["assetId"]))
+		requiresBinding := strings.ToLower(strings.TrimSpace(nodeType)) != "media-conversion"
 		references = append(references, CanvasMediaAssetReference{
-			AssetID: strings.TrimSpace(canvasStringValue(metadata["assetId"])), ResourceID: resourceID, NodeID: canvasStringValue(node["id"]),
+			AssetID:              assetID,
+			ResourceID:           resourceID,
+			NodeID:               nodeID,
+			RequiresAssetBinding: requiresBinding,
 		})
 		resourceIDs[resourceID] = struct{}{}
 	}
@@ -150,6 +176,14 @@ func CanvasAssetReferences(raw json.RawMessage) ([]CanvasAssetReference, error) 
 			if drawingResourceID := firstCanvasResourceID(canvasStringValue(metadata["drawingStorageKey"])); drawingResourceID != "" {
 				add(CanvasAssetReference{ResourceID: drawingResourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
 			}
+		} else if nodeType == "character" || nodeType == "product" {
+			// 角色卡/商品卡嵌套的所有服装定妆照、音色样本与多角度商品图均升格为 Primary 主媒体引用，阻断素材库误删在用资源。
+			imgKeys, audioKeys := anchorcard.AllReferencedMediaResources(nodeType, metadata)
+			for _, rawKey := range append(imgKeys, audioKeys...) {
+				if resourceID := storageservice.ParseResourceID(rawKey); resourceID != "" {
+					add(CanvasAssetReference{ResourceID: resourceID, NodeID: nodeID, Scope: CanvasAssetReferenceScopePrimary})
+				}
+			}
 		} else {
 			// 非媒体节点（如文本节点）正文内嵌的 /api/resources/<id> 与 resource:<id> 属于画布主内容引用，
 			// 必须纳入反向素材守卫，防止删除素材时漏检文本节点引用。
@@ -203,7 +237,7 @@ func CanvasAssetReferences(raw json.RawMessage) ([]CanvasAssetReference, error) 
 		}
 		for key, value := range metadata {
 			switch key {
-			case "assetId", "storageKey", "content", "mediaVersions", "imageRotation":
+			case "assetId", "storageKey", "content", "mediaVersions", "imageRotation", "characterCard", "productCard":
 				continue
 			}
 			collectCanvasPreviewReferences(value, nodeID, add)
@@ -370,7 +404,7 @@ func canvasStringValue(value any) string {
 
 func isCanvasMediaKind(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "image", "video", "audio", "panorama":
+	case "image", "video", "audio", "panorama", "media-conversion":
 		return true
 	default:
 		return false

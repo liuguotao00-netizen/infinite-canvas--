@@ -4,12 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	storagesvc "mfncanvas/internal/modules/storage/service"
 	usersdto "mfncanvas/internal/modules/users/dto"
 	usersmodel "mfncanvas/internal/modules/users/model"
 	usersrepository "mfncanvas/internal/modules/users/repository"
@@ -71,6 +72,10 @@ func toUserVoiceDTO(record usersmodel.UserVoice) usersdto.UserVoice {
 	}
 }
 
+func extractUserVoiceStructuredResourceIDs(record usersmodel.UserVoice) []string {
+	return extractResourceIDsFromKeys([]string{record.SampleResourceKey, record.SampleURL})
+}
+
 func validateUserVoiceRecord(record *usersmodel.UserVoice) error {
 	record.Name = strings.TrimSpace(record.Name)
 	if record.Name == "" {
@@ -100,9 +105,9 @@ func validateUserVoiceRecord(record *usersmodel.UserVoice) error {
 	if utf8.RuneCountInString(record.PreviewText) > maxUserVoicePreviewLen {
 		return kernel.BadRequest("试听文本不能超过 500 个字符")
 	}
-	record.SampleResourceKey = strings.TrimSpace(record.SampleResourceKey)
-	if utf8.RuneCountInString(record.SampleResourceKey) > 255 {
-		return kernel.BadRequest("参考音频资源键过长")
+	var err error
+	if record.SampleResourceKey, err = validateResourceKeyField(record.SampleResourceKey, "参考音频"); err != nil {
+		return err
 	}
 	record.SampleURL = strings.TrimSpace(record.SampleURL)
 	if err := validateUserVoiceSampleURL(record.SampleURL); err != nil {
@@ -142,26 +147,6 @@ func validateUserVoiceSampleURL(raw string) error {
 	return nil
 }
 
-// validateUserVoiceResourceOwnership 当音色绑定 resource:<id> 托管样本时，校验该资源存在且归属当前用户（防越权引用）。
-func validateUserVoiceResourceOwnership(ctx context.Context, db *gorm.DB, userID, resourceKey string) error {
-	clean := strings.TrimSpace(resourceKey)
-	if clean == "" || !strings.HasPrefix(clean, "resource:") {
-		return nil
-	}
-	resourceID := strings.TrimSpace(strings.TrimPrefix(clean, "resource:"))
-	if resourceID == "" {
-		return kernel.BadRequest("参考音频资源键无效")
-	}
-	owned, err := storagesvc.UserOwnsResource(db.WithContext(ctx), userID, resourceID)
-	if err != nil {
-		return err
-	}
-	if !owned {
-		return kernel.Forbidden("参考音频资源不存在或无权引用")
-	}
-	return nil
-}
-
 // ListCurrentUserVoices 返回当前用户的个人音色库列表（收藏优先，按更新时间倒序）。
 func ListCurrentUserVoices(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser) ([]usersdto.UserVoice, error) {
 	records, err := usersrepository.NewStore(db).ListUserVoices(ctx, actor.ID)
@@ -175,16 +160,24 @@ func ListCurrentUserVoices(ctx context.Context, db *gorm.DB, actor userprincipal
 	return result, nil
 }
 
-// CreateCurrentUserVoice 为当前用户创建新的个人音色记录。
-func CreateCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser, req usersdto.CreateUserVoiceRequest) (usersdto.UserVoice, error) {
-	repo := usersrepository.NewStore(db)
-	count, err := repo.CountUserVoices(ctx, actor.ID)
+// ResolveCurrentUserVoice 通过单条 SQL（LIMIT 1）按记录 ID 或 provider voiceId 精确查找当前用户的单条音色。
+func ResolveCurrentUserVoice(ctx context.Context, db *gorm.DB, userID, voiceID string) (usersdto.UserVoice, error) {
+	target := strings.TrimSpace(voiceID)
+	if target == "" {
+		return usersdto.UserVoice{}, kernel.BadRequest("音色 ID 不能为空")
+	}
+	record, found, err := usersrepository.NewStore(db).FindUserVoiceByIDOrVoiceID(ctx, strings.TrimSpace(userID), target)
 	if err != nil {
 		return usersdto.UserVoice{}, err
 	}
-	if count >= maxUserVoicesPerAccount {
-		return usersdto.UserVoice{}, kernel.Conflict("个人音色库已达上限（200 条），请先清理后再新建")
+	if !found {
+		return usersdto.UserVoice{}, kernel.NotFound(fmt.Sprintf("未在当前账号的个人音色库中找到音色：%s", target))
 	}
+	return toUserVoiceDTO(record), nil
+}
+
+// CreateCurrentUserVoice 事务外批量校验音频资源归属/ready/audio MIME，事务内先锁 users 行防并发超限并显式同步 verifiedResourceIDs。
+func CreateCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser, req usersdto.CreateUserVoiceRequest) (usersdto.UserVoice, error) {
 	id, err := newUserVoiceID()
 	if err != nil {
 		return usersdto.UserVoice{}, err
@@ -214,83 +207,142 @@ func CreateCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipa
 	if err := validateUserVoiceRecord(&record); err != nil {
 		return usersdto.UserVoice{}, err
 	}
-	if err := validateUserVoiceResourceOwnership(ctx, db, actor.ID, record.SampleResourceKey); err != nil {
+	verifiedAudioIDs := extractUserVoiceStructuredResourceIDs(record)
+	if err := verifyOwnedAnchorMediaResourcesByIDs(ctx, db, actor.ID, nil, verifiedAudioIDs); err != nil {
 		return usersdto.UserVoice{}, err
 	}
-	created, err := repo.CreateUserVoice(ctx, record)
-	if err != nil {
+	var created usersmodel.UserVoice
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := usersrepository.NewStore(tx)
+		// 锁序第 1 级：锁定 users 行串行化个人音色 200 条配额校验。
+		if err := repo.LockUserRowForUpdateTx(ctx, tx, actor.ID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return kernel.Unauthorized("用户不存在或已失效")
+			}
+			return err
+		}
+		count, err := repo.CountUserVoicesTx(ctx, tx, actor.ID)
+		if err != nil {
+			return err
+		}
+		if count >= maxUserVoicesPerAccount {
+			return kernel.Conflict("个人音色库已达上限（200 条），请先清理后再新建")
+		}
+		created, err = repo.CreateUserVoiceTx(ctx, tx, record, verifiedAudioIDs)
+		return err
+	}); err != nil {
 		return usersdto.UserVoice{}, err
 	}
 	return toUserVoiceDTO(created), nil
 }
 
-// UpdateCurrentUserVoice 局部更新当前用户已有的个人音色记录。
-func UpdateCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser, id string, req usersdto.UpdateUserVoiceRequest) (usersdto.UserVoice, error) {
+// UpdateCurrentUserVoice 单事务 FOR UPDATE 更新个人音色，仅对新引入的音频资源做增量归属/MIME 校验，
+// 显式同步 verifiedResourceIDs 并返回脱引的 detachedIDs 供上层回收。
+func UpdateCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser, id string, req usersdto.UpdateUserVoiceRequest) (usersdto.UserVoice, []string, error) {
 	voiceID := strings.TrimSpace(id)
 	if voiceID == "" {
-		return usersdto.UserVoice{}, kernel.BadRequest("缺少音色 ID")
+		return usersdto.UserVoice{}, nil, kernel.BadRequest("缺少音色 ID")
 	}
-	repo := usersrepository.NewStore(db)
-	record, found, err := repo.GetUserVoice(ctx, actor.ID, voiceID)
-	if err != nil {
-		return usersdto.UserVoice{}, err
+
+	var (
+		updated     usersmodel.UserVoice
+		detachedIDs []string
+	)
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := usersrepository.NewStore(tx)
+		record, found, err := repo.GetUserVoiceForUpdateTx(ctx, tx, actor.ID, voiceID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return kernel.NotFound("音色记录不存在")
+		}
+		oldIDs := extractUserVoiceStructuredResourceIDs(record)
+		oldIDSet := makeResourceIDSet(oldIDs)
+
+		if req.Name != nil {
+			record.Name = *req.Name
+		}
+		if req.Provider != nil {
+			record.Provider = *req.Provider
+		}
+		if req.VoiceID != nil {
+			record.VoiceID = *req.VoiceID
+		}
+		if req.SourceType != nil {
+			record.SourceType = *req.SourceType
+		}
+		if req.Description != nil {
+			record.Description = *req.Description
+		}
+		if req.PreviewText != nil {
+			record.PreviewText = *req.PreviewText
+		}
+		if req.SampleResourceKey != nil {
+			record.SampleResourceKey = *req.SampleResourceKey
+		}
+		if req.SampleURL != nil {
+			record.SampleURL = *req.SampleURL
+		}
+		if req.IsFavorite != nil {
+			record.IsFavorite = *req.IsFavorite
+		}
+		if err := validateUserVoiceRecord(&record); err != nil {
+			return err
+		}
+		newIDs := extractUserVoiceStructuredResourceIDs(record)
+		addedAudioIDs := filterAddedResourceIDs(newIDs, oldIDSet)
+		if err := verifyOwnedAnchorMediaResourcesByIDs(ctx, tx, actor.ID, nil, addedAudioIDs); err != nil {
+			return err
+		}
+		record.UpdatedAt = userVoiceTimestamp()
+		updated, err = repo.UpdateUserVoiceTx(ctx, tx, record, newIDs)
+		if err != nil {
+			return err
+		}
+		detachedIDs = diffDetachedResourceIDs(oldIDs, newIDs)
+		return nil
+	}); err != nil {
+		return usersdto.UserVoice{}, nil, err
 	}
-	if !found {
-		return usersdto.UserVoice{}, kernel.NotFound("音色记录不存在")
-	}
-	if req.Name != nil {
-		record.Name = *req.Name
-	}
-	if req.Provider != nil {
-		record.Provider = *req.Provider
-	}
-	if req.VoiceID != nil {
-		record.VoiceID = *req.VoiceID
-	}
-	if req.SourceType != nil {
-		record.SourceType = *req.SourceType
-	}
-	if req.Description != nil {
-		record.Description = *req.Description
-	}
-	if req.PreviewText != nil {
-		record.PreviewText = *req.PreviewText
-	}
-	if req.SampleResourceKey != nil {
-		record.SampleResourceKey = *req.SampleResourceKey
-	}
-	if req.SampleURL != nil {
-		record.SampleURL = *req.SampleURL
-	}
-	if req.IsFavorite != nil {
-		record.IsFavorite = *req.IsFavorite
-	}
-	if err := validateUserVoiceRecord(&record); err != nil {
-		return usersdto.UserVoice{}, err
-	}
-	if err := validateUserVoiceResourceOwnership(ctx, db, actor.ID, record.SampleResourceKey); err != nil {
-		return usersdto.UserVoice{}, err
-	}
-	record.UpdatedAt = userVoiceTimestamp()
-	updated, err := repo.UpdateUserVoice(ctx, record)
-	if err != nil {
-		return usersdto.UserVoice{}, err
-	}
-	return toUserVoiceDTO(updated), nil
+	return toUserVoiceDTO(updated), detachedIDs, nil
 }
 
-// DeleteCurrentUserVoice 删除当前用户的指定个人音色记录。
-func DeleteCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser, id string) error {
+// DeleteCurrentUserVoice 单事务锁行提取脱引音频资源，解绑同用户关联该音色的角色卡（含 definition_json.voiceId），
+// 删除音色并清空其全部 resource_references，返回脱引的 detachedIDs 供上层回收。
+func DeleteCurrentUserVoice(ctx context.Context, db *gorm.DB, actor userprincipal.AuthUser, id string) ([]string, error) {
 	voiceID := strings.TrimSpace(id)
 	if voiceID == "" {
-		return kernel.BadRequest("缺少音色 ID")
+		return nil, kernel.BadRequest("缺少音色 ID")
 	}
-	deleted, err := usersrepository.NewStore(db).DeleteUserVoice(ctx, actor.ID, voiceID)
-	if err != nil {
-		return err
+	var detachedIDs []string
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := usersrepository.NewStore(tx)
+		record, found, err := repo.GetUserVoiceForUpdateTx(ctx, tx, actor.ID, voiceID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return kernel.NotFound("音色记录不存在")
+		}
+		voiceKeys := []string{record.ID}
+		if trimmedProviderVID := strings.TrimSpace(record.VoiceID); trimmedProviderVID != "" {
+			voiceKeys = append(voiceKeys, trimmedProviderVID)
+		}
+		if err := repo.UnbindVoiceFromCharacterCardsTx(ctx, tx, actor.ID, voiceKeys); err != nil {
+			return err
+		}
+		deleted, err := repo.DeleteUserVoiceTx(ctx, tx, actor.ID, voiceID)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return kernel.NotFound("音色记录不存在")
+		}
+		detachedIDs = extractUserVoiceStructuredResourceIDs(record)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if !deleted {
-		return kernel.NotFound("音色记录不存在")
-	}
-	return nil
+	return detachedIDs, nil
 }

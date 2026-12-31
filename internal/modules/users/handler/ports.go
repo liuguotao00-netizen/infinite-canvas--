@@ -11,12 +11,13 @@ import (
 
 // 按用例显式绑定依赖，处理请求时不再查找服务。
 type Endpoints struct {
-	UserFromContext    func(ctx context.Context) (AuthUser, bool)
-	AssetsUseCases     AssetsUseCases
-	UserAssetsUseCases UserAssetsUseCases
-	UserDataUseCases   UserDataUseCases
-	UserGroupsUseCases UserGroupsUseCases
-	UserVoicesUseCases UserVoicesUseCases
+	UserFromContext     func(ctx context.Context) (AuthUser, bool)
+	AssetsUseCases      AssetsUseCases
+	UserAssetsUseCases  UserAssetsUseCases
+	UserDataUseCases    UserDataUseCases
+	UserGroupsUseCases  UserGroupsUseCases
+	UserVoicesUseCases  UserVoicesUseCases
+	AnchorCardsUseCases AnchorCardsUseCases
 }
 
 type AssetsUseCases struct {
@@ -56,4 +57,18 @@ type UserVoicesUseCases struct {
 	CreateUserVoice func(ctx context.Context, actor AuthUser, req usersdto.CreateUserVoiceRequest) (usersdto.UserVoice, error)
 	UpdateUserVoice func(ctx context.Context, actor AuthUser, id string, req usersdto.UpdateUserVoiceRequest) (usersdto.UserVoice, error)
 	DeleteUserVoice func(ctx context.Context, actor AuthUser, id string) error
+}
+
+// AnchorCardsUseCases 绑定独立角色卡库与商品卡库 CRUD 用例。
+type AnchorCardsUseCases struct {
+	ListCharacterCards  func(ctx context.Context, actor AuthUser, filter usersdto.CharacterCardListFilter) (usersdto.CharacterCardListResponse, error)
+	CreateCharacterCard func(ctx context.Context, actor AuthUser, req usersdto.SaveCharacterCardRequest) (usersdto.CharacterCardDTO, error)
+	GetCharacterCard    func(ctx context.Context, actor AuthUser, id string) (usersdto.CharacterCardDTO, error)
+	UpdateCharacterCard func(ctx context.Context, actor AuthUser, id string, req usersdto.SaveCharacterCardRequest) (usersdto.CharacterCardDTO, error)
+	DeleteCharacterCard func(ctx context.Context, actor AuthUser, id string) error
+	ListProductCards    func(ctx context.Context, actor AuthUser, filter usersdto.ProductCardListFilter) (usersdto.ProductCardListResponse, error)
+	CreateProductCard   func(ctx context.Context, actor AuthUser, req usersdto.SaveProductCardRequest) (usersdto.ProductCardDTO, error)
+	GetProductCard      func(ctx context.Context, actor AuthUser, id string) (usersdto.ProductCardDTO, error)
+	UpdateProductCard   func(ctx context.Context, actor AuthUser, id string, req usersdto.SaveProductCardRequest) (usersdto.ProductCardDTO, error)
+	DeleteProductCard   func(ctx context.Context, actor AuthUser, id string) error
 }

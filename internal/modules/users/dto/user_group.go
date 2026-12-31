@@ -17,6 +17,8 @@ type UserGroup struct {
 	PointsPerUSDMicrocredits int64  `json:"pointsPerUsdMicrocredits"`
 	PointsPerCNYMicrocredits int64  `json:"pointsPerCnyMicrocredits"`
 	AllChannels              bool   `json:"allChannels"`
+	MaxCharacterCards        int    `json:"maxCharacterCards"` // 0 表示不限
+	MaxProductCards          int    `json:"maxProductCards"`   // 0 表示不限
 	ModelOverridesJSON       string `json:"-"`
 	CreatedAt                string `json:"createdAt"`
 	UpdatedAt                string `json:"updatedAt"`

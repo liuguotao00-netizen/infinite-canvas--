@@ -13,7 +13,9 @@ import (
 	"mfncanvas/internal/modules/knowledge/dto"
 	"mfncanvas/internal/modules/knowledge/model"
 	"mfncanvas/internal/modules/knowledge/repository"
+	"mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 const (
@@ -44,8 +46,11 @@ type rawImportEntry struct {
 	ValidUntil      *time.Time     `json:"validUntil"`
 }
 
-// ImportAdminEntries 支持管理端离线批量导入 JSON 或 Markdown 知识包（幂等去重、默认入待审核队列）。
-func ImportAdminEntries(ctx context.Context, db *gorm.DB, req dto.AdminImportEntriesRequest) (dto.AdminImportEntriesResponse, error) {
+// ImportAdminEntries 支持管理端离线批量导入 JSON 或 Markdown 知识包（幂等去重、默认入待审核队列，并与建源及审计同事务提交）。
+func ImportAdminEntries(ctx context.Context, db *gorm.DB, actor userprincipal.Actor, req dto.AdminImportEntriesRequest) (dto.AdminImportEntriesResponse, error) {
+	if err := requireKnowledgeAdmin(actor); err != nil {
+		return dto.AdminImportEntriesResponse{}, err
+	}
 	format := strings.TrimSpace(strings.ToLower(req.Format))
 	if format == "" {
 		format = "json"
@@ -97,7 +102,7 @@ func ImportAdminEntries(ctx context.Context, db *gorm.DB, req dto.AdminImportEnt
 
 	store := repository.NewStore(db)
 	now := time.Now().UTC()
-	sourceID, sourceName, err := resolveOrCreateAdminImportSource(ctx, store, req.SourceID, req.SourceName, now)
+	sourceID, sourceName, pendingSource, err := prepareAdminImportSource(ctx, store, req.SourceID, req.SourceName, now)
 	if err != nil {
 		return dto.AdminImportEntriesResponse{}, err
 	}
@@ -185,18 +190,34 @@ func ImportAdminEntries(ctx context.Context, db *gorm.DB, req dto.AdminImportEnt
 	var inserted int64
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txStore := store.WithTx(tx)
+		if pendingSource != nil {
+			if _, found, findErr := txStore.GetSourceByID(ctx, pendingSource.ID); findErr != nil {
+				return findErr
+			} else if !found {
+				if createErr := txStore.CreateSource(ctx, pendingSource); createErr != nil {
+					return createErr
+				}
+			}
+		}
 		n, insErr := txStore.InsertEntriesBatch(ctx, modelsToInsert)
 		if insErr != nil {
 			return insErr
 		}
 		inserted = n
 		dbDup := len(modelsToInsert) - int(n)
-		_, updErr := txStore.UpdateSourceFields(ctx, sourceID, map[string]any{
+		if _, updErr := txStore.UpdateSourceFields(ctx, sourceID, map[string]any{
 			"last_synced_at":  now,
 			"duplicate_count": batchDup + dbDup,
 			"updated_at":      now,
+		}); updErr != nil {
+			return updErr
+		}
+		return audit.AppendAdminAudit(tx, actor.ID, "knowledge.entry.import", string(audit.TargetTypeKnowledgeSource), sourceID, "批量导入系统知识条目："+sourceName, map[string]any{
+			"format":     req.Format,
+			"imported":   int(n),
+			"duplicates": batchDup + dbDup,
+			"skipped":    skipped,
 		})
-		return updErr
 	})
 	if err != nil {
 		return dto.AdminImportEntriesResponse{}, err
@@ -213,22 +234,22 @@ func ImportAdminEntries(ctx context.Context, db *gorm.DB, req dto.AdminImportEnt
 	}, nil
 }
 
-func resolveOrCreateAdminImportSource(ctx context.Context, store *repository.Store, sourceID, sourceName string, now time.Time) (string, string, error) {
+func prepareAdminImportSource(ctx context.Context, store *repository.Store, sourceID, sourceName string, now time.Time) (string, string, *model.KnowledgeSource, error) {
 	cleanID := strings.TrimSpace(sourceID)
 	if cleanID != "" {
 		src, found, err := store.GetSourceByID(ctx, cleanID)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
 		if !found || src.Scope != dto.ScopeSystem {
-			return "", "", kernel.BadRequest("指定的目标系统知识源不存在")
+			return "", "", nil, kernel.BadRequest("指定的目标系统知识源不存在")
 		}
-		return src.ID, src.Name, nil
+		return src.ID, src.Name, nil, nil
 	}
 	cleanName := strings.TrimSpace(sourceName)
 	if cleanName != "" {
 		if utf8.RuneCountInString(cleanName) > 80 {
-			return "", "", kernel.BadRequest("新知识源名称不能超过 80 字")
+			return "", "", nil, kernel.BadRequest("新知识源名称不能超过 80 字")
 		}
 		id := newKnowledgeID("ks-imp")
 		src := &model.KnowledgeSource{
@@ -243,16 +264,13 @@ func resolveOrCreateAdminImportSource(ctx context.Context, store *repository.Sto
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		}
-		if err := store.CreateSource(ctx, src); err != nil {
-			return "", "", err
-		}
-		return src.ID, src.Name, nil
+		return src.ID, src.Name, src, nil
 	}
 	const defaultCustomID = "ks-admin-custom"
 	if src, found, err := store.GetSourceByID(ctx, defaultCustomID); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	} else if found {
-		return src.ID, src.Name, nil
+		return src.ID, src.Name, nil, nil
 	}
 	src := &model.KnowledgeSource{
 		ID:          defaultCustomID,
@@ -266,10 +284,7 @@ func resolveOrCreateAdminImportSource(ctx context.Context, store *repository.Sto
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if err := store.CreateSource(ctx, src); err != nil {
-		return "", "", err
-	}
-	return src.ID, src.Name, nil
+	return src.ID, src.Name, src, nil
 }
 
 func parseJSONImportItems(content string) ([]rawImportEntry, error) {

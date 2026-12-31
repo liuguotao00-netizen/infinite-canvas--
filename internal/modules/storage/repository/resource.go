@@ -479,3 +479,25 @@ func (store *Store) GetResourceForUser(userID, id string) (storagedto.Resource, 
 	err = db.First(&row, "id = ? AND user_id = ? AND status <> ?", id, userID, storagedto.ResourceStatusDeleted).Error
 	return storagedto.Resource(row), err
 }
+
+// ListStaleOrphanReadyResources 按 (created_at, id) 稳定游标列出创建与更新均早于 cutoff、
+// 状态为 ready 且在 storage 自有 resource_references 表中零引用的无主孤儿候选资源。
+// 仅查询本模块表（resources + resource_references），绝不跨层 JOIN 其他业务表。
+func (store *Store) ListStaleOrphanReadyResources(cutoff, afterCreatedAt time.Time, afterID string, limit int) ([]storagedto.Resource, error) {
+	if limit <= 0 {
+		limit = 64
+	}
+	query := store.DB().
+		Where("status = ? AND created_at < ? AND updated_at < ?", storagedto.ResourceStatusReady, cutoff, cutoff).
+		Where("NOT EXISTS (SELECT 1 FROM resource_references rr WHERE rr.resource_id = resources.id)")
+	if !afterCreatedAt.IsZero() {
+		query = query.Where("(created_at > ? OR (created_at = ? AND id > ?))", afterCreatedAt, afterCreatedAt, afterID)
+	}
+	var rows []storagemodel.Resource
+	err := query.Order("created_at ASC, id ASC").Limit(limit).Find(&rows).Error
+	items := make([]storagedto.Resource, len(rows))
+	for i := range rows {
+		items[i] = storagedto.Resource(rows[i])
+	}
+	return items, err
+}

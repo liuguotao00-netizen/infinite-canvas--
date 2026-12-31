@@ -6,7 +6,9 @@ func (AgentSkill) TableName() string       { return "agent_skills" }
 func (AgentSkillFile) TableName() string   { return "agent_skill_files" }
 func (Asset) TableName() string            { return "assets" }
 func (AssetFolder) TableName() string      { return "asset_folders" }
+func (CharacterCard) TableName() string    { return "character_cards" }
 func (OfficialAsset) TableName() string    { return "official_assets" }
+func (ProductCard) TableName() string      { return "product_cards" }
 func (User) TableName() string             { return "users" }
 func (UserConfig) TableName() string       { return "user_configs" }
 func (UserGroup) TableName() string        { return "user_groups" }

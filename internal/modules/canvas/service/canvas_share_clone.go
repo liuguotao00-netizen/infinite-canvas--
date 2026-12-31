@@ -20,6 +20,7 @@ import (
 	storagedto "mfncanvas/internal/modules/storage/dto"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/anchorcard"
 	sharedassets "mfncanvas/internal/shared/assets"
 )
 
@@ -631,16 +632,61 @@ func hasNonEmptyMetadataRefs(raw any) bool {
 	return false
 }
 
-// syncClonedMediaNodeBindings 保证克隆后媒体节点的 storageKey 与 content URL 保持一致。
+// syncClonedMediaNodeBindings 保证克隆后媒体节点与锚点卡节点的内部 storageKey/voiceSampleResourceKey 与重写后的 URL 保持一致：
+// - image/video/audio：对齐 storageKey 与 /api/resources/<newId>/file；
+// - character：经 anchorcard.NormalizeInternalResourceKey 回填 outfits[].storageKey 与 voiceSampleResourceKey 并标准化；
+// - product：回填 images[].storageKey、清理断链空槽位的 activeImageIds 并标准化。
 func syncClonedMediaNodeBindings(node, meta map[string]any) {
-	nodeType := canvasStringValue(node["type"])
-	if !isCanvasMediaKind(nodeType) {
-		return
+	nodeType := strings.ToLower(strings.TrimSpace(canvasStringValue(node["type"])))
+	switch nodeType {
+	case "character":
+		rawCard, ok := meta["characterCard"].(map[string]any)
+		if !ok || rawCard == nil {
+			return
+		}
+		card := anchorcard.ParseCharacterCardFromMap(rawCard)
+		if key := anchorcard.NormalizeInternalResourceKey(card.VoiceSampleResourceKey, card.VoiceSampleURL); key != "" {
+			card.VoiceSampleResourceKey = key
+		}
+		for i := range card.Outfits {
+			if key := anchorcard.NormalizeInternalResourceKey(card.Outfits[i].StorageKey, card.Outfits[i].PreviewURL); key != "" {
+				card.Outfits[i].StorageKey = key
+			}
+		}
+		meta["characterCard"] = anchorcard.CharacterToMap(anchorcard.NormalizeCharacterCard(card))
+	case "product":
+		rawCard, ok := meta["productCard"].(map[string]any)
+		if !ok || rawCard == nil {
+			return
+		}
+		card := anchorcard.ParseProductCardFromMap(rawCard)
+		validPayloadIDs := make(map[string]struct{}, len(card.Images))
+		for i := range card.Images {
+			if key := anchorcard.NormalizeInternalResourceKey(card.Images[i].StorageKey, card.Images[i].PreviewURL); key != "" {
+				card.Images[i].StorageKey = key
+			}
+			if strings.TrimSpace(card.Images[i].StorageKey) != "" || strings.TrimSpace(card.Images[i].PreviewURL) != "" {
+				validPayloadIDs[card.Images[i].ID] = struct{}{}
+			}
+		}
+		// 清理因源资源缺失被剥离后失去有效图片载荷的断链 activeImageIds。
+		filteredActive := make([]string, 0, len(card.ActiveImageIds))
+		for _, id := range card.ActiveImageIds {
+			if _, ok := validPayloadIDs[id]; ok {
+				filteredActive = append(filteredActive, id)
+			}
+		}
+		card.ActiveImageIds = filteredActive
+		meta["productCard"] = anchorcard.ProductToMap(anchorcard.NormalizeProductCard(card, true))
+	default:
+		if !isCanvasMediaKind(nodeType) {
+			return
+		}
+		resourceID := firstCanvasResourceID(canvasStringValue(meta["storageKey"]), canvasStringValue(meta["content"]))
+		if resourceID == "" {
+			return
+		}
+		meta["storageKey"] = storagesvc.ResourceStorageKey(resourceID)
+		meta["content"] = storagesvc.ResourceFileURL(resourceID)
 	}
-	resourceID := firstCanvasResourceID(canvasStringValue(meta["storageKey"]), canvasStringValue(meta["content"]))
-	if resourceID == "" {
-		return
-	}
-	meta["storageKey"] = storagesvc.ResourceStorageKey(resourceID)
-	meta["content"] = storagesvc.ResourceFileURL(resourceID)
 }

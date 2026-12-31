@@ -28,16 +28,12 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 	return &Store{db: tx}
 }
 
-// WithContext 返回绑定指定上下文的 Store，满足全仓仓储上下文纪律。
+// WithContext 返回绑定指定上下文的 Store，作为本仓储统一的 SQL 上下文绑定入口。
 func (s *Store) WithContext(ctx context.Context) *Store {
-	if ctx == nil {
+	if s == nil || s.db == nil || ctx == nil {
 		return s
 	}
 	return &Store{db: s.db.WithContext(ctx)}
-}
-
-func (s *Store) DB() *gorm.DB {
-	return s.db
 }
 
 func escapeLike(v string) string {
@@ -50,7 +46,7 @@ func (s *Store) HasBuiltinBundleHash(ctx context.Context, bundleHash string) (bo
 		return false, nil
 	}
 	var count int64
-	err := s.db.WithContext(ctx).
+	err := s.WithContext(ctx).db.
 		Model(&model.KnowledgeSource{}).
 		Where("scope = ? AND source_type = ? AND bundle_hash = ?", dto.ScopeSystem, dto.SourceTypeBuiltin, bundleHash).
 		Count(&count).Error
@@ -477,4 +473,23 @@ func (s *Store) ListActiveStyleEntries(ctx context.Context, now time.Time) ([]mo
 		Limit(60).
 		Find(&rows).Error
 	return rows, err
+}
+
+// DeleteUserKnowledgeTx 在调用方事务内级联删除指定用户的私有知识条目与私有知识源（供删号/注销使用），
+// 严格限定 scope = 'user'，绝不影响系统内置知识库。
+func (s *Store) DeleteUserKnowledgeTx(ctx context.Context, tx *gorm.DB, userID string) error {
+	if tx == nil {
+		return errors.New("删号清理私有知识库缺少事务连接")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil
+	}
+	scopedTx := tx.WithContext(ctx)
+	if err := scopedTx.Where("scope = ? AND owner_user_id = ?", dto.ScopeUser, userID).
+		Delete(&model.KnowledgeEntry{}).Error; err != nil {
+		return err
+	}
+	return scopedTx.Where("scope = ? AND owner_user_id = ?", dto.ScopeUser, userID).
+		Delete(&model.KnowledgeSource{}).Error
 }

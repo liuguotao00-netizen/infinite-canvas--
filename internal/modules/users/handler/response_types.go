@@ -46,3 +46,8 @@ type userVoicesResponse struct {
 type userVoiceResponse struct {
 	Voice usersdto.UserVoice `json:"voice"`
 }
+
+type deletedAnchorCardResponse struct {
+	Deleted bool   `json:"deleted"`
+	ID      string `json:"id"`
+}

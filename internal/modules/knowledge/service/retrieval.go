@@ -93,7 +93,7 @@ func SearchKnowledge(ctx context.Context, db *gorm.DB, input dto.SearchInput) (d
 
 	query := strings.TrimSpace(input.Query)
 	queryLower := strings.ToLower(query)
-	preset := strings.TrimSpace(strings.ToLower(input.Preset))
+	presetSet := normalizeSearchPresets(input.Presets)
 	domain := strings.TrimSpace(input.Domain)
 
 	// 先经 64,292 节点中英文行业品类树精准解析商品/行业归属与细分视觉创作方法。
@@ -170,7 +170,7 @@ func SearchKnowledge(ctx context.Context, db *gorm.DB, input dto.SearchInput) (d
 		if len(explicitSet) > 0 && !explicitSet[strings.ToLower(entry.SourceID)] && len(userEntries) == 0 && !input.AutoSystem {
 			continue
 		}
-		score := scoreSystemEntry(entry, queryLower, terms, domain, category, platform, preset)
+		score := scoreSystemEntry(entry, queryLower, terms, domain, category, platform, presetSet)
 		if score <= 0 {
 			continue
 		}
@@ -181,8 +181,9 @@ func SearchKnowledge(ctx context.Context, db *gorm.DB, input dto.SearchInput) (d
 		})
 	}
 
-	// 若启用系统知识库、非短剧场景且命中精准中英文行业品类，则自动注入对应细分行业创作剧本（低于 # 点名私有库，高于普通泛规则）。
-	if input.AutoSystem && preset != dto.PresetShortDrama && taxMatch.Confidence != "unclassified" && taxMatch.Node.ID != "" && taxMatch.Node.ID != "na" {
+	// 若启用系统知识库、智能自动或包含任一非短剧电商场景，且命中精准中英文行业品类，
+	// 则自动注入对应细分行业创作剧本（低于 # 点名私有库，高于普通泛规则；仅单选 short_drama 时跳过）。
+	if input.AutoSystem && allowsIndustryTaxonomyInjection(presetSet) && taxMatch.Confidence != "unclassified" && taxMatch.Node.ID != "" && taxMatch.Node.ID != "na" {
 		taxGuidance := taxonomy.FormatGuidance(taxMatch)
 		taxTitle := taxMatch.Node.Name + " · 行业品类创作方法"
 		candidates = append(candidates, scoredEntry{
@@ -333,7 +334,40 @@ func scoreUserEntry(entry model.KnowledgeEntry, queryLower string, terms []strin
 	return score
 }
 
-func scoreSystemEntry(entry model.KnowledgeEntry, queryLower string, terms []string, domain, category, platform, preset string) int {
+// normalizeSearchPresets 去空白、转小写去重，仅保留有效具名场景集合（未选场景传空切片即可）。
+func normalizeSearchPresets(raw []string) map[string]bool {
+	if len(raw) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		clean := strings.TrimSpace(strings.ToLower(item))
+		switch clean {
+		case dto.PresetEcommerceMain, dto.PresetEcommerceDetail, dto.PresetShortDrama:
+			set[clean] = true
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+// allowsIndustryTaxonomyInjection 判断当前场景集合是否允许注入 KB19 电商行业品类方法：
+// 智能自动（空集合）或包含任一非 short_drama 场景时放行；仅单选 short_drama 时跳过。
+func allowsIndustryTaxonomyInjection(presetSet map[string]bool) bool {
+	if len(presetSet) == 0 {
+		return true
+	}
+	for p := range presetSet {
+		if p != dto.PresetShortDrama {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreSystemEntry(entry model.KnowledgeEntry, queryLower string, terms []string, domain, category, platform string, presetSet map[string]bool) int {
 	score := 2
 	switch entry.TrustLevel {
 	case dto.TrustFirstParty:
@@ -344,27 +378,36 @@ func scoreSystemEntry(entry model.KnowledgeEntry, queryLower string, terms []str
 		score += 2
 	}
 
-	// 预设场景加权
-	switch preset {
-	case dto.PresetEcommerceMain:
-		if entry.EntryType == "platform_rule" || entry.EntryType == "photography" || entry.EntryType == "visual_style" || entry.EntryType == "quality_rule" {
-			score += 8
+	// 多场景并集软加权：正向加分取各已选场景 maxBoost（防共有规则重复累加），
+	// 互斥域扣分仅在条目不属于任何已选场景目标域时生效（电商 + 短剧并选时互不扣分）。
+	if len(presetSet) > 0 {
+		maxBoost := 0
+		hasEcom := presetSet[dto.PresetEcommerceMain] || presetSet[dto.PresetEcommerceDetail]
+		hasShortDrama := presetSet[dto.PresetShortDrama]
+
+		if presetSet[dto.PresetEcommerceMain] {
+			if entry.EntryType == "platform_rule" || entry.EntryType == "photography" || entry.EntryType == "visual_style" || entry.EntryType == "quality_rule" {
+				maxBoost = max(maxBoost, 8)
+			}
 		}
-		if entry.KnowledgeDomain == "short_drama" {
-			score -= 12
+		if presetSet[dto.PresetEcommerceDetail] {
+			if entry.EntryType == "detail_page_pattern" || entry.EntryType == "layout_pattern" || entry.EntryType == "copywriting_pattern" || entry.EntryType == "quality_rule" {
+				maxBoost = max(maxBoost, 10)
+			}
 		}
-	case dto.PresetEcommerceDetail:
-		if entry.EntryType == "detail_page_pattern" || entry.EntryType == "layout_pattern" || entry.EntryType == "copywriting_pattern" || entry.EntryType == "quality_rule" {
-			score += 10
+		if hasShortDrama && entry.KnowledgeDomain == "short_drama" {
+			maxBoost = max(maxBoost, 26)
 		}
-		if entry.KnowledgeDomain == "short_drama" {
-			score -= 12
-		}
-	case dto.PresetShortDrama:
-		if entry.KnowledgeDomain == "short_drama" {
-			score += 26
-		} else if entry.KnowledgeDomain != "brand" && entry.EntryType != "visual_style" {
-			score -= 12
+		score += maxBoost
+
+		if hasEcom && !hasShortDrama {
+			if entry.KnowledgeDomain == "short_drama" {
+				score -= 12
+			}
+		} else if hasShortDrama && !hasEcom {
+			if entry.KnowledgeDomain != "short_drama" && entry.KnowledgeDomain != "brand" && entry.KnowledgeDomain != "visual_style" && entry.EntryType != "visual_style" {
+				score -= 12
+			}
 		}
 	}
 

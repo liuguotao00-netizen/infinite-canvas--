@@ -97,6 +97,11 @@ func (svc CanvasDocumentService) validateMediaDocTx(
 	}
 	var persistedNodeResources map[string]struct{}
 	for _, reference := range references {
+		// 角色卡/商品卡与本地预处理媒体（RequiresAssetBinding == false）不强绑定 user_assets：
+		// 其 ResourceID 已在上方完成归属与 ready 状态校验，并随返回的 resourceIDs 同步登记进 resource_references。
+		if !reference.RequiresAssetBinding && reference.AssetID == "" {
+			continue
+		}
 		if reference.AssetID == "" {
 			if persistedNodeResources == nil && loadBefore != nil {
 				if beforeDoc, loadErr := loadBefore(); loadErr == nil && beforeDoc != nil {

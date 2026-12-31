@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"mfncanvas/internal/platform/secret"
+	"mfncanvas/internal/shared/anchorcard"
 	sharedassets "mfncanvas/internal/shared/assets"
 	"strings"
 	"time"
@@ -88,7 +89,8 @@ func isPublicCanvasMetadataKey(key string) bool {
 		"batchRootId", "batchChildIds", "batchUsesReferenceImages", "primaryImageId",
 		"imageBatchExpanded", "mimeType", "bytes", "durationMs", "hasAudio", "assetTags",
 		"workflowKind", "workflowTitle", "workflowDescription",
-		"groupId", "collapsed", "accentColor", "expandedHeight",
+		"characterCard", "productCard", "colorGrade", "mediaConversion",
+		"groupId", "collapsed", "accentColor", "expandedHeight", "groupKind", "stackOrder", "groupFolderStyle",
 		"storageKey":
 		return true
 	default:
@@ -99,7 +101,7 @@ func isPublicCanvasMetadataKey(key string) bool {
 // isPublicCanvasForbiddenKey 判断公开分享时需要剥离的敏感字段。
 func isPublicCanvasForbiddenKey(key string) bool {
 	switch key {
-	case "apiKey", "assetId", "storageKey", "taskId", "taskBackend", "taskStatus", "taskProgress",
+	case "apiKey", "assetId", "storageKey", "sourceCardId", "taskId", "taskBackend", "taskStatus", "taskProgress",
 		"taskStage", "taskCreatedAt", "taskUpdatedAt",
 		"videoDraftSourceTaskId", "videoDraftError",
 		"errorDetails", "references":
@@ -218,9 +220,12 @@ func publicCanvasNode(value any, token string, allowedResources map[string]bool)
 		}
 	}
 	rewritePublicCanvasPreviewMetadata(metadata, publicMetadata, token, allowedResources)
+	rewritePublicCanvasCardMediaMetadata(metadata, publicMetadata, token, allowedResources)
+	rewritePublicCanvasMediaConversionMetadata(metadata, publicMetadata, token, allowedResources)
 	projectPublicVideoDraftBadge(nodeType, metadata, publicMetadata)
 	delete(publicMetadata, "storageKey")
 	delete(publicMetadata, "resourceKey")
+	delete(publicMetadata, "sourceCardId")
 	// 收集已通过白名单净化的公开 metadata 中内嵌的全部合法资源 ID（如多 URL Markdown、richText 内 resourceKey/resourceId），
 	// 供公开分享资源访问与跨账号克隆单源复用。
 	for _, id := range sharedassets.ExtractResourceIDsFromAny(publicMetadata) {
@@ -296,6 +301,87 @@ func rewritePublicCanvasPreviewMetadata(rawMeta, publicMeta map[string]any, toke
 			}
 		}
 	}
+}
+
+// rewritePublicCanvasCardMediaMetadata 统一委托 anchorcard.SanitizeCardMetadataForPublicShare
+// 脱敏角色卡（characterCard）与商品卡（productCard）内的站内资源键并重写公开分享预览 URL。
+func rewritePublicCanvasCardMediaMetadata(rawMeta, publicMeta map[string]any, token string, allowedResources map[string]bool) {
+	if rawMeta == nil || publicMeta == nil {
+		return
+	}
+	resolveURL := func(storageKey, previewURL string) string {
+		if resID := extractPublicCanvasCardResourceID(storageKey, previewURL); resID != "" {
+			allowedResources[resID] = true
+			return sharedCanvasResourceURL(token, resID)
+		}
+		return ""
+	}
+	if rawChar, ok := rawMeta["characterCard"].(map[string]any); ok && rawChar != nil {
+		publicMeta["characterCard"] = anchorcard.CharacterToMap(anchorcard.ParseCharacterCardFromMap(rawChar))
+		anchorcard.SanitizeCardMetadataForPublicShare("character", publicMeta, resolveURL)
+	}
+	if rawProd, ok := rawMeta["productCard"].(map[string]any); ok && rawProd != nil {
+		publicMeta["productCard"] = anchorcard.ProductToMap(anchorcard.ParseProductCardFromMap(rawProd))
+		anchorcard.SanitizeCardMetadataForPublicShare("product", publicMeta, resolveURL)
+	}
+}
+
+// rewritePublicCanvasMediaConversionMetadata 将 mediaConversion 子对象中可能携带的站内产出图引用
+// 重写为免登公开分享代理 URL 并剥离私有 storageKey/resourceKey。
+func rewritePublicCanvasMediaConversionMetadata(rawMeta, publicMeta map[string]any, token string, allowedResources map[string]bool) {
+	if rawMeta == nil || publicMeta == nil {
+		return
+	}
+	rawMC, ok := rawMeta["mediaConversion"].(map[string]any)
+	if !ok || rawMC == nil {
+		return
+	}
+	publicMC, _ := publicMeta["mediaConversion"].(map[string]any)
+	if publicMC == nil {
+		return
+	}
+	delete(publicMC, "storageKey")
+	delete(publicMC, "resourceKey")
+	delete(publicMC, "resource_key")
+	delete(publicMC, "resultStorageKey")
+	delete(publicMC, "outputStorageKey")
+	resourceID := ""
+	for _, field := range []string{"resultStorageKey", "outputStorageKey", "storageKey", "resourceKey", "resultUrl", "outputUrl", "content", "url"} {
+		if ids := sharedassets.ExtractResourceIDsFromDirectValues(canvasStringValue(rawMC[field])); len(ids) > 0 {
+			resourceID = ids[0]
+			break
+		}
+	}
+	if resourceID == "" {
+		return
+	}
+	allowedResources[resourceID] = true
+	sharedURL := sharedCanvasResourceURL(token, resourceID)
+	for _, field := range []string{"resultUrl", "outputUrl", "content", "url"} {
+		if canvasStringValue(rawMC[field]) != "" {
+			publicMC[field] = sharedURL
+		}
+	}
+}
+
+// extractPublicCanvasCardResourceID 严格校验并提取卡片资源键（仅接受合法 resource:<id> 键，
+// 或回退读取站内 /api/resources/<id> / resource:<id> 路径以支持跨账号克隆画布二次分享），
+// 拒绝任意裸词、外链或 data:/blob: 非公开 URL。
+func extractPublicCanvasCardResourceID(primaryKey, fallbackURL string) string {
+	if key := strings.TrimSpace(primaryKey); strings.HasPrefix(key, "resource:") {
+		candidate := strings.TrimSpace(strings.TrimPrefix(key, "resource:"))
+		if candidate != "" {
+			if ids := sharedassets.ExtractResourceIDsFromDirectValues(candidate); len(ids) == 1 && ids[0] == candidate {
+				return ids[0]
+			}
+		}
+	}
+	if fallback := strings.TrimSpace(fallbackURL); strings.HasPrefix(fallback, "/api/resources/") || strings.HasPrefix(fallback, "resource:") {
+		if ids := sharedassets.ExtractResourceIDsFromAny(fallback); len(ids) > 0 {
+			return ids[0]
+		}
+	}
+	return ""
 }
 
 func publicCanvasConnections(value any) []PublicCanvasConnection {

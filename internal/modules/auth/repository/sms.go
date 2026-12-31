@@ -84,19 +84,30 @@ func (store *Store) SmsSendStats(day string) (authdto.SmsSendStats, error) {
 	if err := base.Count(&stats.TodayTotal).Error; err != nil {
 		return stats, err
 	}
-	countStatus := func(status authdto.SmsSendStatus) int64 {
+	countStatus := func(status authdto.SmsSendStatus) (int64, error) {
 		var count int64
-		_ = db.Model(&authmodel.SmsSendRecord{}).Where("created_at >= ? AND created_at < ? AND status = ?", start, nextDay, status).Count(&count).Error
-		return count
+		err := db.Model(&authmodel.SmsSendRecord{}).Where("created_at >= ? AND created_at < ? AND status = ?", start, nextDay, status).Count(&count).Error
+		return count, err
 	}
-	stats.TodaySent = countStatus(authdto.SmsSendStatusSent)
-	stats.TodayFailed = countStatus(authdto.SmsSendStatusFailed)
-	stats.TodayPending = countStatus(authdto.SmsSendStatusPending)
+	var err error
+	if stats.TodaySent, err = countStatus(authdto.SmsSendStatusSent); err != nil {
+		return stats, err
+	}
+	if stats.TodayFailed, err = countStatus(authdto.SmsSendStatusFailed); err != nil {
+		return stats, err
+	}
+	if stats.TodayPending, err = countStatus(authdto.SmsSendStatusPending); err != nil {
+		return stats, err
+	}
 	if stats.TodayTotal > 0 {
 		stats.SuccessRate = int(stats.TodaySent * 100 / stats.TodayTotal)
 	}
-	_ = db.Model(&authmodel.SmsSendRecord{}).Where("created_at >= ? AND created_at < ? AND provider = ? AND status = ?", start, nextDay, "aliyun", authdto.SmsSendStatusFailed).Count(&stats.AliyunFailed).Error
-	_ = db.Model(&authmodel.SmsSendRecord{}).Where("created_at >= ? AND created_at < ? AND provider = ? AND status = ?", start, nextDay, "tencent", authdto.SmsSendStatusFailed).Count(&stats.TencentFailed).Error
+	if err := db.Model(&authmodel.SmsSendRecord{}).Where("created_at >= ? AND created_at < ? AND provider = ? AND status = ?", start, nextDay, "aliyun", authdto.SmsSendStatusFailed).Count(&stats.AliyunFailed).Error; err != nil {
+		return stats, err
+	}
+	if err := db.Model(&authmodel.SmsSendRecord{}).Where("created_at >= ? AND created_at < ? AND provider = ? AND status = ?", start, nextDay, "tencent", authdto.SmsSendStatusFailed).Count(&stats.TencentFailed).Error; err != nil {
+		return stats, err
+	}
 	return stats, nil
 }
 

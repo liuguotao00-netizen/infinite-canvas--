@@ -10,6 +10,7 @@ import (
 
 	usersdto "mfncanvas/internal/modules/users/dto"
 	usersmodel "mfncanvas/internal/modules/users/model"
+	userssvc "mfncanvas/internal/modules/users/service"
 )
 
 func TestUserGroupResolutionFailsClosedOnMembershipDatabaseFailure(t *testing.T) {
@@ -65,5 +66,37 @@ func TestUserGroupResolutionPropagatesResolverError(t *testing.T) {
 	}
 	if _, err := ResolvePublicUserGroup(nil, user, now, resolver); !errors.Is(err, readErr) {
 		t.Fatalf("public group resolver error = %v, want %v", err, readErr)
+	}
+	// 活跃会员查询依赖为 nil 时必须 fail-closed 报错，禁止静默降级到基础组。
+	if _, _, err := EffectiveUserGroupCodeWith(nil, user, now, nil); err == nil {
+		t.Fatal("EffectiveUserGroupCodeWith(nil) must fail closed")
+	}
+}
+
+func TestDeleteUserGroupFailsClosedWhenMembershipDepsMissing(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	admin := usersdto.Actor{ID: "admin-nil-deps", Role: string(usersdto.UserRoleAdmin)}
+	noDepsSvc := New(store, Deps{})
+	group, err := noDepsSvc.CreateUserGroup(admin, userssvc.UserGroupRequest{
+		Code: "vip-nil-deps", Name: "缺少依赖组", RatioBasisPoints: 10000,
+	})
+	if err != nil {
+		t.Fatalf("CreateUserGroup: %v", err)
+	}
+	if err := noDepsSvc.DeleteUserGroup(admin, group.ID); err == nil {
+		t.Fatal("DeleteUserGroup with nil CountMembershipProductsByGroup must fail closed")
+	}
+	partialSvc := New(store, Deps{
+		CountMembershipProductsByGroup: func(*gorm.DB, string) (int64, error) { return 0, nil },
+	})
+	if err := partialSvc.DeleteUserGroup(admin, group.ID); err == nil {
+		t.Fatal("DeleteUserGroup with nil CountActiveMembershipPaymentOrdersByGroup must fail closed")
+	}
+	fullSvc := New(store, Deps{
+		CountMembershipProductsByGroup:            func(*gorm.DB, string) (int64, error) { return 0, nil },
+		CountActiveMembershipPaymentOrdersByGroup: func(*gorm.DB, string, time.Time) (int64, error) { return 0, nil },
+	})
+	if err := fullSvc.DeleteUserGroup(admin, group.ID); err != nil {
+		t.Fatalf("DeleteUserGroup with explicit deps should succeed: %v", err)
 	}
 }

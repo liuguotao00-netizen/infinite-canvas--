@@ -72,6 +72,42 @@ func (endpoints Endpoints) PublicResourceFile(w http.ResponseWriter, r *http.Req
 	endpoints.writeResourceStream(w, r, resource, string(access.ActualVariant), false, "", "private, max-age=300")
 }
 
+// PublicEphemeralMedia 按需临时衍生媒体公开流式读取：GET/HEAD /api/public/ephemeral-media/:date/:name
+// 经路径正则、防穿越与常量时间 HMAC 验签后流式输出图片内容，绝不落 resources 表或泄露存储键。
+func (endpoints Endpoints) PublicEphemeralMedia(w http.ResponseWriter, r *http.Request, dateStr, fileName string) {
+	if endpoints.ResourceUseCases.OpenPublicEphemeralMedia == nil {
+		httpx.FailError(w, kernel.NotFound("临时媒体访问未启用"))
+		return
+	}
+	q := r.URL.Query()
+	stream, err := endpoints.ResourceUseCases.OpenPublicEphemeralMedia(
+		r.Context(),
+		dateStr,
+		fileName,
+		q.Get("expires"),
+		q.Get("signature"),
+	)
+	if err != nil {
+		httpx.FailError(w, err)
+		return
+	}
+	if stream.Body != nil {
+		defer stream.Body.Close()
+	}
+	mimeType := kernel.FirstNonEmpty(stream.MimeType, "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	if stream.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(stream.Size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead || stream.Body == nil {
+		return
+	}
+	_, _ = io.Copy(w, stream.Body)
+}
+
 // WriteResourceFile 供内部管理端媒体预览复用：按统一访问策略决定实际变体与附件响应。
 func (endpoints Endpoints) WriteResourceFile(w http.ResponseWriter, r *http.Request, resource storagedto.Resource, cacheControl string) {
 	q := r.URL.Query()

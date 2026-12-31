@@ -143,23 +143,23 @@ func (svc Service) SessionIDByRefreshToken(refreshToken string) (string, bool, e
 	return session.ID, true, nil
 }
 
-// RevokeUserSessions 吊销用户全部会话，可保留当前会话。
+// RevokeUserSessions 吊销用户全部会话（可保留当前会话）。
 func (svc Service) RevokeUserSessions(ctx context.Context, redisManager *platformredis.Manager, userID string, exceptSessionID string) error {
 	store := svc.store.WithContext(ctx)
-	if err := authrepository.NewStore(store).WithContext(ctx).RevokeUserSessions(userID, exceptSessionID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+	if err := authrepository.NewStore(store).WithContext(ctx).RevokeUserSessions(userID, exceptSessionID, kernel.Now()); err != nil {
 		return err
 	}
 	return authsvc.ClearSessionCacheContext(ctx, store, redisManager, userID, exceptSessionID)
 }
 
-// AdminRevokeUserSessions 管理端吊销指定用户会话并写审计，审计与 DB 吊销同事务。
+// AdminRevokeUserSessions 管理端吊销指定用户全部会话并写审计，审计与 DB 吊销同事务。
 func (svc Service) AdminRevokeUserSessions(ctx context.Context, redisManager *platformredis.Manager, actorID, userID string) error {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return kernel.BadRequest("用户不存在")
 	}
 	err := svc.store.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := authrepository.NewStore(tx).WithContext(ctx).RevokeUserSessions(userID, "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if err := authrepository.NewStore(tx).WithContext(ctx).RevokeUserSessions(userID, "", kernel.Now()); err != nil {
 			return err
 		}
 		if strings.TrimSpace(actorID) != "" {

@@ -5,20 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"mfncanvas/internal/modules/poselibrary/dto"
 	"mfncanvas/internal/modules/poselibrary/model"
+	"mfncanvas/internal/platform/audit"
 	"mfncanvas/internal/platform/database"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
-// SyncImages 按批顺序拉取待同步条目的远端图片、解码校验并生成缩略图写入对象存储。
+// SyncImages 按批顺序拉取待同步条目的远端图片、解码校验并生成缩略图写入对象存储，并记录管理员审计。
 // 为避免 goroutine 泄漏与请求超时，每批严格顺序执行（默认 12 张、上限 24 张、总时间预算 25 秒）。
-func (s *Service) SyncImages(ctx context.Context, req dto.SyncRequest) (dto.SyncResult, error) {
+func (s *Service) SyncImages(ctx context.Context, actor userprincipal.Actor, req dto.SyncRequest) (dto.SyncResult, error) {
+	if err := requirePoseAdmin(actor); err != nil {
+		return dto.SyncResult{}, err
+	}
 	if s.httpClient == nil {
 		return dto.SyncResult{}, errors.New("姿势库出站 HTTP 客户端未初始化")
 	}
@@ -38,6 +44,23 @@ func (s *Service) SyncImages(ctx context.Context, req dto.SyncRequest) (dto.Sync
 		}
 		if !acquired {
 			return dto.SyncResult{}, kernel.Conflict("姿势库正在同步中，请稍后再试")
+		}
+		// 同步落库已完成：事后审计使用脱离请求取消的 3s 短超时上下文，写审计失败仅降级告警不丢弃已提交同步统计。
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		auditCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		defer cancel()
+		if err := audit.AppendAdminAudit(s.db.WithContext(auditCtx), actor.ID, "pose_library.sync", string(audit.TargetTypePoseLibrarySource), "sync",
+			fmt.Sprintf("同步姿势库图片：处理 %d，成功 %d，失败 %d", out.Processed, out.Succeeded, out.Failed),
+			map[string]any{
+				"processed":   out.Processed,
+				"succeeded":   out.Succeeded,
+				"failed":      out.Failed,
+				"retryFailed": req.RetryFailed,
+			}); err != nil {
+			slog.Warn("姿势库同步完成后写入管理审计失败，保留已提交同步结果", "actor_id", actor.ID, "processed", out.Processed, "succeeded", out.Succeeded, "failed", out.Failed, "err", err)
 		}
 		return out, nil
 	}

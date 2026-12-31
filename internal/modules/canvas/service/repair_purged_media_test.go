@@ -297,3 +297,106 @@ func TestResetPurgedCanvasNodeTaskBindingsClearsAllRuntimeTransientKeys(t *testi
 		t.Fatalf("non-transient user config must be preserved, got %#v", gotMeta)
 	}
 }
+
+// TestRepairPurgedCanvasMediaCompactsProductCardEmptySlotsAndFixesActiveImageIds 验证：
+// 1. 商品卡部分图片被强删断链自愈后，空槽位被紧凑过滤，activeImageIds 剔除失效槽位并指向有效图；
+// 2. 商品卡全部图片被强删后，回退保留 1 个干净占位槽且 activeImageIds 为空。
+func TestRepairPurgedCanvasMediaCompactsProductCardEmptySlotsAndFixesActiveImageIds(t *testing.T) {
+	store := testdb.OpenTestDB(t)
+	const owner = "owner-repair-product-card"
+	now := time.Now().UTC()
+	if err := storagerepository.NewStore(store).CreateResource(&storagedto.Resource{
+		ID: "res-prod-keep", UserID: owner, Kind: "image", Status: storagedto.ResourceStatusReady,
+		Provider: "local", ObjectKey: "repair/prod-keep.png", MimeType: "image/png", Size: 16,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 场景 A：2 张图里 img-1 已被强删，img-2 健康；原 activeImageIds 仅选中 img-1。
+	docPartial := json.RawMessage(`{
+		"id": "canvas-prod-partial",
+		"title": "商品卡部分断链",
+		"nodes": [
+			{
+				"id": "n-prod-1",
+				"type": "product",
+				"title": "测试商品",
+				"metadata": {
+					"productCard": {
+						"name": "测试商品",
+						"sellingPoints": ["轻便"],
+						"activeImageIds": ["img-1"],
+						"images": [
+							{"id": "img-1", "angle": "front", "storageKey": "resource:res-prod-purged", "previewUrl": "/api/resources/res-prod-purged/file"},
+							{"id": "img-2", "angle": "side", "storageKey": "resource:res-prod-keep", "previewUrl": "/api/resources/res-prod-keep/file"}
+						]
+					}
+				}
+			}
+		],
+		"connections": []
+	}`)
+	repairedA, err := RepairPurgedCanvasMediaOnSave(store, owner, docPartial, docPartial)
+	if err != nil {
+		t.Fatalf("RepairPurgedCanvasMediaOnSave partial failed: %v", err)
+	}
+	var parsedA map[string]any
+	if err := json.Unmarshal(repairedA, &parsedA); err != nil {
+		t.Fatal(err)
+	}
+	cardA := parsedA["nodes"].([]any)[0].(map[string]any)["metadata"].(map[string]any)["productCard"].(map[string]any)
+	imagesA := cardA["images"].([]any)
+	if len(imagesA) != 1 || imagesA[0].(map[string]any)["id"] != "img-2" {
+		t.Fatalf("expected empty slot compacted leaving only img-2, got %#v", imagesA)
+	}
+	activeA := cardA["activeImageIds"].([]any)
+	if len(activeA) != 1 || activeA[0] != "img-2" {
+		t.Fatalf("expected activeImageIds re-aligned to [img-2], got %#v", activeA)
+	}
+
+	// 场景 B：全部 2 张图均已被强删，应回退保留 1 个干净占位槽且 activeImageIds 为空。
+	docAllPurged := json.RawMessage(`{
+		"id": "canvas-prod-all",
+		"title": "商品卡全部断链",
+		"nodes": [
+			{
+				"id": "n-prod-2",
+				"type": "product",
+				"title": "全空商品",
+				"metadata": {
+					"productCard": {
+						"name": "全空商品",
+						"sellingPoints": [],
+						"activeImageIds": ["img-a", "img-b"],
+						"images": [
+							{"id": "img-a", "angle": "front", "storageKey": "resource:res-gone-a", "previewUrl": "/api/resources/res-gone-a/file"},
+							{"id": "img-b", "angle": "back", "storageKey": "resource:res-gone-b", "previewUrl": "/api/resources/res-gone-b/file"}
+						]
+					}
+				}
+			}
+		],
+		"connections": []
+	}`)
+	repairedB, err := RepairPurgedCanvasMediaOnSave(store, owner, docAllPurged, docAllPurged)
+	if err != nil {
+		t.Fatalf("RepairPurgedCanvasMediaOnSave all-purged failed: %v", err)
+	}
+	var parsedB map[string]any
+	if err := json.Unmarshal(repairedB, &parsedB); err != nil {
+		t.Fatal(err)
+	}
+	cardB := parsedB["nodes"].([]any)[0].(map[string]any)["metadata"].(map[string]any)["productCard"].(map[string]any)
+	imagesB := cardB["images"].([]any)
+	if len(imagesB) != 1 {
+		t.Fatalf("expected 1 fallback placeholder slot when all purged, got %#v", imagesB)
+	}
+	slot0 := imagesB[0].(map[string]any)
+	if slot0["storageKey"] != nil || slot0["previewUrl"] != nil {
+		t.Fatalf("placeholder slot must have empty media fields, got %#v", slot0)
+	}
+	if activeB, ok := cardB["activeImageIds"].([]any); ok && len(activeB) != 0 {
+		t.Fatalf("expected empty activeImageIds when no healthy image remains, got %#v", activeB)
+	}
+}

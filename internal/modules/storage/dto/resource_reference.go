@@ -11,6 +11,12 @@ const (
 	ResourceReferenceOwnerCanvasMediaVersion = "canvas_media_version"
 	// ResourceReferenceOwnerAsset 表示引用方为 assets 用户素材。
 	ResourceReferenceOwnerAsset = "asset"
+	// ResourceReferenceOwnerCharacterCard 表示引用方为 character_cards 角色卡库。
+	ResourceReferenceOwnerCharacterCard = "character_card"
+	// ResourceReferenceOwnerProductCard 表示引用方为 product_cards 商品卡库。
+	ResourceReferenceOwnerProductCard = "product_card"
+	// ResourceReferenceOwnerUserVoice 表示引用方为 user_voices 个人音色库。
+	ResourceReferenceOwnerUserVoice = "user_voice"
 	// ResourceReferenceOwnerOfficialAsset 表示引用方为 official_assets 官方素材库。
 	ResourceReferenceOwnerOfficialAsset = "official_asset"
 	// ResourceReferenceOwnerAgentSkill 表示引用方为 agent_skills 技能封面。
@@ -25,6 +31,8 @@ const (
 	ResourceReferenceOwnerImageLog = "image_generation_log"
 	// ResourceReferenceOwnerVideoLog 表示引用方为 video_generation_logs 视频作品历史。
 	ResourceReferenceOwnerVideoLog = "video_generation_log"
+	// ResourceReferenceOwnerBridgeArtifact 表示引用方为 bridge_artifacts 跨机中转产物。
+	ResourceReferenceOwnerBridgeArtifact = "bridge_artifact"
 )
 
 // StorageBlockingReferenceOwnerTypes 返回在存储回收/删除校验中直接阻断删除的业务引用方类型集合。
@@ -35,11 +43,15 @@ func StorageBlockingReferenceOwnerTypes() []string {
 		ResourceReferenceOwnerCanvasMediaVersion,
 		ResourceReferenceOwnerTask,
 		ResourceReferenceOwnerAsset,
+		ResourceReferenceOwnerCharacterCard,
+		ResourceReferenceOwnerProductCard,
+		ResourceReferenceOwnerUserVoice,
 		ResourceReferenceOwnerOfficialAsset,
 		ResourceReferenceOwnerAgentSkill,
 		ResourceReferenceOwnerUserConfig,
 		ResourceReferenceOwnerWorkflow,
 		ResourceReferenceOwnerAPICallLog,
+		ResourceReferenceOwnerBridgeArtifact,
 	}
 }
 

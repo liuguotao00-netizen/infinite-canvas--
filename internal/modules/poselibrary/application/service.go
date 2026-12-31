@@ -12,6 +12,7 @@ import (
 	"mfncanvas/internal/modules/poselibrary/service"
 	storagesvc "mfncanvas/internal/modules/storage/service"
 	"mfncanvas/internal/platform/outbound"
+	"mfncanvas/internal/shared/userprincipal"
 )
 
 const syncHTTPTimeout = 20 * time.Second
@@ -57,10 +58,6 @@ func (s *Service) Catalog(ctx context.Context, query dto.CatalogQuery) (dto.Cata
 	return s.svc.Catalog(ctx, query)
 }
 
-func (s *Service) ReadItemFile(ctx context.Context, isAdmin bool, id, variant string) (dto.ItemFileData, error) {
-	return s.svc.ReadItemFile(ctx, isAdmin, id, variant)
-}
-
 func (s *Service) ReadItemFileWithETag(ctx context.Context, isAdmin bool, id, variant, ifNoneMatch string) (dto.ItemFileData, error) {
 	return s.svc.ReadItemFileWithETag(ctx, isAdmin, id, variant, ifNoneMatch)
 }
@@ -73,30 +70,30 @@ func (s *Service) AdminList(ctx context.Context, query dto.AdminQuery) (dto.Admi
 	return s.svc.AdminList(ctx, query)
 }
 
-func (s *Service) CreateCustomItem(ctx context.Context, req dto.CreateItemRequest) (dto.AdminItem, error) {
-	return s.svc.CreateCustomItem(ctx, req)
+func (s *Service) CreateCustomItem(ctx context.Context, actor userprincipal.Actor, req dto.CreateItemRequest) (dto.AdminItem, error) {
+	return s.svc.CreateCustomItem(ctx, actor, req)
 }
 
-func (s *Service) UpdateItem(ctx context.Context, id string, req dto.UpdateItemRequest) (dto.AdminItem, error) {
-	return s.svc.UpdateItem(ctx, id, req)
+func (s *Service) UpdateItem(ctx context.Context, actor userprincipal.Actor, id string, req dto.UpdateItemRequest) (dto.AdminItem, error) {
+	return s.svc.UpdateItem(ctx, actor, id, req)
 }
 
-func (s *Service) DeleteItem(ctx context.Context, id string) (dto.AdminItem, error) {
-	return s.svc.DeleteItem(ctx, id)
+func (s *Service) DeleteItem(ctx context.Context, actor userprincipal.Actor, id string) (dto.AdminItem, error) {
+	return s.svc.DeleteItem(ctx, actor, id)
 }
 
-func (s *Service) Bulk(ctx context.Context, req dto.BulkRequest) (dto.BulkResult, error) {
-	return s.svc.Bulk(ctx, req)
+func (s *Service) Bulk(ctx context.Context, actor userprincipal.Actor, req dto.BulkRequest) (dto.BulkResult, error) {
+	return s.svc.Bulk(ctx, actor, req)
 }
 
 func (s *Service) PreviewImport(ctx context.Context, req dto.ImportPreviewRequest) (dto.ImportPreviewResult, error) {
 	return s.svc.PreviewImport(ctx, req)
 }
 
-func (s *Service) Import(ctx context.Context, req dto.ImportRequest) (dto.ImportResult, error) {
-	return s.svc.Import(ctx, req)
+func (s *Service) Import(ctx context.Context, actor userprincipal.Actor, req dto.ImportRequest) (dto.ImportResult, error) {
+	return s.svc.Import(ctx, actor, req)
 }
 
-func (s *Service) SyncImages(ctx context.Context, req dto.SyncRequest) (dto.SyncResult, error) {
-	return s.svc.SyncImages(ctx, req)
+func (s *Service) SyncImages(ctx context.Context, actor userprincipal.Actor, req dto.SyncRequest) (dto.SyncResult, error) {
+	return s.svc.SyncImages(ctx, actor, req)
 }

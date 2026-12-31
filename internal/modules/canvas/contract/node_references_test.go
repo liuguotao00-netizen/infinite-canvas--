@@ -96,3 +96,43 @@ func TestNodeReferenceFieldsAreComplete(t *testing.T) {
 		}
 	}
 }
+
+// TestNodeReferenceSlotFieldsCompatibleWithNodeIDs 验证新增结构化槽位字段
+// firstFrameSlotId / lastFrameSlotId / referenceAudioSlot 与节点 ID 引用字段共存时，
+// 节点删除保护与依赖提取以 *NodeId 为准且完全兼容、互不干扰。
+func TestNodeReferenceSlotFieldsCompatibleWithNodeIDs(t *testing.T) {
+	node := map[string]any{
+		"id":   "video-1",
+		"type": "video",
+		"metadata": map[string]any{
+			"firstFrameNodeId":     "char-node-1",
+			"firstFrameSlotId":     "outfit-office",
+			"lastFrameNodeId":      "prod-node-2",
+			"lastFrameSlotId":      "img-front",
+			"referenceAudioNodeId": "char-node-3",
+			"referenceAudioSlot":   "voice-sample",
+		},
+	}
+	want := []string{"char-node-1", "prod-node-2", "char-node-3"}
+	for _, purpose := range []NodeReferencePurpose{
+		NodeReferencePurposeAll,
+		NodeReferencePurposeDelete,
+		NodeReferencePurposeDependency,
+	} {
+		got := NodeReferenceIDs(node, purpose)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("purpose=%s: NodeReferenceIDs=%v, want %v", purpose, got, want)
+		}
+		for _, target := range want {
+			if !NodeReferencesTarget(node, target, purpose) {
+				t.Fatalf("purpose=%s: expected NodeReferencesTarget(%q)=true", purpose, target)
+			}
+		}
+		// 槽位 ID 本身不是画布节点 ID，绝不误报为节点引用。
+		for _, slotID := range []string{"outfit-office", "img-front", "voice-sample"} {
+			if NodeReferencesTarget(node, slotID, purpose) {
+				t.Fatalf("purpose=%s: slot id %q must not be misidentified as canvas node id", purpose, slotID)
+			}
+		}
+	}
+}

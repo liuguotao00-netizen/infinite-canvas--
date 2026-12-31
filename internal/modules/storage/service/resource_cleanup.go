@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +19,11 @@ import (
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
-const staleUnreadyCleanupMaxPages = 256
+const (
+	staleUnreadyCleanupMaxPages     = 256
+	staleOrphanReadyCleanupMaxPages = 128
+	staleOrphanReadyMinAge          = 24 * time.Hour
+)
 
 // DeleteStorageObject 在账号配额锁 + owner 锁 + 单事务 FOR UPDATE 行锁内复查 resource_references，
 // 确认零引用后软删资源并投递物理删除 outbox，杜绝查引用与软删之间的 TOCTOU 竞态；
@@ -118,10 +123,13 @@ func (svc Service) DeleteStorageObject(ctx context.Context, id string) error {
 	return nil
 }
 
-// RunResourceDeletionWorker 后台排空资源物理删除 outbox，并每小时回收超时的未就绪僵尸资源，ctx 取消即退出。
+// RunResourceDeletionWorker 后台排空资源物理删除 outbox，并每小时回收超时的未就绪僵尸资源、
+// 过期的临时衍生媒体对象与满 24h 无主孤儿 ready 资源，ctx 取消即退出。
 func (svc Service) RunResourceDeletionWorker(ctx context.Context) error {
 	svc.drainResourceDeletionJobsContext(ctx, 32)
 	svc.cleanupStaleUnreadyResourcesContext(ctx, 64)
+	svc.cleanupExpiredEphemeralProviderMediaContext(ctx)
+	svc.cleanupStaleOrphanReadyResourcesContext(ctx, 64)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	cleanupTicker := time.NewTicker(time.Hour)
@@ -134,8 +142,212 @@ func (svc Service) RunResourceDeletionWorker(ctx context.Context) error {
 			svc.drainResourceDeletionJobsContext(ctx, 32)
 		case <-cleanupTicker.C:
 			svc.cleanupStaleUnreadyResourcesContext(ctx, 64)
+			svc.cleanupExpiredEphemeralProviderMediaContext(ctx)
+			svc.cleanupStaleOrphanReadyResourcesContext(ctx, 64)
 		}
 	}
+}
+
+func (svc Service) cleanupExpiredEphemeralProviderMediaContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	run := func(lockCtx context.Context) error {
+		if _, err := cleanupExpiredEphemeralProviderMediaLocal(lockCtx, time.Now().UTC()); err != nil && lockCtx.Err() == nil {
+			slog.Warn("ephemeral provider media cleanup failed", "err", err)
+		}
+		return nil
+	}
+	if svc.store == nil {
+		_ = run(ctx)
+		return
+	}
+	if _, err := database.TryWithAdvisoryLock(ctx, svc.store, "storage-ephemeral-media-cleanup", run); err != nil && ctx.Err() == nil {
+		slog.Warn("ephemeral provider media cleanup advisory lock failed", "err", err)
+	}
+}
+
+func (svc Service) cleanupStaleOrphanReadyResourcesContext(ctx context.Context, limit int) {
+	if ctx.Err() != nil || svc.store == nil {
+		return
+	}
+	// 多实例部署下通过 PG 独占连接咨询锁互斥扫描满 24h 的无主孤儿 ready 资源，避免并发扫表争抢行锁。
+	if _, err := database.TryWithAdvisoryLock(ctx, svc.store, "storage-stale-orphan-ready-cleanup", func(lockCtx context.Context) error {
+		if _, err := svc.ReleaseOrphanReadyResources(lockCtx, limit, svc.deps.IsResourceReferencedByOtherModules); err != nil && lockCtx.Err() == nil {
+			slog.Warn("stale orphan ready resources cleanup failed", "err", err)
+		}
+		return nil
+	}); err != nil && ctx.Err() == nil {
+		slog.Warn("stale orphan ready resources cleanup advisory lock failed", "err", err)
+	}
+}
+
+// ReleaseOrphanReadyResources 安全分批回收创建与更新均满 24h、状态为 ready、在 resource_references 中零引用
+// 且通过 filterActiveFn（可选跨模块活跃引用复核）确认无主的孤儿资源：
+//   - 严格只查询 storage 自有表，绝不跨层 JOIN 其他模块业务表；
+//   - 单条认领严格遵守跨模块锁序（配额锁 → 事务 → owner 锁 → FOR UPDATE → 引用复核 → 软删 + outbox）；
+//   - 未配置 References 端口或任一引用检查报错均 fail-closed 保留资源，提交后事务外失效缓存并排空物理删除。
+func (svc Service) ReleaseOrphanReadyResources(
+	ctx context.Context,
+	limit int,
+	filterActiveFn func(tx *gorm.DB, resourceIDs []string) (map[string]bool, error),
+) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil || svc.store == nil {
+		return 0, ctx.Err()
+	}
+	if svc.deps.References == nil {
+		return 0, errors.New("资源引用查询端口未配置")
+	}
+	if limit <= 0 {
+		limit = 64
+	}
+	cutoff := time.Now().UTC().Add(-staleOrphanReadyMinAge)
+	store := storagerepository.NewStore(svc.store).WithContext(ctx)
+	cursorCreatedAt := time.Time{}
+	cursorID := ""
+	claimedResources, claimedJobs := 0, 0
+	affectedOwners := make(map[string]struct{})
+
+	for page := 0; page < staleOrphanReadyCleanupMaxPages; page++ {
+		if ctx.Err() != nil {
+			break
+		}
+		candidates, err := store.ListStaleOrphanReadyResources(cutoff, cursorCreatedAt, cursorID, limit)
+		if err != nil {
+			return claimedResources, err
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		last := candidates[len(candidates)-1]
+		cursorCreatedAt, cursorID = last.CreatedAt, last.ID
+
+		// 批量快速预检（不持账号锁）：过滤掉仍被引用或被跨模块活跃检查器标记的候选资源。
+		candidateIDs := make([]string, 0, len(candidates))
+		for _, res := range candidates {
+			candidateIDs = append(candidateIDs, res.ID)
+		}
+		blocked, refErr := svc.blockedStorageResources(svc.store.WithContext(ctx), candidateIDs)
+		if refErr != nil {
+			return claimedResources, refErr
+		}
+		var activeByOther map[string]bool
+		if filterActiveFn != nil {
+			activeByOther, refErr = filterActiveFn(svc.store.WithContext(ctx), candidateIDs)
+			if refErr != nil {
+				return claimedResources, refErr
+			}
+		}
+
+		for _, res := range candidates {
+			if ctx.Err() != nil {
+				break
+			}
+			if blocked[res.ID] || activeByOther[res.ID] {
+				continue
+			}
+			claimed, jobCount := svc.claimStaleOrphanReadyResource(ctx, res, cutoff, filterActiveFn)
+			if !claimed {
+				continue
+			}
+			claimedResources++
+			claimedJobs += jobCount
+			if ownerKey := strings.TrimSpace(res.UserID); ownerKey != "" {
+				affectedOwners[ownerKey] = struct{}{}
+			}
+		}
+		if len(candidates) < limit {
+			break
+		}
+	}
+	if claimedResources == 0 {
+		return 0, nil
+	}
+	for ownerKey := range affectedOwners {
+		svc.runtime().Invalidate(ownerKey)
+	}
+	svc.RefreshStorageJobBacklog()
+	if claimedJobs > 0 {
+		svc.drainResourceDeletionJobsContext(ctx, claimedJobs)
+	}
+	return claimedResources, nil
+}
+
+// claimStaleOrphanReadyResource 在账号配额锁 + owner 锁 + 单事务 FOR UPDATE 内最终复核满 24h ready 孤儿资源，
+// 确认仍为 ready、仍早于 cutoff、且无任何阻断引用或跨模块活跃引用后软删并登记 deletion outbox。
+func (svc Service) claimStaleOrphanReadyResource(
+	ctx context.Context,
+	res storagedto.Resource,
+	cutoff time.Time,
+	filterActiveFn func(tx *gorm.DB, resourceIDs []string) (map[string]bool, error),
+) (bool, int) {
+	if ctx.Err() != nil {
+		return false, 0
+	}
+	ownerKey := strings.TrimSpace(res.UserID)
+	if ownerKey == "" {
+		slog.Warn("跳过缺少归属用户的孤儿资源回收", "resource_id", res.ID)
+		return false, 0
+	}
+	claimed := false
+	jobCount := 0
+	err := svc.runtime().WithQuota(ownerKey, func() error {
+		return svc.store.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := storagerepository.LockResourceOwnerTx(tx, ownerKey); err != nil {
+				return err
+			}
+			storeTx := storagerepository.NewStore(tx)
+			locked, lockErr := storeTx.GetResourceForUpdateTx(tx, res.ID)
+			if lockErr != nil {
+				if errors.Is(lockErr, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return lockErr
+			}
+			if locked.Status != storagedto.ResourceStatusReady || !locked.CreatedAt.Before(cutoff) || !locked.UpdatedAt.Before(cutoff) {
+				return nil
+			}
+			blocked, refErr := svc.blockedStorageResources(tx, []string{locked.ID})
+			if refErr != nil {
+				return fmt.Errorf("孤儿资源引用复核失败: %w", refErr)
+			}
+			if blocked[locked.ID] {
+				return nil
+			}
+			if filterActiveFn != nil {
+				active, activeErr := filterActiveFn(tx, []string{locked.ID})
+				if activeErr != nil {
+					return fmt.Errorf("孤儿资源跨模块活跃复核失败: %w", activeErr)
+				}
+				if active[locked.ID] {
+					return nil
+				}
+			}
+			jobs, jobErr := svc.buildResourceDeletionJobsWithDB(tx, []storagedto.Resource{locked})
+			if jobErr != nil {
+				return fmt.Errorf("构建孤儿资源删除任务失败: %w", jobErr)
+			}
+			if delErr := storeTx.SoftDeleteResourcesWithJobsTx(tx, []storagedto.Resource{locked}, jobs); delErr != nil {
+				if errors.Is(delErr, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return delErr
+			}
+			claimed = true
+			jobCount = len(jobs)
+			return nil
+		})
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			slog.Warn("claim stale orphan ready resource failed", "resource_id", res.ID, "err", err)
+		}
+		return false, 0
+	}
+	return claimed, jobCount
 }
 
 func (svc Service) cleanupStaleUnreadyResourcesContext(ctx context.Context, limit int) {
@@ -318,7 +530,16 @@ func (svc Service) executeResourceDeletionJobContext(ctx context.Context, job *s
 			return errors.New("资源仍被引用，无法删除")
 		}
 	}
-	return svc.deleteResourceBytesContext(ctx, resource)
+	if err := svc.deleteResourceBytesContext(ctx, resource); err != nil {
+		// 临时衍生媒体对象可能已被本地目录扫除或云生命周期先行删除，缺失错误幂等视作清理完成。
+		if strings.TrimSpace(job.ResourceID) == "" &&
+			strings.Contains(objectKey, ephemeralProviderMediaPrefix+"/") &&
+			(errors.Is(err, os.ErrNotExist) || isMissingSystemObjectErr(err)) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func (svc Service) buildResourceDeletionJobs(resources []storagedto.Resource) ([]storagemodel.ResourceDeletionJob, error) {

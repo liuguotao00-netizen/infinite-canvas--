@@ -150,3 +150,63 @@ func TestCloneSharedCanvasStripsOrphanEditGenerationTypeAndVideoDraft(t *testing
 		t.Fatalf("cloned video node should retain static params and success status, got %#v", vidMeta)
 	}
 }
+
+// TestPublicShareStripsSourceCardRevisionAndClonedAnchorBindings 验证（无需 PG）：
+//  1. isPublicCanvasMetadataKey 已移除孤立的 sourceCardRevision；
+//  2. syncClonedMediaNodeBindings 对 character 与 product 节点正确从重写后的 /api/resources/<newId>/file
+//     回填 outfits[].storageKey、voiceSampleResourceKey、images[].storageKey，并清理断链空槽位 activeImageIds。
+func TestPublicShareStripsSourceCardRevisionAndClonedAnchorBindings(t *testing.T) {
+	if isPublicCanvasMetadataKey("sourceCardRevision") {
+		t.Fatal("sourceCardRevision must be removed from public share metadata allowlist")
+	}
+
+	// 1) character 节点回填 outfits[].storageKey 与 voiceSampleResourceKey
+	charMeta := map[string]any{
+		"characterCard": map[string]any{
+			"name":             "林晓晴",
+			"voiceSampleUrl":   "/api/resources/res-new-voice/file",
+			"selectedOutfitId": "o1",
+			"outfits": []any{
+				map[string]any{"id": "o1", "label": "日常", "previewUrl": "/api/resources/res-new-outfit-1/file"},
+				map[string]any{"id": "o2", "label": "外链", "previewUrl": "https://cdn.example.com/o2.png"},
+			},
+		},
+	}
+	syncClonedMediaNodeBindings(map[string]any{"id": "n-char", "type": "character"}, charMeta)
+	charCard := charMeta["characterCard"].(map[string]any)
+	if charCard["voiceSampleResourceKey"] != "resource:res-new-voice" {
+		t.Fatalf("voiceSampleResourceKey = %v, want resource:res-new-voice", charCard["voiceSampleResourceKey"])
+	}
+	outfits := charCard["outfits"].([]any)
+	firstOutfit := outfits[0].(map[string]any)
+	secondOutfit := outfits[1].(map[string]any)
+	if len(outfits) != 2 || firstOutfit["storageKey"] != "resource:res-new-outfit-1" {
+		t.Fatalf("unexpected cloned outfits: %#v", outfits)
+	}
+	if _, hasKey := secondOutfit["storageKey"]; hasKey {
+		t.Fatalf("external url outfit must not synthesize storageKey: %#v", secondOutfit)
+	}
+
+	// 2) product 节点回填 images[].storageKey 并清理断链空槽位的 activeImageIds
+	prodMeta := map[string]any{
+		"productCard": map[string]any{
+			"name":           "极光榨汁杯",
+			"activeImageIds": []any{"img-ok", "img-broken", "img-nonexistent"},
+			"images": []any{
+				map[string]any{"id": "img-ok", "angle": "front", "previewUrl": "/api/resources/res-new-prod-1/file"},
+				map[string]any{"id": "img-broken", "angle": "side"},
+			},
+		},
+	}
+	syncClonedMediaNodeBindings(map[string]any{"id": "n-prod", "type": "product"}, prodMeta)
+	prodCard := prodMeta["productCard"].(map[string]any)
+	images := prodCard["images"].([]any)
+	firstImage := images[0].(map[string]any)
+	if len(images) != 2 || firstImage["storageKey"] != "resource:res-new-prod-1" {
+		t.Fatalf("unexpected cloned product images: %#v", images)
+	}
+	activeIDs := prodCard["activeImageIds"].([]any)
+	if len(activeIDs) != 1 || activeIDs[0] != "img-ok" {
+		t.Fatalf("expected activeImageIds=[img-ok] after pruning broken slot, got %#v", activeIDs)
+	}
+}

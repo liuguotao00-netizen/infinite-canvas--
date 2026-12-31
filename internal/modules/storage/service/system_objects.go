@@ -9,10 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"gorm.io/gorm"
-
 	storagedto "mfncanvas/internal/modules/storage/dto"
-	storagerepo "mfncanvas/internal/modules/storage/repository"
 	kernel "mfncanvas/internal/platform/kernel"
 )
 
@@ -175,18 +172,4 @@ func isMissingSystemObjectErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "nosuchkey") || strings.Contains(msg, "notfound") || strings.Contains(msg, "404")
-}
-
-// UserOwnsResource 校验指定托管资源是否存在且归属目标用户，供 users 等上游业务模块安全复核资源所有权（避免跨模块直连 storage/repository）。
-func UserOwnsResource(db *gorm.DB, userID, resourceID string) (bool, error) {
-	if db == nil || strings.TrimSpace(userID) == "" || strings.TrimSpace(resourceID) == "" {
-		return false, nil
-	}
-	if _, err := storagerepo.NewStore(db).GetResourceForUser(userID, resourceID); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return true, nil
 }

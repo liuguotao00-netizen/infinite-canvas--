@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
+
+	"mfncanvas/internal/shared/anchorcard"
 )
 
 const (
@@ -21,29 +23,41 @@ type CanvasProjectSummary struct {
 }
 
 // ExtractCanvasProjectSummaryFromNodes 直接基于内存节点切片提取画布摘要（零反序列化），
-// 一次收集标题（截断 200 rune）、节点总数、首图及最多 4 张媒体缩略图。
+// 一次收集标题（截断 200 rune）、节点总数、首图与最多 4 张媒体/锚点卡主图缩略图。
 func ExtractCanvasProjectSummaryFromNodes(rawTitle string, nodes []map[string]any) CanvasProjectSummary {
 	title := truncateSummaryRunes(strings.TrimSpace(rawTitle), maxCanvasProjectTitleRunes)
 	thumbs := make([]string, 0, maxCanvasPreviewThumbnails)
 	seen := make(map[string]struct{}, maxCanvasPreviewThumbnails)
+
+	appendThumb := func(thumb string) {
+		if thumb == "" || len(thumbs) >= maxCanvasPreviewThumbnails {
+			return
+		}
+		if _, dup := seen[thumb]; dup {
+			return
+		}
+		seen[thumb] = struct{}{}
+		thumbs = append(thumbs, thumb)
+	}
+
 	for _, node := range nodes {
 		if len(thumbs) >= maxCanvasPreviewThumbnails {
 			break
 		}
 		nodeType, _ := node["type"].(string)
-		if nodeType != "image" && nodeType != "video" && nodeType != "panorama" {
-			continue
-		}
-		meta, _ := node["metadata"].(map[string]any)
-		if meta == nil {
-			continue
-		}
-		if thumb := firstValidThumbnail(meta); thumb != "" {
-			if _, dup := seen[thumb]; dup {
-				continue
+		switch nodeType {
+		case "image", "video", "panorama":
+			if meta, _ := node["metadata"].(map[string]any); meta != nil {
+				appendThumb(firstValidThumbnail(meta))
 			}
-			seen[thumb] = struct{}{}
-			thumbs = append(thumbs, thumb)
+		case "character", "product":
+			if primary, ok := anchorcard.PrimaryImage(node); ok {
+				if thumb := sanitizeSummaryThumb(primary.StorageKey); thumb != "" {
+					appendThumb(thumb)
+				} else if thumb := sanitizeSummaryThumb(primary.PreviewURL); thumb != "" {
+					appendThumb(thumb)
+				}
+			}
 		}
 	}
 	thumbnailURL := ""
@@ -82,14 +96,23 @@ func ExtractCanvasProjectSummary(projectData string) CanvasProjectSummary {
 
 func firstValidThumbnail(meta map[string]any) string {
 	for _, key := range []string{"storageKey", "previewContent", "content"} {
-		if raw, ok := meta[key].(string); ok {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed != "" && !strings.HasPrefix(trimmed, "data:") && len(trimmed) <= 512 {
-				return trimmed
-			}
+		if thumb := sanitizeSummaryThumb(meta[key]); thumb != "" {
+			return thumb
 		}
 	}
 	return ""
+}
+
+func sanitizeSummaryThumb(raw any) string {
+	text, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || strings.HasPrefix(trimmed, "data:") || len(trimmed) > 512 {
+		return ""
+	}
+	return trimmed
 }
 
 func truncateSummaryRunes(value string, limit int) string {

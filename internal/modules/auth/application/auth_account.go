@@ -415,11 +415,11 @@ func (svc Service) ResetPassword(ctx context.Context, redisManager *platformredi
 	if err != nil {
 		return err
 	}
-	if err := store.Transaction(func(tx *gorm.DB) error {
+	if err := store.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := userssvc.UpdateAuthAccountPassword(tx, user.ID, hash, kernel.Now()); err != nil {
 			return err
 		}
-		return authrepository.NewStore(tx).RevokeUserSessions(user.ID, "", kernel.Now())
+		return authrepository.NewStore(tx).WithContext(ctx).RevokeUserSessions(user.ID, "", kernel.Now())
 	}); err != nil {
 		return err
 	}

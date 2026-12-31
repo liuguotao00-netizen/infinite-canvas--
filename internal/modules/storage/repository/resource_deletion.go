@@ -111,6 +111,35 @@ func (store *Store) CreateResourceDeletionJob(job *storagemodel.ResourceDeletion
 	return store.DB().Create(job).Error
 }
 
+// CreateResourceDeletionJobIdempotent 按主键幂等登记或顺延一条物理对象延迟删除任务：
+// 若同 ID 任务已存在且仍处于 pending 状态，则通过 ON CONFLICT (id) DO UPDATE 将 next_attempt_at
+// 顺延至 GREATEST(原时间, 新时间) 并同步最新存储位置快照，根治同哈希衍生图二次复用被提前物理误删。
+func (store *Store) CreateResourceDeletionJobIdempotent(job *storagemodel.ResourceDeletionJob) error {
+	if job == nil || strings.TrimSpace(job.ID) == "" || strings.TrimSpace(job.ObjectKey) == "" {
+		return errors.New("删除任务无效")
+	}
+	return store.DB().Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		Where: clause.Where{
+			Exprs: []clause.Expression{
+				clause.Eq{
+					Column: clause.Column{Table: "resource_deletion_jobs", Name: "status"},
+					Value:  storagedto.ResourceDeletionStatusPending,
+				},
+			},
+		},
+		DoUpdates: clause.Assignments(map[string]any{
+			"next_attempt_at":    gorm.Expr("GREATEST(resource_deletion_jobs.next_attempt_at, EXCLUDED.next_attempt_at)"),
+			"provider":           gorm.Expr("EXCLUDED.provider"),
+			"endpoint":           gorm.Expr("EXCLUDED.endpoint"),
+			"bucket":             gorm.Expr("EXCLUDED.bucket"),
+			"storage_setting_id": gorm.Expr("EXCLUDED.storage_setting_id"),
+			"object_key":         gorm.Expr("EXCLUDED.object_key"),
+			"updated_at":         gorm.Expr("EXCLUDED.updated_at"),
+		}),
+	}).Create(job).Error
+}
+
 // ClaimNextResourceDeletionJob 使用 PostgreSQL FOR UPDATE SKIP LOCKED 领取一条到期的物理删除任务，
 // 确保多实例并发排空 deletion outbox 时互不抢锁、互不重复认领。
 func (store *Store) ClaimNextResourceDeletionJob(owner string, leaseDuration time.Duration) (*storagemodel.ResourceDeletionJob, error) {

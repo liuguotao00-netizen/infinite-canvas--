@@ -386,3 +386,188 @@ func TestPublicCanvasProjectStaticParamsAndVideoDraftBadge(t *testing.T) {
 		}
 	}
 }
+
+// TestPublicCanvasProjectCardMediaSanitizationAndAllowedResources 验证公开分享对角色卡与商品卡的脱敏与资源重写：
+// 1. 剥离顶层及嵌套 sourceCardId、storageKey、voiceSampleResourceKey 及非公开 URL/危险键；
+// 2. 保留 sourceCardRevision 与结构化展示字段，将合法 resource: 键重写为公开分享预览/音色 URL 并登记进 allowedResources。
+func TestPublicCanvasProjectCardMediaSanitizationAndAllowedResources(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	const shareToken = "tok-card-share-1"
+	project := canvasmodel.CanvasProject{
+		OwnerKey:  "owner-card-share",
+		ID:        "proj-card-share",
+		Revision:  1,
+		CreatedAt: now,
+		UpdatedAt: now,
+		ProjectData: `{
+			"id":"proj-card-share",
+			"title":"角色与商品卡公开分享",
+			"nodes":[
+				{
+					"id":"char-1",
+					"type":"character",
+					"title":"女主角色卡",
+					"metadata":{
+						"sourceCardId":"private-char-card-001",
+						"sourceCardRevision":4,
+						"cardSyncPolicy":"follow",
+						"characterCard":{
+							"name":"林晓",
+							"role":"女主",
+							"sourceCardId":"nested-char-secret",
+							"voiceId":"voice-01",
+							"voiceName":"清亮女声",
+							"voiceSampleResourceKey":"resource:res-voice-1",
+							"voiceSampleUrl":"https://internal.secret/raw-voice.mp3",
+							"selectedOutfitId":"outfit-1",
+							"outfits":[
+								{
+									"id":"outfit-1",
+									"label":"赛博机甲装",
+									"storageKey":"resource:res-outfit-1",
+									"previewUrl":"https://evil.internal/raw.png",
+									"apiKey":"secret-outfit-apikey",
+									"assetId":"asset-outfit-private",
+									"sourceCardId":"nested-outfit-secret",
+									"url":"https://leak.example/outfit.png",
+									"prompt":"silver cyber suit"
+								},
+								{
+									"id":"outfit-2",
+									"label":"非法外链装",
+									"storageKey":"not-a-resource-key",
+									"previewUrl":"data:image/png;base64,AAAA"
+								}
+							]
+						}
+					}
+				},
+				{
+					"id":"char-bad-voice",
+					"type":"character",
+					"title":"非法音色URL角色卡",
+					"metadata":{
+						"characterCard":{
+							"name":"路人甲",
+							"voiceSampleResourceKey":"invalid-voice-key",
+							"voiceSampleUrl":"javascript:alert(1)",
+							"outfits":[]
+						}
+					}
+				},
+				{
+					"id":"prod-1",
+					"type":"product",
+					"title":"保温杯商品卡",
+					"metadata":{
+						"sourceCardId":"private-prod-card-002",
+						"sourceCardRevision":2,
+						"productCard":{
+							"name":"星云保温杯",
+							"category":"水杯",
+							"visualAnchor":"磨砂钛灰杯身",
+							"sellingPoints":["24小时保温"],
+							"activeImageIds":["img-1"],
+							"images":[
+								{
+									"id":"img-1",
+									"angle":"cutout",
+									"label":"透明主体",
+									"storageKey":"resource:res-prod-1",
+									"assetId":"asset-prod-private",
+									"resourceKey":"res-prod-1"
+								},
+								{
+									"id":"img-2",
+									"angle":"front",
+									"label":"非公开Blob图",
+									"previewUrl":"blob:http://localhost:3000/private-blob"
+								}
+							]
+						}
+					}
+				}
+			],
+			"connections":[]
+		}`,
+	}
+
+	view, allowed, err := PublicCanvasProject(project, shareToken)
+	if err != nil {
+		t.Fatalf("PublicCanvasProject failed: %v", err)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serialized := string(raw)
+	for _, forbidden := range []string{
+		"sourceCardId", "private-char-card-001", "private-prod-card-002",
+		"nested-char-secret", "nested-outfit-secret",
+		"storageKey", "voiceSampleResourceKey", "cardSyncPolicy",
+		"secret-outfit-apikey", "asset-outfit-private", "asset-prod-private",
+		"internal.secret", "evil.internal", "leak.example",
+		"data:image/png", "blob:http://localhost", "javascript:",
+	} {
+		if strings.Contains(serialized, forbidden) {
+			t.Fatalf("public card share leaked %q: %s", forbidden, serialized)
+		}
+	}
+	for _, wantID := range []string{"res-voice-1", "res-outfit-1", "res-prod-1"} {
+		if !allowed[wantID] {
+			t.Fatalf("allowedResources missing %q: %v", wantID, allowed)
+		}
+	}
+	if len(allowed) != 3 {
+		t.Fatalf("expected exactly 3 allowed resources, got %v", allowed)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, n := range view.Nodes {
+		byID[canvasStringValue(n.ID)] = n.Metadata
+	}
+
+	charMeta := byID["char-1"]
+	if _, leaked := charMeta["sourceCardRevision"]; leaked {
+		t.Fatalf("character sourceCardRevision must be stripped in public share: %#v", charMeta["sourceCardRevision"])
+	}
+	charCard := charMeta["characterCard"].(map[string]any)
+	wantVoiceURL := sharedCanvasResourceURL(shareToken, "res-voice-1")
+	if charCard["voiceSampleUrl"] != wantVoiceURL {
+		t.Fatalf("voiceSampleUrl = %#v, want %q", charCard["voiceSampleUrl"], wantVoiceURL)
+	}
+	if _, leaked := charCard["voiceSampleResourceKey"]; leaked {
+		t.Fatalf("voiceSampleResourceKey must be deleted: %#v", charCard)
+	}
+	outfits := charCard["outfits"].([]any)
+	outfit0 := outfits[0].(map[string]any)
+	wantOutfitURL := sharedCanvasResourceURL(shareToken, "res-outfit-1")
+	if outfit0["previewUrl"] != wantOutfitURL || outfit0["label"] != "赛博机甲装" {
+		t.Fatalf("outfit[0] mismatch: %#v", outfit0)
+	}
+	outfit1 := outfits[1].(map[string]any)
+	if _, hasPreview := outfit1["previewUrl"]; hasPreview {
+		t.Fatalf("non-public outfit[1] previewUrl must be stripped: %#v", outfit1)
+	}
+
+	badVoiceCard := byID["char-bad-voice"]["characterCard"].(map[string]any)
+	if _, hasVoiceURL := badVoiceCard["voiceSampleUrl"]; hasVoiceURL {
+		t.Fatalf("invalid voiceSampleUrl must be stripped: %#v", badVoiceCard)
+	}
+
+	prodMeta := byID["prod-1"]
+	if _, leaked := prodMeta["sourceCardRevision"]; leaked {
+		t.Fatalf("product sourceCardRevision must be stripped in public share: %#v", prodMeta["sourceCardRevision"])
+	}
+	prodCard := prodMeta["productCard"].(map[string]any)
+	images := prodCard["images"].([]any)
+	img0 := images[0].(map[string]any)
+	wantProdURL := sharedCanvasResourceURL(shareToken, "res-prod-1")
+	if img0["previewUrl"] != wantProdURL || img0["angle"] != "cutout" {
+		t.Fatalf("product image[0] mismatch: %#v", img0)
+	}
+	img1 := images[1].(map[string]any)
+	if _, hasPreview := img1["previewUrl"]; hasPreview {
+		t.Fatalf("non-public product image[1] previewUrl must be stripped: %#v", img1)
+	}
+}

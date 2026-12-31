@@ -14,7 +14,9 @@ func TestAdminSettingsSubdomainDTOJSONContracts(t *testing.T) {
 	assertExactJSONFields(t, reflect.TypeOf(settingsdto.AdminBasicSettingsPayload{}), "AdminBasicSettingsPayload", "auth", "apiLog")
 	assertExactJSONFields(t, reflect.TypeOf(settingsdto.AdminSmsSettingsPayload{}), "AdminSmsSettingsPayload", "enabled", "sms")
 	assertExactJSONFields(t, reflect.TypeOf(settingsdto.PrivatePaymentSetting{}), "PrivatePaymentSetting", "defaultCurrency", "usdCnyRate", "membership", "storage")
-	assertExactJSONFields(t, reflect.TypeOf(settingsdto.PublicSetting{}), "PublicSetting", "modelChannel", "auth", "site", "features")
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.AdminPublicSettingsPayload{}), "AdminPublicSettingsPayload", "modelChannel", "auth", "site", "features")
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.PublicSetting{}), "PublicSetting", "modelChannel", "auth", "site", "features", "generationPolicy")
+	assertExactJSONFields(t, reflect.TypeOf(settingsdto.PublicFeatureAvailability{}), "PublicFeatureAvailability", "creditsEnabled", "frontendModelsEnabled", "pluginCenterEnabled", "systemPluginsVisibleToUsers", "localBridgeEnabled")
 }
 
 func assertExactJSONFields(t *testing.T, structType reflect.Type, name string, want ...string) {

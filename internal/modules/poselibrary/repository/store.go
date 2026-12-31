@@ -27,9 +27,9 @@ func (s *Store) WithTx(tx *gorm.DB) *Store {
 	return &Store{db: tx}
 }
 
-// WithContext 返回绑定指定上下文的 Store，满足全仓仓储上下文纪律。
+// WithContext 返回绑定指定上下文的 Store，作为本仓储统一的 SQL 上下文绑定入口。
 func (s *Store) WithContext(ctx context.Context) *Store {
-	if ctx == nil {
+	if s == nil || s.db == nil || ctx == nil {
 		return s
 	}
 	return &Store{db: s.db.WithContext(ctx)}
@@ -99,7 +99,7 @@ func applyItemFilter(q *gorm.DB, f Filter) *gorm.DB {
 
 // UpsertSource 幂等写入或更新姿势来源记录（按 source_key 冲突更新）。
 func (s *Store) UpsertSource(ctx context.Context, src *model.PoseLibrarySource) error {
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+	return s.WithContext(ctx).db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "source_key"}},
 		DoUpdates: clause.Assignments(map[string]any{
 			"name":        src.Name,
@@ -159,8 +159,8 @@ func (s *Store) MaxSortOrder(ctx context.Context) (int, error) {
 	return maxVal, err
 }
 
-// SaveImport 在单一事务内 upsert 来源并批量写入新增与更新条目。
-func (s *Store) SaveImport(ctx context.Context, source *model.PoseLibrarySource, created []model.PoseLibraryItem, updated []model.PoseLibraryItem) error {
+// SaveImport 在单一事务内 upsert 来源并批量写入新增与更新条目；支持调用方传入 afterWriteTx 钩子在同事务内写审计。
+func (s *Store) SaveImport(ctx context.Context, source *model.PoseLibrarySource, created []model.PoseLibraryItem, updated []model.PoseLibraryItem, afterWriteTx ...func(tx *gorm.DB) error) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		txStore := s.WithTx(tx)
 		if err := txStore.UpsertSource(ctx, source); err != nil {
@@ -191,6 +191,13 @@ func (s *Store) SaveImport(ctx context.Context, source *model.PoseLibrarySource,
 					"updated_at":       item.UpdatedAt,
 				}).Error; err != nil {
 				return err
+			}
+		}
+		for _, fn := range afterWriteTx {
+			if fn != nil {
+				if err := fn(tx); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

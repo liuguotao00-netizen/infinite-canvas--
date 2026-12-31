@@ -23,7 +23,6 @@ const (
 	TrustOfficialTaxonomy  = "official_taxonomy"
 	TrustCommunity         = "community"
 
-	PresetAuto            = "auto"
 	PresetEcommerceMain   = "ecommerce_main"
 	PresetEcommerceDetail = "ecommerce_detail"
 	PresetShortDrama      = "short_drama"
@@ -120,14 +119,14 @@ type UpdateUserEntryRequest struct {
 	Platforms *[]string `json:"platforms,omitempty"`
 }
 
-// SearchInput 是 Agent / 业务侧检索知识库的统一输入。
+// SearchInput 是 Agent / 业务侧检索知识库的统一输入（Presets 为空切片时代表智能自动路由）。
 type SearchInput struct {
 	UserID             string
 	Query              string
 	Domain             string
 	Category           string
 	Platform           string
-	Preset             string
+	Presets            []string
 	AutoSystem         bool
 	PinnedSourceIDs    []string
 	MentionedSourceIDs []string

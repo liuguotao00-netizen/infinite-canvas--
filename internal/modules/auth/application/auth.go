@@ -107,7 +107,7 @@ func (svc Service) SaveUser(ctx context.Context, redisManager *platformredis.Man
 	var revokeSessions bool
 	var runIDs []string
 	isCreate := strings.TrimSpace(user.ID) == ""
-	err := svc.store.Transaction(func(tx *gorm.DB) error {
+	err := svc.store.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if !isCreate {
 			if err := userssvc.LockActiveAdminGuardTx(tx); err != nil {
 				return err
@@ -130,7 +130,7 @@ func (svc Service) SaveUser(ctx context.Context, redisManager *platformredis.Man
 			runIDs = ids
 		}
 		if revokeSessions {
-			if err := authrepository.NewStore(tx).RevokeUserSessions(saved.ID, "", kernel.Now()); err != nil {
+			if err := authrepository.NewStore(tx).WithContext(ctx).RevokeUserSessions(saved.ID, "", kernel.Now()); err != nil {
 				return err
 			}
 		}
@@ -316,7 +316,7 @@ func (svc Service) DeleteUser(ctx context.Context, redisManager *platformredis.M
 		return kernel.BadRequest("不能删除当前登录管理员")
 	}
 	var runIDs []string
-	err := svc.store.Transaction(func(tx *gorm.DB) error {
+	err := svc.store.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := userssvc.LockActiveAdminGuardTx(tx); err != nil {
 			return err
 		}
@@ -336,7 +336,7 @@ func (svc Service) DeleteUser(ctx context.Context, redisManager *platformredis.M
 				return kernel.BadRequest("系统至少保留一个可用管理员")
 			}
 		}
-		if err := authrepository.NewStore(tx).RevokeUserSessions(id, "", kernel.Now()); err != nil {
+		if err := authrepository.NewStore(tx).WithContext(ctx).RevokeUserSessions(id, "", kernel.Now()); err != nil {
 			return err
 		}
 		if err := userssvc.DeleteAuthAccount(tx, id); err != nil {

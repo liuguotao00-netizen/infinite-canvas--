@@ -8,6 +8,7 @@ import (
 
 	canvasdoc "mfncanvas/internal/modules/canvas/document"
 	storageservice "mfncanvas/internal/modules/storage/service"
+	"mfncanvas/internal/shared/anchorcard"
 	sharedassets "mfncanvas/internal/shared/assets"
 
 	"gorm.io/gorm"
@@ -102,6 +103,7 @@ func RepairPurgedCanvasMediaOnSaveDoc(
 			workingDoc = sanitized
 		}
 		resetPurgedCanvasNodeTaskBindings(workingDoc, beforeDoc, stale, ready)
+		reconcilePurgedAnchorCardNodes(workingDoc, stale)
 		repaired = true
 	}
 	var loader ActiveAssetsLoader
@@ -470,6 +472,76 @@ func resetPurgedCanvasNodeTaskBindings(document, previousDocument any, stale map
 		for key := range metadata {
 			if canvasdoc.IsRuntimeTransientNodeMetadataKey(key) {
 				delete(metadata, key)
+			}
+		}
+	}
+}
+
+// reconcilePurgedAnchorCardNodes 在角色卡/商品卡节点的嵌套资源槽位被历史强删断链剥离后，
+// 保留卡片节点本身，通过 anchorcard.Normalize* 重新对齐有效的 selectedOutfitId 与 activeImageIds。
+func reconcilePurgedAnchorCardNodes(document any, stale map[canvasResourceReferencePath]struct{}) {
+	root, ok := document.(map[string]any)
+	if !ok || len(stale) == 0 {
+		return
+	}
+	for _, node := range docNodesSlice(root) {
+		nodeType := canvasStringValue(node["type"])
+		if nodeType != "character" && nodeType != "product" {
+			continue
+		}
+		nodeID := canvasStringValue(node["id"])
+		prefix := "nodes[" + nodeID + "].metadata."
+		touched := false
+		for ref := range stale {
+			if strings.HasPrefix(ref.path, prefix) {
+				touched = true
+				break
+			}
+		}
+		if !touched {
+			continue
+		}
+		metadata, _ := node["metadata"].(map[string]any)
+		if metadata == nil {
+			continue
+		}
+		switch nodeType {
+		case "character":
+			if raw, ok := metadata["characterCard"].(map[string]any); ok && raw != nil {
+				card := anchorcard.ParseCharacterCardFromMap(raw)
+				metadata["characterCard"] = anchorcard.CharacterToMap(card)
+			}
+		case "product":
+			if raw, ok := metadata["productCard"].(map[string]any); ok && raw != nil {
+				card := anchorcard.ParseProductCardFromMap(raw)
+				// 强删断链自愈：紧凑过滤失去图片载荷的空槽位并修正 activeImageIds，
+				// 若全部图片均失效则回退保留 1 个干净占位槽。
+				compacted := make([]anchorcard.ProductImage, 0, len(card.Images))
+				validIDs := make(map[string]struct{}, len(card.Images))
+				for _, img := range card.Images {
+					if strings.TrimSpace(img.StorageKey) != "" || strings.TrimSpace(img.PreviewURL) != "" {
+						compacted = append(compacted, img)
+						validIDs[img.ID] = struct{}{}
+					}
+				}
+				if len(compacted) == 0 && len(card.Images) > 0 {
+					fallback := card.Images[0]
+					fallback.StorageKey = ""
+					fallback.PreviewURL = ""
+					compacted = []anchorcard.ProductImage{fallback}
+				}
+				card.Images = compacted
+				filteredActive := make([]string, 0, len(card.ActiveImageIds))
+				for _, id := range card.ActiveImageIds {
+					if _, ok := validIDs[id]; ok {
+						filteredActive = append(filteredActive, id)
+					}
+				}
+				if len(filteredActive) == 0 && len(validIDs) > 0 {
+					filteredActive = append(filteredActive, compacted[0].ID)
+				}
+				card.ActiveImageIds = filteredActive
+				metadata["productCard"] = anchorcard.ProductToMap(anchorcard.NormalizeProductCard(card, true))
 			}
 		}
 	}

@@ -57,7 +57,7 @@ func TestPublicAndAdminSettingsLifecycle(t *testing.T) {
 	}
 
 	// 公开配置只更新系统提示词等字段，保持认证与站点不变，且 GET /admin/settings/public 对称回读。
-	publicInput := settingsdto.PublicSetting{
+	publicInput := settingsdto.AdminPublicSettingsPayload{
 		ModelChannel: settingsdto.PublicModelChannelSetting{SystemPrompts: settingsdto.SystemPromptSetting{Image: "统一生图前缀"}},
 	}
 	savedPublic, err := svc.SaveAdminPublicSettings(adminActor, publicInput)
@@ -231,16 +231,20 @@ func TestRuntimePolicyAndFeatureAvailability(t *testing.T) {
 	}
 	admin := Actor{ID: adminActor, Role: "admin"}
 	features, err := svc.AdminFeatureAvailability(admin)
-	if err != nil || !features.CreditsEnabled {
+	if err != nil || !features.CreditsEnabled || features.LocalBridgeEnabled {
 		t.Fatalf("features = %#v err=%v", features, err)
 	}
-	updated, err := svc.UpdateFeatureAvailability(admin, settingsservice.FeatureAvailability{CreditsEnabled: false})
-	if err != nil || updated.CreditsEnabled {
+	updated, err := svc.UpdateFeatureAvailability(admin, settingsservice.FeatureAvailability{CreditsEnabled: false, LocalBridgeEnabled: true})
+	if err != nil || updated.CreditsEnabled || !updated.LocalBridgeEnabled {
 		t.Fatalf("updated features = %#v err=%v", updated, err)
 	}
 	enabled, err := svc.FeatureEnabled("credits")
 	if err != nil || enabled {
 		t.Fatalf("feature enabled = %v err=%v", enabled, err)
+	}
+	bridgeEnabled, err := svc.FeatureEnabled("localBridge")
+	if err != nil || !bridgeEnabled {
+		t.Fatalf("localBridge feature enabled = %v err=%v", bridgeEnabled, err)
 	}
 	if _, err := svc.FeatureEnabled("customChannels"); err == nil {
 		t.Fatal("removed customChannels feature must be rejected")

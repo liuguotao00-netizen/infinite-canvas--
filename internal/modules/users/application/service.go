@@ -42,6 +42,8 @@ type Deps struct {
 	// ActiveTaskResourceIDsTx 在同一事务内检查候选资源是否仍被当前用户的在途生成任务引用；
 	// 强删素材时仍必须保护在途任务，避免进行中的生成任务读取失效资源。
 	ActiveTaskResourceIDsTx func(tx *gorm.DB, userID string, resourceIDs []string) ([]string, error)
+	// ReleaseUnreferencedResources 在角色卡、商品卡或个人音色更新/删除事务提交后异步或同步复核并回收脱引资源。
+	ReleaseUnreferencedResources func(ctx context.Context, userID string, resourceIDs []string)
 }
 
 // AssetUseCheck 是一次素材变更需要反向校验的画布引用范围。
