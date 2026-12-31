@@ -23,7 +23,7 @@ import (
 func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, req agentdto.BridgeToolRequest) (agentdto.BridgeToolResponse, error) {
 	started := time.Now()
 	resultLabel := "error"
-	defer func() { s.recordBridgeDuration("tool", resultLabel, started) }()
+	defer func() { recordBridgeDuration(s.metrics, "tool", resultLabel, started) }()
 	if !fence.Valid() {
 		return agentdto.BridgeToolResponse{}, ErrStaleLease
 	}
@@ -122,7 +122,7 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		result["retryable"] = true
 		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
 	}
-	allowedDefinitions, decisions := evaluateTools(toolRuntimeContext(state), policy)
+	allowedDefinitions, decisions := toolgate.Evaluate(toolRuntimeContext(state), policy)
 	exposed := toolgate.ExposedSchemasForRun(state.ExposedToolNames, allowedDefinitions)
 	disabledSet := toolgate.DisabledSet(policy)
 	decision, knownTool := decisions[name]
@@ -139,7 +139,7 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 			return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
 		}
 		message := "该工具当前运行条件未满足"
-		if labels := toolConditionLabelText(decision.Conditions); labels != "" {
+		if labels := toolgate.ConditionLabelText(decision.Conditions); labels != "" {
 			message += "：" + labels
 		}
 		result := agentservice.ToolErrorResult("tool_unavailable", message, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)
@@ -210,10 +210,10 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	defer cancelTool()
 	execCtx := &tools.ExecContext{
 		Ctx: toolCtx, UserID: run.UserID, RunID: runID, ConversationID: run.ConversationID, ProjectID: run.ProjectID,
-		CallID: callID, Selection: decodeModelSelection(run.ModelSelectionJSON),
+		CallID: callID, PermissionMode: permission.Mode, Selection: decodeModelSelection(run.ModelSelectionJSON),
 		AgentState: state.AgentState, SkillPool: state.SkillPool,
 		KnowledgeAutoSystem:   state.Knowledge.AutoSystem,
-		KnowledgePreset:       state.Knowledge.Preset,
+		KnowledgePresets:      append([]string(nil), state.Knowledge.Presets...),
 		KnowledgePinnedIDs:    state.Knowledge.PinnedSourceIDs,
 		KnowledgeMentionedIDs: state.Knowledge.MentionedSourceIDs,
 		AgentTurnID:           run.AgentTurnID, MaxCredits: run.MaxCredits, MaxSteps: run.MaxSteps,
@@ -235,7 +235,7 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 		stagedImages = append(stagedImages, items...)
 	}
 	profileJSON := ""
-	if runCtx, runCtxErr := s.getRunContext(ctx, runID); runCtxErr == nil && runCtx != nil {
+	if runCtx, runCtxErr := getRunContext(ctx, s.store, runID); runCtxErr == nil && runCtx != nil {
 		profileJSON = runCtx.ProfileJSON
 		execCtx.ProfileJSON = profileJSON
 		if strings.TrimSpace(execCtx.MemoryMode) == "" {
@@ -299,14 +299,62 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	}
 	var waitApproval bool
 	var stagedWaiting *agentmodel.WaitingCall
-	// 严禁为媒体工具绑定 stageCanvas，防止 alreadyBound 竞态穿透普通审批写入永久 loading 僵尸节点（P1-4）。
-	if agentservice.IsWriteTool(name) && !agentservice.IsMediaTool(name) {
+	if tools.IsBridgeWriteTool(name) {
+		// 本地设备写操作（bridge_submit_job / bridge_cancel_job）：
+		// auto 模式下受控本地创作命令（bridge_submit_job）直接放行派发（本机端仍有安全门保护）；
+		// request_approval 模式以及 bridge_cancel_job 一律冻结 Stage="bridge" 审批卡等待人工确认。
+		execCtx.PreviewBridge = func(frozen tools.BridgeFrozenCommand) error {
+			frozen.LeaseOwner = fence.LeaseOwner
+			frozen.LeaseEpoch = fence.LeaseEpoch
+			raw, marshalErr := json.Marshal(frozen)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			now := time.Now().UTC()
+			card, freezeErr := s.freezeStep(ctx, agentdto.ActionIntent{
+				UserID: run.UserID, ProjectID: run.ProjectID, ConversationID: run.ConversationID,
+				Runtime: "api", PermissionVersion: permission.Version, RunID: run.ID, CallID: callID,
+				Tool: name, Stage: "bridge", Version: 1, Revision: accessSnapshot.Revision,
+				PolicyRevision: policy.Revision, Command: string(raw),
+			}, now)
+			if freezeErr != nil {
+				return freezeErr
+			}
+			var registered *agentmodel.WaitingCall
+			_, txErr := s.withFencedRunTx(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, func(tx *repository.Store, dbRun *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
+				freshState, parseErr := parseRunState(dbRun.StateJSON)
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				if stageErr := tx.StageAction(ctx, &card); stageErr != nil {
+					return nil, stageErr
+				}
+				updates, w, waitErr := s.stageApprovalWaiting(ctx, tx, dbRun, freshState, emit, &card, now)
+				if waitErr != nil {
+					return nil, waitErr
+				}
+				registered = w
+				if updates == nil {
+					updates = map[string]any{}
+				}
+				return updates, nil
+			})
+			if txErr != nil {
+				return txErr
+			}
+			staged = &card
+			waitApproval = true
+			stagedWaiting = registered
+			return nil
+		}
+	} else if agentservice.IsWriteTool(name) && !agentservice.IsMediaTool(name) {
+		// 严禁为媒体工具绑定 stageCanvas，防止 alreadyBound 竞态穿透普通审批写入永久 loading 僵尸节点（P1-4）。
 		var batchTools []string
 		if name == "apply_canvas_batch" {
 			batchTools = toolgate.ExtractBatchChildTools(args)
 		}
-		execCtx.Preview = func(revision int64, ops []map[string]any, details map[string]any) error {
-			card, waiting, needApproval, e := s.stageCanvas(ctx, fence, run, callID, name, policy.Revision, revision, ops, details, permission.Version, batchTools)
+		execCtx.Preview = func(revision int64, ops []map[string]any, details map[string]any, effects tools.ToolSideEffects) error {
+			card, waiting, needApproval, e := s.stageCanvas(ctx, fence, run, callID, name, policy.Revision, revision, ops, details, effects, permission.Version, batchTools)
 			if e == nil {
 				staged = &card
 				waitApproval = needApproval
@@ -361,9 +409,10 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 				execErr = e
 				break
 			}
+			meta := &workMeta{runtime: "api", runID: fence.RunID, callID: callID, fence: fence}
 			snapshot, e := s.conversationWork(ctx, run.UserID, agentdto.WorkRequest{
 				Project: run.ProjectID, Conversation: run.ConversationID, Steps: input.Steps, Version: input.Version,
-			}, "propose", nil)
+			}, "propose", meta)
 			if e != nil {
 				execErr = e
 				break
@@ -392,6 +441,9 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 			result, terminate, pendingHandled, execErr = outcome.result, outcome.terminate, outcome.pendingHandled, outcome.execErr
 		default:
 			result, terminate, execErr = s.registry.Execute(execCtx, name, args)
+			if execErr == nil && (name == "get_canvas_summary" || name == "set_agent_state") {
+				attachCurrentWorkVersion(ctx, s.store, run.UserID, run.ProjectID, run.ConversationID, result)
+			}
 		}
 	}
 	if errors.Is(execErr, ErrStaleLease) {
@@ -480,34 +532,36 @@ func (s *Service) HandleTool(ctx context.Context, fence agentdto.RunLeaseFence, 
 	if clearErr := clearTrackedTasks(); errors.Is(clearErr, ErrStaleLease) {
 		return agentdto.BridgeToolResponse{}, ErrStaleLease
 	}
-	extra := map[string]any{}
-	if agentStateChanged || hideReadTools || len(stagedImages) > 0 {
-		// 仅向事务内最新 runState 增量合并本次工具实际改动的字段，严禁整包覆盖并发写入的状态字段。
-		extra["__mutate_state"] = func(st *runState) {
-			if agentStateChanged {
-				st.AgentState = updatedAgentState
-			}
-			if hideReadTools {
-				st.HideReadToolsForNextStep = true
-			}
-			if len(stagedImages) > 0 {
-				st.PendingImageInspections = append(st.PendingImageInspections, stagedImages...)
-				st.ImageInspectCalls += len(stagedImages)
-				if st.ImageInspectCounts == nil {
-					st.ImageInspectCounts = map[string]int{}
+	var sideEffects *toolTerminalSideEffects
+	if agentStateChanged || hideReadTools || len(stagedImages) > 0 || canvasChanged != nil {
+		sideEffects = &toolTerminalSideEffects{
+			CanvasChanged: canvasChanged,
+		}
+		if agentStateChanged || hideReadTools || len(stagedImages) > 0 {
+			// 仅向事务内最新 runState 增量合并本次工具实际改动的字段，严禁整包覆盖并发写入的状态字段。
+			sideEffects.MutateRunState = func(st *runState) {
+				if agentStateChanged {
+					st.AgentState = updatedAgentState
 				}
-				for _, item := range stagedImages {
-					if item.NodeID != "" {
-						st.ImageInspectCounts[item.NodeID]++
+				if hideReadTools {
+					st.HideReadToolsForNextStep = true
+				}
+				if len(stagedImages) > 0 {
+					st.PendingImageInspections = append(st.PendingImageInspections, stagedImages...)
+					st.ImageInspectCalls += len(stagedImages)
+					if st.ImageInspectCounts == nil {
+						st.ImageInspectCounts = map[string]int{}
+					}
+					for _, item := range stagedImages {
+						if item.NodeID != "" {
+							st.ImageInspectCounts[item.NodeID]++
+						}
 					}
 				}
 			}
 		}
 	}
-	if canvasChanged != nil {
-		extra["__canvas_changed"] = canvasChanged
-	}
-	actual, _, writeErr := s.writeToolTerminal(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, name, result, extra)
+	actual, _, writeErr := s.writeToolTerminal(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, name, result, sideEffects)
 	if writeErr != nil {
 		return agentdto.BridgeToolResponse{}, writeErr
 	}

@@ -7,9 +7,9 @@ import (
 	agentservice "mfncanvas/internal/modules/agent/service"
 )
 
-// ExtractReplySuggestions 按当前权威工作快照、会话权限、本轮工具调用与允许工具集过滤模型回复中的快捷建议。
-// 纯函数零 DB 依赖；当存在等待表单或候选超长/空数组时直接返回 nil。
-func ExtractReplySuggestions(
+// ExtractFinalReplyTail 一次性严格解包最终回复 ␞ 后的唯一 JSON 对象信封，
+// 分别输出经工作快照与权限过滤的快捷建议，以及供记忆子域继续过滤暂存的原始候选草稿。
+func ExtractFinalReplyTail(
 	raw string,
 	userPrompt string,
 	work agentdto.WorkSnapshot,
@@ -17,9 +17,19 @@ func ExtractReplySuggestions(
 	calls []agentdto.AgentToolCall,
 	allowedTools map[string]bool,
 	waitingCallID string,
-) []string {
-	if len(raw) > 4096 || strings.TrimSpace(raw) == "[]" || strings.TrimSpace(waitingCallID) != "" {
-		return nil
+	enableCandidates bool,
+) ([]string, []agentdto.MemoryCandidateDraft) {
+	if len(raw) > 8192 || strings.TrimSpace(waitingCallID) != "" {
+		return nil, nil
 	}
-	return agentservice.FilterSuggestions(raw, userPrompt, work, permissionMode, calls, allowedTools)
+	tail, ok := agentservice.ParseFinalReplyTail(raw)
+	if !ok {
+		return nil, nil
+	}
+	suggestions := agentservice.FilterSuggestionRows(tail.Suggestions, userPrompt, work, permissionMode, calls, allowedTools)
+	var candidates []agentdto.MemoryCandidateDraft
+	if enableCandidates && len(tail.MemoryCandidates) > 0 {
+		candidates = tail.MemoryCandidates
+	}
+	return suggestions, candidates
 }

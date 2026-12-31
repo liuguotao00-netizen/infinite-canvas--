@@ -11,7 +11,7 @@ import (
 )
 
 // ExpectedToolCount 是服务端工具规范数量；与 specs/*.json 一一对应。
-const ExpectedToolCount = 40
+const ExpectedToolCount = 49
 
 //go:embed specs/*.json
 var specsFS embed.FS
@@ -30,6 +30,8 @@ const (
 	ConditionMemoryEnabled ConditionKey = "memory_enabled"
 	// ConditionVisionModel 表示仅在本轮解析后的文本模型支持图片输入时可用。
 	ConditionVisionModel ConditionKey = "vision_model_required"
+	// ConditionLocalBridgeAvailable 表示仅在本地连接开关启用且当前账号存在活跃绑定设备时可用。
+	ConditionLocalBridgeAvailable ConditionKey = "local_bridge_available"
 )
 
 // Condition 是返回给管理端展示的运行条件说明。
@@ -47,6 +49,7 @@ type RuntimeContext struct {
 	HasAvailableKnowledge bool
 	MemoryEnabled         bool
 	SupportsVision        bool
+	LocalBridgeAvailable  bool
 }
 
 // Policy 是工具执行行为的集中声明；规范文件逐工具声明，PolicyFor 只读取并校验，不在入口散落名称判断。
@@ -94,7 +97,7 @@ func validPolicy(domain string, policy Policy) error {
 	}
 	seenEnv := map[string]bool{}
 	for _, env := range policy.Environments {
-		if env != "api" && env != "external" {
+		if env != "api" && env != "external" && env != "cloud" {
 			return fmt.Errorf("policy 环境无效: %q", env)
 		}
 		if seenEnv[env] {
@@ -127,6 +130,10 @@ func validPolicy(domain string, policy Policy) error {
 	case "media":
 		if policy.ReadOnly || !policy.Write || !policy.Billing || !policy.AlwaysApprove || policy.Undoable || policy.Prepare {
 			return fmt.Errorf("媒体域的策略与域不一致")
+		}
+	case "bridge":
+		if policy.ReadOnly || !policy.Write || policy.Billing || !policy.AlwaysApprove || policy.Undoable || policy.Prepare {
+			return fmt.Errorf("本地连接域的策略与域不一致")
 		}
 	case "control":
 		if policy.ReadOnly || policy.Write || policy.Billing || policy.AlwaysApprove || policy.Undoable || policy.Prepare {
@@ -176,6 +183,13 @@ func conditionByKey(key ConditionKey) (Condition, bool) {
 			Description: "仅在本轮解析后的文本模型支持图片输入（maxImages > 0）时向 Agent 暴露画布看图工具。",
 			Source:      "run_context",
 		}, true
+	case ConditionLocalBridgeAvailable:
+		return Condition{
+			Key:         ConditionLocalBridgeAvailable,
+			Label:       "需已连接本地设备",
+			Description: "仅在站点开启本地连接开关且当前账号存在活跃已绑定本地设备时向 Agent 暴露本机协同工具。",
+			Source:      "run_context",
+		}, true
 	default:
 		return Condition{}, false
 	}
@@ -194,6 +208,8 @@ func conditionMet(key ConditionKey, ctx RuntimeContext) bool {
 		return ctx.MemoryEnabled
 	case ConditionVisionModel:
 		return ctx.SupportsVision
+	case ConditionLocalBridgeAvailable:
+		return ctx.LocalBridgeAvailable
 	default:
 		return false
 	}
@@ -309,7 +325,7 @@ func load() (*Catalog, error) {
 
 func validDomain(domain string) bool {
 	switch domain {
-	case "read", "vision", "prepare", "canvas_write", "media", "control":
+	case "read", "vision", "prepare", "canvas_write", "media", "bridge", "control":
 		return true
 	default:
 		return false

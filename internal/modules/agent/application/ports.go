@@ -11,12 +11,14 @@ import (
 	"mfncanvas/internal/platform/observability"
 )
 
-// ExecutionPorts 聚合文本模型步、Token 估算、技能、知识库与运行策略端口。
+// ExecutionPorts 聚合文本模型步、Token 估算、技能、知识库、跨画布锚点卡库、本地连接与运行策略端口。
 type ExecutionPorts struct {
 	ModelStep     agentdto.ModelStepPort
 	TokenCounter  agentservice.TokenCounter
 	Skills        agentdto.SkillPort
 	Knowledge     agentdto.KnowledgePort
+	AnchorCards   agentdto.AnchorCardPort
+	LocalBridge   agentdto.LocalBridgePort
 	RuntimePolicy agentdto.RuntimePolicyPort
 }
 

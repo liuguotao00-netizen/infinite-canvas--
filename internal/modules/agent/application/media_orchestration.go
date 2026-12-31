@@ -54,7 +54,7 @@ func (e servicePaymentExecutor) PreviewMedia(ctx context.Context, input payment.
 			out.Request = req
 			return nil
 		},
-		Preview: func(revision int64, ops []map[string]any, _ map[string]any) error {
+		Preview: func(revision int64, ops []map[string]any, _ map[string]any, _ tools.ToolSideEffects) error {
 			out.Revision = revision
 			out.Operations = ops
 			return nil
@@ -82,15 +82,15 @@ func (s *Service) ReviseAction(ctx context.Context, userID string, req agentdto.
 	return s.paymentSvc.Revise(ctx, userID, req)
 }
 
-func (s *Service) getRunContext(ctx context.Context, runID string) (*agentmodel.AgentRunContext, error) {
-	runCtx, found, err := s.store.GetRunContext(ctx, runID)
+func getRunContext(ctx context.Context, store *repository.Store, runID string) (*agentmodel.AgentRunContext, error) {
+	runCtx, found, err := store.GetRunContext(ctx, runID)
 	if err != nil || !found {
 		return nil, err
 	}
 	return runCtx, nil
 }
 
-// activateMediaBatch 将 approval 阶段的批次推进至 canary 或 running 并返回最新记录。
+// activateMediaBatch 在批次正式获批激活时先幂等落盘新建占位节点、入边与可选编组，再将批次推进至 canary 或 running。
 func (s *Service) activateMediaBatch(ctx context.Context, batchID string) (*agentmodel.MediaBatch, error) {
 	batch, found, err := s.store.GetMediaBatch(ctx, batchID)
 	if err != nil {
@@ -98,6 +98,20 @@ func (s *Service) activateMediaBatch(ctx context.Context, batchID string) (*agen
 	}
 	if !found || batch == nil {
 		return nil, kernel.NotFound("批量媒体记录不存在")
+	}
+	// 相位单调守卫：仅允许从 approval 阶段激活；崩溃重放遇到已推进至 canary/canary_done/running/done 的批次立即幂等返回，
+	// 严禁将已推进批次倒退回 running 或重复触发建节点物化。
+	if batch.Phase != agentdto.MediaBatchPhaseApproval {
+		return batch, nil
+	}
+	if s.mediaBatch != nil {
+		canvasChanged, matErr := s.mediaBatch.MaterializeOnActivate(ctx, batch)
+		if matErr != nil {
+			return nil, matErr
+		}
+		if canvasChanged != nil && strings.TrimSpace(batch.RunID) != "" {
+			_ = s.emitCanvasChangedEvent(ctx, batch.RunID, "", 0, *canvasChanged)
+		}
 	}
 	nextPhase := agentdto.MediaBatchPhaseRunning
 	if batch.Canary {
@@ -115,6 +129,15 @@ func (s *Service) activateMediaBatch(ctx context.Context, batchID string) (*agen
 	}
 	batch.Phase = nextPhase
 	batch.Revision++
+	// 激活推进成功后登记不可撤销的媒体突变屏障，防止后续试图越过批量生成步骤撤销同 Run 更早期画布步骤。
+	s.recordMediaMutationNotUndoable(ctx, agentdto.ActionIntent{
+		UserID:         batch.UserID,
+		ProjectID:      batch.ProjectID,
+		ConversationID: batch.ConversationID,
+		RunID:          batch.RunID,
+		CallID:         batch.CallID,
+		Tool:           "generate_media_batch",
+	})
 	return batch, nil
 }
 
@@ -173,31 +196,6 @@ func (s *Service) observeRunningMediaCard(ctx context.Context, card agentdto.Act
 		}
 	}
 	return true, nil
-}
-
-// failObservedMediaCard 在 MediaWaiterPool 遇到永久错误或连续观察失败达上限时收敛 Attempt 为 failed 并释放等待态。
-func failObservedMediaCard(ctx context.Context, s *Service, card agentdto.ActionCard, taskID string, observeErr error) {
-	if s == nil || strings.TrimSpace(card.Attempt.ID) == "" {
-		return
-	}
-	msg := "媒体任务观察失败"
-	if observeErr != nil && strings.TrimSpace(observeErr.Error()) != "" {
-		msg = observeErr.Error()
-	}
-	res := map[string]any{
-		"ok":      false,
-		"code":    "media_observe_failed",
-		"taskId":  strings.TrimSpace(taskID),
-		"message": msg,
-	}
-	raw, _ := json.Marshal(res)
-	_ = s.store.FinishAction(ctx, card.Attempt.ID, agentdto.AttemptStateFailed, string(raw))
-	if card.Intent.Runtime == "api" && strings.TrimSpace(card.Intent.RunID) != "" {
-		run, found, getErr := s.store.GetRun(ctx, card.Intent.RunID)
-		if getErr == nil && found && run != nil && !agentservice.IsTerminalStatus(run.Status) {
-			s.finishApprovalWaiting(ctx, &card, "approved", false, agentdto.ToolStatusFailed, res)
-		}
-	}
 }
 
 // registerAutoMediaWait 在 auto 模式异步建单进入 running 后，通过 waiting.Engine 单源登记 waiting_call(kind="media")、
@@ -262,10 +260,34 @@ func (s *Service) registerAutoMediaWait(
 		if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(w)); err != nil {
 			return nil, err
 		}
-		// 保持与 registerWaitingInTx 一致：先保留租约让 Pi 刷新末行快照并正常退出，由 completeRun 原子 park 至 waiting_media 并释放租约。
-		freshState.WaitingCallID = w.ID
-		updates["waiting_call_id"] = w.ID
-		updates["active_task_id"] = strings.TrimSpace(taskID)
+		// 多媒体等待屏障：若当前 Run 尚无活跃 waiting_call（或原指针已脱离 waiting 态），将 waiting_call_id 指向本调用；
+		// 否则保留队首活跃 waiting_call_id 不被后序并列调用覆盖，并将新 taskID 去重记录到 ActiveTaskIDs。
+		trimmedTaskID := strings.TrimSpace(taskID)
+		appendActiveTaskID(freshState, trimmedTaskID)
+		if !containsString(freshState.WaitingCallIDs, w.ID) {
+			freshState.WaitingCallIDs = append(freshState.WaitingCallIDs, w.ID)
+		}
+		keepHead := false
+		headTaskID := ""
+		if curID := strings.TrimSpace(row.WaitingCallID); curID != "" && curID != w.ID {
+			if curW, found, loadErr := tx.GetWaitingCallByID(ctx, curID); loadErr == nil && found && curW != nil &&
+				curW.RunID == run.ID && curW.Status == agentdto.WaitingCallStatusWaiting {
+				keepHead = true
+				headTaskID = strings.TrimSpace(curW.TaskID)
+			}
+		}
+		if !keepHead {
+			freshState.WaitingCallID = w.ID
+			updates["waiting_call_id"] = w.ID
+			updates["active_task_id"] = trimmedTaskID
+		} else {
+			freshState.WaitingCallID = strings.TrimSpace(row.WaitingCallID)
+			if headTaskID != "" {
+				updates["active_task_id"] = headTaskID
+			} else {
+				updates["active_task_id"] = lastActiveTaskID(freshState)
+			}
+		}
 		updates["state_json"] = encodeRunState(freshState)
 		return updates, nil
 	})
@@ -391,75 +413,43 @@ func (s *Service) promoteApprovalToMediaWait(
 	return nil
 }
 
-// reconcileSubmittingBatchItem 在崩溃重启恢复遇到 submitting 过渡态条目时，先按已落盘的 ClientTaskID 幂等查单对账。
-func reconcileSubmittingBatchItem(ctx context.Context, s *Service, batch *agentmodel.MediaBatch, item *mediabatch.BatchItem) (string, string, string, bool, bool, error) {
-	if s == nil || s.ports.Media.Media == nil {
-		return "", "", "", false, false, errors.New("媒体服务未配置")
+func resetStaleRetryLoadingNode(ctx context.Context, canvas agentdto.CanvasPort, batch *agentmodel.MediaBatch, nodeID string, itemIndex int, nextClientTaskID string) {
+	if canvas == nil || batch == nil || strings.TrimSpace(nodeID) == "" {
+		return
 	}
-	clientTaskID := strings.TrimSpace(item.ClientTaskID)
-	if clientTaskID == "" {
-		return "", "", "提交中断且缺少幂等键，未生成任务", false, false, nil
-	}
-	taskID, err := s.ports.Media.Media.AgentMediaTaskID(ctx, batch.UserID, batch.ProjectID, item.NodeID, clientTaskID)
+	snap, err := canvas.GetProject(ctx, batch.UserID, batch.ProjectID)
 	if err != nil {
-		return "", "", "", false, false, err
-	}
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return "", "", "提交中断，上游未创建任务，可重试", false, false, nil
-	}
-	probe := *item
-	probe.TaskID = taskID
-	status, errMsg, done, obsErr := s.observeMediaBatchItem(ctx, batch, &probe)
-	if obsErr != nil {
-		// 已确认上游任务存在，至少先恢复为 submitted + taskID，避免重复建单。
-		return taskID, "", "", false, true, nil
-	}
-	return taskID, status, errMsg, done, true, nil
-}
-
-// finishMediaBatchApproval 在批次进入 phase="done" 时同步收敛关联审批卡的 ActionAttempt，
-// 彻底解除会话与画布删除时的 409 ErrPaymentUnresolved 死锁。
-func finishMediaBatchApproval(ctx context.Context, s *Service, batch *agentmodel.MediaBatch, items []mediabatch.BatchItem) {
-	if s == nil || batch == nil || strings.TrimSpace(batch.ApprovalID) == "" {
 		return
 	}
-	cards, err := s.store.ActionCards(ctx, batch.UserID, batch.ProjectID, batch.ConversationID, batch.ApprovalID)
-	if err != nil || len(cards) != 1 {
-		return
-	}
-	card := cards[0]
-	if card.Attempt.State == agentdto.AttemptStateCompleted || card.Attempt.State == agentdto.AttemptStateFailed || card.Attempt.State == agentdto.AttemptStateClosed {
-		return
-	}
-	var succeeded, failed, cancelled int
-	for _, it := range items {
-		switch it.Status {
-		case agentdto.MediaBatchItemSucceeded:
-			succeeded++
-		case agentdto.MediaBatchItemFailed:
-			failed++
-		case agentdto.MediaBatchItemCancelled:
-			cancelled++
+	prefix := fmt.Sprintf("batch:%s:%d:", batch.ID, itemIndex)
+	for _, n := range snap.Nodes {
+		if stringValue(n["id"]) != nodeID {
+			continue
 		}
-	}
-	targetState := agentdto.AttemptStateCompleted
-	if failed > 0 && succeeded == 0 {
-		targetState = agentdto.AttemptStateFailed
-	}
-	receipt, _ := json.Marshal(map[string]any{
-		"batchId":   batch.ID,
-		"phase":     batch.Phase,
-		"total":     len(items),
-		"succeeded": succeeded,
-		"failed":    failed,
-		"cancelled": cancelled,
-	})
-	if card.Attempt.State == agentdto.AttemptStateReady {
-		_, _ = s.store.ClaimAction(ctx, card, time.Now().UTC())
-	}
-	if err := s.store.FinishAction(ctx, card.Attempt.ID, targetState, string(receipt)); err != nil {
-		s.logger.Warn("finish media batch approval attempt failed", "batch_id", batch.ID, "approval_id", batch.ApprovalID, "err", err)
+		meta, _ := n["metadata"].(map[string]any)
+		if meta == nil || stringValue(meta["status"]) != "loading" {
+			return
+		}
+		curTaskKey := stringValue(meta["clientTaskId"])
+		if !strings.HasPrefix(curTaskKey, prefix) || curTaskKey == nextClientTaskID {
+			return
+		}
+		ops := []map[string]any{{
+			"type": "patch_node",
+			"id":   nodeID,
+			"before": map[string]any{
+				"metadata.status":       meta["status"],
+				"metadata.clientTaskId": meta["clientTaskId"],
+				"metadata.taskId":       meta["taskId"],
+			},
+			"patch": map[string]any{
+				"metadata.status":       "idle",
+				"metadata.clientTaskId": nil,
+				"metadata.taskId":       nil,
+			},
+		}}
+		_, _ = canvas.ApplyOperations(ctx, batch.UserID, batch.ProjectID, "mb-reset-"+nextClientTaskID, snap.Revision, ops)
+		return
 	}
 }
 
@@ -530,9 +520,16 @@ func (s *Service) reviseMediaBatchAction(
 	}
 	var maxCreditsMicro int64
 	var usedCreditsMicro int64
+	var maxTasks, usedTasks, maxVideoSecs, usedVideoSecs int
 	if strings.TrimSpace(old.Intent.RunID) != "" {
 		if run, ok, runErr := s.store.GetRun(ctx, old.Intent.RunID); runErr == nil && ok && run != nil {
 			maxCreditsMicro, _ = agentbudget.CreditsToMicrocredits(run.MaxCredits)
+			maxTasks = run.MaxGenerationTasks
+			maxVideoSecs = run.MaxVideoSeconds
+			if st, parseErr := parseRunState(run.StateJSON); parseErr == nil && st != nil {
+				usedTasks = st.GeneratedMediaTasks
+				usedVideoSecs = st.GeneratedVideoSecs
+			}
 			if usage, verified := s.paymentSvc.VerifiedTurnUsage(ctx, old.Intent.UserID, run.AgentTurnID); verified {
 				usedCreditsMicro = usage.HeldCreditsMicrocredits
 			}
@@ -549,6 +546,10 @@ func (s *Service) reviseMediaBatchAction(
 		Patch:                   req.Args,
 		MaxCreditsMicrocredits:  maxCreditsMicro,
 		UsedCreditsMicrocredits: usedCreditsMicro,
+		MaxGenerationTasks:      maxTasks,
+		UsedGenerationTasks:     usedTasks,
+		MaxVideoSeconds:         maxVideoSecs,
+		UsedVideoSeconds:        usedVideoSecs,
 	})
 	if err != nil {
 		return agentdto.ActionCard{}, err
@@ -584,4 +585,158 @@ func (s *Service) reviseMediaBatchAction(
 	nextCard.Approval.ExpiresAt = now.Add(30 * time.Minute)
 	nextCard.Attempt.UpdatedAt = now
 	return nextCard, nil
+}
+
+// emitMediaBatchProgress 将全量或增量 media_batch_progress 事件追加到 Run 事件流并广播。
+func (s *Service) emitMediaBatchProgress(ctx context.Context, runID string, payload agentdto.MediaBatchProgressPayload) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
+		if lockErr := tx.LockRunForEvents(ctx, runID); lockErr != nil {
+			return lockErr
+		}
+		return appendRunEventTx(ctx, tx, runID, agentdto.EventMediaBatchProgress, payload)
+	})
+	if err != nil {
+		s.logger.Warn("append media_batch_progress failed", "run_id", runID, "batch_id", payload.BatchID, "err", err)
+		return
+	}
+	s.broker.Publish(runID)
+}
+
+// wakeRunAfterMediaBatch 在 canary_done 或 done 时把批次汇总结果写入活跃等待调用，
+// 并统一经 waiting.Engine.DecideRunWakeUpTx 执行 Multi-Wait 屏障判定后再唤醒未终态 Run。
+func (s *Service) wakeRunAfterMediaBatch(ctx context.Context, batch *agentmodel.MediaBatch, reason string) {
+	if batch == nil {
+		return
+	}
+	// 外部 request_approval 批次完成后同步推进外部 WaitingCall 为 ready，避免残留至 30 分钟超时。
+	if strings.TrimSpace(batch.RunID) == "" {
+		if strings.TrimSpace(batch.ApprovalID) != "" {
+			if w, wFound, err := s.store.GetActiveWaitingCallByBatch(ctx, batch.ID); err == nil && wFound && w != nil && w.Runtime != "api" {
+				items, _ := mediabatch.DecodeItems(batch.ItemsJSON)
+				rawResume, _ := json.Marshal(agentdto.WorkResumePayload{
+					WaitingCallID: w.ID, CallID: w.CallID, Tool: w.ToolName, Kind: agentdto.WaitingCallKindMediaBatch,
+					FormID: w.FormID, FormVersion: w.FormVersion,
+					Approval: &agentdto.ApprovalResumePayload{
+						ApprovalID: batch.ApprovalID, Tool: w.ToolName, Stage: "media", Decision: "approved",
+						Executed: true, Outcome: agentdto.ToolOutcomeCompleted,
+						Result: map[string]any{"ok": true, "batchId": batch.ID, "phase": batch.Phase, "reason": reason, "progress": mediabatch.BuildProgressPayload(batch, items)},
+					},
+				})
+				_, _ = s.store.MarkWaitingCallReady(ctx, w.ID, w.FormID, w.FormVersion, string(rawResume), time.Now().UTC())
+			}
+		}
+		return
+	}
+	run, found, err := s.store.GetRun(ctx, batch.RunID)
+	if err != nil || !found || run == nil || agentservice.IsTerminalStatus(run.Status) {
+		return
+	}
+	w, wFound, err := s.store.GetActiveWaitingCallByBatch(ctx, batch.ID)
+	if err != nil {
+		return
+	}
+	if !wFound || w == nil {
+		w, wFound, err = s.store.GetWaitingCallByRunCall(ctx, batch.RunID, batch.CallID)
+		if err != nil || !wFound || w == nil {
+			return
+		}
+	}
+	items, _ := mediabatch.DecodeItems(batch.ItemsJSON)
+	summary := map[string]any{
+		"ok":       true,
+		"batchId":  batch.ID,
+		"phase":    batch.Phase,
+		"reason":   reason,
+		"progress": mediabatch.BuildProgressPayload(batch, items),
+	}
+	resume := agentdto.WorkResumePayload{
+		WaitingCallID: w.ID,
+		CallID:        w.CallID,
+		Tool:          w.ToolName,
+		Kind:          agentdto.WaitingCallKindMediaBatch,
+		FormID:        w.FormID,
+		FormVersion:   w.FormVersion,
+		Approval: &agentdto.ApprovalResumePayload{
+			ApprovalID: batch.ApprovalID,
+			Tool:       w.ToolName,
+			Stage:      "media",
+			Decision:   "approved",
+			Executed:   true,
+			Outcome:    agentdto.ToolOutcomeCompleted,
+			Result:     summary,
+		},
+	}
+	rawResume, _ := json.Marshal(resume)
+	now := time.Now().UTC()
+	var wake bool
+	txErr := s.store.Transaction(ctx, func(tx *repository.Store) error {
+		if err := tx.LockRunForEvents(ctx, run.ID); err != nil {
+			return err
+		}
+		latest, ok, err := tx.GetRun(ctx, run.ID)
+		if err != nil || !ok || latest == nil || agentservice.IsTerminalStatus(latest.Status) {
+			return err
+		}
+		marked, err := tx.MarkWaitingCallReady(ctx, w.ID, w.FormID, w.FormVersion, string(rawResume), now)
+		if err != nil || !marked {
+			return err
+		}
+		emit := func(kind string, payload any) error {
+			return appendRunEventAtTx(ctx, tx, latest.ID, kind, payload, now)
+		}
+		if _, err := s.finalizeWaitingToolCallTx(ctx, tx, latest.ID, w, string(rawResume), latest.LeaseEpoch, emit, now); err != nil {
+			return err
+		}
+		decision, decErr := s.waitingEng.DecideRunWakeUpTx(ctx, waitingStoreAdapter{Store: tx}, latest.ID, latest.Status, w.ID)
+		if decErr != nil {
+			return decErr
+		}
+		updates := map[string]any{
+			"waiting_call_id": decision.NextWaitingID,
+			"active_task_id":  decision.NextActiveTask,
+			"revision":        latest.Revision + 1,
+			"updated_at":      now,
+		}
+		if freshState, parseErr := parseRunState(latest.StateJSON); parseErr == nil && freshState != nil {
+			freshState.WaitingCallID = decision.NextWaitingID
+			if decision.ClearActiveList {
+				freshState.ActiveTaskIDs = nil
+			}
+			updates["state_json"] = encodeRunState(freshState)
+		}
+		if decision.ShouldWake {
+			if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{
+				Status:   agentdto.RunStatusQueued,
+				Revision: latest.Revision + 1,
+			}); err != nil {
+				return err
+			}
+			updates["status"] = agentdto.RunStatusQueued
+			updates["lease_owner"] = ""
+			updates["lease_expires_at"] = nil
+			wake = true
+		} else if decision.NextRunStatus != "" && decision.NextRunStatus != latest.Status {
+			updates["status"] = decision.NextRunStatus
+		}
+		updated, casErr := tx.UpdateRunCAS(ctx, latest.ID, latest.Revision, updates)
+		if casErr != nil {
+			return casErr
+		}
+		if !updated {
+			return ErrStaleLease
+		}
+		return nil
+	})
+	if txErr != nil {
+		s.logger.Warn("wake run after media batch failed", "run_id", run.ID, "batch_id", batch.ID, "err", txErr)
+		return
+	}
+	if wake {
+		s.broker.Publish(run.ID)
+		s.scheduleResumeRun(run.ID)
+	}
 }

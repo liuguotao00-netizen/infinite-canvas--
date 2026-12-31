@@ -72,6 +72,36 @@ func (s *Store) GetWaitingCallByID(ctx context.Context, id string) (*agentmodel.
 	return &w, true, nil
 }
 
+// WaitingCallMatchesRunPointer 校验指定等待调用是否与 Run 的当前等待指针一致：
+//   - 直接命中 runWaitingCallID == targetWaitingCallID 时立即放行；
+//   - 多等待屏障下允许同 Run 并存多个活跃 waiting_calls（例如 W1 媒体等待占据队首、W2 审批卡并列等待）：
+//     仅当 runWaitingCallID 指向同 Run 另一条真实存在且尚未终结的兄弟等待调用时才放行，
+//     若指针指向不存在、跨 Run 或已终结的孤儿 ID 则严格拒绝。
+func (s *Store) WaitingCallMatchesRunPointer(ctx context.Context, runID, runWaitingCallID, targetWaitingCallID string) (bool, error) {
+	runID = strings.TrimSpace(runID)
+	runWaitingCallID = strings.TrimSpace(runWaitingCallID)
+	targetWaitingCallID = strings.TrimSpace(targetWaitingCallID)
+	if runID == "" || targetWaitingCallID == "" {
+		return false, nil
+	}
+	if runWaitingCallID == targetWaitingCallID {
+		return true, nil
+	}
+	if runWaitingCallID == "" {
+		return false, nil
+	}
+	head, ok, err := s.GetWaitingCallByID(ctx, runWaitingCallID)
+	if err != nil {
+		return false, err
+	}
+	if !ok || head == nil || head.RunID != runID {
+		return false, nil
+	}
+	return head.Status == dto.WaitingCallStatusWaiting ||
+		head.Status == dto.WaitingCallStatusReady ||
+		head.Status == dto.WaitingCallStatusResuming, nil
+}
+
 // GetWaitingCallsByIDs 批量按 ID 查询等待调用（上限 500 条），消除循环逐条 GetWaitingCallByID。
 func (s *Store) GetWaitingCallsByIDs(ctx context.Context, ids []string) (map[string]*agentmodel.WaitingCall, error) {
 	cleaned := make([]string, 0, len(ids))
@@ -140,6 +170,55 @@ func (s *Store) GetActiveWaitingCallByBatch(ctx context.Context, batchID string)
 func (s *Store) ListWaitingCallsForRun(ctx context.Context, runID string) ([]agentmodel.WaitingCall, error) {
 	var rows []agentmodel.WaitingCall
 	err := s.db.WithContext(ctx).Where("run_id=?", runID).Order("created_at ASC, id ASC").Limit(200).Find(&rows).Error
+	return rows, err
+}
+
+// ListActiveWaitingCallsForRun 按 (created_at ASC, id ASC) 返回指定 Run 当前仍处于 status="waiting" 的活跃等待列表，
+// 供同 Run 多媒体等待屏障（Multi-Wait Barrier）判定是否全部脱离等待态及选举下一个队首活跃等待指针。
+func (s *Store) ListActiveWaitingCallsForRun(ctx context.Context, runID string) ([]agentmodel.WaitingCall, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil, nil
+	}
+	var rows []agentmodel.WaitingCall
+	err := s.db.WithContext(ctx).
+		Where("run_id=? AND status=?", runID, dto.WaitingCallStatusWaiting).
+		Order("created_at ASC, id ASC").
+		Limit(200).
+		Find(&rows).Error
+	return rows, err
+}
+
+// ListUnconsumedReadyWaitingCallsForRun 按 (created_at ASC, id ASC) 返回指定 Run 下已脱离 waiting 但尚未完成消费（consumed_at IS NULL）的等待回执列表。
+func (s *Store) ListUnconsumedReadyWaitingCallsForRun(ctx context.Context, runID string) ([]agentmodel.WaitingCall, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil, nil
+	}
+	var rows []agentmodel.WaitingCall
+	err := s.db.WithContext(ctx).
+		Where("run_id=? AND status IN ? AND consumed_at IS NULL", runID, []string{
+			dto.WaitingCallStatusReady,
+			dto.WaitingCallStatusResuming,
+		}).
+		Order("created_at ASC, id ASC").
+		Limit(200).
+		Find(&rows).Error
+	return rows, err
+}
+
+// ListResumingWaitingCallsForEpoch 按 (created_at ASC, id ASC) 返回指定 Run 在给定 resume_epoch 下已领取的恢复批次。
+func (s *Store) ListResumingWaitingCallsForEpoch(ctx context.Context, runID string, epoch int64) ([]agentmodel.WaitingCall, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" || epoch <= 0 {
+		return nil, nil
+	}
+	var rows []agentmodel.WaitingCall
+	err := s.db.WithContext(ctx).
+		Where("run_id=? AND status=? AND resume_epoch=?", runID, dto.WaitingCallStatusResuming, epoch).
+		Order("created_at ASC, id ASC").
+		Limit(200).
+		Find(&rows).Error
 	return rows, err
 }
 

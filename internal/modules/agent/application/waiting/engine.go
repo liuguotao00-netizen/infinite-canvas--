@@ -62,10 +62,139 @@ func RunStatusForWaiting(w *agentmodel.WaitingCall) string {
 	}
 }
 
-// RegisterMediaWait 为异步媒体生成或批量并发媒体登记 media/media_batch 阻塞等待。
-// 同一 (runID, callID) 幂等返回已有等待行，不重复创建。
-func (e *Engine) RegisterMediaWait(ctx context.Context, input RegisterMediaWaitInput) (*agentmodel.WaitingCall, error) {
-	return e.RegisterMediaWaitTx(ctx, e.store, input)
+// ActiveWaitingCallsForRun 按 (created_at ASC, id ASC) 查询指定 Run 当前仍处于 status="waiting" 的活跃等待列表，
+// 并返回队首活跃等待指针（若全部已完成则返回 nil），供多媒体等待屏障统一汇聚判定。
+func (e *Engine) ActiveWaitingCallsForRun(ctx context.Context, store Store, runID string) (*agentmodel.WaitingCall, []agentmodel.WaitingCall, error) {
+	if store == nil {
+		store = e.store
+	}
+	runID = strings.TrimSpace(runID)
+	if store == nil || runID == "" {
+		return nil, nil, nil
+	}
+	rows, err := store.ListActiveWaitingCallsForRun(ctx, runID)
+	if err != nil || len(rows) == 0 {
+		return nil, rows, err
+	}
+	head := rows[0]
+	return &head, rows, nil
+}
+
+// WakeDecision 汇总 Multi-Wait 屏障汇聚后的唯一唤醒与状态推进决策，
+// 供 projectApprovalWaiting / projectReadyWaitingCore / wakeWaitingRunIfNeeded / wakeRunAfterMediaBatch / persistCanvasObservation 共用。
+type WakeDecision struct {
+	ShouldWake      bool
+	NextWaitingID   string
+	NextRunStatus   string
+	NextActiveTask  string
+	ClearActiveList bool
+}
+
+// DecideRunWakeUpTx 在持有 Run 行锁的事务内按 Multi-Wait 屏障统一计算唤醒决策：
+//   - 若同 Run 仍有未完成（status=="waiting"）的兄弟等待，绝不唤醒，仅将指针推进至队首活跃等待；
+//   - 仅当全部活跃等待均脱离 waiting 态、存在未消费 ready 等待且当前 Run 处于停驻态时，返回 ShouldWake=true 并清零 ActiveTaskIDs。
+func (e *Engine) DecideRunWakeUpTx(ctx context.Context, store Store, runID, currentStatus, currentWaitingID string) (WakeDecision, error) {
+	if store == nil {
+		store = e.store
+	}
+	nextActive, _, err := e.ActiveWaitingCallsForRun(ctx, store, runID)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	if nextActive != nil {
+		nextStatus := currentStatus
+		if agentservice.IsWaitingStatus(currentStatus) {
+			nextStatus = RunStatusForWaiting(nextActive)
+		}
+		return WakeDecision{
+			ShouldWake:     false,
+			NextWaitingID:  nextActive.ID,
+			NextRunStatus:  nextStatus,
+			NextActiveTask: strings.TrimSpace(nextActive.TaskID),
+		}, nil
+	}
+	readyCalls, err := store.ListUnconsumedReadyWaitingCallsForRun(ctx, runID)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	if len(readyCalls) > 0 {
+		anchorID := readyCalls[0].ID
+		shouldWake := agentservice.IsWaitingStatus(currentStatus)
+		nextStatus := currentStatus
+		if shouldWake {
+			nextStatus = agentdto.RunStatusQueued
+		}
+		return WakeDecision{
+			ShouldWake:      shouldWake,
+			NextWaitingID:   anchorID,
+			NextRunStatus:   nextStatus,
+			NextActiveTask:  "",
+			ClearActiveList: true,
+		}, nil
+	}
+	return WakeDecision{
+		ShouldWake:      false,
+		NextWaitingID:   strings.TrimSpace(currentWaitingID),
+		NextRunStatus:   currentStatus,
+		NextActiveTask:  "",
+		ClearActiveList: true,
+	}, nil
+}
+
+// LookupWaitingIDForCard 读取审批卡当前关联的等待记录 ID，供待核对结果关联使用。
+func (e *Engine) LookupWaitingIDForCard(ctx context.Context, store Store, card agentdto.ActionCard) string {
+	if store == nil {
+		store = e.store
+	}
+	if store == nil {
+		return ""
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
+	if card.Intent.Runtime == "api" {
+		run, found, err := store.GetRun(ctx, card.Intent.RunID)
+		if err == nil && found && run != nil && run.WaitingCallID != "" {
+			return run.WaitingCallID
+		}
+	}
+	if w, found, err := store.GetWaitingCallByApproval(ctx, card.Approval.ID); err == nil && found && w != nil {
+		return w.ID
+	}
+	return ""
+}
+
+// FailObservedMediaCard 在 MediaWaiterPool 遇到永久错误或连续观察失败达上限时收敛 Attempt 为 failed 并释放未终态 Run 的等待。
+func (e *Engine) FailObservedMediaCard(
+	ctx context.Context,
+	card agentdto.ActionCard,
+	taskID string,
+	observeErr error,
+	finishApprovalWaiting func(ctx context.Context, card *agentdto.ActionCard, decision string, executed bool, outcome string, result map[string]any),
+) {
+	if e == nil || e.store == nil || strings.TrimSpace(card.Attempt.ID) == "" {
+		return
+	}
+	msg := "媒体任务观察失败"
+	if observeErr != nil && strings.TrimSpace(observeErr.Error()) != "" {
+		msg = observeErr.Error()
+	}
+	res := map[string]any{
+		"ok":      false,
+		"code":    "media_observe_failed",
+		"taskId":  strings.TrimSpace(taskID),
+		"message": msg,
+	}
+	raw, _ := json.Marshal(res)
+	_ = e.store.FinishAction(ctx, card.Attempt.ID, agentdto.AttemptStateFailed, string(raw))
+	if finishApprovalWaiting != nil && card.Intent.Runtime == "api" && strings.TrimSpace(card.Intent.RunID) != "" {
+		run, found, getErr := e.store.GetRun(ctx, card.Intent.RunID)
+		if getErr == nil && found && run != nil && !agentservice.IsTerminalStatus(run.Status) {
+			finishApprovalWaiting(ctx, &card, "approved", false, agentdto.ToolStatusFailed, res)
+		}
+	}
 }
 
 // RegisterMediaWaitTx 在调用方事务（或默认 Store）内登记 media/media_batch 阻塞等待，
@@ -139,12 +268,6 @@ func (e *Engine) RegisterMediaWaitTx(ctx context.Context, store Store, input Reg
 		return nil, err
 	}
 	return w, nil
-}
-
-// PromoteApprovalToMediaWait 在审批批准并成功提交异步媒体（或启动批次）后，
-// 原位将 approval 等待晋升为 media / media_batch 阻塞态，复用原 waiting_call.id 并 CAS 校验阶段。
-func (e *Engine) PromoteApprovalToMediaWait(ctx context.Context, approvalID, kind, taskID, batchID string, expiresAt, now time.Time) (*agentmodel.WaitingCall, bool, error) {
-	return e.PromoteApprovalToMediaWaitTx(ctx, e.store, approvalID, kind, taskID, batchID, expiresAt, now)
 }
 
 // PromoteApprovalToMediaWaitTx 在调用方事务（或默认 Store）内将 approval 等待原位晋升为 media / media_batch 阻塞态。

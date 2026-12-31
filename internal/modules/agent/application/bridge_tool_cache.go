@@ -230,8 +230,8 @@ func (s *Service) existingToolCallResponse(ctx context.Context, existing *agentd
 	}
 }
 
-func (s *Service) finishToolFailureResult(ctx context.Context, fence agentdto.RunLeaseFence, callID, name string, result map[string]any, extra map[string]any) (agentdto.BridgeToolResponse, error) {
-	actual, _, err := s.writeToolTerminal(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, name, result, extra)
+func (s *Service) finishToolFailureResult(ctx context.Context, fence agentdto.RunLeaseFence, callID, name string, result map[string]any, effects *toolTerminalSideEffects) (agentdto.BridgeToolResponse, error) {
+	actual, _, err := s.writeToolTerminal(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, name, result, effects)
 	if err != nil {
 		return agentdto.BridgeToolResponse{}, err
 	}
@@ -376,7 +376,7 @@ func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLe
 		result["retryable"] = true
 		return s.finishToolFailureResult(ctx, fence, callID, name, result, nil)
 	}
-	allowedDefinitions, decisions := evaluateTools(toolRuntimeContext(state), policy)
+	allowedDefinitions, decisions := toolgate.Evaluate(toolRuntimeContext(state), policy)
 	decision, knownTool := decisions[name]
 	if !knownTool || !decision.Allowed {
 		s.metricsIncAgentTool("rejected", name)
@@ -386,7 +386,7 @@ func (s *Service) HandleToolValidation(ctx context.Context, fence agentdto.RunLe
 		code, message := "tool_unavailable", "该工具当前运行条件未满足"
 		if decision.Reason == toolRejectReasonDisabled {
 			code, message = "tool_disabled", "该工具已被管理员禁用"
-		} else if labels := toolConditionLabelText(decision.Conditions); labels != "" {
+		} else if labels := toolgate.ConditionLabelText(decision.Conditions); labels != "" {
 			message += "：" + labels
 		}
 		result := agentservice.ToolErrorResult(code, message, agentdto.ErrorClassAdmissionFailure, agentdto.RequiredActionReportToUser)

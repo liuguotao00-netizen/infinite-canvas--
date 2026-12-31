@@ -123,8 +123,8 @@ func (s *Service) AfterCommitControl(ctx context.Context, prepared *PreparedCont
 	if prepared == nil || prepared.Batch == nil || len(prepared.Updates) == 0 {
 		return
 	}
-	if prepared.DirectDone && s.hooks.FinishBatchApproval != nil {
-		s.hooks.FinishBatchApproval(ctx, prepared.Batch, prepared.Items)
+	if prepared.DirectDone {
+		s.runner.finishBatchApprovalOrHook(ctx, prepared.Batch, prepared.Items)
 	}
 	if s.hooks.EmitProgress != nil {
 		if prepared.FullProgress {
@@ -175,6 +175,7 @@ func (s *Service) prepareControlCancel(batch *agentmodel.MediaBatch, items []Bat
 		switch items[i].Status {
 		case agentdto.MediaBatchItemPending:
 			items[i].Status = agentdto.MediaBatchItemCancelled
+			items[i].NextRetryAt = nil
 			items[i].UpdatedAt = now
 			changed = append(changed, items[i])
 		case agentdto.MediaBatchItemSubmitting, agentdto.MediaBatchItemSubmitted:
@@ -280,6 +281,7 @@ func (s *Service) prepareControlRetry(ctx context.Context, input ControlInput, b
 		}
 	}
 
+	canvasCenter := agentservice.CanvasCenterFromProject(project.Raw, project.Nodes)
 	canvasOps := make([]map[string]any, 0, len(targetIndexes)*2)
 	createdNodes := make([]string, 0)
 	now := time.Now().UTC()
@@ -296,7 +298,7 @@ func (s *Service) prepareControlRetry(ctx context.Context, input ControlInput, b
 			// 已成功节点：绝不覆盖原成品，在旁边自动布局创建同类型重试节点并复制原节点全部入边。
 			newNodeID := "node-" + uuid.NewString()[:12]
 			size := agentservice.NodeSize(batch.Mode)
-			center := agentservice.NextNodeCenter(layoutNodes, []string{it.NodeID}, batch.Mode, &size, agentservice.Point{X: 320, Y: 240})
+			center := agentservice.NextNodeCenter(layoutNodes, []string{it.NodeID}, batch.Mode, &size, canvasCenter)
 			left, top := center.X-size.Width/2, center.Y-size.Height/2
 			title := it.Title
 			if title == "" {
@@ -311,10 +313,7 @@ func (s *Service) prepareControlRetry(ctx context.Context, input ControlInput, b
 				"position": map[string]any{"x": left, "y": top},
 				"width":    size.Width,
 				"height":   size.Height,
-				"metadata": map[string]any{
-					"prompt": nextPrompt,
-					"status": "idle",
-				},
+				"metadata": agentservice.BuildMediaPlaceholderMetadata(batch.Mode, nextPrompt, CleanMediaOptions(it.Options), it.Selection, nodeByID, it.SourceNodeIDs, len(it.ReferenceImages) > 0),
 			}
 			canvasOps = append(canvasOps, map[string]any{
 				"type": "create_node",
@@ -378,6 +377,7 @@ func (s *Service) prepareControlRetry(ctx context.Context, input ControlInput, b
 		it.Status = agentdto.MediaBatchItemPending
 		it.TaskID = ""
 		it.ClientTaskID = ""
+		it.NextRetryAt = nil
 		it.Error = ""
 		it.RetryCount++
 		it.UpdatedAt = now
@@ -435,7 +435,7 @@ func nodeHasFinishedArtifact(node map[string]any) bool {
 	if node == nil {
 		return false
 	}
-	if nodeMetaString(node, "storageKey", "mediaUrl", "url", "assetId") != "" {
+	if nodeMetaString(node, "storageKey", "assetId") != "" {
 		return true
 	}
 	if nonDataMediaURL(nodeMetaString(node, "content")) != "" {

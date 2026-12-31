@@ -7,6 +7,7 @@ import (
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/anchorcard"
 )
 
 func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name string, args map[string]any) (map[string]any, bool, error) {
@@ -22,22 +23,31 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 	switch name {
 	case "get_canvas_summary":
 		nodes := make([]map[string]any, 0, min(120, len(project.Nodes)))
+		anchorIndex := make([]anchorcard.IndexEntry, 0, 8)
 		for index, node := range project.Nodes {
-			if index >= 120 {
-				break
+			if index < 120 {
+				nodes = append(nodes, nodeSummary(node))
 			}
-			nodes = append(nodes, nodeSummary(node))
+			if len(anchorIndex) < 40 {
+				if entry, ok := anchorcard.BuildIndexEntry(node); ok {
+					anchorIndex = append(anchorIndex, entry)
+				}
+			}
 		}
 		connections := project.Connections
 		if len(connections) > 240 {
 			connections = connections[:240]
 		}
-		return map[string]any{
+		resp := map[string]any{
 			"ok":              true,
 			"project":         map[string]any{"id": project.ID, "title": project.Title},
 			"selectedNodeIds": execCtx.SelectedNodeIDs,
 			"nodes":           nodes, "connections": connections,
-		}, false, nil
+		}
+		if len(anchorIndex) > 0 {
+			resp["anchorCardIndex"] = anchorIndex
+		}
+		return resp, false, nil
 	case "get_selected_nodes":
 		selected := map[string]bool{}
 		for _, id := range execCtx.SelectedNodeIDs {
@@ -46,7 +56,7 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 		nodes := []map[string]any{}
 		for _, node := range project.Nodes {
 			if selected[nodeIDOf(node)] {
-				nodes = append(nodes, nodeSummary(node))
+				nodes = append(nodes, nodeDetailSummary(node))
 			}
 		}
 		return map[string]any{"ok": true, "nodes": nodes}, false, nil
@@ -108,7 +118,7 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 		if node == nil {
 			return nodeNotFound(stringArg(args, "nodeId")), false, nil
 		}
-		return map[string]any{"ok": true, "node": nodeSummary(node)}, false, nil
+		return map[string]any{"ok": true, "node": nodeDetailSummary(node)}, false, nil
 	case "get_upstream_nodes", "get_downstream_nodes", "get_connected_nodes":
 		nodeID := stringArg(args, "nodeId")
 		if findNode(project.Nodes, nodeID) == nil {
@@ -183,17 +193,20 @@ func (r *Registry) executeQuery(ctx context.Context, execCtx *ExecContext, name 
 		}
 		input := jsonCloneMap(args)
 		sourceIDs := stringListArg(args, "sourceNodeIds")
-		sourceTypes := make([]string, 0, len(sourceIDs))
-		for _, id := range sourceIDs {
-			if node := findNode(project.Nodes, id); node != nil {
-				sourceTypes = append(sourceTypes, nodeTypeOf(node))
-			} else {
-				return nodeNotFound(id), false, nil
-			}
+		sourceTypes, missingID := preflightSourceTypesForNodes(project.Nodes, sourceIDs, stringValue(input["mode"]))
+		if missingID != "" {
+			return nodeNotFound(missingID), false, nil
 		}
 		input["sourceTypes"] = sourceTypes
+		hasExplicitSize := stringArg(args, "size") != ""
 		applyMediaDefaults(input, execCtx.Selection.Media[stringValue(input["mode"])])
 		result, err := r.deps.catalog.PreflightMedia(ctx, execCtx.UserID, input)
+		if err == nil && !hasExplicitSize && stringValue(input["size"]) != "" {
+			if okValue, _ := result["ok"].(bool); !okValue && isOnlySizeCapabilityMismatch(result) {
+				delete(input, "size")
+				result, err = r.deps.catalog.PreflightMedia(ctx, execCtx.UserID, input)
+			}
+		}
 		if err != nil {
 			return map[string]any{"ok": false, "code": "preflight_failed", "message": err.Error()}, false, nil
 		}

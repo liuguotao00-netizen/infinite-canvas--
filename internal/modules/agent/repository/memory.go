@@ -296,6 +296,12 @@ func (s *Store) DeleteUserMemoryData(ctx context.Context, userID string) error {
 				return err
 			}
 		}
+		if err := tx.Where("user_id = ?", userID).Delete(&agentmodel.AgentCanvasMemorySettings{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&agentmodel.AgentMemoryCandidate{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("user_id = ?", userID).Delete(&agentmodel.AgentProfile{}).Error; err != nil {
 			return err
 		}
@@ -311,4 +317,147 @@ func (s *Store) DeleteRunContexts(ctx context.Context, runIDs []string) error {
 	return deleteByIDBatches(runIDs, func(batch []string) error {
 		return s.db.WithContext(ctx).Where("run_id IN ?", batch).Delete(&agentmodel.AgentRunContext{}).Error
 	})
+}
+
+// GetCanvasMemorySettings 无锁读取指定画布的记忆治理三开关配置。
+func (s *Store) GetCanvasMemorySettings(ctx context.Context, userID, canvasID string) (*agentmodel.AgentCanvasMemorySettings, bool, error) {
+	var row agentmodel.AgentCanvasMemorySettings
+	err := s.db.WithContext(ctx).
+		Where("user_id = ? AND canvas_id = ?", strings.TrimSpace(userID), strings.TrimSpace(canvasID)).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &row, true, nil
+}
+
+// GetCanvasMemorySettingsForUpdate 在写事务内锁定指定画布的记忆治理三开关配置。
+func (s *Store) GetCanvasMemorySettingsForUpdate(ctx context.Context, userID, canvasID string) (*agentmodel.AgentCanvasMemorySettings, bool, error) {
+	var row agentmodel.AgentCanvasMemorySettings
+	err := s.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("user_id = ? AND canvas_id = ?", strings.TrimSpace(userID), strings.TrimSpace(canvasID)).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &row, true, nil
+}
+
+func (s *Store) CreateCanvasMemorySettings(ctx context.Context, row *agentmodel.AgentCanvasMemorySettings) error {
+	if row == nil {
+		return errors.New("画布记忆治理配置不能为空")
+	}
+	// 使用显式 map 插入，彻底避免 GORM 针对带 default:true 标签的 struct 布尔字段跳过 false 零值。
+	return s.db.WithContext(ctx).Model(&agentmodel.AgentCanvasMemorySettings{}).Create(map[string]any{
+		"id":                          row.ID,
+		"user_id":                     row.UserID,
+		"canvas_id":                   row.CanvasID,
+		"candidate_cards_enabled":     row.CandidateCardsEnabled,
+		"canvas_profile_enabled":      row.CanvasProfileEnabled,
+		"cross_canvas_recall_enabled": row.CrossCanvasRecallEnabled,
+		"revision":                    row.Revision,
+		"created_at":                  row.CreatedAt,
+		"updated_at":                  row.UpdatedAt,
+	}).Error
+}
+
+func (s *Store) SaveCanvasMemorySettings(ctx context.Context, row *agentmodel.AgentCanvasMemorySettings) error {
+	if row == nil {
+		return errors.New("画布记忆治理配置不能为空")
+	}
+	return s.db.WithContext(ctx).Model(&agentmodel.AgentCanvasMemorySettings{}).
+		Where("id = ? AND user_id = ?", row.ID, row.UserID).
+		Updates(map[string]any{
+			"candidate_cards_enabled":     row.CandidateCardsEnabled,
+			"canvas_profile_enabled":      row.CanvasProfileEnabled,
+			"cross_canvas_recall_enabled": row.CrossCanvasRecallEnabled,
+			"revision":                    row.Revision,
+			"updated_at":                  row.UpdatedAt,
+		}).Error
+}
+
+// ListMemoryCandidates 查询指定画布按状态过滤的记忆候选列表（按创建时间倒序）。
+func (s *Store) ListMemoryCandidates(ctx context.Context, userID, canvasID, status string, limit int) ([]agentmodel.AgentMemoryCandidate, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	query := s.db.WithContext(ctx).
+		Where("user_id = ? AND canvas_id = ?", strings.TrimSpace(userID), strings.TrimSpace(canvasID))
+	if trimmed := strings.TrimSpace(status); trimmed != "" {
+		query = query.Where("status = ?", trimmed)
+	}
+	var rows []agentmodel.AgentMemoryCandidate
+	err := query.Order("created_at DESC").Order("id DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// ListMemoryCandidatesForUpdateByIDs 在写事务内锁定指定画布待确认候选行。
+func (s *Store) ListMemoryCandidatesForUpdateByIDs(ctx context.Context, userID, canvasID string, ids []string) ([]agentmodel.AgentMemoryCandidate, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var rows []agentmodel.AgentMemoryCandidate
+	err := s.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("user_id = ? AND canvas_id = ? AND status = ? AND id IN ?",
+			strings.TrimSpace(userID), strings.TrimSpace(canvasID), agentdto.MemoryCandidateStatusPending, ids).
+		Order("created_at ASC").Order("id ASC").
+		Find(&rows).Error
+	return rows, err
+}
+
+// ListMemoryCandidateFingerprints 返回指定画布在给定状态集合下已存在的全部去重指纹。
+func (s *Store) ListMemoryCandidateFingerprints(ctx context.Context, userID, canvasID string, statuses []string) ([]string, error) {
+	if len(statuses) == 0 {
+		return nil, nil
+	}
+	var fps []string
+	err := s.db.WithContext(ctx).Model(&agentmodel.AgentMemoryCandidate{}).
+		Where("user_id = ? AND canvas_id = ? AND status IN ?",
+			strings.TrimSpace(userID), strings.TrimSpace(canvasID), statuses).
+		Pluck("fingerprint", &fps).Error
+	return fps, err
+}
+
+func (s *Store) CreateMemoryCandidates(ctx context.Context, items []agentmodel.AgentMemoryCandidate) error {
+	if len(items) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&items).Error
+}
+
+func (s *Store) UpdateMemoryCandidatesStatus(ctx context.Context, userID, canvasID string, ids []string, status string, decidedAt time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&agentmodel.AgentMemoryCandidate{}).
+		Where("user_id = ? AND canvas_id = ? AND id IN ?",
+			strings.TrimSpace(userID), strings.TrimSpace(canvasID), ids).
+		Updates(map[string]any{"status": status, "decided_at": decidedAt}).Error
+}
+
+// TrimPendingMemoryCandidates 保留指定画布最新 keep 条待确认候选，自动淘汰超出的最旧未决项。
+func (s *Store) TrimPendingMemoryCandidates(ctx context.Context, userID, canvasID string, keep int) error {
+	if keep <= 0 {
+		keep = 12
+	}
+	uid := strings.TrimSpace(userID)
+	cid := strings.TrimSpace(canvasID)
+	var keepIDs []string
+	if err := s.db.WithContext(ctx).Model(&agentmodel.AgentMemoryCandidate{}).
+		Where("user_id = ? AND canvas_id = ? AND status = ?", uid, cid, agentdto.MemoryCandidateStatusPending).
+		Order("created_at DESC").Order("id DESC").Limit(keep).Pluck("id", &keepIDs).Error; err != nil {
+		return err
+	}
+	if len(keepIDs) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).
+		Where("user_id = ? AND canvas_id = ? AND status = ? AND id NOT IN ?", uid, cid, agentdto.MemoryCandidateStatusPending, keepIDs).
+		Delete(&agentmodel.AgentMemoryCandidate{}).Error
 }

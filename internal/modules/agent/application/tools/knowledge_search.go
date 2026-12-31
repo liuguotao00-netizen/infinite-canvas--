@@ -35,11 +35,11 @@ func (r *Registry) knowledgeSearch(ctx context.Context, execCtx *ExecContext, ar
 		Domain:             strings.TrimSpace(stringArg(args, "domain")),
 		Category:           strings.TrimSpace(stringArg(args, "category")),
 		Platform:           strings.TrimSpace(stringArg(args, "platform")),
-		Preset:             execCtx.KnowledgePreset,
+		Presets:            append([]string(nil), execCtx.KnowledgePresets...),
 		AutoSystem:         execCtx.KnowledgeAutoSystem,
 		PinnedSourceIDs:    execCtx.KnowledgePinnedIDs,
 		MentionedSourceIDs: execCtx.KnowledgeMentionedIDs,
-		ExplicitSourceIDs:  extractStringSliceArg(args, "sourceIds"),
+		ExplicitSourceIDs:  stringListArg(args, "sourceIds"),
 		Limit:              limit,
 	}
 	res, err := r.deps.knowledge.SearchKnowledge(ctx, req)
@@ -59,27 +59,4 @@ func (r *Registry) knowledgeSearch(ctx context.Context, execCtx *ExecContext, ar
 		"evidence": res.Evidence,
 		"total":    res.Total,
 	}, false, nil
-}
-
-func extractStringSliceArg(args map[string]any, key string) []string {
-	raw, ok := args[key]
-	if !ok || raw == nil {
-		return nil
-	}
-	switch v := raw.(type) {
-	case []string:
-		return v
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					out = append(out, trimmed)
-				}
-			}
-		}
-		return out
-	default:
-		return nil
-	}
 }

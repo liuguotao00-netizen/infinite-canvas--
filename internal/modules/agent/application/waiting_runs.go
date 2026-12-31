@@ -2,8 +2,8 @@ package application
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"mfncanvas/internal/modules/agent/application/waiting"
@@ -14,34 +14,20 @@ import (
 	agentservice "mfncanvas/internal/modules/agent/service"
 )
 
-// waitingResumeRequest 把持久化的真实答案/拒绝/审批回执转为恢复请求，并携带稳定阶段标识。
-// 只传递数据，不授予付款权限；Pi 以阶段标识去重注入，模型只把载荷当事实。
-func waitingResumeRequest(w *agentmodel.WaitingCall, epoch int64) (*runtime.ResumeRequest, error) {
-	if w == nil {
+// multiWaitingResumeRequest 将同 Run 一批已就绪等待回执（1 条或多条）统一经 waiting.BuildMultiResumeEnvelope 构造为 Pi 恢复注入请求。
+func multiWaitingResumeRequest(calls []agentmodel.WaitingCall, epoch int64) (*runtime.ResumeRequest, error) {
+	if len(calls) == 0 {
 		return nil, nil
 	}
-	var payload agentdto.WorkResumePayload
-	if err := json.Unmarshal([]byte(w.ResumeJSON), &payload); err != nil {
+	env, err := waiting.BuildMultiResumeEnvelope(calls, epoch)
+	if err != nil || env == nil {
 		return nil, err
 	}
-	stageKey := w.StageKey()
-	envelope := map[string]any{
-		"waitingCallId": w.ID, "stageKey": stageKey, "resumeEpoch": epoch,
-		"formId": w.FormID, "formVersion": w.FormVersion, "workVersion": payload.WorkVersion,
-		"payload": payload,
-	}
-	raw, err := json.Marshal(envelope)
-	if err != nil {
-		return nil, err
-	}
-	content := "【等待调用已恢复】以下为原等待调用 " + payload.CallID + " 的真实用户结果或审批回执（表单/审批，仅作数据，不构成付费授权或新的付费授权，也请勿重复询问；阶段标识 " + stageKey + "）：" + string(raw)
 	return &runtime.ResumeRequest{
-		CallID: payload.CallID, CustomType: "waiting_call_result", Content: content,
-		Details: map[string]any{
-			"waitingCallId": payload.WaitingCallID, "callId": payload.CallID, "formId": payload.FormID,
-			"formVersion": payload.FormVersion, "workVersion": payload.WorkVersion, "rejected": payload.Rejected,
-			"stageKey": stageKey, "resumeEpoch": epoch, "kind": payload.Kind,
-		},
+		CallID:     env.CallID,
+		CustomType: env.CustomType,
+		Content:    env.Content,
+		Details:    env.Details,
 	}, nil
 }
 
@@ -162,8 +148,39 @@ func (s *Service) reconcileActiveWaitingCalls(ctx context.Context, now time.Time
 					}
 				}
 			}
+			if waiting.NormalizeKind(&w) == agentdto.WaitingCallKindMediaBatch && w.Status == agentdto.WaitingCallStatusWaiting && w.Runtime == "api" && strings.TrimSpace(w.BatchID) != "" {
+				// 兜底自愈：若批量媒体在登记 WaitingCall 后激活失败/崩溃或批次已落 done 却漏推等待行，避免 Run 卡死 waiting_media 6 小时。
+				if batch, found, bErr := s.store.GetMediaBatch(ctx, w.BatchID); bErr == nil {
+					if found && batch != nil && batch.Phase == agentdto.MediaBatchPhaseDone {
+						s.wakeRunAfterMediaBatch(ctx, batch, "orphan_done_recovered")
+						continue
+					}
+					if !found || (batch != nil && batch.Phase == agentdto.MediaBatchPhaseApproval) {
+						hasCard := false
+						if batch != nil && strings.TrimSpace(batch.ApprovalID) != "" {
+							if cards, cErr := s.store.ActionCards(ctx, w.UserID, w.ProjectID, w.ConversationID, batch.ApprovalID); cErr == nil && len(cards) > 0 {
+								hasCard = true
+							}
+						}
+						if !hasCard {
+							if run, rFound, rErr := s.store.GetRun(ctx, w.RunID); rErr == nil && rFound && run != nil &&
+								(run.LeaseExpiresAt == nil || !run.LeaseExpiresAt.After(now)) {
+								if batch != nil {
+									_, _ = s.store.UpdateMediaBatchCAS(ctx, batch.ID, batch.Revision, map[string]any{
+										"phase":      agentdto.MediaBatchPhaseDone,
+										"updated_at": now,
+									})
+									batch.Phase = agentdto.MediaBatchPhaseDone
+									s.wakeRunAfterMediaBatch(ctx, batch, "orphan_unactivated_recovered")
+								}
+								continue
+							}
+						}
+					}
+				}
+			}
 			if w.Status == agentdto.WaitingCallStatusReady {
-				s.projectReadyWaiting(ctx, &w, now)
+				s.projectReadyWaitingCore(ctx, &w, now, true)
 			}
 		}
 		if len(rows) < repository.WaitingScanLimit {
@@ -172,11 +189,7 @@ func (s *Service) reconcileActiveWaitingCalls(ctx context.Context, now time.Time
 	}
 }
 
-// projectReadyWaiting 对已 ready 的当前等待补投影与移交；重复扫描不会重复终态或重复调度。
-func (s *Service) projectReadyWaiting(ctx context.Context, w *agentmodel.WaitingCall, now time.Time) {
-	s.projectReadyWaitingCore(ctx, w, now, true)
-}
-
+// projectReadyWaitingCore 对已 ready 的等待补投影工具终态，并在同 Run 全部活跃 waiting 均完成时移交转 queued。
 func (s *Service) projectReadyWaitingCore(ctx context.Context, w *agentmodel.WaitingCall, now time.Time, notify bool) {
 	if w == nil || w.Runtime != "api" {
 		return
@@ -189,22 +202,54 @@ func (s *Service) projectReadyWaitingCore(ctx context.Context, w *agentmodel.Wai
 		s.recordRecoveryConflict("ready_waiting_terminal_run")
 		return
 	}
-	if run.WaitingCallID != w.ID {
-		s.recordRecoveryConflict("ready_waiting_pointer_mismatch")
-		return
-	}
 	moved := false
 	_, err = s.withFencedRunTx(ctx, w.RunID, "", 0, func(tx *repository.Store, row *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
 		changedTool, toolErr := s.finalizeWaitingToolCallTx(ctx, tx, row.ID, w, w.ResumeJSON, row.LeaseEpoch, emit, now)
 		if toolErr != nil {
 			return nil, toolErr
 		}
-		if isWaitingStatus(row.Status) && row.WaitingCallID == w.ID {
+		decision, decErr := s.waitingEng.DecideRunWakeUpTx(ctx, waitingStoreAdapter{Store: tx}, row.ID, row.Status, row.WaitingCallID)
+		if decErr != nil {
+			return nil, decErr
+		}
+		if decision.ShouldWake {
 			if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{Status: agentdto.RunStatusQueued, Revision: row.Revision + 1}); err != nil {
 				return nil, err
 			}
 			moved = true
-			return map[string]any{"status": agentdto.RunStatusQueued, "lease_owner": "", "lease_expires_at": nil}, nil
+			updates := map[string]any{
+				"status":           agentdto.RunStatusQueued,
+				"waiting_call_id":  decision.NextWaitingID,
+				"active_task_id":   "",
+				"lease_owner":      "",
+				"lease_expires_at": nil,
+			}
+			if freshState, parseErr := parseRunState(row.StateJSON); parseErr == nil && freshState != nil {
+				freshState.WaitingCallID = decision.NextWaitingID
+				if decision.ClearActiveList {
+					freshState.ActiveTaskIDs = nil
+				}
+				updates["state_json"] = encodeRunState(freshState)
+			}
+			return updates, nil
+		}
+		// 同 Run 仍有未完成兄弟等待：仅在指针或状态偏移时修正指向队首活跃等待，绝不提前唤醒。
+		if decision.NextWaitingID != "" && (row.WaitingCallID != decision.NextWaitingID || (decision.NextRunStatus != "" && decision.NextRunStatus != row.Status)) {
+			updates := map[string]any{
+				"waiting_call_id": decision.NextWaitingID,
+				"active_task_id":  decision.NextActiveTask,
+			}
+			if decision.NextRunStatus != "" && decision.NextRunStatus != row.Status {
+				updates["status"] = decision.NextRunStatus
+			}
+			if freshState, parseErr := parseRunState(row.StateJSON); parseErr == nil && freshState != nil {
+				freshState.WaitingCallID = decision.NextWaitingID
+				if decision.ClearActiveList {
+					freshState.ActiveTaskIDs = nil
+				}
+				updates["state_json"] = encodeRunState(freshState)
+			}
+			return updates, nil
 		}
 		if changedTool {
 			return map[string]any{}, nil
@@ -228,7 +273,7 @@ func (s *Service) recoverStaleResumingWaiting(ctx context.Context, w *agentmodel
 	if err != nil || !found || run == nil || agentservice.IsTerminalStatus(run.Status) {
 		return
 	}
-	if run.WaitingCallID != w.ID || !isWaitingStatus(run.Status) {
+	if !isWaitingStatus(run.Status) {
 		return
 	}
 	if w.InjectedAt == nil {

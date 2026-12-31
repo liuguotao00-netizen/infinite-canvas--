@@ -2,44 +2,16 @@ package tools
 
 import (
 	"fmt"
+	"strings"
 
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/shared/canvascap"
 	canvaslayout "mfncanvas/internal/shared/canvaslayout"
 )
 
+// canvasCenterFromProjectRaw 统一委托 agentservice.CanvasCenterFromProject，消除多轨视口逆变换。
 func canvasCenterFromProjectRaw(project projectSnapshot) agentservice.Point {
-	viewport := mapField(project.Raw, "viewport")
-	if viewport != nil {
-		x, xok := directFloat(viewport["x"])
-		y, yok := directFloat(viewport["y"])
-		zoom, zok := directFloat(viewport["zoom"])
-		if xok && yok && zok && zoom > 0 {
-			return agentservice.Point{X: x, Y: y}
-		}
-	}
-	if len(project.Nodes) == 0 {
-		return agentservice.Point{X: 0, Y: 0}
-	}
-	minX, minY := 1e18, 1e18
-	maxX, maxY := -1e18, -1e18
-	for _, node := range project.Nodes {
-		x, y := nodePosition(node)
-		w, h := nodeNumber(node, "width"), nodeNumber(node, "height")
-		if x < minX {
-			minX = x
-		}
-		if y < minY {
-			minY = y
-		}
-		if x+w > maxX {
-			maxX = x + w
-		}
-		if y+h > maxY {
-			maxY = y + h
-		}
-	}
-	return agentservice.Point{X: (minX + maxX) / 2, Y: (minY + maxY) / 2}
+	return agentservice.CanvasCenterFromProject(project.Raw, project.Nodes)
 }
 
 func (r *Registry) createGroup(execCtx *ExecContext, args map[string]any) (map[string]any, bool, error) {
@@ -109,6 +81,38 @@ func (r *Registry) createGroup(execCtx *ExecContext, args map[string]any) (map[s
 	})
 }
 
+func hiddenGroupMemberIDs(nodes []map[string]any) map[string]bool {
+	hiddenGroups := make(map[string]bool)
+	for _, node := range nodes {
+		if nodeTypeOf(node) != "group" {
+			continue
+		}
+		meta := metadataOf(node)
+		collapsed, _ := meta["collapsed"].(bool)
+		if collapsed || strings.EqualFold(stringValue(meta["groupKind"]), "stack") {
+			if id := nodeIDOf(node); id != "" {
+				hiddenGroups[id] = true
+			}
+		}
+	}
+	if len(hiddenGroups) == 0 {
+		return nil
+	}
+	hiddenMembers := make(map[string]bool)
+	for _, node := range nodes {
+		if nodeTypeOf(node) == "group" {
+			continue
+		}
+		groupID := stringValue(metadataOf(node)["groupId"])
+		if groupID != "" && hiddenGroups[groupID] {
+			if id := nodeIDOf(node); id != "" {
+				hiddenMembers[id] = true
+			}
+		}
+	}
+	return hiddenMembers
+}
+
 func (r *Registry) arrangeNodes(execCtx *ExecContext, args map[string]any) (map[string]any, bool, error) {
 	requestedIDs := stringListArg(args, "nodeIds")
 	mode := canvaslayout.NormalizeMode(stringArg(args, "mode"))
@@ -118,9 +122,27 @@ func (r *Registry) arrangeNodes(execCtx *ExecContext, args map[string]any) (map[
 				return writeOutcome{result: nodeNotFound(id)}, nil
 			}
 		}
+		// 过滤处于 Stack 堆叠容器或折叠 Group（collapsed=true）内部的隐藏子节点，仅对顶层可见节点重排坐标。
+		hiddenMembers := hiddenGroupMemberIDs(project.Nodes)
+		effectiveRequestedIDs := requestedIDs
+		if len(requestedIDs) > 0 && len(hiddenMembers) > 0 {
+			filtered := make([]string, 0, len(requestedIDs))
+			for _, id := range requestedIDs {
+				if !hiddenMembers[id] {
+					filtered = append(filtered, id)
+				}
+			}
+			if len(filtered) < 2 {
+				return writeOutcome{result: map[string]any{"ok": true, "mode": string(mode), "arrangedNodeIds": []string{}}}, nil
+			}
+			effectiveRequestedIDs = filtered
+		}
 		rawNodes := layoutNodes(project.Nodes)
 		nodes := make([]canvaslayout.Node, 0, len(rawNodes))
 		for _, n := range rawNodes {
+			if hiddenMembers[n.ID] {
+				continue
+			}
 			nodes = append(nodes, canvaslayout.Node{
 				ID:        n.ID,
 				Type:      n.Type,
@@ -137,11 +159,11 @@ func (r *Registry) arrangeNodes(execCtx *ExecContext, args map[string]any) (map[
 		for _, conn := range project.Connections {
 			fromID := stringValue(conn["fromNodeId"])
 			toID := stringValue(conn["toNodeId"])
-			if fromID != "" && toID != "" {
+			if fromID != "" && toID != "" && !hiddenMembers[fromID] && !hiddenMembers[toID] {
 				edges = append(edges, canvaslayout.Edge{From: fromID, To: toID})
 			}
 		}
-		changes := canvaslayout.Arrange(nodes, edges, requestedIDs, mode)
+		changes := canvaslayout.Arrange(nodes, edges, effectiveRequestedIDs, mode)
 		if len(changes) == 0 {
 			return writeOutcome{result: map[string]any{"ok": true, "mode": string(mode), "arrangedNodeIds": []string{}}}, nil
 		}

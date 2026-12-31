@@ -480,14 +480,14 @@ type KnowledgeSourceSummary struct {
 	EntryCount int64  `json:"entryCount"`
 }
 
-// KnowledgeSearchRequest 是 knowledge_search 工具透传给底层知识库端口的查询输入。
+// KnowledgeSearchRequest 是 knowledge_search 工具透传给底层知识库端口的查询输入（Presets 支持多场景并集软加权）。
 type KnowledgeSearchRequest struct {
 	UserID             string
 	Query              string
 	Domain             string
 	Category           string
 	Platform           string
-	Preset             string
+	Presets            []string
 	AutoSystem         bool
 	PinnedSourceIDs    []string
 	MentionedSourceIDs []string
@@ -537,4 +537,46 @@ type KnowledgePort interface {
 	HasActiveSystemKnowledge(ctx context.Context) (bool, error)
 	ListUserKnowledgeSources(ctx context.Context, userID string) ([]KnowledgeSourceSummary, error)
 	SearchKnowledge(ctx context.Context, req KnowledgeSearchRequest) (KnowledgeSearchResult, error)
+}
+
+// LocalBridgeJobInput 是云端 Agent 预览或派发本地设备受控任务的输入契约。
+type LocalBridgeJobInput struct {
+	OperationID      string         `json:"operationId,omitempty"`
+	DeviceID         string         `json:"deviceId"`
+	ProjectID        string         `json:"projectId,omitempty"`
+	CanvasID         string         `json:"canvasId,omitempty"`
+	AgentRunID       string         `json:"agentRunId,omitempty"`
+	Command          string         `json:"command"`
+	TimeoutSec       int            `json:"timeoutSec,omitempty"`
+	Summary          string         `json:"summary,omitempty"`
+	Arguments        map[string]any `json:"arguments,omitempty"`
+	InputArtifactIDs []string       `json:"inputArtifactIds,omitempty"`
+	OutputFilename   string         `json:"outputFilename,omitempty"`
+}
+
+// LocalBridgePreviewItem 是本地设备操作审批卡片的单条可读明细。
+type LocalBridgePreviewItem struct {
+	Operation string   `json:"operation"`
+	Summary   string   `json:"summary"`
+	Details   []string `json:"details,omitempty"`
+}
+
+// LocalBridgeJobPreview 是本地任务派发前生成的审批预览摘要与规范化命令指纹。
+type LocalBridgeJobPreview struct {
+	Kind        string                   `json:"kind"`
+	Title       string                   `json:"title"`
+	Description string                   `json:"description"`
+	CallHash    string                   `json:"callHash,omitempty"`
+	Items       []LocalBridgePreviewItem `json:"items,omitempty"`
+}
+
+// LocalBridgePort 抽象本地连接（mfn-bridge）模块能力，通过 bootstrap/agentadapters 正交注入以保持 agent 零业务模块依赖。
+type LocalBridgePort interface {
+	HasActiveDevices(ctx context.Context, userID string) (bool, error)
+	ListDevices(ctx context.Context, userID string) (any, error)
+	ListCapabilities(ctx context.Context, userID, deviceID, serverAlias, toolName string) (any, error)
+	PreviewJob(ctx context.Context, userID string, req LocalBridgeJobInput) (LocalBridgeJobPreview, error)
+	SubmitJob(ctx context.Context, userID string, req LocalBridgeJobInput) (any, error)
+	GetJob(ctx context.Context, userID, jobID string, waitSec int) (any, error)
+	CancelJob(ctx context.Context, userID, jobID, reason string) (any, error)
 }

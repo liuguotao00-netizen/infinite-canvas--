@@ -10,11 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	"mfncanvas/internal/modules/agent/application/tools"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
+	"mfncanvas/internal/platform/observability"
 )
 
 const defaultAgentHistoryMB int64 = 256
@@ -42,8 +44,12 @@ func (s *Service) runtimeToolSpecs(ctx context.Context, runID, userID string, st
 	if err != nil {
 		return nil, agentdto.ToolPolicy{}, err
 	}
-	allowed, _ := evaluateTools(toolRuntimeContext(state), policy)
-	return toolSpecsFromDefinitions(allowed), policy, nil
+	allowed, _ := toolgate.Evaluate(toolRuntimeContext(state), policy)
+	specs := toolSpecsFromDefinitions(allowed)
+	for i := range specs {
+		specs[i].Description = toolgate.SlimToolDescription(specs[i].Name, specs[i].Description)
+	}
+	return specs, policy, nil
 }
 
 func (s *Service) saveSessionSnapshot(ctx context.Context, fence agentdto.RunLeaseFence, jsonl string) error {
@@ -73,19 +79,28 @@ func (s *Service) saveSessionSnapshot(ctx context.Context, fence agentdto.RunLea
 	// 行锁内读取最新 runState 并原地更新，避免事务外旧快照覆盖并发写入的字段。
 	_, _, err := s.withFencedRunStateTx(ctx, fence, func(tx *repository.Store, run *agentdto.AgentRun, state *runState, emit func(string, any) error) (map[string]any, error) {
 		now := time.Now().UTC()
-		var resumeWaiting *agentmodel.WaitingCall
-		if strings.TrimSpace(run.ResumeWaitingCallID) != "" {
+		var resumingBatch []agentmodel.WaitingCall
+		if run.ResumeEpoch > 0 {
+			loadedBatch, batchErr := tx.ListResumingWaitingCallsForEpoch(ctx, runID, run.ResumeEpoch)
+			if batchErr != nil {
+				return nil, batchErr
+			}
+			resumingBatch = loadedBatch
+		}
+		if len(resumingBatch) == 0 && strings.TrimSpace(run.ResumeWaitingCallID) != "" {
 			waiting, found, waitErr := tx.GetWaitingCallByID(ctx, run.ResumeWaitingCallID)
 			if waitErr != nil {
 				return nil, waitErr
 			}
 			if found && waiting != nil && waiting.RunID == runID && waiting.Status == agentdto.WaitingCallStatusResuming && waiting.ResumeEpoch == run.ResumeEpoch {
-				resumeWaiting = waiting
+				resumingBatch = []agentmodel.WaitingCall{*waiting}
 			}
 		}
-		// 恢复中不接受不含阶段标识的快照，防止旧快照覆盖已注入证据。
-		if resumeWaiting != nil && !strings.Contains(jsonl, resumeWaiting.StageKey()) {
-			return nil, errNoop
+		// 恢复中不接受不含全部恢复阶段标识的快照，防止旧快照覆盖已注入证据。
+		for i := range resumingBatch {
+			if !strings.Contains(jsonl, resumingBatch[i].StageKey()) {
+				return nil, errNoop
+			}
 		}
 		latest, found, err := tx.LatestPiSessionByRun(ctx, runID)
 		if err != nil {
@@ -114,26 +129,37 @@ func (s *Service) saveSessionSnapshot(ctx context.Context, fence agentdto.RunLea
 			}
 		}
 		state.SessionRevision = revision
-		if resumeWaiting != nil {
-			injected, markErr := tx.MarkWaitingCallInjected(ctx, resumeWaiting.ID, resumeWaiting.FormID, resumeWaiting.FormVersion, resumeWaiting.ResumeEpoch, revision, now)
-			if markErr != nil {
-				return nil, markErr
-			}
-			if injected {
-				resumeWaiting.InjectedAt = &now
-				resumeWaiting.InjectedSessionRevision = revision
-			}
-			// 若模型步已先行证明注入，快照到达后补确认消费与调用终态投影。
-			if state.PendingConsumeWaitingCallID == resumeWaiting.ID {
-				consumed, consumeErr := tx.MarkWaitingCallConsumed(ctx, resumeWaiting.ID, resumeWaiting.FormID, resumeWaiting.FormVersion, resumeWaiting.ResumeEpoch, now)
-				if consumeErr != nil {
-					return nil, consumeErr
+		if len(resumingBatch) > 0 {
+			for i := range resumingBatch {
+				rw := &resumingBatch[i]
+				injected, markErr := tx.MarkWaitingCallInjected(ctx, rw.ID, rw.FormID, rw.FormVersion, rw.ResumeEpoch, revision, now)
+				if markErr != nil {
+					return nil, markErr
 				}
-				if consumed {
-					resumeWaiting.ConsumedAt = &now
-					if _, finErr := s.finalizeWaitingToolCallTx(ctx, tx, runID, resumeWaiting, resumeWaiting.ResumeJSON, fence.LeaseEpoch, emit, now); finErr != nil {
-						return nil, finErr
+				if injected {
+					rw.InjectedAt = &now
+					rw.InjectedSessionRevision = revision
+				}
+			}
+			// 若模型步已先行证明注入，快照到达后统一补确认消费与调用终态投影。
+			if state.PendingConsumeWaitingCallID != "" {
+				allConsumed := true
+				for i := range resumingBatch {
+					rw := &resumingBatch[i]
+					consumed, consumeErr := tx.MarkWaitingCallConsumed(ctx, rw.ID, rw.FormID, rw.FormVersion, rw.ResumeEpoch, now)
+					if consumeErr != nil {
+						return nil, consumeErr
 					}
+					if consumed || rw.ConsumedAt != nil {
+						rw.ConsumedAt = &now
+						if _, finErr := s.finalizeWaitingToolCallTx(ctx, tx, runID, rw, rw.ResumeJSON, fence.LeaseEpoch, emit, now); finErr != nil {
+							return nil, finErr
+						}
+					} else {
+						allConsumed = false
+					}
+				}
+				if allConsumed {
 					state.PendingConsumeWaitingCallID = ""
 				}
 			}
@@ -168,7 +194,7 @@ func (s *Service) HandleEvent(ctx context.Context, fence agentdto.RunLeaseFence,
 				result = "error"
 			}
 		}
-		s.recordBridgeDuration("event", result, started)
+		recordBridgeDuration(s.metrics, "event", result, started)
 	}()
 	if !fence.Valid() {
 		return ErrStaleLease
@@ -431,11 +457,11 @@ func (s *Service) invalidateUsageAfterCompaction(ctx context.Context, runID, own
 	}
 }
 
-func (s *Service) recordBridgeDuration(endpoint, result string, started time.Time) {
-	if s.metrics == nil || s.metrics.AgentBridgeRequests == nil {
+func recordBridgeDuration(metrics *observability.Metrics, endpoint, result string, started time.Time) {
+	if metrics == nil || metrics.AgentBridgeRequests == nil {
 		return
 	}
-	s.metrics.AgentBridgeRequests.WithLabelValues(endpoint, result).Observe(time.Since(started).Seconds())
+	metrics.AgentBridgeRequests.WithLabelValues(endpoint, result).Observe(time.Since(started).Seconds())
 }
 
 func (s *Service) metricsIncAgentTool(result, toolName string) {

@@ -26,12 +26,15 @@ type Store interface {
 	CreateWaitingCall(ctx context.Context, w *agentmodel.WaitingCall) error
 	GetWaitingCallByRunCall(ctx context.Context, runID, callID string) (*agentmodel.WaitingCall, bool, error)
 	GetWaitingCallByApproval(ctx context.Context, approvalID string) (*agentmodel.WaitingCall, bool, error)
+	ListActiveWaitingCallsForRun(ctx context.Context, runID string) ([]agentmodel.WaitingCall, error)
+	ListUnconsumedReadyWaitingCallsForRun(ctx context.Context, runID string) ([]agentmodel.WaitingCall, error)
 	PromoteApprovalWaitingToMediaTx(ctx context.Context, id, formID string, formVersion int64, kind, taskID, batchID string, expiresAt, now time.Time) (bool, error)
 	MarkWaitingCallReady(ctx context.Context, id, formID string, formVersion int64, resumeJSON string, now time.Time) (bool, error)
 	ExpireWaitingCall(ctx context.Context, id, formID string, formVersion int64, reason string, dueBefore time.Time) (bool, error)
 	ExpiredWaitingCalls(ctx context.Context, now, afterExpiresAt time.Time, afterID string, limit int) ([]agentmodel.WaitingCall, error)
 
 	ActionCards(ctx context.Context, userID, projectID, conversationID, approvalID string) ([]agentdto.ActionCard, error)
+	FinishAction(ctx context.Context, attemptID, state, receipt string) error
 	// ExpirePendingApprovalTx 在调用方事务内将到期仍 pending 的审批 CAS 置 expired（actor="system"）并关闭等待尝试。
 	ExpirePendingApprovalTx(ctx context.Context, approvalID, intentID, reason string, now time.Time) (bool, error)
 

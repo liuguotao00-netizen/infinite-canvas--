@@ -110,10 +110,10 @@ func injectInspectedImagesWithSources(
 	return outMessages, outSources
 }
 
-// extractStepSuggestions 读取当前权威工作快照与权限后委托 prompting.ExtractReplySuggestions 过滤快捷建议。
-func (s *Service) extractStepSuggestions(ctx context.Context, run *agentdto.AgentRun, state *runState, tail string, exposedTools []map[string]any) []string {
+// extractStepTail 读取当前权威工作快照与权限后委托 prompting.ExtractFinalReplyTail 一次性解包快捷建议与记忆候选草稿。
+func (s *Service) extractStepTail(ctx context.Context, run *agentdto.AgentRun, state *runState, tail string, exposedTools []map[string]any, enableCandidates bool) ([]string, []agentdto.MemoryCandidateDraft) {
 	if run == nil || strings.TrimSpace(tail) == "" {
-		return nil
+		return nil, nil
 	}
 	work, _ := s.ConversationWork(ctx, run.UserID, agentdto.WorkRequest{Project: run.ProjectID, Conversation: run.ConversationID}, "read")
 	perm, _ := s.store.Permission(ctx, run.UserID, run.ProjectID, run.ConversationID)
@@ -126,20 +126,7 @@ func (s *Service) extractStepSuggestions(ctx context.Context, run *agentdto.Agen
 	if state != nil {
 		waitingID = state.WaitingCallID
 	}
-	return prompting.ExtractReplySuggestions(tail, state.Prompt, work, perm.Mode, calls, allowed, waitingID)
-}
-
-func toToolgateDecisions(in map[string]toolDecision) map[string]toolgate.Decision {
-	out := make(map[string]toolgate.Decision, len(in))
-	for k, v := range in {
-		out[k] = toolgate.Decision{
-			Name:       v.Name,
-			Allowed:    v.Allowed,
-			Reason:     v.Reason,
-			Conditions: v.Conditions,
-		}
-	}
-	return out
+	return prompting.ExtractFinalReplyTail(tail, state.Prompt, work, perm.Mode, calls, allowed, waitingID, enableCandidates)
 }
 
 // prewriteModelToolBatchFailures 在交付 Pi 之前先持久化本批参数错误或策略拒绝的工具调用回执，

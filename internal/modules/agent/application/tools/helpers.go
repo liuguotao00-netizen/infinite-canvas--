@@ -15,12 +15,20 @@ import (
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/anchorcard"
 )
+
+// ToolSideEffects 描述单次画布工具预览/执行产生的强类型副作用，彻底替代 map 魔法键传递。
+type ToolSideEffects struct {
+	AnchorCardSync       *agentdto.FrozenAnchorCardSync
+	RenameConversationTo string
+}
 
 // ExecContext 是单次工具调用的只读/写上下文，由 application 提供。
 type ExecContext struct {
 	PreparePayment func(agentdto.MediaTaskRequest) error
-	Preview        func(int64, []map[string]any, map[string]any) error
+	Preview        func(int64, []map[string]any, map[string]any, ToolSideEffects) error
+	PreviewBridge  func(BridgeFrozenCommand) error
 	// ReadSnapshot 只供纯画布查询，写操作每次都重读实际版本。
 	ReadSnapshot          *agentdto.CanvasProjectSnapshot
 	Ctx                   context.Context
@@ -29,6 +37,7 @@ type ExecContext struct {
 	ConversationID        string
 	ProjectID             string
 	CallID                string
+	PermissionMode        string
 	Selection             agentdto.ModelSelection
 	AgentState            map[string]any
 	AgentTurnID           string
@@ -39,7 +48,7 @@ type ExecContext struct {
 	SelectedNodeIDs       []string
 	SkillPool             []agentdto.SkillCatalogEntry
 	KnowledgeAutoSystem   bool
-	KnowledgePreset       string
+	KnowledgePresets      []string
 	KnowledgePinnedIDs    []string
 	KnowledgeMentionedIDs []string
 	MemoryMode            string
@@ -65,15 +74,17 @@ type ExecContext struct {
 }
 
 type executeDeps struct {
-	canvas    agentdto.CanvasPort
-	catalog   agentdto.CatalogPort
-	skills    agentdto.SkillPort
-	knowledge agentdto.KnowledgePort
-	media     agentdto.MediaTaskPort
-	assets    agentdto.MediaAssetPort
-	memory    agentdto.MemoryToolPort
-	video     VideoAnalyzer
-	prepare   ImagePreparer
+	canvas      agentdto.CanvasPort
+	catalog     agentdto.CatalogPort
+	skills      agentdto.SkillPort
+	knowledge   agentdto.KnowledgePort
+	anchorCards agentdto.AnchorCardPort
+	localBridge agentdto.LocalBridgePort
+	media       agentdto.MediaTaskPort
+	assets      agentdto.MediaAssetPort
+	memory      agentdto.MemoryToolPort
+	video       VideoAnalyzer
+	prepare     ImagePreparer
 }
 
 func errorResult(code, message string) map[string]any {
@@ -279,17 +290,29 @@ func nodePrompt(node map[string]any) string {
 func nodeSummary(node map[string]any) map[string]any {
 	metadata := metadataOf(node)
 	content, _ := metadata["content"].(string)
-	isText := nodeTypeOf(node) == "text"
+	nodeType := nodeTypeOf(node)
 	summary := map[string]any{
 		"id":     nodeIDOf(node),
-		"type":   nodeTypeOf(node),
+		"type":   nodeType,
 		"title":  nodeTitleOf(node),
 		"status": kernel.FirstNonBlankRaw(stringValue(metadata["status"]), "idle"),
 		"prompt": agentservice.TruncateUTF8(nodePrompt(node), 4000),
 	}
-	if isText {
+	switch nodeType {
+	case "text":
 		summary["text"] = kernel.TruncateRunes(content, 4000)
-	} else {
+	case "character", "product":
+		// 角色卡/商品卡的 metadata.content 存文本摘要，绝不可误判为 mediaUrl；真实媒体状态按激活参考图计算。
+		activeImgs := anchorcard.ActiveImages(node)
+		summary["hasMedia"] = len(activeImgs) > 0
+		summary["activeImageCount"] = len(activeImgs)
+		if sourceCardID := stringValue(metadata["sourceCardId"]); sourceCardID != "" {
+			summary["sourceCardId"] = sourceCardID
+		}
+		if content != "" {
+			summary["summary"] = kernel.TruncateRunes(content, 400)
+		}
+	default:
 		summary["hasMedia"] = content != ""
 		if content != "" && !strings.HasPrefix(content, "data:") {
 			summary["mediaUrl"] = content
@@ -307,6 +330,37 @@ func nodeSummary(node map[string]any) map[string]any {
 	}
 	if taskID := taskIDFromNode(node); taskID != "" {
 		summary["taskId"] = taskID
+	}
+	return summary
+}
+
+// nodeDetailSummary 用于 get_node / get_selected_nodes / 建卡工具回执，在 nodeSummary 基础上展开角色卡与商品卡完整定义。
+func nodeDetailSummary(node map[string]any) map[string]any {
+	summary := nodeSummary(node)
+	metadata := metadataOf(node)
+	nodeType := nodeTypeOf(node)
+	if nodeType == "character" {
+		if card, ok := anchorcard.CharacterFromNode(node); ok {
+			summary["characterCard"] = anchorcard.CharacterToMap(card)
+			_, hasVoice := anchorcard.VoiceSampleFromNode(node)
+			summary["hasVoiceSample"] = hasVoice
+		}
+		if rev, ok := metadataIntValue(metadata, "sourceCardRevision"); ok {
+			summary["sourceCardRevision"] = rev
+		}
+		if policy := stringValue(metadata["cardSyncPolicy"]); policy != "" {
+			summary["cardSyncPolicy"] = policy
+		}
+	} else if nodeType == "product" {
+		if card, ok := anchorcard.ProductFromNode(node); ok {
+			summary["productCard"] = anchorcard.ProductToMap(card)
+		}
+		if rev, ok := metadataIntValue(metadata, "sourceCardRevision"); ok {
+			summary["sourceCardRevision"] = rev
+		}
+		if policy := stringValue(metadata["cardSyncPolicy"]); policy != "" {
+			summary["cardSyncPolicy"] = policy
+		}
 	}
 	return summary
 }

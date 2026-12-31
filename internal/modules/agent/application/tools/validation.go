@@ -317,9 +317,6 @@ func validateObject(schema map[string]any, value map[string]any, path string, is
 			}
 			sort.Strings(allowed)
 			guidance := "只允许以下字段：" + strings.Join(allowed, "、")
-			if strings.Contains(field, "questions") && key == "id" {
-				guidance = "questions[] 只允许 question 与 options；id 属于 fields[]，请改用 fields[] 提交结构化表单字段"
-			}
 			*issues = append(*issues, newIssue(field, "unknown_property", strings.Join(allowed, " | "), guidance))
 			continue
 		}

@@ -58,23 +58,6 @@ func reuseMediaNodeClearKeys(existingMeta map[string]any) []string {
 	return append(keys, extra...)
 }
 
-// imageSpecOptions 提取图像节点生成合同中的专属参数项。
-func imageSpecOptions(metadata map[string]any) map[string]any {
-	options := map[string]any{}
-	for _, key := range []string{"size", "quality", "imageResolution"} {
-		if value := stringValue(metadata[key]); value != "" {
-			options[key] = value
-		}
-	}
-	if value, ok := metadataIntValue(metadata, "count"); ok && value >= 1 {
-		options["count"] = value
-	}
-	if value, ok := metadataBoolValue(metadata, "transparentBackground"); ok {
-		options["transparentBackground"] = value
-	}
-	return options
-}
-
 // applyImageMediaMetadata 将图像生成调用的显式覆盖参数写入节点 metadata。
 func applyImageMediaMetadata(metadata, args map[string]any) {
 	if value, ok := intArg(args, "count"); ok && value > 0 {
@@ -186,27 +169,15 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	if execCtx.ReadOnlyReuseOnly {
 		return stateConflictResult("只读复用模式未命中可复用媒体节点，未执行新建或重新提交", project.Revision), false, nil
 	}
-	sourceTypes := make([]string, 0, len(sourceIDs))
-	imageRefs := []agentdto.MediaRefInfo{}
-	videoRefs := []agentdto.MediaRefInfo{}
-	audioRefs := []agentdto.MediaRefInfo{}
-	for _, id := range sourceIDs {
-		node := findNode(project.Nodes, id)
-		if node == nil {
-			return nodeNotFound(id), false, nil
-		}
-		nodeType := nodeTypeOf(node)
-		sourceTypes = append(sourceTypes, nodeType)
-		ref := mediaRefFromNode(node)
-		switch nodeType {
-		case "image", "panorama":
-			imageRefs = append(imageRefs, ref)
-		case "video":
-			videoRefs = append(videoRefs, ref)
-		case "audio":
-			audioRefs = append(audioRefs, ref)
-		}
+	expanded, missingSourceID := expandMediaSourcesWithAnchorCards(project.Nodes, sourceIDs, mode)
+	if missingSourceID != "" {
+		return nodeNotFound(missingSourceID), false, nil
 	}
+	sourceTypes := expanded.EffectiveSourceTypes
+	imageRefs := expanded.ImageRefs
+	videoRefs := expanded.VideoRefs
+	audioRefs := expanded.AudioRefs
+	taskPrompt := composePromptWithAnchorBlock(prompt, expanded.AnchorPromptBlock)
 	if name == "edit_image" {
 		if len(imageRefs) == 0 {
 			return map[string]any{"ok": false, "code": "invalid_arguments", "message": "edit_image 至少需要一个真实图片节点作为来源"}, false, nil
@@ -234,7 +205,7 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 		preflightInput["channelId"] = selection.ChannelID
 		preflightInput["modelKey"] = selection.ModelKey
 	}
-	for _, key := range []string{"size", "count", "seconds", "generateAudio", "voice", "instructions"} {
+	for _, key := range []string{"size", "count", "seconds", "generateAudio", "promptExtend", "outputFormat", "cameraFixed", "returnLastFrame", "voice", "instructions"} {
 		if value, exists := args[key]; exists {
 			preflightInput[key] = value
 		}
@@ -252,11 +223,18 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	if name == "edit_image" {
 		preflightInput["action"] = "edit"
 	}
+	hasExplicitSize := stringArg(args, "size") != ""
 	var normalized map[string]any
 	var preflightSelection map[string]any
 	if r.deps.catalog != nil {
 		applyMediaDefaults(preflightInput, execCtx.Selection.Media[mode])
 		preflight, pfErr := r.deps.catalog.PreflightMedia(execCtx.Ctx, execCtx.UserID, preflightInput)
+		if pfErr == nil && !hasExplicitSize && stringValue(preflightInput["size"]) != "" {
+			if okValue, _ := preflight["ok"].(bool); !okValue && isOnlySizeCapabilityMismatch(preflight) {
+				delete(preflightInput, "size")
+				preflight, pfErr = r.deps.catalog.PreflightMedia(execCtx.Ctx, execCtx.UserID, preflightInput)
+			}
+		}
 		if pfErr != nil {
 			return map[string]any{"ok": false, "code": "preflight_failed", "message": pfErr.Error()}, false, nil
 		}
@@ -333,24 +311,36 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 		"content": "", "prompt": prompt, "status": "idle",
 	}
 	if normalized != nil {
-		for _, key := range []string{"size", "quality", "imageResolution", "count", "videoSeconds", "vquality", "videoGenerateAudio", "audioVoice", "audioInstructions", "audioFormat", "audioSpeed", "model", "channelId", "logicalModelId"} {
+		for _, key := range []string{"size", "quality", "imageResolution", "count", "videoSeconds", "vquality", "videoGenerateAudio", "videoPromptExtend", "videoOutputFormat", "videoCameraFixed", "videoReturnLastFrame", "audioVoice", "audioInstructions", "audioFormat", "audioSpeed", "model", "channelId", "logicalModelId"} {
 			if value, exists := normalized[key]; exists && value != nil && value != "" {
 				metadata[key] = value
 			}
 		}
+		if mode == "video" {
+			agentservice.ApplyVideoExtendedOptionsToMetadata(metadata, normalized)
+		}
 	}
 	for _, key := range []string{"size", "quality", "imageResolution"} {
+		// 优先保留预检归一化后的非空 size（例如比例已由预检映射为像素尺寸）；仅当预检未返回非空值时回退工具入参。
+		if key == "size" && stringValue(metadata["size"]) != "" {
+			continue
+		}
 		if value := stringArg(args, key); value != "" {
 			metadata[key] = value
 		}
 	}
 	if mode == "video" {
-		if value := stringArg(args, "vquality"); value != "" {
+		if value := stringArg(args, "vquality"); value != "" && stringValue(metadata["vquality"]) == "" {
 			metadata["vquality"] = value
 		}
 	}
 	switch mode {
 	case "image":
+		if name == "edit_image" || len(imageRefs) > 0 {
+			metadata["generationType"] = "edit"
+		} else {
+			metadata["generationType"] = "generation"
+		}
 		applyImageMediaMetadata(metadata, args)
 	case "video":
 		applyVideoMediaMetadata(metadata, args, seconds)
@@ -366,7 +356,7 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	}
 	// 节点同时保存规范生图/生视频合同与 composerContent，避免前端节点面板回退到标题而丢失完整提示词。
 	metadata["composerContent"] = prompt
-	metadata["generationSpec"] = mediaGenerationSpec(mode, prompt, metadata, selection, sourceIDs, sourceTypes)
+	metadata["generationSpec"] = mediaGenerationSpec(mode, prompt, metadata, selection, project.Nodes, sourceIDs)
 	attemptID := fmt.Sprintf("agent-%x", sha256.Sum256([]byte(execCtx.RunID+"\x00"+execCtx.CallID)))
 	metadata["status"] = "loading"
 	metadata["clientTaskId"] = attemptID
@@ -505,7 +495,7 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	}
 	// 2) 提交生成任务并等待终态。
 	options := map[string]any{}
-	for _, key := range []string{"size", "quality", "imageResolution", "vquality", "count", "seconds", "generateAudio", "voice", "instructions", "videoOperation"} {
+	for _, key := range []string{"size", "quality", "imageResolution", "vquality", "count", "seconds", "generateAudio", "promptExtend", "outputFormat", "cameraFixed", "returnLastFrame", "voice", "instructions", "videoOperation"} {
 		if value, exists := args[key]; exists {
 			if str, isStr := value.(string); isStr && strings.TrimSpace(str) == "" {
 				continue
@@ -514,8 +504,14 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 		}
 	}
 	if normalized != nil {
+		if normSize := stringValue(normalized["size"]); normSize != "" {
+			options["size"] = normSize
+		}
 		for key, value := range normalized {
-			if _, exists := options[key]; !exists {
+			if str, isStr := value.(string); isStr && strings.TrimSpace(str) == "" {
+				continue
+			}
+			if _, exists := options[key]; !exists && value != nil {
 				options[key] = value
 			}
 		}
@@ -532,7 +528,7 @@ func (r *Registry) executeMedia(execCtx *ExecContext, name string, args map[stri
 	}
 	taskReq := agentdto.MediaTaskRequest{
 		UserID: execCtx.UserID, RunID: execCtx.RunID, ProjectID: execCtx.ProjectID, NodeID: nodeID,
-		TaskType: taskType, Operation: operation, Mode: mode, Prompt: prompt, Selection: selection,
+		TaskType: taskType, Operation: operation, Mode: mode, Prompt: taskPrompt, Selection: selection,
 		Options: options, ReferenceImages: imageRefs, ReferenceVideos: videoRefs, ReferenceAudios: audioRefs,
 		IdempotencyKey: "agent:" + execCtx.RunID + ":tool:" + execCtx.CallID + ":media",
 		ClientTaskID:   attemptID, SourceID: execCtx.ProjectID,

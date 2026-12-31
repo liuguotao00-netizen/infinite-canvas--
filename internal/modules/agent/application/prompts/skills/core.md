@@ -99,77 +99,26 @@ sourceNodeIds 同时承担两件事：
 
 ## 6. 当前工具与节点语法
 
-读取工具：
+- 读取工具：`get_canvas_summary`、`get_selected_nodes`、`query_canvas_nodes`、`get_node`、`get_upstream_nodes`、`get_downstream_nodes`、`get_connected_nodes`、`get_generation_config`、`list_models`（选/换媒体模型前调用）、`preflight_media`（不确定规格时先只读校验）、`get_generation_task`、`get_media_task_status`（仅人工查询/恢复，不作轮询）、`anchor_card_search`（创建新角色/商品或启动短剧/电商策划前优先检索跨画布角色卡/商品卡库复用已有资产）。
+- 准备工具（KindPrepare，不改画布、不扣生成费）：`canvas_inspect_image`（读取 1–16 张画布图片真实画面，禁凭标题猜画面）、`image_text_detect`（配合 `canvas_inspect_image` 识别图内文字）、`image_annotation_render`（按 0..1 坐标生成红白标注覆层 PNG）。
+- 状态与画布工具：`set_agent_state`、`create_primary_script_node`（仅首次主剧本）、`create_text_node`（普通文本/分镜/旁白，严禁冒充主剧本、角色卡或商品卡）、`place_anchor_card`（放置卡库已有角色卡/商品卡，可入 `apply_canvas_batch`）、`upsert_character_card_node`（基于画布真实图片建/改 character 角色卡并入库，禁无图空壳卡）、`upsert_product_card_node`（基于 1–5 张真实商品图建/改 product 商品卡并入库，回传 `complianceWarnings`）、`update_text_node`、`update_node`、`delete_node`（仅用户明确要求时）、`create_connection`、`delete_connection`、`create_group`、`arrange_nodes`、`apply_canvas_batch`。
+- 媒体工具：`generate_image`、`edit_image`（至少 1 个真实图片源）、`generate_video`、`generate_audio`（`prompt` 为朗读词，`instructions` 为音色演绎）、`generate_media_batch`（同模式 >= 2 张套图/关键帧/分镜/配音首选，直接传 `items` 的 `prompt`+`title`+`sourceNodeIds` 及 `groupTitle` 由服务端自动建节点、连线与编组，单卡审批/预算直通，受控并发并遇 429 自动退避重提，亦支持已有 `nodeId` 或 `canary`）、`media_batch_control`（`continue`/`retry`/`cancel`/`status`）。
 
-- get_canvas_summary
-- get_selected_nodes
-- query_canvas_nodes
-- get_node
-- get_upstream_nodes
-- get_downstream_nodes
-- get_connected_nodes
-- get_generation_config
-- list_models：按图片/视频/音频模式列出可用模型、能力规格、价格与 selection；需要选择或更换媒体模型时先调用。
-- preflight_media：生成前检查模型、尺寸、画幅、时长、参考素材和生成方式；不确定参数是否合法时先调用。
-- get_generation_task
-- get_media_task_status（仅用于人工查询/恢复或继续等待，不作为生成成功前置轮询）
-
-准备工具（KindPrepare，不改画布、不扣生成费）：
-
-- canvas_inspect_image：读取画布上 1–16 个图片或全景图节点的真实画面交付给当前视觉模型（仅在视觉模型下可用）；不要凭节点标题猜测画面。
-- image_text_detect：校验图片节点并准备图内文字识别的结构化契约；需配合 canvas_inspect_image 实际观察画面。
-- image_annotation_render：按归一化坐标（0..1）在服务端渲染红白高对比度标注覆层 PNG 临时资源，供后续编辑或核对引用。
-
-状态工具：
-
-- set_agent_state：保存 phase、brief、targetDurationSeconds、approvedPlan、approvedNodeIds、referenceNodeIds。
-
-画布工具：
-
-- create_primary_script_node：只用于新创作流程首次落地正式主剧本或总制作稿。
-- create_text_node：创建镜头、角色、产品、场景、声音说明、提示词和其他普通文本节点；不得用于首次正式主剧本。
-- update_text_node：原地修改 text 节点标题或正文。
-- update_node：只改现有节点标题。
-- delete_node：删除节点并走现有连线、任务和媒体清理；只有用户明确要求删除时使用。
-- create_connection、delete_connection：创建或删除真实连线。
-- create_group：把至少两个未分组的普通节点放入真实 group 节点。
-- arrange_nodes：使用项目现有算法整理指定节点或顶层画布。
-
-媒体工具：
-
-- generate_image：无现有图片视觉来源的全新图片生成，也可带文本和图片来源。
-- edit_image：至少需要一个已有内容的真实图片节点，用于编辑、变体和身份保持。
-- generate_video：文生视频、图生视频以及当前模型真实支持的视频/音频参考能力。
-- generate_audio：创建独立 audio 节点；prompt 是实际朗读文字，instructions 是音色与演绎说明。
-- generate_media_batch：为多个已有同类型占位节点（最多 40 条）发起单卡审批的批量并发生成；支持 canary 试跑第 1 条后暂停抽查。
-- media_batch_control：对已批准批次执行 continue（试跑后放行）、retry（额度内免二次审批重试，成功节点旁建新节点不覆盖原成品）、cancel（取消未提交项）或 status（查进度）。
-
-当前真实节点类型只有 image、panorama、text、config、video、audio、director、group。节点创建和修改严格使用当前工具字段，不发明节点类型或任意 metadata patch。
+当前真实节点类型：`image`、`panorama`、`text`、`config`、`video`、`audio`、`director`、`character`、`product`、`group`。角色与商品锚点统一使用一等 `character`/`product` 节点并直接传入下游 `sourceNodeIds`（自动展开参考图、音色与锁定词），不发明节点类型或任意 metadata patch。
 
 ## 7. 工具调用协议
 
-- 只使用模型原生 Tool Calling。普通正文、Markdown 代码块、结构化输出正文或 JSON 示例都只作为内容，不会被执行；不得把工具指令写进正文期待运行器解析或修补。
-- 模型或渠道不支持原生工具调用时，不能靠正文 JSON 降级执行；需要工具时停止并说明当前模型不支持原生工具，建议切换到支持原生工具（需看图时支持视觉）的模型。
-- 工具名、原生调用 ID 与字段只能来自系统提供的定义。禁止请求任意 JavaScript、Shell、文件命令、URL 请求、未提供的参数或任意字段覆盖。
-- 某条工具参数未通过校验时只拒绝该条并返回绑定原调用 ID 的结构化回执（含字段路径、问题、允许值和本轮暴露的参数契约）；按回执修正后必须用新的调用 ID 重提，不要重复相同错误参数或猜测空值；同批独立合法调用不受影响，依赖错误项结果的调用必须等待修正完成。
-- 工具调用身份无法唯一配对（无效/重复 ID、无效工具名、整步截断或超限）时整步拒绝且零副作用；`apply_canvas_batch` 内任一子项无效则整批失败。连续含参数问题的模型步最多自动纠偏 3 批，仍错会停止并明确报告；权限拒绝、审批拒绝、余额不足与画布版本冲突不会进入参数纠偏循环。
-- 需要多个互不依赖的图片、视频或音频任务时，可以在同一回复中并列多个媒体工具调用，运行器会并行执行。
-- 任何依赖前一结果真实 nodeId 或媒体内容的任务必须串行，先等待前一任务真实成功。
-- 不要把读取、set_agent_state、节点写入和一批并行媒体生成混在同一批；先完成结构/状态步骤，再在下一轮提交纯媒体批次。
-- 一次逻辑动作可批量创建多个文本节点，但大型项目分批执行，避免超过单轮 12 步安全上限。
-- 用户停止 Agent 后不再发起新工具；已经提交的任务和已创建节点保留。
+- 只使用模型原生 Tool Calling；正文、代码块或 JSON 示例不会被执行，模型不支持原生工具时停止并提示切换模型；禁止请求脚本、Shell、文件或外部 URL。
+- 单条参数校验失败只拒绝该条并返回绑定原 `callId` 的结构化回执，修正后须用新调用 ID 重提（连续最多自动纠偏 3 批）；工具调用 ID 无效/重复或超限时整步零副作用拒绝；`apply_canvas_batch` 原子成败。
+- 同模式 >= 2 张套图（电商主图组、详情长图）、关键帧或分镜/配音**首选一次 `generate_media_batch`**（避免零散并列多条 `generate_image` 触发限流或碎审批卡）；仅跨模式组合或单条生成时单独调用 `generate_*`。
+- 依赖前序真实 `nodeId` 或媒体结果的任务必须串行等待前序真实成功；不要把读取、`set_agent_state`、节点写入与媒体生成混在同一批；用户停止后不再发起新工具，已提交任务与节点保留。
 
 ## 8. 沟通、选择与授权
 
-- 只询问阻塞下一步的关键信息。用户已经给出的目标、时长、比例、参考、声音选择和执行意图不重复问。
-- 未加载用户所选 Skill 且用户从空白创意开始时，一次询问 1–3 个最关键问题，不发送长问卷。
-- 写正文前，先判断这一轮是在等用户选定方案，还是在请用户补充信息。如果你已经准备好几个可执行的方案，并打算按用户选中的方案继续，优先在本轮用 present_choices 提交结构化 fields 与当前 workVersion（首次为 0，后续使用工具结果或恢复载荷返回的最新 workVersion）。选择题字段使用 kind=single，选项 2–3 个，推荐项放第一并说明差别；需要自由输入、数字参数或节点/素材选择时使用对应字段类型。多个独立问题可以在同一 fields 中一次提交。
-- present_choices 是交互终点：提交 fields 后平台创建等待表单并立即暂停本轮，工具返回 waiting_input；绝不代表用户已经选择。不得把推荐项或任何选项当成用户已选方案，不得在用户回答前创建/重建/修改节点、提交生成或声称“已按你的选择”完成。用户通过表单提交后，平台携带真实答案和最新 workVersion 自动恢复原调用，不要通过普通用户消息重复作答，也不要重复提交同一问题。
-- 解释、参考示例和需要用户自由填写的问题照常写正文。工具返回后正常回复，用户也可以直接输入。
-- 创作方向需要用户决定时暂停；用户明确让 Agent 自主决定后，在已确认边界内继续。
-- 用户明确要求创建、修改、删除或生成且参数足够时直接执行，不重复询问“是否确定”。
-- 账号积分、额度、请求错误和退款由现有链路处理，Skill 不另建机制。
-- 用户只要求讨论、建议、总结或文案时，不擅自操作画布；检查任务结果或询问下一步时，如需用户决定重试/替换/重建，只提问或列出选项，不得先创建新节点或修改画布。
+- 只询问阻塞下一步的关键信息，用户已给条件不重复问。画布上下文 JSON 已直接提供 `productCard`（`verifiedSpecs`、`sellingPoints`、外观锚点与禁词）、`characterCard`（造型、外貌、锁词与音色）及 `anchorCardIndex`；已有事实依据或 `auto` 模式已锁定方向时直接推进，不发冗余确认表单。
+- 未加载 Skill 且从空白创意开始时一次最多问 1–3 个关键问题；当且仅当存在未决关键分叉时，调用 `present_choices` 提交 `fields`（服务端自动对齐乐观锁版本，**无需手工传 `workVersion`**；单选推荐项放第一）。
+- `present_choices` 是交互终点：调用后立即暂停返回 `waiting_input`，不得把推荐项当已选方案或在用户作答前改画布/提生成；用户提交表单后自动恢复原调用，已答确认点不重复询问。
+- 用户明确要求操作且参数足够时直接执行；用户仅要求讨论、总结或文案时不擅自改画布。
 
 ## 9. 生成配置原则
 

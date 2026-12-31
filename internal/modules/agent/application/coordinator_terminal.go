@@ -32,43 +32,55 @@ func (s *Service) completeRun(runID, owner string, epoch int64) error {
 		if parseErr != nil {
 			return nil, parseErr
 		}
-		var waiting *agentmodel.WaitingCall
-		if pointer := strings.TrimSpace(run.WaitingCallID); pointer != "" {
-			loaded, found, waitErr := tx.GetWaitingCallByID(ctx, pointer)
-			if waitErr != nil {
-				return nil, waitErr
-			}
-			if found && loaded != nil && loaded.RunID == runID {
-				waiting = loaded
-			}
+		// 1. 停驻保护（防错杀后台在途任务）：
+		// 不仅检查 run.WaitingCallID，还全面检查该 Run 是否存在任何未完成（status=="waiting"）的 WaitingCall。
+		// 只要存在任一活跃 waiting，立即将 WaitingCallID 对齐到队首活跃等待行并原子停驻为对应 waiting_* 释放租约，
+		// 严禁落入下方 closeRunWaitsAndToolsTx 将后台正常生图任务错标为 tool_deferred(cancelled)！
+		nextActive, _, activeErr := s.waitingEng.ActiveWaitingCallsForRun(ctx, waitingStoreAdapter{Store: tx}, runID)
+		if activeErr != nil {
+			return nil, activeErr
 		}
-		if waiting != nil {
-			switch waiting.Status {
-			case agentdto.WaitingCallStatusWaiting:
-				waitStatus := agentwaiting.RunStatusForWaiting(waiting)
-				state.WaitingCallID = waiting.ID
-				state.ActiveTaskIDs = nil
-				if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{Status: waitStatus, Revision: run.Revision + 1}); err != nil {
-					return nil, err
-				}
-				if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(waiting)); err != nil {
-					return nil, err
-				}
-				parked = true
-				parkedStatus = waitStatus
-				return map[string]any{
-					"status": waitStatus, "lease_owner": "", "lease_expires_at": nil,
-					"state_json": encodeRunState(state), "active_task_id": "",
-				}, nil
-			case agentdto.WaitingCallStatusReady, agentdto.WaitingCallStatusResuming:
-				owned := waiting.Status == agentdto.WaitingCallStatusResuming && waiting.ResumeEpoch == epoch
-				if owned && waiting.ConsumedAt != nil {
-					ok, finishErr := tx.CompleteWaitingCallResume(ctx, waiting.ID, waiting.FormID, waiting.FormVersion, epoch, now)
+		if nextActive != nil {
+			waitStatus := agentwaiting.RunStatusForWaiting(nextActive)
+			state.WaitingCallID = nextActive.ID
+			state.ActiveTaskIDs = nil
+			if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{Status: waitStatus, Revision: run.Revision + 1}); err != nil {
+				return nil, err
+			}
+			if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(nextActive)); err != nil {
+				return nil, err
+			}
+			parked = true
+			parkedStatus = waitStatus
+			return map[string]any{
+				"status": waitStatus, "waiting_call_id": nextActive.ID,
+				"lease_owner": "", "lease_expires_at": nil,
+				"state_json": encodeRunState(state), "active_task_id": "",
+			}, nil
+		}
+
+		// 2. 统一收尾本 epoch 已消费的恢复等待批次，并检查是否存在刚在 Pi 退出极窄窗口内全部变为 ready 未消费的等待行。
+		allWaits, listErr := tx.ListWaitingCallsForRun(ctx, runID)
+		if listErr != nil {
+			return nil, listErr
+		}
+		var unconsumedReady []*agentmodel.WaitingCall
+		var pointerWait *agentmodel.WaitingCall
+		pointer := strings.TrimSpace(run.WaitingCallID)
+		for i := range allWaits {
+			w := &allWaits[i]
+			if pointer != "" && w.ID == pointer {
+				pointerWait = w
+			}
+			switch w.Status {
+			case agentdto.WaitingCallStatusResuming:
+				if w.ResumeEpoch == epoch && w.ConsumedAt != nil {
+					ok, finishErr := tx.CompleteWaitingCallResume(ctx, w.ID, w.FormID, w.FormVersion, epoch, now)
 					if finishErr != nil {
 						return nil, finishErr
 					}
 					if !ok {
-						latest, found, readErr := tx.GetWaitingCallByID(ctx, waiting.ID)
+						latest, found, readErr := tx.GetWaitingCallByID(ctx, w.ID)
 						if readErr != nil {
 							return nil, readErr
 						}
@@ -76,36 +88,50 @@ func (s *Service) completeRun(runID, owner string, epoch int64) error {
 							return nil, errors.New("等待调用恢复收尾失败")
 						}
 					}
-					if _, err := s.finalizeWaitingToolCallTx(ctx, tx, runID, waiting, waiting.ResumeJSON, epoch, emit, now); err != nil {
+					if _, err := s.finalizeWaitingToolCallTx(ctx, tx, runID, w, w.ResumeJSON, epoch, emit, now); err != nil {
 						return nil, err
 					}
-					state.WaitingCallID = ""
-					state.PendingConsumeWaitingCallID = ""
-				} else {
-					// 未确认消费或答案在原进程收尾前提交：不能标 resumed，放回队列由新 epoch 继续；
-					// 未注入的恢复退回 ready 允许新领取者注入，已注入的保留快照继续。
-					if owned && waiting.InjectedAt == nil {
-						if _, releaseErr := tx.ReleaseWaitingCallResume(ctx, waiting.ID, waiting.FormID, waiting.FormVersion, epoch, now); releaseErr != nil {
+					w.Status = agentdto.WaitingCallStatusResumed
+				} else if w.ConsumedAt == nil {
+					if w.ResumeEpoch == epoch && w.InjectedAt == nil {
+						if _, releaseErr := tx.ReleaseWaitingCallResume(ctx, w.ID, w.FormID, w.FormVersion, epoch, now); releaseErr != nil {
 							return nil, releaseErr
 						}
 					}
-					requeued = true
-					state.WaitingCallID = waiting.ID
-					state.ActiveTaskIDs = nil
-					if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{Status: agentdto.RunStatusQueued, Revision: run.Revision + 1}); err != nil {
-						return nil, err
-					}
-					return map[string]any{
-						"status": agentdto.RunStatusQueued, "lease_owner": "", "lease_expires_at": nil,
-						"state_json": encodeRunState(state), "active_task_id": "",
-						"resume_waiting_call_id": "", "resume_epoch": int64(0),
-					}, nil
+					unconsumedReady = append(unconsumedReady, w)
 				}
+			case agentdto.WaitingCallStatusReady:
+				if w.ConsumedAt == nil {
+					unconsumedReady = append(unconsumedReady, w)
+				}
+			}
+		}
+		if len(unconsumedReady) > 0 {
+			headReady := unconsumedReady[0]
+			requeued = true
+			state.WaitingCallID = headReady.ID
+			state.ActiveTaskIDs = nil
+			if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{Status: agentdto.RunStatusQueued, Revision: run.Revision + 1}); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"status": agentdto.RunStatusQueued, "waiting_call_id": headReady.ID,
+				"lease_owner": "", "lease_expires_at": nil,
+				"state_json": encodeRunState(state), "active_task_id": "",
+				"resume_waiting_call_id": "", "resume_epoch": int64(0),
+			}, nil
+		}
+		if pointerWait != nil {
+			switch pointerWait.Status {
 			case agentdto.WaitingCallStatusResumed:
 				state.WaitingCallID = ""
+				state.PendingConsumeWaitingCallID = ""
 			default:
 				return nil, ErrRunClosed
 			}
+		} else {
+			state.WaitingCallID = ""
+			state.PendingConsumeWaitingCallID = ""
 		}
 		if err := closeRunWaitsAndToolsTx(ctx, tx, runID, "run_terminal", now, emit); err != nil {
 			return nil, err

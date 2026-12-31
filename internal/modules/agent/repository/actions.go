@@ -390,13 +390,21 @@ func (s *Store) ConsumePayment(ctx context.Context, unit any, c dto.ActionCard) 
 			if waitErr != nil {
 				return waitErr
 			}
+			var pointerOK bool
+			if found && waiting != nil {
+				var ptrErr error
+				pointerOK, ptrErr = txStore.WaitingCallMatchesRunPointer(ctx, run.ID, run.WaitingCallID, waiting.ID)
+				if ptrErr != nil {
+					return ptrErr
+				}
+			}
 			if !found || waiting == nil || waiting.RunID != run.ID || waiting.FormID != approvalRow.ID || waiting.FormVersion != i.Version ||
 				waiting.UserID != i.UserID || waiting.ProjectID != i.ProjectID || waiting.ConversationID != i.ConversationID ||
-				run.WaitingCallID != waiting.ID || !now.Before(waiting.ExpiresAt) ||
+				!pointerOK || !now.Before(waiting.ExpiresAt) ||
 				(waiting.Status != dto.WaitingCallStatusWaiting && waiting.Status != dto.WaitingCallStatusReady && waiting.Status != dto.WaitingCallStatusResuming) {
 				return kernel.NewBusinessError(kernel.ReasonConflict, "授权已失效：等待指针或授权版本不匹配")
 			}
-			parked := run.Status == dto.RunStatusWaitingApproval || run.Status == dto.RunStatusWaitingInput
+			parked := run.Status == dto.RunStatusWaitingApproval || run.Status == dto.RunStatusWaitingInput || run.Status == dto.RunStatusWaitingMedia
 			activeLeaseValid := run.LeaseOwner != "" && run.LeaseEpoch > 0 &&
 				run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt)
 			// 重报价新卡（binding.LeaseOwner == ""）在有效等待指针且 Run 非终态下允许消费，对齐 decision_guard.go（P1-3）。
@@ -413,7 +421,9 @@ func (s *Store) ConsumePayment(ctx context.Context, unit any, c dto.ActionCard) 
 		if budgetErr != nil {
 			return budgetErr
 		}
-		if !found || budget == nil || budget.UserID != i.UserID || budget.ProjectID != i.ProjectID || budget.ConversationID != i.ConversationID ||
+		convMatched := budget.ConversationID == i.ConversationID ||
+			(i.PermissionVersion == 0 && budget.ConversationID == dto.ExternalDirectBudgetConversationID)
+		if !found || budget == nil || budget.UserID != i.UserID || budget.ProjectID != i.ProjectID || !convMatched ||
 			budget.Runtime != dto.TurnBudgetRuntimeExternal {
 			return kernel.NewBusinessError(kernel.ReasonConflict, "授权已失效：轮次预算不存在")
 		}

@@ -14,19 +14,30 @@ import (
 
 // RunContextData 是单次 Run 冻结的长期记忆、偏好与历史工作回忆快照。
 type RunContextData struct {
-	MemoryMode     string
-	MemoryJSON     string
-	WorkRecallJSON string
-	ProfileJSON    string
+	MemoryMode            string
+	MemoryJSON            string
+	WorkRecallJSON        string
+	ProfileJSON           string
+	CandidateCardsEnabled bool
 }
 
 type historyState struct {
 	FinalText string `json:"finalText"`
 }
 
-// BuildRunContext 无锁构建本轮 Run 的冻结记忆与偏好快照，不触发写锁或建行。
+// BuildRunContext 无锁构建本轮 Run 的冻结记忆与偏好快照，不触发写锁或建行，
+// 并严格遵守当前画布的记忆治理三开关（canvasProfileEnabled / crossCanvasRecallEnabled）。
 func (s *Service) BuildRunContext(ctx context.Context, userID, canvasID, prompt, runID string) (RunContextData, error) {
-	profileView, err := s.Profile(ctx, userID, canvasID)
+	settings, err := s.readCanvasSettingsInternal(ctx, userID, canvasID)
+	if err != nil {
+		s.record("snapshot", "error")
+		return RunContextData{}, err
+	}
+	profileCanvasID := canvasID
+	if !settings.CanvasProfileEnabled {
+		profileCanvasID = ""
+	}
+	profileView, err := s.Profile(ctx, userID, profileCanvasID)
 	if err != nil {
 		s.record("snapshot", "error")
 		s.logger.Error("agent profile snapshot failed", "user_id", userID, "canvas_id", canvasID, "err", err)
@@ -40,13 +51,21 @@ func (s *Service) BuildRunContext(ctx context.Context, userID, canvasID, prompt,
 		return RunContextData{}, err
 	}
 	mode := agentservice.NormalizeMemoryMode(docView.Mode)
-	data := RunContextData{MemoryMode: mode, ProfileJSON: profileJSON}
+	data := RunContextData{
+		MemoryMode:            mode,
+		ProfileJSON:           profileJSON,
+		CandidateCardsEnabled: settings.CandidateCardsEnabled,
+	}
 	if mode == agentdto.AgentMemoryModeOff {
 		s.record("snapshot", "ok")
 		return data, nil
 	}
 	data.MemoryJSON = agentservice.BuildMemorySnapshotText(mode, docView.Revision, docView.Capacity, docView.Entries, agentservice.MemoryNudgeForPrompt(prompt))
-	workItems, err := s.historyWorkRecall(ctx, userID, runID, "", agentservice.HistoryRecallSnapshotLimit)
+	restrictCanvasID := ""
+	if !settings.CrossCanvasRecallEnabled {
+		restrictCanvasID = strings.TrimSpace(canvasID)
+	}
+	workItems, err := s.historyWorkRecall(ctx, userID, runID, restrictCanvasID, "", agentservice.HistoryRecallSnapshotLimit)
 	if err != nil {
 		s.record("snapshot", "error")
 		s.logger.Error("agent history recall snapshot failed", "user_id", userID, "run_id", runID, "err", err)
@@ -105,7 +124,7 @@ func compactProfileSnapshotForPrompt(profileJSON string) string {
 	return ""
 }
 
-func (s *Service) historyWorkRecall(ctx context.Context, userID, excludeRunID, query string, limit int) ([]agentservice.HistoryWorkItem, error) {
+func (s *Service) historyWorkRecall(ctx context.Context, userID, excludeRunID, restrictCanvasID, query string, limit int) ([]agentservice.HistoryWorkItem, error) {
 	if limit <= 0 || limit > agentservice.HistorySearchMaxResults {
 		limit = agentservice.HistoryRecallSnapshotLimit
 	}
@@ -113,10 +132,14 @@ func (s *Service) historyWorkRecall(ctx context.Context, userID, excludeRunID, q
 	if err != nil {
 		return nil, err
 	}
+	restrictCanvasID = strings.TrimSpace(restrictCanvasID)
 	terms := historySearchTerms(query)
 	items := make([]agentservice.HistoryWorkItem, 0, limit)
 	seenCanvas := map[string]bool{}
 	for _, run := range runs {
+		if restrictCanvasID != "" && strings.TrimSpace(run.ProjectID) != restrictCanvasID {
+			continue
+		}
 		var state historyState
 		if strings.TrimSpace(run.StateJSON) != "" {
 			_ = json.Unmarshal([]byte(run.StateJSON), &state)
@@ -222,7 +245,15 @@ func (s *Service) SearchMemory(ctx context.Context, toolCtx agentdto.MemoryToolC
 			break
 		}
 	}
-	work, err := s.historyWorkRecall(ctx, toolCtx.UserID, toolCtx.RunID, query, limit)
+	restrictCanvasID := ""
+	crossCanvasDisabled := false
+	if canvasID := strings.TrimSpace(toolCtx.CanvasID); canvasID != "" {
+		if settings, setErr := s.readCanvasSettingsInternal(ctx, toolCtx.UserID, canvasID); setErr == nil && !settings.CrossCanvasRecallEnabled {
+			restrictCanvasID = canvasID
+			crossCanvasDisabled = true
+		}
+	}
+	work, err := s.historyWorkRecall(ctx, toolCtx.UserID, toolCtx.RunID, restrictCanvasID, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -233,10 +264,18 @@ func (s *Service) SearchMemory(ctx context.Context, toolCtx agentdto.MemoryToolC
 			"assistantReply": item.AssistantReply, "completedAt": item.CompletedAt,
 		})
 	}
-	return map[string]any{
+	guidance := "仅包含当前用户的长期记忆和已结束会话摘要。assistantReply 是历史回复摘录，不代表当前状态或执行授权；没有命中时如实说明，不要编造记忆。"
+	if crossCanvasDisabled {
+		guidance = "当前画布已关闭跨画布历史回忆，work 仅包含本画布已结束会话摘要；" + guidance
+	}
+	resp := map[string]any{
 		"ok": true, "memories": memories, "work": workViews,
-		"guidance": "仅包含当前用户的长期记忆和已结束会话摘要。assistantReply 是历史回复摘录，不代表当前状态或执行授权；没有命中时如实说明，不要编造记忆。",
-	}, nil
+		"guidance": guidance,
+	}
+	if crossCanvasDisabled {
+		resp["crossCanvasRecallDisabled"] = true
+	}
+	return resp, nil
 }
 
 // ReadProfile 实现 dto.MemoryToolPort：返回本轮冻结的 Profile 快照数据。

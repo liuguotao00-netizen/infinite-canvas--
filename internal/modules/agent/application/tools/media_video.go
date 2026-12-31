@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 )
 
@@ -25,7 +26,7 @@ func resolveVideoSeconds(args, normalized map[string]any, pref agentdto.MediaPre
 	return 0
 }
 
-// applyVideoMediaMetadata 将视频生成调用的时长与音频开关覆盖写入节点 metadata。
+// applyVideoMediaMetadata 将视频生成调用的时长、音频开关与 4 项扩展参数覆盖写入节点 metadata。
 func applyVideoMediaMetadata(metadata, args map[string]any, seconds int) {
 	if seconds > 0 {
 		metadata["seconds"] = fmt.Sprintf("%d", seconds)
@@ -33,32 +34,9 @@ func applyVideoMediaMetadata(metadata, args map[string]any, seconds int) {
 	}
 	if value, ok := boolArg(args, "generateAudio"); ok {
 		metadata["generateAudio"] = fmt.Sprintf("%t", value)
+		metadata["videoGenerateAudio"] = value
 	}
-}
-
-// videoSpecOptions 提取视频节点生成合同中的专属参数项。
-func videoSpecOptions(metadata map[string]any) map[string]any {
-	options := map[string]any{}
-	if value := stringValue(metadata["size"]); value != "" {
-		options["size"] = value
-	}
-	if value, ok := metadataIntValue(metadata, "videoSeconds"); ok {
-		options["durationSeconds"] = value
-	} else if value, ok := metadataIntValue(metadata, "seconds"); ok {
-		options["durationSeconds"] = value
-	}
-	if value := stringValue(metadata["vquality"]); value != "" {
-		options["resolution"] = value
-	}
-	if value, ok := metadataBoolValue(metadata, "generateAudio"); ok {
-		options["generateAudio"] = value
-	} else if value, ok := metadataBoolValue(metadata, "videoGenerateAudio"); ok {
-		options["generateAudio"] = value
-	}
-	if value, ok := metadataBoolValue(metadata, "watermark"); ok {
-		options["watermark"] = value
-	}
-	return options
+	agentservice.ApplyVideoExtendedOptionsToMetadata(metadata, args)
 }
 
 // SubmitApproved 只接受从服务端冻结记录恢复的请求，禁止再次解析默认模型；免单模式（Price.IsFree()）合法放行 0 积分建单。

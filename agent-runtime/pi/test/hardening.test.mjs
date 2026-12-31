@@ -538,3 +538,149 @@ test("恢复期 openOrRestoreSession 收到 SIGTERM 中止返回 aborted（exit 
         fs.rmSync(cwd, { recursive: true, force: true });
     }
 });
+
+test("同一 assistant turn 并列多工具混合 terminate: true 与同步失败（terminate: false）时本批结束立即 settled 停驻，不抢跑下一轮 /model", async () => {
+    let modelCalls = 0;
+    const executedToolIds = [];
+    const server = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (chunk) => chunks.push(chunk));
+        req.on("end", () => {
+            const payload = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+            res.setHeader("Content-Type", "application/json");
+            if (req.url === "/model") {
+                modelCalls += 1;
+                if (modelCalls === 1) {
+                    res.end(JSON.stringify({
+                        text: "并发提交 3 张图片",
+                        toolCalls: [
+                            { id: "c-fail-first", name: "generate_image", arguments: { prompt: "p1" } },
+                            { id: "c-wait-mid", name: "generate_image", arguments: { prompt: "p2" } },
+                            { id: "c-fail-last", name: "generate_image", arguments: { prompt: "p3" } },
+                        ],
+                    }));
+                    return;
+                }
+                // 若抢跑了第 2 次 /model，返回标记以便测试立即捕获失败
+                res.end(JSON.stringify({ text: "unexpected second model step", toolCalls: [] }));
+                return;
+            }
+            if (req.url === "/tool") {
+                executedToolIds.push(payload.callId);
+                if (payload.callId === "c-wait-mid") {
+                    res.end(JSON.stringify({
+                        terminate: true,
+                        isError: false,
+                        details: { ok: false, pending: true, code: "waiting_media", taskId: "task-2" },
+                        content: [{ type: "text", text: JSON.stringify({ ok: false, pending: true, code: "waiting_media" }) }],
+                    }));
+                    return;
+                }
+                res.end(JSON.stringify({
+                    terminate: false,
+                    isError: true,
+                    details: { ok: false, code: "rate_limited", message: "429 Too Many Requests" },
+                    content: [{ type: "text", text: JSON.stringify({ ok: false, code: "rate_limited" }) }],
+                }));
+                return;
+            }
+            res.end(JSON.stringify({ ok: true }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+        const result = await runRuntime({
+            protocolVersion: 1,
+            runId: "run-mixed-terminate-batch",
+            bridgeUrl: `http://127.0.0.1:${server.address().port}`,
+            bearerToken: "token",
+            model: { provider: "canvas-bridge", id: "m1", name: "M1", reasoning: false },
+            thinkingLevel: "off",
+            systemPrompt: "test",
+            prompt: "画三张图",
+            tools: [{ name: "generate_image", parameters: { type: "object", properties: { prompt: { type: "string" } } } }],
+        });
+        assert.equal(result.code, 0, JSON.stringify(result.lines));
+        assert.deepEqual(executedToolIds, ["c-fail-first", "c-wait-mid", "c-fail-last"], "同批所有并列工具均应按序执行");
+        assert.equal(modelCalls, 1, "同批存在 terminate: true 挂起等待时绝不得抢跑第 2 轮 /model");
+        assert.equal(result.lines.some((line) => line.type === "settled"), true, "本批结束后应安全 settled 停驻退出");
+    } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("resume 恢复期若回放未答工具触发新等待（recoveredPendingTerminate=true），仅落盘不抢跑 /model 并 settled 停驻", async () => {
+    let modelCalls = 0;
+    const replayedToolCalls = [];
+    const server = http.createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (chunk) => chunks.push(chunk));
+        req.on("end", () => {
+            const payload = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+            res.setHeader("Content-Type", "application/json");
+            if (req.url === "/model") {
+                modelCalls += 1;
+                res.end(JSON.stringify({ text: "不应抢跑模型", toolCalls: [] }));
+                return;
+            }
+            if (req.url === "/tool") {
+                replayedToolCalls.push(payload.callId);
+                res.end(JSON.stringify({
+                    terminate: true,
+                    isError: false,
+                    details: { ok: false, pending: true, code: "waiting_approval", approvalId: "apv-new" },
+                    content: [{ type: "text", text: JSON.stringify({ ok: false, pending: true, code: "waiting_approval" }) }],
+                }));
+                return;
+            }
+            res.end(JSON.stringify({ ok: true }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const sessionJsonl = [
+        JSON.stringify({ type: "session", version: 3, id: "sess-resume-term-guard", timestamp: "2026-01-01T00:00:00.000Z" }),
+        JSON.stringify({
+            type: "message",
+            id: "m1",
+            parentId: null,
+            timestamp: "2026-01-01T00:00:01.000Z",
+            message: {
+                role: "assistant",
+                content: [
+                    { type: "toolCall", id: "call-pending-orphan", name: "generate_image", arguments: { prompt: "补画" } },
+                ],
+            },
+        }),
+    ].join("\n");
+
+    try {
+        const result = await runRuntime({
+            protocolVersion: 1,
+            runId: "run-resume-terminate-guard",
+            bridgeUrl: `http://127.0.0.1:${server.address().port}`,
+            bearerToken: "token",
+            model: { provider: "canvas-bridge", id: "m1", name: "M1", reasoning: false },
+            thinkingLevel: "off",
+            systemPrompt: "test",
+            sessionJsonl,
+            resume: {
+                customType: "waiting_call_result",
+                content: "前置审批已完成",
+                details: { stageKey: "wait-1:form-1:v1:epoch1" },
+            },
+            tools: [{ name: "generate_image", parameters: { type: "object", properties: { prompt: { type: "string" } } } }],
+        });
+        assert.equal(result.code, 0, JSON.stringify(result.lines));
+        assert.deepEqual(replayedToolCalls, ["call-pending-orphan"], "恢复期应先回放未答工具调用");
+        assert.equal(modelCalls, 0, "recoveredPendingTerminate=true 时绝不得抢跑 /model");
+        assert.equal(result.lines.some((line) => line.type === "settled"), true, "应安全 settled 停驻");
+        const snapshots = result.lines.filter((line) => line.type === "session_snapshot").map((line) => line.sessionJsonl);
+        assert.ok(snapshots.length > 0, "应输出包含 resume 消息的 session_snapshot");
+        assert.equal(snapshots[snapshots.length - 1].includes("wait-1:form-1:v1:epoch1"), true, "resume 消息应以 triggerTurn:false 落盘入会话快照");
+    } finally {
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+    }
+});

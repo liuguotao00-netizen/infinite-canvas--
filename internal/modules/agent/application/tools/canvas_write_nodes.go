@@ -128,11 +128,12 @@ func (r *Registry) updateTextNode(execCtx *ExecContext, args map[string]any) (ma
 		if nodeTypeOf(node) != "text" {
 			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_node_type", "message": "只能用 update_text_node 修改文本节点"}}, nil
 		}
-		desc, ok := reg.ResolveMapNode(node)
+		desc, ok := reg.Resolve(nodeTypeOf(node))
 		if !ok {
 			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_node_type", "message": "不支持的节点类型"}}, nil
 		}
-		// 通过权威能力描述器校验声明式补丁：自动拦截 workflowKind=character 角色卡变体正文改写与超限字段。
+		// 通过权威能力描述器校验声明式补丁（字段白名单与长度上限）；
+		// character / product 已为独立基础节点类型，已由上方 nodeType != "text" 直接拦截。
 		checkPatch := map[string]any{}
 		if title != "" {
 			checkPatch["title"] = title
@@ -141,9 +142,6 @@ func (r *Registry) updateTextNode(execCtx *ExecContext, args map[string]any) (ma
 			checkPatch["metadata.content"] = content
 		}
 		if err := desc.ValidatePatch(checkPatch); err != nil {
-			if desc.Variant != nil && desc.Variant.WorkflowKind == "character" && content != "" {
-				return writeOutcome{result: errorResult("protected_node_variant", "角色卡节点受结构保护，禁止通过 update_text_node 改写正文内容")}, nil
-			}
 			return writeOutcome{result: errorResult("invalid_arguments", err.Error())}, nil
 		}
 		patch := map[string]any{}
@@ -198,7 +196,7 @@ func (r *Registry) updateNode(execCtx *ExecContext, args map[string]any) (map[st
 		if node == nil {
 			return writeOutcome{result: nodeNotFound(nodeID)}, nil
 		}
-		desc, ok := reg.ResolveMapNode(node)
+		desc, ok := reg.Resolve(nodeTypeOf(node))
 		if !ok {
 			return writeOutcome{result: map[string]any{"ok": false, "code": "invalid_node_type", "message": "不支持的节点类型 " + nodeTypeOf(node)}}, nil
 		}

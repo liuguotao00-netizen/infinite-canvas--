@@ -114,7 +114,7 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
-		defer observability.RecoverGoroutine("agent-lease-heartbeat", nil)
+		defer observability.RecoverGoroutine("agent_lease_heartbeat", nil)
 		ticker := time.NewTicker(s.cfg.LeaseHeartbeat)
 		defer ticker.Stop()
 		for {
@@ -172,10 +172,26 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 		s.releaseLease(runID, claimed.LeaseEpoch)
 		return
 	}
-	// 等待调用按当前指针精确恢复：等待中只释放进程与租约；答案/审批回执已提交则携带真实结果恢复原调用，
-	// 任何情况下都不重新执行原始用户提示，也不直接创建付费任务。终态等待/终态 Run 不重新唤醒。
-	var resumeWaiting *agentmodel.WaitingCall
-	if pointer := strings.TrimSpace(run.WaitingCallID); pointer != "" {
+	// 多媒体等待屏障恢复：
+	// 1) 若该 Run 下仍存在任何 status=="waiting" 的未完成等待行，立即停驻并释放租约，严禁提前唤醒；
+	// 2) 若全部等待均已脱离 waiting，一次性将该 Run 下所有未消费的 ready/resuming 回执全部领取并合并组装进恢复上下文交付 Pi；
+	// 3) 任何情况下都不重新执行原始用户提示，也不直接创建付费任务。
+	var resumeWaitingBatch []agentmodel.WaitingCall
+	nextActive, _, activeWaitErr := s.waitingEng.ActiveWaitingCallsForRun(ctx, nil, runID)
+	if activeWaitErr != nil {
+		_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_load_failed", activeWaitErr.Error())
+		s.releaseLease(runID, claimed.LeaseEpoch)
+		return
+	}
+	if nextActive != nil {
+		if parkErr := s.parkWaitingRun(ctx, runID, claimed.LeaseOwner, claimed.LeaseEpoch, nextActive); parkErr != nil {
+			logger.Error("park waiting run failed", "err", parkErr)
+			s.releaseLease(runID, claimed.LeaseEpoch)
+		}
+		return
+	}
+	pointer := strings.TrimSpace(run.WaitingCallID)
+	if pointer != "" {
 		waitingCall, hasWaiting, waitErr := s.store.GetWaitingCallByID(ctx, pointer)
 		if waitErr != nil {
 			_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_load_failed", waitErr.Error())
@@ -188,45 +204,68 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 			s.releaseLease(runID, claimed.LeaseEpoch)
 			return
 		}
-		switch waitingCall.Status {
-		case agentdto.WaitingCallStatusWaiting:
-			if parkErr := s.parkWaitingRun(ctx, runID, claimed.LeaseOwner, claimed.LeaseEpoch, waitingCall); parkErr != nil {
-				logger.Error("park waiting run failed", "err", parkErr)
-				s.releaseLease(runID, claimed.LeaseEpoch)
-			}
+		readyBatch, listReadyErr := s.store.ListUnconsumedReadyWaitingCallsForRun(ctx, runID)
+		if listReadyErr != nil {
+			_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_load_failed", listReadyErr.Error())
+			s.releaseLease(runID, claimed.LeaseEpoch)
 			return
-		case agentdto.WaitingCallStatusReady, agentdto.WaitingCallStatusResuming:
-			claimedCall, claimErr := s.store.ClaimWaitingCallResume(ctx, waitingCall.ID, waitingCall.FormID, waitingCall.FormVersion, claimed.LeaseEpoch, time.Now().UTC())
-			if claimErr != nil {
-				_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_claim_failed", claimErr.Error())
-				s.releaseLease(runID, claimed.LeaseEpoch)
-				return
+		}
+		if len(readyBatch) > 0 {
+			claimNow := time.Now().UTC()
+			for idx := range readyBatch {
+				wc := &readyBatch[idx]
+				claimedCall, claimErr := s.store.ClaimWaitingCallResume(ctx, wc.ID, wc.FormID, wc.FormVersion, claimed.LeaseEpoch, claimNow)
+				if claimErr != nil {
+					_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_claim_failed", claimErr.Error())
+					s.releaseLease(runID, claimed.LeaseEpoch)
+					return
+				}
+				if !claimedCall {
+					s.releaseLease(runID, claimed.LeaseEpoch)
+					return
+				}
+				wc.Status = agentdto.WaitingCallStatusResuming
+				wc.ResumeEpoch = claimed.LeaseEpoch
 			}
-			if !claimedCall {
-				s.releaseLease(runID, claimed.LeaseEpoch)
-				return
-			}
-			// 领取后持久化本轮恢复 ID 与 epoch，不在启动进程前清除唯一指针。
+			anchor := &readyBatch[0]
 			if _, claimStateErr := s.withFencedRunTx(ctx, runID, claimed.LeaseOwner, claimed.LeaseEpoch, func(tx *repository.Store, row *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
-				return map[string]any{"resume_waiting_call_id": waitingCall.ID, "resume_epoch": claimed.LeaseEpoch}, nil
+				return map[string]any{
+					"waiting_call_id":        anchor.ID,
+					"resume_waiting_call_id": anchor.ID,
+					"resume_epoch":           claimed.LeaseEpoch,
+				}, nil
 			}); claimStateErr != nil {
 				logger.Error("persist resume claim failed", "err", claimStateErr)
 				s.releaseLease(runID, claimed.LeaseEpoch)
 				return
 			}
-			waitingCall.Status = agentdto.WaitingCallStatusResuming
-			waitingCall.ResumeEpoch = claimed.LeaseEpoch
-			resumeWaiting = waitingCall
-		case agentdto.WaitingCallStatusResumed:
-			if completeErr := s.completeRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch); completeErr != nil {
-				logger.Error("complete already-resumed waiting run failed", "err", completeErr)
+			resumeWaitingBatch = readyBatch
+		} else {
+			switch waitingCall.Status {
+			case agentdto.WaitingCallStatusWaiting:
+				if parkErr := s.parkWaitingRun(ctx, runID, claimed.LeaseOwner, claimed.LeaseEpoch, waitingCall); parkErr != nil {
+					logger.Error("park waiting run failed", "err", parkErr)
+					s.releaseLease(runID, claimed.LeaseEpoch)
+				}
+				return
+			case agentdto.WaitingCallStatusResuming:
+				// 已在先前步骤消费（consumed_at != nil）但尚未 completeRun 收尾
+				if completeErr := s.completeRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch); completeErr != nil {
+					logger.Error("complete consumed waiting run failed", "err", completeErr)
+					s.releaseLease(runID, claimed.LeaseEpoch)
+				}
+				return
+			case agentdto.WaitingCallStatusResumed:
+				if completeErr := s.completeRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch); completeErr != nil {
+					logger.Error("complete already-resumed waiting run failed", "err", completeErr)
+					s.releaseLease(runID, claimed.LeaseEpoch)
+				}
+				return
+			default:
+				_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_closed", "等待调用已关闭")
 				s.releaseLease(runID, claimed.LeaseEpoch)
+				return
 			}
-			return
-		default:
-			_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_closed", "等待调用已关闭")
-			s.releaseLease(runID, claimed.LeaseEpoch)
-			return
 		}
 	} else {
 		// 无当前指针却存在活跃等待行属于历史/损坏状态：只诊断，不猜测最新记录，不重新唤醒。
@@ -287,10 +326,10 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 	systemSpans := prompting.PromptSectionSpans(systemPromptSections)
 	userSpans := prompting.PromptSectionSpans(userPromptSections)
 	var resumeRequest *runtime.ResumeRequest
-	if resumeWaiting != nil {
-		// 恢复原等待调用：只注入真实答案/拒绝结果与稳定阶段标识，不重跑原用户提示，不清空会话历史。
+	if len(resumeWaitingBatch) > 0 {
+		// 恢复原等待调用（支持单条与同批多条就绪回执合并）：只注入真实结果与稳定阶段标识，不重跑原用户提示，不清空会话历史。
 		var resumeErr error
-		resumeRequest, resumeErr = waitingResumeRequest(resumeWaiting, claimed.LeaseEpoch)
+		resumeRequest, resumeErr = multiWaitingResumeRequest(resumeWaitingBatch, claimed.LeaseEpoch)
 		if resumeErr != nil {
 			_ = s.failRun(runID, claimed.LeaseOwner, claimed.LeaseEpoch, "waiting_call_resume_invalid", "等待调用结果损坏")
 			s.releaseLease(runID, claimed.LeaseEpoch)
@@ -303,8 +342,8 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 	if latest, stateErr := s.mutateStateFenced(runCtx, fence, nil, func(st *runState) {
 		st.SystemPromptSections = systemSpans
 		st.UserPromptSections = userSpans
-		if resumeWaiting != nil {
-			st.WaitingCallID = resumeWaiting.ID
+		if len(resumeWaitingBatch) > 0 {
+			st.WaitingCallID = resumeWaitingBatch[0].ID
 		}
 	}); stateErr != nil {
 		logger.Error("persist prompt source spans failed", "err", stateErr)
@@ -346,7 +385,7 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 		s.releaseLease(runID, claimed.LeaseEpoch)
 		return
 	}
-	s.recordNodeStart("started", "")
+	recordNodeStartMetric(s.metrics, "started", "")
 
 	settled := false
 	runtimeErrorCode, runtimeErrorMessage := "", ""
@@ -399,7 +438,7 @@ func (s *Service) executeRun(ctx context.Context, runID string) {
 	}
 	waitErr := proc.Wait()
 	closeBridge()
-	s.recordNodeStart("exited", "")
+	recordNodeStartMetric(s.metrics, "exited", "")
 	if leaseLost.Load() {
 		s.releaseRunCaches(runID)
 		s.recordRecovery("lease_lost")

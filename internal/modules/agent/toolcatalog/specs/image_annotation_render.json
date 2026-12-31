@@ -1,6 +1,6 @@
 {
   "name": "image_annotation_render",
-  "description": "在服务端为指定画布图片节点按归一化坐标（0..1）生成红白高对比度标注覆层 PNG 临时资源（不修改画布、不扣生成费），供后续图片编辑或视觉对照引用。",
+  "description": "在服务端为指定画布图片、全景图、角色卡（character）或商品卡（product）节点按归一化坐标（0..1）生成红白高对比度标注覆层 PNG 临时资源（不修改画布、不扣生成费；角色卡/商品卡默认按当前激活主图尺寸绘制），供后续图片编辑或视觉对照引用。",
   "domain": "prepare",
   "risk": "prepare",
   "policy": {
@@ -29,7 +29,7 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 80,
-        "description": "目标图片或全景图节点 ID。"
+        "description": "目标图片、全景图、角色卡（character）或商品卡（product）节点 ID。"
       },
       "annotations": {
         "type": "array",

@@ -268,16 +268,16 @@ func TestReviseActionAllFourMediaToolsWithRealisticPreflight(t *testing.T) {
 				t.Fatalf("首次提案失败(%s): card=%+v err=%v", tc.name, card, err)
 			}
 
-			// 确认首次冻结确实带有真实预检写入的空串占位（size/quality/vquality）与 count: 1。
+			// 确认首次冻结已剥离预检返回的空串占位（size/quality/vquality）并保留真实有效参数（如 count: 1）。
 			var initialCmd payment.Command
 			if err := json.Unmarshal([]byte(card.Intent.Command), &initialCmd); err != nil {
 				t.Fatalf("解码首次冻结命令失败: %v", err)
 			}
-			if _, ok := initialCmd.Request.Options["quality"]; !ok {
-				t.Fatalf("首次冻结 options 应模拟真实预检包含 quality 占位: %+v", initialCmd.Request.Options)
+			if stringValue(initialCmd.Request.Options["quality"]) != "" || stringValue(initialCmd.Request.Options["vquality"]) != "" {
+				t.Fatalf("首次冻结 options 不应污染空串或非法 quality/vquality: %+v", initialCmd.Request.Options)
 			}
-			if _, ok := initialCmd.Request.Options["vquality"]; !ok {
-				t.Fatalf("首次冻结 options 应模拟真实预检包含 vquality 占位: %+v", initialCmd.Request.Options)
+			if cnt, ok := testFloatNumber(initialCmd.Request.Options["count"]); !ok || cnt != 1 {
+				t.Fatalf("首次冻结 options 应保留真实预检 count=1: %+v", initialCmd.Request.Options)
 			}
 
 			// 第一次重报价：仅修改提示词（零额外字段），确保纯冻结恢复链路 100% 通过。

@@ -162,4 +162,30 @@ func TestMemoryHandlerLifecycleProfileAndAuth(t *testing.T) {
 	if page2["total"] != float64(3) || page2["page"] != float64(2) || page2["pageSize"] != float64(2) || len(page2["documents"].([]any)) != 1 {
 		t.Fatalf("page 2 wrong: %+v", page2)
 	}
+
+	// 按画布记忆治理三开关与记忆候选卡 HTTP 端点闭环验证。
+	rec = httptest.NewRecorder()
+	userEndpoints.CanvasMemorySettings(rec, httptest.NewRequest(http.MethodGet, "/api/v1/agent/memory/canvas-settings?canvasId=p1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get canvas memory settings status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	userEndpoints.UpdateCanvasMemorySettings(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/agent/memory/canvas-settings", strings.NewReader(`{"canvasId":"p1","crossCanvasRecallEnabled":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch canvas memory settings status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	settingsData := decodeEnvelope(t, rec)["data"].(map[string]any)
+	if settingsData["crossCanvasRecallEnabled"] != false || settingsData["candidateCardsEnabled"] != true {
+		t.Fatalf("unexpected patched canvas settings: %+v", settingsData)
+	}
+	rec = httptest.NewRecorder()
+	userEndpoints.MemoryCandidates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/agent/memory/candidates?canvasId=p1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get memory candidates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	userEndpoints.DecideMemoryCandidates(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agent/memory/candidates/decide", strings.NewReader(`{"canvasId":"p1","action":"dismiss"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dismiss memory candidates status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }

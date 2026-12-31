@@ -42,7 +42,7 @@ func TestKnowledgeSearchToolForwardsRunConfigAndReturnsEvidence(t *testing.T) {
 		Ctx:                   context.Background(),
 		UserID:                "u-1",
 		KnowledgeAutoSystem:   true,
-		KnowledgePreset:       "ecommerce_main",
+		KnowledgePresets:      []string{"ecommerce_main", "ecommerce_detail"},
 		KnowledgePinnedIDs:    []string{"ks-vi"},
 		KnowledgeMentionedIDs: []string{"ks-sku"},
 	}
@@ -57,7 +57,7 @@ func TestKnowledgeSearchToolForwardsRunConfigAndReturnsEvidence(t *testing.T) {
 	if ok, _ := res["ok"].(bool); !ok {
 		t.Fatalf("expected ok=true, got %+v", res)
 	}
-	if fake.lastReq.UserID != "u-1" || fake.lastReq.Preset != "ecommerce_main" || fake.lastReq.Platform != "taobao" || fake.lastReq.Limit != 5 {
+	if fake.lastReq.UserID != "u-1" || len(fake.lastReq.Presets) != 2 || fake.lastReq.Presets[0] != "ecommerce_main" || fake.lastReq.Presets[1] != "ecommerce_detail" || fake.lastReq.Platform != "taobao" || fake.lastReq.Limit != 5 {
 		t.Fatalf("unexpected forwarded req: %+v", fake.lastReq)
 	}
 	if len(fake.lastReq.PinnedSourceIDs) != 1 || len(fake.lastReq.MentionedSourceIDs) != 1 {

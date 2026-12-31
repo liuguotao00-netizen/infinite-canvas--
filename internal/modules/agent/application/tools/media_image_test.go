@@ -119,7 +119,7 @@ func TestExecuteMediaReuseNodeClearsVideoDraftAndTransientMetadata(t *testing.T)
 	ec := &ExecContext{
 		Ctx: context.Background(), RunID: "run-1", CallID: "call-1",
 		UserID: "u1", ProjectID: "proj-1", ConversationID: "c1",
-		Preview: func(_ int64, ops []map[string]any, _ map[string]any) error {
+		Preview: func(_ int64, ops []map[string]any, _ map[string]any, _ ToolSideEffects) error {
 			previewOps = ops
 			return nil
 		},
@@ -183,7 +183,7 @@ func TestExecuteMediaForwardsPreflightOptionsVQualityAndVideoOperation(t *testin
 		ec := &ExecContext{
 			Ctx: context.Background(), RunID: "run-2", CallID: "call-2",
 			UserID: "u1", ProjectID: "proj-1", ConversationID: "c1",
-			Preview:        func(int64, []map[string]any, map[string]any) error { return nil },
+			Preview:        func(int64, []map[string]any, map[string]any, ToolSideEffects) error { return nil },
 			PreparePayment: func(req agentdto.MediaTaskRequest) error { preparedReq = req; return nil },
 		}
 		res, _, err := reg.executeMedia(ec, "generate_video", map[string]any{
@@ -225,7 +225,7 @@ func TestExecuteMediaForwardsPreflightOptionsVQualityAndVideoOperation(t *testin
 		ec := &ExecContext{
 			Ctx: context.Background(), RunID: "run-3", CallID: "call-3",
 			UserID: "u1", ProjectID: "proj-1", ConversationID: "c1",
-			Preview:        func(int64, []map[string]any, map[string]any) error { return nil },
+			Preview:        func(int64, []map[string]any, map[string]any, ToolSideEffects) error { return nil },
 			PreparePayment: func(req agentdto.MediaTaskRequest) error { preparedReq = req; return nil },
 		}
 		res, _, err := reg.executeMedia(ec, "generate_image", map[string]any{
@@ -326,5 +326,141 @@ func TestWriteMediaNodeStateStampsInputSnapshotOnSuccess(t *testing.T) {
 	firstEntry, _ := entries[0].(map[string]any)
 	if firstEntry["resourceId"] != "resource:src-res-1" || firstEntry["nodeId"] != "src-img-1" {
 		t.Fatalf("unexpected entry: %+v", firstEntry)
+	}
+}
+
+func TestMediaGenerationSpecMultiImageProductCardBindingsAndNormalizedSize(t *testing.T) {
+	canvas := &stubToolsCanvas{
+		project: agentdto.CanvasProjectSnapshot{
+			ID: "proj-ecom", Revision: 1,
+			Nodes: []map[string]any{
+				{
+					"id": "prod-multi", "type": "product", "title": "洗衣液商品卡",
+					"position": map[string]any{"x": 100.0, "y": 100.0}, "width": 280.0, "height": 360.0,
+					"metadata": map[string]any{
+						"status":  "success",
+						"content": "洗衣液摘要",
+						"productCard": map[string]any{
+							"name":           "洗衣液",
+							"verifiedSpecs":  "5kg/桶",
+							"sellingPoints":  []any{"72小时留香"},
+							"activeImageIds": []any{"img-1", "img-2", "img-3"},
+							"images": []any{
+								map[string]any{"id": "img-1", "angle": "front", "storageKey": "resource:p1"},
+								map[string]any{"id": "img-2", "angle": "side", "storageKey": "resource:p2"},
+								map[string]any{"id": "img-3", "angle": "back", "storageKey": "resource:p3"},
+							},
+						},
+					},
+				},
+				{
+					"id": "txt-plan-1", "type": "text", "title": "分镜01规划",
+					"position": map[string]any{"x": 500.0, "y": 100.0}, "width": 340.0, "height": 240.0,
+					"metadata": map[string]any{
+						"status":  "success",
+						"content": "内部备注：第一张主图白底构图",
+					},
+				},
+			},
+			Connections: []map[string]any{},
+		},
+	}
+	catalog := &stubToolsCatalog{
+		preflightResp: map[string]any{
+			"ok": true, "mode": "image", "model": "gpt-image-2", "channelId": "ch-1",
+			"selection": map[string]any{"kind": "channel", "channelId": "ch-1", "modelKey": "gpt-image-2"},
+			"normalized": map[string]any{
+				"model": "gpt-image-2", "channelId": "ch-1",
+				"size": "1024x1536", "quality": "high", "count": 1,
+			},
+		},
+	}
+	reg := NewRegistry(canvas, catalog, nil, stubToolsMedia{}, nil, nil, nil)
+
+	var previewOps []map[string]any
+	var preparedReq agentdto.MediaTaskRequest
+	ec := &ExecContext{
+		Ctx: context.Background(), RunID: "run-ecom", CallID: "call-ecom",
+		UserID: "u1", ProjectID: "proj-ecom", ConversationID: "c1",
+		Preview: func(_ int64, ops []map[string]any, _ map[string]any, _ ToolSideEffects) error {
+			previewOps = ops
+			return nil
+		},
+		PreparePayment: func(req agentdto.MediaTaskRequest) error {
+			preparedReq = req
+			return nil
+		},
+	}
+
+	res, _, err := reg.executeMedia(ec, "generate_image", map[string]any{
+		"prompt":        "植萃洗衣液白底电商主图，5kg/桶",
+		"sourceNodeIds": []any{"prod-multi", "txt-plan-1"},
+		"size":          "3:4",
+	})
+	if err != nil || res["code"] != "waiting_approval" {
+		t.Fatalf("executeMedia failed: res=%+v err=%v", res, err)
+	}
+	if preparedReq.Options["size"] != "1024x1536" {
+		t.Fatalf("expected taskReq.Options[size] normalized to 1024x1536, got %+v", preparedReq.Options)
+	}
+	if len(preparedReq.ReferenceImages) != 3 {
+		t.Fatalf("expected 3 expanded reference images from product card, got %d", len(preparedReq.ReferenceImages))
+	}
+
+	createOp := previewOps[0]
+	createdNode, _ := createOp["node"].(map[string]any)
+	meta := metadataOf(createdNode)
+	if meta["generationType"] != "edit" {
+		t.Fatalf("expected generationType=edit when reference images exist, got %v", meta["generationType"])
+	}
+	if meta["size"] != "1024x1536" {
+		t.Fatalf("expected node metadata.size normalized to 1024x1536, got %v", meta["size"])
+	}
+	spec, _ := meta["generationSpec"].(map[string]any)
+	if spec["textInputMode"] != "prompt-only" {
+		t.Fatalf("expected textInputMode=prompt-only, got %v", spec["textInputMode"])
+	}
+	specOpts, _ := spec["options"].(map[string]any)
+	if specOpts["size"] != "1024x1536" {
+		t.Fatalf("expected generationSpec.options.size=1024x1536, got %+v", specOpts)
+	}
+	bindings, _ := spec["referenceBindings"].([]any)
+	if len(bindings) != 2 {
+		t.Fatalf("expected 2 node-level referenceBindings, got %+v", bindings)
+	}
+	b0, _ := bindings[0].(map[string]any)
+	b1, _ := bindings[1].(map[string]any)
+	if b0["nodeId"] != "prod-multi" || b0["mediaType"] != "image" || b0["role"] != "reference" {
+		t.Fatalf("unexpected binding[0] for multi-image product card: %+v", b0)
+	}
+	if b1["nodeId"] != "txt-plan-1" || b1["mediaType"] != "text" || b1["role"] != "source-text" {
+		t.Fatalf("binding[1] for text node was corrupted by multi-image expansion offset: %+v", b1)
+	}
+}
+
+func TestCanvasCenterFromProjectRawSupportsViewportKAndSkipsEmptyGroup(t *testing.T) {
+	// 1. 画布含巨型空 group 与真实内容节点、且 viewport 仅含平移偏移 {x, y, k} 时，优先以内容节点中心为准，不被空 group 扭曲。
+	withContent := projectSnapshot{
+		Nodes: []map[string]any{
+			{"id": "huge-grp", "type": "group", "position": map[string]any{"x": -5000.0, "y": -5000.0}, "width": 20000.0, "height": 20000.0},
+			{"id": "real-1", "type": "product", "position": map[string]any{"x": 100.0, "y": 200.0}, "width": 300.0, "height": 400.0},
+		},
+		Raw: map[string]any{"viewport": map[string]any{"x": -1800.0, "y": -900.0, "k": 1.5}},
+	}
+	gotContentCenter := canvasCenterFromProjectRaw(withContent)
+	if gotContentCenter.X != 250 || gotContentCenter.Y != 400 {
+		t.Fatalf("expected content center (250, 400) ignoring huge group, got %+v", gotContentCenter)
+	}
+
+	// 2. 空画布（或仅含空 group）且带 viewport {x, y, k} 时，按 (-x/k, -y/k) 反算世界坐标。
+	emptyWithViewportK := projectSnapshot{
+		Nodes: []map[string]any{
+			{"id": "empty-grp", "type": "group", "position": map[string]any{"x": 0.0, "y": 0.0}, "width": 5000.0, "height": 5000.0},
+		},
+		Raw: map[string]any{"viewport": map[string]any{"x": -1800.0, "y": -900.0, "k": 1.5}},
+	}
+	gotViewportCenter := canvasCenterFromProjectRaw(emptyWithViewportK)
+	if gotViewportCenter.X != 1200 || gotViewportCenter.Y != 600 {
+		t.Fatalf("expected viewport k world fallback (1200, 600), got %+v", gotViewportCenter)
 	}
 }

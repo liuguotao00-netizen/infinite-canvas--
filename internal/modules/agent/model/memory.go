@@ -59,3 +59,33 @@ type AgentRunContext struct {
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
+
+// AgentCanvasMemorySettings 保存按画布粒度的记忆治理三开关配置。
+type AgentCanvasMemorySettings struct {
+	ID                       string    `json:"id" gorm:"primaryKey;size:64"`
+	UserID                   string    `json:"userId" gorm:"size:64;not null;uniqueIndex:ux_agent_canvas_memory_settings_owner_canvas,priority:1"`
+	CanvasID                 string    `json:"canvasId" gorm:"size:80;not null;uniqueIndex:ux_agent_canvas_memory_settings_owner_canvas,priority:2"`
+	CandidateCardsEnabled    bool      `json:"candidateCardsEnabled" gorm:"not null;default:true"`
+	CanvasProfileEnabled     bool      `json:"canvasProfileEnabled" gorm:"not null;default:true"`
+	CrossCanvasRecallEnabled bool      `json:"crossCanvasRecallEnabled" gorm:"not null;default:true"`
+	Revision                 int64     `json:"revision" gorm:"not null;default:1"`
+	CreatedAt                time.Time `json:"createdAt"`
+	UpdatedAt                time.Time `json:"updatedAt"`
+}
+
+// AgentMemoryCandidate 保存对话完成后提炼出的待用户勾选确认的记忆候选条目。
+type AgentMemoryCandidate struct {
+	ID             string     `json:"id" gorm:"primaryKey;size:64"`
+	UserID         string     `json:"userId" gorm:"size:64;not null;index:idx_agent_memory_candidates_owner_canvas_status,priority:1;uniqueIndex:ux_agent_memory_candidates_pending_fp,priority:1,where:status = 'pending'"`
+	CanvasID       string     `json:"canvasId" gorm:"size:80;not null;index:idx_agent_memory_candidates_owner_canvas_status,priority:2;uniqueIndex:ux_agent_memory_candidates_pending_fp,priority:2,where:status = 'pending'"`
+	ConversationID string     `json:"conversationId" gorm:"size:80;not null;default:''"`
+	RunID          string     `json:"runId" gorm:"size:64;not null;default:''"`
+	Scope          string     `json:"scope" gorm:"size:16;not null;default:canvas"`
+	Section        string     `json:"section" gorm:"size:16;not null;default:notes"`
+	Text           string     `json:"text" gorm:"type:text;not null"`
+	Fingerprint    string     `json:"fingerprint" gorm:"size:128;not null;uniqueIndex:ux_agent_memory_candidates_pending_fp,priority:3,where:status = 'pending'"`
+	Reason         string     `json:"reason" gorm:"size:300;not null;default:''"`
+	Status         string     `json:"status" gorm:"size:16;not null;default:pending;index:idx_agent_memory_candidates_owner_canvas_status,priority:3"`
+	CreatedAt      time.Time  `json:"createdAt" gorm:"index:idx_agent_memory_candidates_owner_canvas_status,priority:4"`
+	DecidedAt      *time.Time `json:"decidedAt,omitempty"`
+}

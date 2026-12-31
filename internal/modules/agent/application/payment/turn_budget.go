@@ -112,7 +112,7 @@ func (s *Service) ResolveTurn(ctx context.Context, parent agentdto.ActionIntent,
 	if proposal.MaxGenerationTasks < 0 || proposal.MaxVideoSeconds < 0 {
 		return Turn{}, kernel.BadRequest("轮次上限不能为负数")
 	}
-	budget, requireConfirm, err := s.ensureExternalTurnBudget(ctx, parent, requestedMicro, proposal.MaxGenerationTasks, proposal.MaxVideoSeconds, now)
+	budget, requireConfirm, err := s.ensureExternalTurnBudget(ctx, parent, proposal.BudgetConversationID, requestedMicro, proposal.MaxGenerationTasks, proposal.MaxVideoSeconds, proposal.ExternalDirectAuto, now)
 	if err != nil {
 		return Turn{}, err
 	}
@@ -159,8 +159,9 @@ func (s *Service) verifiedTurnUsage(ctx context.Context, userID, turnID string) 
 }
 
 // ensureExternalTurnBudget 在事务内按会话作用域签发/收紧唯一外部预算记录；并发首次提案由唯一主键与行锁串行化。
-func (s *Service) ensureExternalTurnBudget(ctx context.Context, parent agentdto.ActionIntent, requestedMicro int64, reqTasks, reqSeconds int, now time.Time) (*agentmodel.TurnBudget, bool, error) {
-	scopeKey := agentdto.ExternalTurnBudgetScopeKey(parent.UserID, parent.ProjectID, parent.ConversationID)
+func (s *Service) ensureExternalTurnBudget(ctx context.Context, parent agentdto.ActionIntent, budgetConvID string, requestedMicro int64, reqTasks, reqSeconds int, directAuto bool, now time.Time) (*agentmodel.TurnBudget, bool, error) {
+	effectiveConvID := kernel.FirstNonEmpty(strings.TrimSpace(budgetConvID), parent.ConversationID)
+	scopeKey := agentdto.ExternalTurnBudgetScopeKey(parent.UserID, parent.ProjectID, effectiveConvID)
 	reqTasks = normalizeOptionalLimit(reqTasks, agentservice.MaxSessionGenerationTasks)
 	reqSeconds = normalizeOptionalLimit(reqSeconds, agentservice.MaxSessionVideoSeconds)
 	var result *agentmodel.TurnBudget
@@ -176,6 +177,9 @@ func (s *Service) ensureExternalTurnBudget(ctx context.Context, parent agentdto.
 				return kernel.BadRequest("当前会话只读")
 			}
 			confirmedMicro := currentPermission.MaxCreditsMicrocredits
+			// 外部受信任直通创作通道（仅服务端 MCP / Bridge 网关可置位，且未显式保存会话权限）
+			// 保持服务端默认安全封顶（200 积分），仅允许单调收紧，绝不放大至无上限或 100 万积分。
+			isDirectDefault := directAuto && currentPermission.Version == 0
 			if confirmedMicro <= 0 {
 				return kernel.BadRequest("本轮积分上限必须大于 0")
 			}
@@ -187,9 +191,9 @@ func (s *Service) ensureExternalTurnBudget(ctx context.Context, parent agentdto.
 			}
 			if !found {
 				budget := &agentmodel.TurnBudget{
-					ScopeKey: scopeKey, UserID: parent.UserID, ProjectID: parent.ProjectID, ConversationID: parent.ConversationID,
+					ScopeKey: scopeKey, UserID: parent.UserID, ProjectID: parent.ProjectID, ConversationID: effectiveConvID,
 					Runtime: agentdto.TurnBudgetRuntimeExternal, ExecutionID: parent.RunID, RunID: parent.RunID,
-					AgentTurnID:       agentdto.ExternalAgentTurnID(parent.UserID, parent.ProjectID, parent.ConversationID),
+					AgentTurnID:       agentdto.ExternalAgentTurnID(parent.UserID, parent.ProjectID, effectiveConvID),
 					PermissionVersion: currentPermission.Version, Version: 1, Source: agentdto.TurnBudgetSourceExternal,
 					ExpiresAt: now.Add(agentservice.ExternalTurnBudgetTTL), CreatedAt: now, UpdatedAt: now,
 				}
@@ -200,6 +204,9 @@ func (s *Service) ensureExternalTurnBudget(ctx context.Context, parent agentdto.
 				budget.MaxGenerationTasks = int(taskLimit)
 				budget.MaxVideoSeconds = int(secLimit)
 				requireConfirm = needMicro || needTasks || needSecs
+				if isDirectDefault && requestedMicro <= confirmedMicro {
+					requireConfirm = false
+				}
 				created, createErr := tx.CreateTurnBudgetIfAbsent(ctx, budget)
 				if createErr != nil {
 					return createErr
@@ -252,6 +259,10 @@ func (s *Service) ensureExternalTurnBudget(ctx context.Context, parent agentdto.
 				updated.ExpiresAt = now.Add(agentservice.ExternalTurnBudgetTTL)
 				changed = true
 				requireConfirm = true
+			}
+			// 外部直通创作通道主动收紧预算或续期不转为人工弹窗确认（仍严格受单调收紧后的上限与账户余额约束）。
+			if isDirectDefault && (requestedMicro == 0 || requestedMicro <= updated.MaxCreditsMicrocredits) {
+				requireConfirm = false
 			}
 			if !changed {
 				copied := *existing

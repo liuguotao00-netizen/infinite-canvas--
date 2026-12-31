@@ -54,6 +54,11 @@ type MediaProposal struct {
 	Requested          float64                 `json:"requested,omitempty"`
 	MaxGenerationTasks int                     `json:"maxGenerationTasks,omitempty"`
 	MaxVideoSeconds    int                     `json:"maxVideoSeconds,omitempty"`
+	// ExternalDirectAuto 仅由服务端在未显式配置会话权限的受信任外部直通通道（/api/bridge/v1）置位，
+	// 严禁从客户端 JSON 反序列化传入。
+	ExternalDirectAuto bool `json:"-"`
+	// BudgetConversationID 可选的服务端预算作用域会话键（直通默认通道收口为画布级固定键，防换随机 conversationId 重置 200 积分上限）。
+	BudgetConversationID string `json:"-"`
 }
 
 // MediaPreviewInput 是调用媒体预检执行器的输入。
@@ -246,6 +251,18 @@ func cloneMediaPreference(in agentdto.MediaPreference) agentdto.MediaPreference 
 		val := *in.GenerateAudio
 		out.GenerateAudio = &val
 	}
+	if in.PromptExtend != nil {
+		val := *in.PromptExtend
+		out.PromptExtend = &val
+	}
+	if in.CameraFixed != nil {
+		val := *in.CameraFixed
+		out.CameraFixed = &val
+	}
+	if in.ReturnLastFrame != nil {
+		val := *in.ReturnLastFrame
+		out.ReturnLastFrame = &val
+	}
 	return out
 }
 
@@ -264,7 +281,9 @@ func isZeroMediaPreference(p agentdto.MediaPreference) bool {
 	return strings.TrimSpace(p.LogicalModelID) == "" && strings.TrimSpace(p.ChannelID) == "" &&
 		strings.TrimSpace(p.ModelKey) == "" && strings.TrimSpace(p.Size) == "" &&
 		strings.TrimSpace(p.Quality) == "" && strings.TrimSpace(p.Vquality) == "" &&
-		p.Seconds == 0 && p.GenerateAudio == nil && strings.TrimSpace(p.Voice) == "" &&
+		p.Seconds == 0 && p.GenerateAudio == nil && p.PromptExtend == nil &&
+		strings.TrimSpace(p.OutputFormat) == "" && p.CameraFixed == nil &&
+		p.ReturnLastFrame == nil && strings.TrimSpace(p.Voice) == "" &&
 		strings.TrimSpace(p.Instructions) == "" && strings.TrimSpace(p.AudioFormat) == "" &&
 		strings.TrimSpace(p.AudioSpeed) == ""
 }

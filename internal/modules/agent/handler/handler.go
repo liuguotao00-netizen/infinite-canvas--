@@ -66,6 +66,10 @@ type MemoryUseCase interface {
 	Decide(ctx context.Context, userID, revisionID, decision string) (agentdto.MemoryDocumentView, error)
 	Profile(ctx context.Context, userID, canvasID string) (agentdto.AgentProfileView, error)
 	UpdateProfile(ctx context.Context, userID string, input agentdto.AgentProfileUpdateRequest) (agentdto.AgentProfileView, error)
+	CanvasSettings(ctx context.Context, userID, canvasID string) (agentdto.CanvasMemorySettingsView, error)
+	UpdateCanvasSettings(ctx context.Context, userID string, req agentdto.CanvasMemorySettingsPatchRequest) (agentdto.CanvasMemorySettingsView, error)
+	ListCandidates(ctx context.Context, userID, canvasID string) (agentdto.MemoryCandidateListResponse, error)
+	DecideCandidates(ctx context.Context, userID string, req agentdto.MemoryCandidateDecideRequest) (agentdto.MemoryCandidateDecideResponse, error)
 	AdminDocuments(ctx context.Context, userID string, page, pageSize int) (agentdto.AdminMemoryDocumentListResponse, error)
 }
 

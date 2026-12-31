@@ -24,6 +24,8 @@ type memStore struct {
 	docs             map[string]*agentmodel.AgentMemoryDocument
 	revisions        map[string]*agentmodel.AgentMemoryRevision
 	profiles         map[string]*agentmodel.AgentProfile
+	canvasSettings   map[string]*agentmodel.AgentCanvasMemorySettings
+	candidates       map[string]*agentmodel.AgentMemoryCandidate
 	runs             []agentdto.AgentRun
 	txCount          int
 	forUpdateCount   int
@@ -32,9 +34,11 @@ type memStore struct {
 
 func newMemStore() *memStore {
 	return &memStore{
-		docs:      map[string]*agentmodel.AgentMemoryDocument{},
-		revisions: map[string]*agentmodel.AgentMemoryRevision{},
-		profiles:  map[string]*agentmodel.AgentProfile{},
+		docs:           map[string]*agentmodel.AgentMemoryDocument{},
+		revisions:      map[string]*agentmodel.AgentMemoryRevision{},
+		profiles:       map[string]*agentmodel.AgentProfile{},
+		canvasSettings: map[string]*agentmodel.AgentCanvasMemorySettings{},
+		candidates:     map[string]*agentmodel.AgentMemoryCandidate{},
 	}
 }
 
@@ -273,6 +277,155 @@ func (m *memStore) ListProfiles(_ context.Context, userID string) ([]agentmodel.
 		return out[i].CanvasID < out[j].CanvasID
 	})
 	return out, nil
+}
+
+func canvasSettingsKey(userID, canvasID string) string {
+	return strings.TrimSpace(userID) + "|" + strings.TrimSpace(canvasID)
+}
+
+func (m *memStore) GetCanvasMemorySettings(_ context.Context, userID, canvasID string) (*agentmodel.AgentCanvasMemorySettings, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	row, ok := m.canvasSettings[canvasSettingsKey(userID, canvasID)]
+	if !ok {
+		return nil, false, nil
+	}
+	copied := *row
+	return &copied, true, nil
+}
+
+func (m *memStore) GetCanvasMemorySettingsForUpdate(ctx context.Context, userID, canvasID string) (*agentmodel.AgentCanvasMemorySettings, bool, error) {
+	return m.GetCanvasMemorySettings(ctx, userID, canvasID)
+}
+
+func (m *memStore) CreateCanvasMemorySettings(_ context.Context, row *agentmodel.AgentCanvasMemorySettings) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := canvasSettingsKey(row.UserID, row.CanvasID)
+	if _, exists := m.canvasSettings[key]; exists {
+		return ErrDuplicateKey
+	}
+	copied := *row
+	m.canvasSettings[key] = &copied
+	return nil
+}
+
+func (m *memStore) SaveCanvasMemorySettings(_ context.Context, row *agentmodel.AgentCanvasMemorySettings) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	copied := *row
+	m.canvasSettings[canvasSettingsKey(row.UserID, row.CanvasID)] = &copied
+	return nil
+}
+
+func (m *memStore) ListMemoryCandidates(_ context.Context, userID, canvasID, status string, limit int) ([]agentmodel.AgentMemoryCandidate, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]agentmodel.AgentMemoryCandidate, 0)
+	for _, row := range m.candidates {
+		if row.UserID != strings.TrimSpace(userID) || row.CanvasID != strings.TrimSpace(canvasID) {
+			continue
+		}
+		if strings.TrimSpace(status) != "" && row.Status != strings.TrimSpace(status) {
+			continue
+		}
+		out = append(out, *row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memStore) ListMemoryCandidatesForUpdateByIDs(_ context.Context, userID, canvasID string, ids []string) ([]agentmodel.AgentMemoryCandidate, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := make([]agentmodel.AgentMemoryCandidate, 0)
+	for _, row := range m.candidates {
+		if row.UserID == strings.TrimSpace(userID) && row.CanvasID == strings.TrimSpace(canvasID) &&
+			row.Status == agentdto.MemoryCandidateStatusPending && wanted[row.ID] {
+			out = append(out, *row)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *memStore) ListMemoryCandidateFingerprints(_ context.Context, userID, canvasID string, statuses []string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	allowed := make(map[string]bool, len(statuses))
+	for _, st := range statuses {
+		allowed[st] = true
+	}
+	out := make([]string, 0)
+	for _, row := range m.candidates {
+		if row.UserID == strings.TrimSpace(userID) && row.CanvasID == strings.TrimSpace(canvasID) && allowed[row.Status] {
+			out = append(out, row.Fingerprint)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) CreateMemoryCandidates(_ context.Context, items []agentmodel.AgentMemoryCandidate) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, item := range items {
+		copied := item
+		m.candidates[item.ID] = &copied
+	}
+	return nil
+}
+
+func (m *memStore) UpdateMemoryCandidatesStatus(_ context.Context, userID, canvasID string, ids []string, status string, decidedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	for _, row := range m.candidates {
+		if row.UserID == strings.TrimSpace(userID) && row.CanvasID == strings.TrimSpace(canvasID) && wanted[row.ID] {
+			row.Status = status
+			t := decidedAt
+			row.DecidedAt = &t
+		}
+	}
+	return nil
+}
+
+func (m *memStore) TrimPendingMemoryCandidates(_ context.Context, userID, canvasID string, keep int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := make([]*agentmodel.AgentMemoryCandidate, 0)
+	for _, row := range m.candidates {
+		if row.UserID == strings.TrimSpace(userID) && row.CanvasID == strings.TrimSpace(canvasID) && row.Status == agentdto.MemoryCandidateStatusPending {
+			pending = append(pending, row)
+		}
+	}
+	if len(pending) <= keep {
+		return nil
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		if !pending[i].CreatedAt.Equal(pending[j].CreatedAt) {
+			return pending[i].CreatedAt.After(pending[j].CreatedAt)
+		}
+		return pending[i].ID > pending[j].ID
+	})
+	for _, stale := range pending[keep:] {
+		delete(m.candidates, stale.ID)
+	}
+	return nil
 }
 
 func (m *memStore) ListRecentCompletedRuns(_ context.Context, userID, excludeRunID string, limit int) ([]agentdto.AgentRun, error) {

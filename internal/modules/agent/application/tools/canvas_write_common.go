@@ -7,14 +7,16 @@ import (
 	"sort"
 	"strings"
 
+	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/platform/kernel"
 )
 
 type writeOutcome struct {
-	ops      []map[string]any
-	result   map[string]any
-	nodeIDs  []string
-	renameTo string
+	ops            []map[string]any
+	result         map[string]any
+	nodeIDs        []string
+	renameTo       string
+	anchorCardSync *agentdto.FrozenAnchorCardSync
 }
 
 func isCanvasConflict(err error) bool {
@@ -51,11 +53,10 @@ func (r *Registry) applyCanvasWrite(execCtx *ExecContext, build func(projectSnap
 		if err := execCtx.batch.apply(outcome.ops); err != nil {
 			return map[string]any{"ok": false, "code": "invalid_arguments", "errorClass": "invalid_arguments", "message": err.Error()}, false, nil
 		}
-		cloned := cloneObject(result)
 		if outcome.renameTo != "" {
-			cloned["renameTo"] = outcome.renameTo
+			execCtx.batch.renameTo = outcome.renameTo
 		}
-		return cloned, false, nil
+		return cloneObject(result), false, nil
 	}
 	// 一次工具调用可能分多步写画布（如媒体工具先建 loading 节点、再回写 taskId、最后回写成功结果）；
 	// 幂等键必须按写入步骤区分，否则画布回执会把后续写入当成重复请求而跳过。
@@ -84,17 +85,23 @@ func (r *Registry) applyCanvasWrite(execCtx *ExecContext, build func(projectSnap
 			result["revision"] = project.Revision
 			return result, false, nil
 		}
-		if outcome.renameTo != "" {
-			result["renameTo"] = outcome.renameTo
-		}
 		if execCtx.Preview != nil {
-			if err := execCtx.Preview(project.Revision, outcome.ops, result); err != nil {
+			effects := ToolSideEffects{
+				AnchorCardSync:       outcome.anchorCardSync,
+				RenameConversationTo: outcome.renameTo,
+			}
+			if err := execCtx.Preview(project.Revision, outcome.ops, result, effects); err != nil {
 				return nil, false, err
 			}
 			if execCtx.PreparePayment != nil {
 				return result, false, nil
 			}
 			return map[string]any{"ok": false, "code": "waiting_approval", "message": "待用户确认，尚未执行"}, false, nil
+		}
+		if outcome.anchorCardSync != nil {
+			if syncErr := r.applyDirectAnchorCardSync(ctx, outcome.anchorCardSync); syncErr != nil {
+				return map[string]any{"ok": false, "code": "anchor_card_sync_failed", "message": syncErr.Error()}, false, nil
+			}
 		}
 		applied, err := r.deps.canvas.ApplyOperations(ctx, execCtx.UserID, execCtx.ProjectID, mutationID, project.Revision, outcome.ops)
 		if err != nil {
@@ -111,7 +118,6 @@ func (r *Registry) applyCanvasWrite(execCtx *ExecContext, build func(projectSnap
 			if renameErr := r.deps.canvas.RenameProject(ctx, execCtx.UserID, execCtx.ProjectID, outcome.renameTo); renameErr == nil {
 				result["projectTitle"] = outcome.renameTo
 			}
-			delete(result, "renameTo")
 		}
 		if execCtx.OnCanvasChanged != nil {
 			execCtx.OnCanvasChanged(applied.Revision, project.Revision, applied.MutationID, outcome.nodeIDs, outcome.ops)
@@ -140,6 +146,7 @@ type canvasBatch struct {
 	results        []map[string]any
 	createdNodeIDs []string
 	refs           map[string]string
+	renameTo       string
 }
 
 func (b *canvasBatch) apply(ops []map[string]any) error {
@@ -260,7 +267,7 @@ func (r *batchRefResolver) availableText() string {
 
 func (r *batchRefResolver) idFieldSpec(tool string) map[string]string {
 	switch tool {
-	case "create_primary_script_node", "create_text_node":
+	case "create_primary_script_node", "create_text_node", "place_anchor_card":
 		return map[string]string{"sourceNodeIds": "array"}
 	case "update_text_node", "update_node", "delete_node":
 		return map[string]string{"nodeId": "single"}
@@ -436,7 +443,7 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 	allowed := map[string]bool{
 		"create_primary_script_node": true, "create_text_node": true, "update_text_node": true,
 		"update_node": true, "delete_node": true, "create_connection": true, "delete_connection": true,
-		"create_group": true, "arrange_nodes": true,
+		"create_group": true, "arrange_nodes": true, "place_anchor_card": true,
 	}
 	resolver := &batchRefResolver{refs: map[string]string{}, declared: map[string]int{}}
 	// 预扫描：重复 ref、未知工具与管理员已禁用工具先整体拒绝，避免部分执行或借批量包装绕过禁用策略。
@@ -479,7 +486,6 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 	}
 	execCtx.batch = batch
 	defer func() { execCtx.batch = nil }()
-	batchRename := ""
 	for index, rawAction := range rawActions {
 		action, _ := rawAction.(map[string]any)
 		path := fmt.Sprintf("actions[%d]", index)
@@ -495,10 +501,6 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 		result, _, err := r.executeCanvasWrite(ctx, execCtx, tool, resolved)
 		if err != nil {
 			return nil, false, err
-		}
-		if rename := stringValue(result["renameTo"]); rename != "" {
-			batchRename = rename
-			delete(result, "renameTo")
 		}
 		if okValue, _ := result["ok"].(bool); !okValue {
 			return result, false, nil
@@ -519,18 +521,15 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 		merged["nodeIds"] = batch.createdNodeIDs
 		merged["nodeId"] = batch.createdNodeIDs[0]
 	}
-	if batchRename != "" {
-		merged["renameTo"] = batchRename
-	}
+	batchRename := batch.renameTo
 	if len(batch.ops) == 0 {
-		delete(merged, "renameTo")
 		if batchRename != "" {
 			merged["projectTitle"] = batchRename
 		}
 		return merged, false, nil
 	}
 	if execCtx.Preview != nil {
-		if err := execCtx.Preview(batch.project.Revision, batch.ops, merged); err != nil {
+		if err := execCtx.Preview(batch.project.Revision, batch.ops, merged, ToolSideEffects{RenameConversationTo: batchRename}); err != nil {
 			return nil, false, err
 		}
 		if execCtx.PreparePayment != nil {
@@ -539,7 +538,6 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 		if batchRename != "" {
 			merged["projectTitle"] = batchRename
 		}
-		delete(merged, "renameTo")
 		return map[string]any{"ok": false, "code": "waiting_approval", "message": "待用户确认，尚未执行", "pending": true, "pendingCode": "waiting_approval"}, false, nil
 	}
 	mutationID := fmt.Sprintf("agent:%s:%s:%d", execCtx.RunID, execCtx.CallID, execCtx.mutationSeq.Add(1))
@@ -556,7 +554,6 @@ func (r *Registry) executeCanvasBatch(ctx context.Context, execCtx *ExecContext,
 		if renameErr := r.deps.canvas.RenameProject(ctx, execCtx.UserID, execCtx.ProjectID, batchRename); renameErr == nil {
 			merged["projectTitle"] = batchRename
 		}
-		delete(merged, "renameTo")
 	}
 	if execCtx.OnCanvasChanged != nil {
 		execCtx.OnCanvasChanged(applied.Revision, batch.project.Revision, applied.MutationID, batch.createdNodeIDs, batch.ops)
@@ -582,8 +579,39 @@ func (r *Registry) executeCanvasWrite(ctx context.Context, execCtx *ExecContext,
 		return r.createGroup(execCtx, args)
 	case "arrange_nodes":
 		return r.arrangeNodes(execCtx, args)
+	case "place_anchor_card":
+		return r.placeAnchorCard(execCtx, args)
+	case "upsert_character_card_node":
+		return r.upsertCharacterCardNode(execCtx, args)
+	case "upsert_product_card_node":
+		return r.upsertProductCardNode(execCtx, args)
 	default:
 		return errorResult("unsupported_tool", "未实现画布工具 "+name), false, nil
+	}
+}
+
+func (r *Registry) applyDirectAnchorCardSync(ctx context.Context, sync *agentdto.FrozenAnchorCardSync) error {
+	if sync == nil {
+		return nil
+	}
+	if r.deps.anchorCards == nil {
+		return fmt.Errorf("角色卡/商品卡库能力未配置")
+	}
+	switch sync.Kind {
+	case "character":
+		if sync.Character == nil {
+			return fmt.Errorf("角色卡同步载荷损坏")
+		}
+		_, err := r.deps.anchorCards.SaveCharacterCard(ctx, *sync.Character)
+		return err
+	case "product":
+		if sync.Product == nil {
+			return fmt.Errorf("商品卡同步载荷损坏")
+		}
+		_, err := r.deps.anchorCards.SaveProductCard(ctx, *sync.Product)
+		return err
+	default:
+		return fmt.Errorf("未知锚点卡同步类型")
 	}
 }
 

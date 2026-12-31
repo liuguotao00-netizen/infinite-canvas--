@@ -7,6 +7,7 @@ import (
 	"time"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 	"mfncanvas/internal/shared/deliveryreceipt"
 	"mfncanvas/internal/shared/effectiveinput"
@@ -77,9 +78,20 @@ func attachDeliveredMediaResult(result map[string]any, nodeID, taskID, status st
 	}
 }
 
-// applyMediaDefaults 将当前 Run 的项目偏好补全到缺失参数；覆盖模型时必须整组覆盖，不能混入文本选模。
+// applyMediaDefaults 将当前 Run 的项目偏好补全到缺失参数；覆盖模型时必须整组覆盖，不能混入旧模型的比例/画质或文本选模。
 func applyMediaDefaults(input map[string]any, p agentdto.MediaPreference) {
-	if stringValue(input["logicalModelId"]) == "" && stringValue(input["modelKey"]) == "" && stringValue(input["channelId"]) == "" {
+	reqLogical := stringValue(input["logicalModelId"])
+	reqChannel := stringValue(input["channelId"])
+	reqModel := stringValue(input["modelKey"])
+	hasExplicitModel := reqLogical != "" || reqChannel != "" || reqModel != ""
+	modelSwitched := false
+	if hasExplicitModel {
+		if p.LogicalModelID != "" && reqLogical != p.LogicalModelID {
+			modelSwitched = true
+		} else if (p.ChannelID != "" || p.ModelKey != "") && (reqChannel != p.ChannelID || reqModel != p.ModelKey) {
+			modelSwitched = true
+		}
+	} else {
 		if p.LogicalModelID != "" {
 			input["logicalModelId"] = p.LogicalModelID
 		} else if p.ChannelID != "" {
@@ -87,7 +99,14 @@ func applyMediaDefaults(input map[string]any, p agentdto.MediaPreference) {
 			input["modelKey"] = p.ModelKey
 		}
 	}
-	for k, v := range map[string]string{"size": p.Size, "quality": p.Quality, "vquality": p.Vquality, "voice": p.Voice, "instructions": p.Instructions, "audioFormat": p.AudioFormat, "audioSpeed": p.AudioSpeed} {
+	if !modelSwitched {
+		for k, v := range map[string]string{"size": p.Size, "quality": p.Quality, "vquality": p.Vquality} {
+			if _, ok := input[k]; !ok && v != "" {
+				input[k] = v
+			}
+		}
+	}
+	for k, v := range map[string]string{"voice": p.Voice, "instructions": p.Instructions, "audioFormat": p.AudioFormat, "audioSpeed": p.AudioSpeed} {
 		if _, ok := input[k]; !ok && v != "" {
 			input[k] = v
 		}
@@ -97,6 +116,53 @@ func applyMediaDefaults(input map[string]any, p agentdto.MediaPreference) {
 	}
 	if _, ok := input["generateAudio"]; !ok && p.GenerateAudio != nil {
 		input["generateAudio"] = *p.GenerateAudio
+	}
+	if _, ok := input["promptExtend"]; !ok && p.PromptExtend != nil {
+		input["promptExtend"] = *p.PromptExtend
+	}
+	if _, ok := input["outputFormat"]; !ok && p.OutputFormat != "" {
+		input["outputFormat"] = p.OutputFormat
+	}
+	if _, ok := input["cameraFixed"]; !ok && p.CameraFixed != nil {
+		input["cameraFixed"] = *p.CameraFixed
+	}
+	if _, ok := input["returnLastFrame"]; !ok && p.ReturnLastFrame != nil {
+		input["returnLastFrame"] = *p.ReturnLastFrame
+	}
+}
+
+// isOnlySizeCapabilityMismatch 判断预检失败是否仅由未显式指定的默认 size 与像素/比例模型规格冲突引起。
+func isOnlySizeCapabilityMismatch(preflight map[string]any) bool {
+	if preflight == nil {
+		return false
+	}
+	checkItem := func(item map[string]any) bool {
+		return item != nil && stringValue(item["code"]) == "capability_mismatch" && stringValue(item["field"]) == "size"
+	}
+	switch raw := preflight["issues"].(type) {
+	case []map[string]any:
+		if len(raw) == 0 {
+			return false
+		}
+		for _, item := range raw {
+			if !checkItem(item) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		if len(raw) == 0 {
+			return false
+		}
+		for _, elem := range raw {
+			item, _ := elem.(map[string]any)
+			if !checkItem(item) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
 	}
 }
 
@@ -112,94 +178,15 @@ func metadataIntValue(metadata map[string]any, key string) (int, bool) {
 	return parsed, err == nil
 }
 
-func metadataBoolValue(metadata map[string]any, key string) (bool, bool) {
-	if value, ok := boolArg(metadata, key); ok {
-		return value, true
-	}
-	switch strings.ToLower(strings.TrimSpace(stringValue(metadata[key]))) {
-	case "true":
-		return true, true
-	case "false":
-		return false, true
-	default:
-		return false, false
-	}
-}
-
-// mediaGenerationSpec 构造与前端 generation-contract 一致的节点生成合同，完整保留用户提示词与当前参数。
-func mediaGenerationSpec(mode, prompt string, metadata map[string]any, selection agentdto.ModelSelection, sourceIDs, sourceTypes []string) map[string]any {
-	var options map[string]any
-	switch mode {
-	case "image":
-		options = imageSpecOptions(metadata)
-	case "video":
-		options = videoSpecOptions(metadata)
-	case "audio":
-		options = audioSpecOptions(metadata)
-	default:
-		options = map[string]any{}
-	}
-	var modelSelection map[string]any
-	if selection.LogicalModelID != "" {
-		modelSelection = map[string]any{"kind": "logical", "logicalModelId": selection.LogicalModelID}
-	} else if selection.ChannelID != "" && selection.ModelKey != "" {
-		modelSelection = map[string]any{"kind": "channel", "channelId": selection.ChannelID, "modelKey": selection.ModelKey}
-	} else if logical := stringValue(metadata["logicalModelId"]); logical != "" {
-		modelSelection = map[string]any{"kind": "logical", "logicalModelId": logical}
-	} else if channel := stringValue(metadata["channelId"]); channel != "" {
-		if model := stringValue(metadata["model"]); model != "" {
-			modelSelection = map[string]any{"kind": "channel", "channelId": channel, "modelKey": model}
+// mediaGenerationSpec 委托唯一单源 agentservice.BuildMediaGenerationSpec 构造与前端 generation-contract 一致的节点生成合同。
+func mediaGenerationSpec(mode, prompt string, metadata map[string]any, selection agentdto.ModelSelection, nodes []map[string]any, sourceIDs []string) map[string]any {
+	nodeByID := make(map[string]map[string]any, len(nodes))
+	for _, n := range nodes {
+		if id := stringValue(n["id"]); id != "" {
+			nodeByID[id] = n
 		}
 	}
-	bindings := make([]any, 0, len(sourceIDs))
-	for index, nodeID := range sourceIDs {
-		nodeType := ""
-		if index < len(sourceTypes) {
-			nodeType = sourceTypes[index]
-		}
-		mediaType := "image"
-		switch nodeType {
-		case "video":
-			mediaType = "video"
-		case "audio":
-			mediaType = "audio"
-		case "text":
-			mediaType = "text"
-		}
-		role := "reference"
-		if mediaType == "text" {
-			role = "source-text"
-		}
-		bindings = append(bindings, map[string]any{
-			"id": nodeID, "nodeId": nodeID, "mediaType": mediaType, "role": role,
-			"order": index, "resolution": "latest",
-		})
-	}
-	textInputMode := "append-sources"
-	if mode == "video" {
-		textInputMode = "prompt-only"
-	}
-	spec := map[string]any{
-		"version": 1, "mode": mode, "prompt": prompt, "options": options,
-		"referenceBindings": bindings, "textInputMode": textInputMode,
-	}
-	if modelSelection != nil {
-		spec["modelSelection"] = modelSelection
-	}
-	return spec
-}
-
-func mediaRefFromNode(node map[string]any) agentdto.MediaRefInfo {
-	metadata := metadataOf(node)
-	content := stringValue(metadata["content"])
-	storageKey := stringValue(metadata["storageKey"])
-	url := content
-	if strings.HasPrefix(content, "data:") {
-		url = ""
-	}
-	return agentdto.MediaRefInfo{
-		StorageKey: storageKey, URL: url, MimeType: stringValue(metadata["mimeType"]),
-	}
+	return agentservice.BuildMediaGenerationSpec(mode, prompt, metadata, selection, nodeByID, sourceIDs)
 }
 
 func nonDataContent(value string) string {

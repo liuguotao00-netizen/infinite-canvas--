@@ -21,7 +21,7 @@ import (
 )
 
 // createOrMoveApprovalWaitingTx 在审批动作落库的同一事务内登记/推进等待阶段；旧阶段不匹配时无操作。
-func (s *Service) createOrMoveApprovalWaitingTx(ctx context.Context, tx *repository.Store, card *dto.ActionCard, now time.Time) (*agentmodel.WaitingCall, bool, error) {
+func createOrMoveApprovalWaitingTx(ctx context.Context, tx *repository.Store, card *dto.ActionCard, now time.Time) (*agentmodel.WaitingCall, bool, error) {
 	if card == nil {
 		return nil, false, errors.New("缺少审批动作")
 	}
@@ -69,7 +69,7 @@ func (s *Service) createOrMoveApprovalWaitingTx(ctx context.Context, tx *reposit
 // stageApprovalWaiting 处理审批等待登记与调用 pending/指针同事务写入。
 // API Run 返回 fenced 更新（含 waiting_call_id / state_json），Codex 仅登记等待供前端领取。
 func (s *Service) stageApprovalWaiting(ctx context.Context, tx *repository.Store, run *dto.AgentRun, state *runState, emit func(string, any) error, card *dto.ActionCard, now time.Time) (map[string]any, *agentmodel.WaitingCall, error) {
-	waiting, needsCreate, err := s.createOrMoveApprovalWaitingTx(ctx, tx, card, now)
+	waiting, needsCreate, err := createOrMoveApprovalWaitingTx(ctx, tx, card, now)
 	if err != nil || waiting == nil {
 		return nil, waiting, err
 	}
@@ -97,8 +97,8 @@ func (s *Service) stageApprovalWaiting(ctx context.Context, tx *repository.Store
 }
 
 // stageApprovalWaitingCodex 在无 AgentRun 的 Codex/MCP 提案事务内登记等待调用（可复用阶段 CAS）。
-func (s *Service) stageApprovalWaitingCodex(ctx context.Context, tx *repository.Store, card *dto.ActionCard, now time.Time) error {
-	waiting, needsCreate, err := s.createOrMoveApprovalWaitingTx(ctx, tx, card, now)
+func stageApprovalWaitingCodex(ctx context.Context, tx *repository.Store, card *dto.ActionCard, now time.Time) error {
+	waiting, needsCreate, err := createOrMoveApprovalWaitingTx(ctx, tx, card, now)
 	if err != nil || waiting == nil {
 		return err
 	}
@@ -215,8 +215,9 @@ func intentNodeID(card *dto.ActionCard) string {
 	return ""
 }
 
-// projectApprovalWaiting 在同一事务内把 pending 调用投影为确定终态，并在已停驻时按当前指针与
-// Run revision 条件转 queued；只有成功转 queued 的事务提交后才通知恢复。
+// projectApprovalWaiting 在同一事务内把 pending 调用投影为确定终态，并通过多媒体等待屏障（Multi-Wait Barrier）汇聚：
+//   - 若同一 Run 仍有其他 status=="waiting" 的未完成兄弟等待，仅推进 waiting_call_id 指向队首活跃等待并保持 waiting_* 停驻，绝不早醒；
+//   - 仅当该 Run 下所有 WaitingCall 均已脱离 waiting 态且当前处于停驻态时，才发出 run_status(queued) 并唤醒 Pi。
 func (s *Service) projectApprovalWaiting(ctx context.Context, waiting *agentmodel.WaitingCall, decision string, executed bool, outcome string, result map[string]any, resumeJSON string) {
 	now := time.Now().UTC()
 	run, found, err := s.store.GetRun(ctx, waiting.RunID)
@@ -238,14 +239,44 @@ func (s *Service) projectApprovalWaiting(ctx context.Context, waiting *agentmode
 		if _, err := s.finalizeWaitingToolCallTx(ctx, tx, waiting.RunID, waiting, resumeJSON, dbRun.LeaseEpoch, emit, now); err != nil {
 			return nil, err
 		}
-		if isWaitingStatus(dbRun.Status) && dbRun.WaitingCallID == waiting.ID {
+		freshState, parseErr := parseRunState(dbRun.StateJSON)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if tID := strings.TrimSpace(waiting.TaskID); tID != "" {
+			removeActiveTaskIDs(freshState, []string{tID})
+		}
+		decision, decErr := s.waitingEng.DecideRunWakeUpTx(ctx, waitingStoreAdapter{Store: tx}, waiting.RunID, dbRun.Status, waiting.ID)
+		if decErr != nil {
+			return nil, decErr
+		}
+		freshState.WaitingCallID = decision.NextWaitingID
+		if decision.ClearActiveList {
+			freshState.ActiveTaskIDs = nil
+		}
+		if decision.ShouldWake {
 			if err := emit(dto.EventRunStatus, dto.RunStatusPayload{Status: dto.RunStatusQueued, Revision: dbRun.Revision + 1}); err != nil {
 				return nil, err
 			}
 			wake = true
-			return map[string]any{"status": dto.RunStatusQueued, "lease_owner": "", "lease_expires_at": nil}, nil
+			return map[string]any{
+				"status":           dto.RunStatusQueued,
+				"waiting_call_id":  decision.NextWaitingID,
+				"active_task_id":   "",
+				"lease_owner":      "",
+				"lease_expires_at": nil,
+				"state_json":       encodeRunState(freshState),
+			}, nil
 		}
-		return map[string]any{}, nil
+		updates := map[string]any{
+			"waiting_call_id": decision.NextWaitingID,
+			"active_task_id":  decision.NextActiveTask,
+			"state_json":      encodeRunState(freshState),
+		}
+		if decision.NextRunStatus != "" && decision.NextRunStatus != dbRun.Status {
+			updates["status"] = decision.NextRunStatus
+		}
+		return updates, nil
 	})
 	if err != nil {
 		if !errors.Is(err, ErrRunClosed) {
@@ -259,7 +290,7 @@ func (s *Service) projectApprovalWaiting(ctx context.Context, waiting *agentmode
 	}
 }
 
-// wakeWaitingRunIfNeeded 在恢复扫描中按当前指针与 Revision CAS 补移交；终态 Run 永不重新调度。
+// wakeWaitingRunIfNeeded 在恢复扫描中核验全部活跃等待均已完成后按 Revision CAS 补移交；终态 Run 永不重新调度。
 func (s *Service) wakeWaitingRunIfNeeded(ctx context.Context, waiting *agentmodel.WaitingCall, now time.Time) bool {
 	if waiting == nil || waiting.Runtime != "api" || (waiting.Status != dto.WaitingCallStatusReady && waiting.Status != dto.WaitingCallStatusResuming) {
 		return false
@@ -268,19 +299,40 @@ func (s *Service) wakeWaitingRunIfNeeded(ctx context.Context, waiting *agentmode
 	if err != nil || !found || run == nil || service.IsTerminalStatus(run.Status) {
 		return false
 	}
-	if !isWaitingStatus(run.Status) || run.WaitingCallID != waiting.ID {
+	if !isWaitingStatus(run.Status) {
 		return false
 	}
 	woke := false
 	_, err = s.withFencedRunTx(ctx, waiting.RunID, "", 0, func(tx *repository.Store, row *dto.AgentRun, emit func(string, any) error) (map[string]any, error) {
-		if !isWaitingStatus(row.Status) || row.WaitingCallID != waiting.ID {
+		if !isWaitingStatus(row.Status) {
+			return nil, errNoop
+		}
+		decision, decErr := s.waitingEng.DecideRunWakeUpTx(ctx, waitingStoreAdapter{Store: tx}, waiting.RunID, row.Status, row.WaitingCallID)
+		if decErr != nil {
+			return nil, decErr
+		}
+		if !decision.ShouldWake {
 			return nil, errNoop
 		}
 		if err := emit(dto.EventRunStatus, dto.RunStatusPayload{Status: dto.RunStatusQueued, Revision: row.Revision + 1}); err != nil {
 			return nil, err
 		}
 		woke = true
-		return map[string]any{"status": dto.RunStatusQueued, "lease_owner": "", "lease_expires_at": nil}, nil
+		updates := map[string]any{
+			"status":           dto.RunStatusQueued,
+			"waiting_call_id":  decision.NextWaitingID,
+			"active_task_id":   "",
+			"lease_owner":      "",
+			"lease_expires_at": nil,
+		}
+		if freshState, parseErr := parseRunState(row.StateJSON); parseErr == nil && freshState != nil {
+			freshState.WaitingCallID = decision.NextWaitingID
+			if decision.ClearActiveList {
+				freshState.ActiveTaskIDs = nil
+			}
+			updates["state_json"] = encodeRunState(freshState)
+		}
+		return updates, nil
 	})
 	if errors.Is(err, errNoop) || err != nil {
 		return false
@@ -393,6 +445,9 @@ func (s *Service) observeCanvasAction(ctx context.Context, card *dto.ActionCard,
 	if err := service.ValidateCanvasOperations(command.Operations, p.Nodes, p.Connections); err != nil {
 		return nil, kernel.BadRequest(err.Error())
 	}
+	if err := applyFrozenAnchorCardSync(ctx, s.ports.Execution.AnchorCards, command.AnchorCardSync, true); err != nil {
+		return nil, err
+	}
 	snapRes, err := s.ports.Workspace.Canvas.ApplyOperationsWithSnapshot(ctx, i.UserID, i.ProjectID, i.ActionKey, p.Revision, command.Operations)
 	if err != nil {
 		return nil, err
@@ -492,13 +547,33 @@ func (s *Service) persistCanvasObservation(ctx context.Context, card *dto.Action
 				if _, err := s.finalizeWaitingToolCallTx(ctx, tx, dbRun.ID, waiting, resumeRaw, dbRun.LeaseEpoch, emit, now); err != nil {
 					return nil, err
 				}
-				if isWaitingStatus(dbRun.Status) && dbRun.WaitingCallID == waiting.ID {
+				decision, decErr := s.waitingEng.DecideRunWakeUpTx(ctx, waitingStoreAdapter{Store: tx}, dbRun.ID, dbRun.Status, waiting.ID)
+				if decErr != nil {
+					return nil, decErr
+				}
+				updates := map[string]any{
+					"waiting_call_id": decision.NextWaitingID,
+					"active_task_id":  decision.NextActiveTask,
+				}
+				if freshState, parseErr := parseRunState(dbRun.StateJSON); parseErr == nil && freshState != nil {
+					freshState.WaitingCallID = decision.NextWaitingID
+					if decision.ClearActiveList {
+						freshState.ActiveTaskIDs = nil
+					}
+					updates["state_json"] = encodeRunState(freshState)
+				}
+				if decision.ShouldWake {
 					if err := emit(dto.EventRunStatus, dto.RunStatusPayload{Status: dto.RunStatusQueued, Revision: dbRun.Revision + 1}); err != nil {
 						return nil, err
 					}
 					wake = true
-					return map[string]any{"status": dto.RunStatusQueued, "lease_owner": "", "lease_expires_at": nil}, nil
+					updates["status"] = dto.RunStatusQueued
+					updates["lease_owner"] = ""
+					updates["lease_expires_at"] = nil
+				} else if decision.NextRunStatus != "" && decision.NextRunStatus != dbRun.Status {
+					updates["status"] = decision.NextRunStatus
 				}
+				return updates, nil
 			}
 			return map[string]any{}, nil
 		})

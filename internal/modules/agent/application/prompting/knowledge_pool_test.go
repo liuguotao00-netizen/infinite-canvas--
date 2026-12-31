@@ -19,7 +19,7 @@ func TestBuildFrozenKnowledgeStateExtractsMentionsAndKeepsHintsCompact(t *testin
 		"请按 @[knowledge:ks-user-sku] 给耳机做淘宝主图",
 		&agentdto.KnowledgeRunConfig{
 			AutoSystem:      &autoOff,
-			Preset:          "ecommerce_main",
+			Presets:         []string{"ecommerce_main", "auto", "ECOMMERCE_DETAIL", "ecommerce_main", "invalid_preset"},
 			PinnedSourceIDs: []string{"ks-user-vi", "ks-non-existent"},
 		},
 	)
@@ -29,8 +29,8 @@ func TestBuildFrozenKnowledgeStateExtractsMentionsAndKeepsHintsCompact(t *testin
 	if state.AutoSystem {
 		t.Fatalf("expected autoSystem disabled when explicitly false")
 	}
-	if state.Preset != "ecommerce_main" {
-		t.Fatalf("unexpected preset: %s", state.Preset)
+	if len(state.Presets) != 2 || state.Presets[0] != "ecommerce_main" || state.Presets[1] != "ecommerce_detail" {
+		t.Fatalf("unexpected presets: %+v", state.Presets)
 	}
 	if len(state.PinnedSourceIDs) != 1 || state.PinnedSourceIDs[0] != "ks-user-vi" {
 		t.Fatalf("unexpected pinnedSourceIDs: %+v", state.PinnedSourceIDs)
@@ -40,5 +40,23 @@ func TestBuildFrozenKnowledgeStateExtractsMentionsAndKeepsHintsCompact(t *testin
 	}
 	if !strings.Contains(state.Hints, "声学品牌 VI 手册") || !strings.Contains(state.Hints, "秋季耳机 SKU 参数") {
 		t.Fatalf("expected mounted catalog hints, got: %s", state.Hints)
+	}
+	if strings.Contains(state.Hints, "本轮激活系统知识场景") {
+		t.Fatalf("expected no system preset hint when autoSystem is false, got: %s", state.Hints)
+	}
+
+	sysState := BuildFrozenKnowledgeState(
+		true,
+		nil,
+		"帮我做主图和详情图",
+		&agentdto.KnowledgeRunConfig{
+			Presets: []string{"ecommerce_main", "ecommerce_detail"},
+		},
+	)
+	if !sysState.Available || !sysState.AutoSystem {
+		t.Fatalf("expected system knowledge available, got %+v", sysState)
+	}
+	if !strings.Contains(sysState.Hints, "【本轮激活系统知识场景】电商主图、详情长图") {
+		t.Fatalf("expected active multi-preset hint, got: %s", sysState.Hints)
 	}
 }

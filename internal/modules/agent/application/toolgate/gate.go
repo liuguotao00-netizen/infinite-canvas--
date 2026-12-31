@@ -5,7 +5,6 @@ package toolgate
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
@@ -78,31 +77,6 @@ func (r *Rejection) ToResult(toolName, callID string) map[string]any {
 		result["childTool"] = r.ChildTool
 	}
 	return result
-}
-
-// defaultToolPolicy 返回默认开启全部目录工具的初始策略。
-func defaultToolPolicy() agentdto.ToolPolicy {
-	return agentdto.ToolPolicy{Revision: 1, DisabledTools: []string{}}
-}
-
-// NormalizeToolPolicy 对策略做版本号兜底、白名单过滤、去重与稳定排序。
-func NormalizeToolPolicy(policy agentdto.ToolPolicy) agentdto.ToolPolicy {
-	if policy.Revision < 1 {
-		policy.Revision = 1
-	}
-	seen := make(map[string]bool, len(policy.DisabledTools))
-	disabled := make([]string, 0, len(policy.DisabledTools))
-	for _, name := range policy.DisabledTools {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[name] || !toolcatalog.IsAllowed(name) {
-			continue
-		}
-		seen[name] = true
-		disabled = append(disabled, name)
-	}
-	sort.Strings(disabled)
-	policy.DisabledTools = disabled
-	return policy
 }
 
 // DisabledSet 将策略中的禁用列表转换为便于 O(1) 判定的只读集合。
@@ -376,39 +350,6 @@ func ConditionLabelText(conditions []toolcatalog.Condition) string {
 	return strings.Join(labels, "、")
 }
 
-// buildAdminToolPolicyView 构造管理端工具目录与当前启用状态视图。
-func buildAdminToolPolicyView(policy agentdto.ToolPolicy) agentdto.AdminToolPolicyView {
-	policy = NormalizeToolPolicy(policy)
-	disabled := DisabledSet(policy)
-	items := make([]agentdto.AdminToolItem, 0, toolcatalog.Count())
-	for _, definition := range toolcatalog.All() {
-		conditionDetails := toolcatalog.ConditionDetails(definition)
-		conditions := make([]agentdto.ToolCondition, 0, len(conditionDetails))
-		for _, condition := range conditionDetails {
-			conditions = append(conditions, agentdto.ToolCondition{
-				Key:         string(condition.Key),
-				Label:       condition.Label,
-				Description: condition.Description,
-				Source:      condition.Source,
-			})
-		}
-		items = append(items, agentdto.AdminToolItem{
-			Name:        definition.Name,
-			Description: definition.Description,
-			Domain:      definition.Domain,
-			Risk:        definition.Risk,
-			Conditions:  conditions,
-			Enabled:     !disabled[definition.Name],
-		})
-	}
-	disabledTools := append([]string(nil), policy.DisabledTools...)
-	return agentdto.AdminToolPolicyView{
-		Revision:      policy.Revision,
-		DisabledTools: disabledTools,
-		Tools:         items,
-	}
-}
-
 // ToolNameFromOpenAIItem 从 OpenAI function tool 结构中提取工具名。
 func ToolNameFromOpenAIItem(item map[string]any) string {
 	if fn, ok := item["function"].(map[string]any); ok {
@@ -417,20 +358,6 @@ func ToolNameFromOpenAIItem(item map[string]any) string {
 	}
 	name, _ := item["name"].(string)
 	return strings.TrimSpace(name)
-}
-
-// filterOpenAITools 仅保留策略判定允许暴露的工具条目。
-func filterOpenAITools(items []map[string]any, decisions map[string]Decision) []map[string]any {
-	out := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		name := ToolNameFromOpenAIItem(item)
-		decision, known := decisions[name]
-		if !known || !decision.Allowed {
-			continue
-		}
-		out = append(out, item)
-	}
-	return out
 }
 
 // OpenAIToolNames 提取 OpenAI 工具列表中去重保序的工具名。

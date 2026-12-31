@@ -9,6 +9,7 @@ import (
 	"time"
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	"mfncanvas/internal/platform/observability"
 )
 
 const (
@@ -203,6 +204,7 @@ func (p *MediaWaiterPool) Close() {
 func (p *MediaWaiterPool) runWatcher(w *mediaWatcher) {
 	defer p.wg.Done()
 	defer p.removeWatcher(w)
+	defer observability.RecoverGoroutine("agent_media_waiter", nil)
 
 	ticks := 0
 	consecutiveErrors := 0

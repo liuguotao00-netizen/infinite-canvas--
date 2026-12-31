@@ -191,6 +191,10 @@ func ValidateWork(req dto.WorkRequest, nodes []map[string]any) error {
 			if !IsWriteTool(s.Tool) || !IsMediaTool(s.Tool) {
 				return kernel.BadRequest("计划步骤标识、工具或条件无效")
 			}
+		case "bridge":
+			if !IsWriteTool(s.Tool) || IsMediaTool(s.Tool) || !IsAlwaysApproveTool(s.Tool) {
+				return kernel.BadRequest("计划步骤标识、工具或条件无效")
+			}
 		default:
 			return kernel.BadRequest("计划步骤标识、工具或条件无效")
 		}
@@ -375,7 +379,7 @@ func ProjectWork(out *dto.WorkSnapshot, cards []dto.ActionCard, now time.Time) {
 					Status     string
 				}
 				step.State = "unconfirmed"
-				if json.Unmarshal([]byte(c.Attempt.Receipt), &receipt) == nil && ((i.Stage == "canvas" && receipt.Revision > 0 && receipt.MutationID == i.ActionKey) || (i.Stage == "media" && receipt.OK && receipt.Status == "success" && receipt.TaskID != "")) {
+				if json.Unmarshal([]byte(c.Attempt.Receipt), &receipt) == nil && ((i.Stage == "canvas" && receipt.Revision > 0 && receipt.MutationID == i.ActionKey) || (i.Stage == "media" && receipt.OK && receipt.Status == "success" && receipt.TaskID != "") || (i.Stage == "bridge" && receipt.OK)) {
 					step.State = "completed"
 					step.Task = receipt.TaskID
 					step.Product = target

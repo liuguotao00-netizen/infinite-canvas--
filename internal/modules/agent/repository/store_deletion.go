@@ -30,6 +30,16 @@ func (s *Store) DeleteRunArtifacts(ctx context.Context, runIDs []string) error {
 		if err := s.db.WithContext(ctx).Where("run_id IN ?", batch).Delete(&agentmodel.AgentCanvasMutation{}).Error; err != nil {
 			return err
 		}
+		if err := s.db.WithContext(ctx).Where("run_id IN ? AND phase = ?", batch, agentdto.MediaBatchPhaseDone).Delete(&agentmodel.MediaBatch{}).Error; err != nil {
+			return err
+		}
+		if err := s.db.WithContext(ctx).Where("run_id IN ? AND status IN ?", batch, []string{
+			agentdto.WaitingCallStatusResumed,
+			agentdto.WaitingCallStatusExpired,
+			agentdto.WaitingCallStatusCancelled,
+		}).Delete(&agentmodel.WaitingCall{}).Error; err != nil {
+			return err
+		}
 		return s.db.WithContext(ctx).Where("run_id IN ?", batch).Delete(&agentmodel.AgentRunContext{}).Error
 	})
 }
@@ -51,8 +61,8 @@ func normalizeScopeIDs(ids []string) []string {
 	return out
 }
 
-// HasUnresolvedPaymentTx 判断指定账号/画布/会话范围内是否存在未决收费执行依据：
-//   - 删除会话（conversationID != ""）：仅拦截未确认提交的 ready/claimed/unconfirmed 尝试与仍含 pending/submitting 条目的活跃批次；
+// HasUnresolvedPaymentTx 判断指定账号/画布/会话范围内是否存在未决收费或本地桥接执行依据：
+//   - 删除会话（conversationID != ""）：仅拦截未确认提交的 ready/claimed/unconfirmed 尝试（覆盖 media 与 bridge 阶段）与仍含 pending/submitting 条目的活跃批次；
 //     对已提交并拿到真实 taskId 的 running 态任务及全部已 submitted 的批次放行删除会话（已提交任务继续静默回写画布并正常结算）。
 //   - 删除整个画布（conversationID == ""）：同时拦截 running 态尝试与含 submitted 条目的活跃批次，防止在途任务失去画布回写目标。
 //   - 等待审批（waiting）尚未产生扣费，可随会话取消清理；completed/failed/closed/undone 已终态，任务与账单事实保留在原业务模块。
@@ -79,7 +89,7 @@ func HasUnresolvedPaymentTx(ctx context.Context, tx *gorm.DB, userID string, pro
 	query := tx.WithContext(ctx).
 		Model(&agentmodel.ActionIntent{}).
 		Joins("JOIN agent_execution_attempts ON agent_execution_attempts.intent_id = agent_action_intents.id").
-		Where("agent_action_intents.user_id = ? AND agent_action_intents.stage = ?", userID, "media").
+		Where("agent_action_intents.user_id = ? AND agent_action_intents.stage IN ?", userID, []string{"media", "bridge"}).
 		Where("agent_execution_attempts.state IN ?", blockedAttemptStates)
 	if ids := normalizeScopeIDs(projectIDs); len(ids) > 0 {
 		query = query.Where("agent_action_intents.project_id IN ?", ids)
@@ -456,9 +466,40 @@ func deleteConversationScopeTx(ctx context.Context, tx *gorm.DB, userID, project
 			return 0, err
 		}
 	}
+	isConversationDelete := strings.TrimSpace(conversationID) != ""
 	var intentIDs []string
 	if err := scopeQuery(&agentmodel.ActionIntent{}).Pluck("id", &intentIDs).Error; err != nil {
 		return 0, err
+	}
+	if isConversationDelete && len(intentIDs) > 0 {
+		// 删除会话时保留仍在 running 状态的媒体任务尝试及其 Intent/Approval，
+		// 确保后台 MediaWaiterPool/Recovery 继续静默回写原画布节点直至终态（永久墓碑已阻止会话复用与读取）。
+		var keepIntentIDs []string
+		keepQuery := tx.WithContext(ctx).
+			Model(&agentmodel.ActionIntent{}).
+			Joins("JOIN agent_execution_attempts ON agent_execution_attempts.intent_id = agent_action_intents.id").
+			Where("agent_action_intents.user_id = ? AND agent_action_intents.stage = ? AND agent_execution_attempts.state = ?",
+				userID, "media", agentdto.AttemptStateRunning)
+		if projectID != "" {
+			keepQuery = keepQuery.Where("agent_action_intents.project_id = ?", projectID)
+		}
+		keepQuery = keepQuery.Where("agent_action_intents.conversation_id = ?", conversationID)
+		if err := keepQuery.Distinct("agent_action_intents.id").Pluck("agent_action_intents.id", &keepIntentIDs).Error; err != nil {
+			return 0, err
+		}
+		if len(keepIntentIDs) > 0 {
+			keepSet := make(map[string]struct{}, len(keepIntentIDs))
+			for _, id := range keepIntentIDs {
+				keepSet[id] = struct{}{}
+			}
+			filtered := make([]string, 0, len(intentIDs))
+			for _, id := range intentIDs {
+				if _, keep := keepSet[id]; !keep {
+					filtered = append(filtered, id)
+				}
+			}
+			intentIDs = filtered
+		}
 	}
 	if len(intentIDs) > 0 {
 		if err := deleteByIDBatches(intentIDs, func(batch []string) error {
@@ -473,9 +514,20 @@ func deleteConversationScopeTx(ctx context.Context, tx *gorm.DB, userID, project
 			return 0, err
 		}
 	}
+	batchDeleteQuery := scopeQuery(&agentmodel.MediaBatch{})
+	if isConversationDelete {
+		// 删除会话时保留仍在 canary/running 阶段的在途批量媒体记录，
+		// 保障已提交批次继续静默观察与回写画布直至落 done，终态后由 RunCleanupWorker 回收。
+		batchDeleteQuery = batchDeleteQuery.Where("phase NOT IN ?", []string{
+			agentdto.MediaBatchPhaseCanary,
+			agentdto.MediaBatchPhaseRunning,
+		})
+	}
+	if err := batchDeleteQuery.Delete(&agentmodel.MediaBatch{}).Error; err != nil {
+		return 0, err
+	}
 	for _, model := range []any{
 		&agentmodel.WaitingCall{},
-		&agentmodel.MediaBatch{},
 		&agentmodel.ConversationWork{},
 		&agentmodel.ProjectCheckpoint{},
 		&agentmodel.SessionPermission{},
@@ -493,6 +545,17 @@ func deleteConversationScopeTx(ctx context.Context, tx *gorm.DB, userID, project
 		mutationQuery = mutationQuery.Where("conversation_id = ?", conversationID)
 	}
 	if err := mutationQuery.Delete(&agentmodel.AgentCanvasMutation{}).Error; err != nil {
+		return 0, err
+	}
+	candQuery := tx.WithContext(ctx).Model(&agentmodel.AgentMemoryCandidate{}).
+		Where("user_id = ? AND status = ?", userID, agentdto.MemoryCandidateStatusPending)
+	if projectID != "" {
+		candQuery = candQuery.Where("canvas_id = ?", projectID)
+	}
+	if conversationID != "" {
+		candQuery = candQuery.Where("conversation_id = ?", conversationID)
+	}
+	if err := candQuery.Delete(&agentmodel.AgentMemoryCandidate{}).Error; err != nil {
 		return 0, err
 	}
 	return deleted, nil

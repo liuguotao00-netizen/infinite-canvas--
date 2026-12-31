@@ -71,6 +71,43 @@ func (s *stubWaitingStore) GetWaitingCallByApproval(_ context.Context, approvalI
 	return nil, false, nil
 }
 
+func (s *stubWaitingStore) ListActiveWaitingCallsForRun(_ context.Context, runID string) ([]agentmodel.WaitingCall, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]agentmodel.WaitingCall, 0)
+	for _, w := range s.waits {
+		if w.RunID == runID && w.Status == agentdto.WaitingCallStatusWaiting {
+			out = append(out, *w)
+		}
+	}
+	return out, nil
+}
+
+func (s *stubWaitingStore) ListUnconsumedReadyWaitingCallsForRun(_ context.Context, runID string) ([]agentmodel.WaitingCall, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]agentmodel.WaitingCall, 0)
+	for _, w := range s.waits {
+		if w.RunID == runID && w.Status == agentdto.WaitingCallStatusReady && w.ConsumedAt == nil {
+			out = append(out, *w)
+		}
+	}
+	return out, nil
+}
+
+func (s *stubWaitingStore) FinishAction(_ context.Context, attemptID, state, receipt string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, c := range s.cards {
+		if c.Attempt.ID == attemptID {
+			c.Attempt.State = state
+			c.Attempt.Receipt = receipt
+			s.cards[k] = c
+		}
+	}
+	return nil
+}
+
 func (s *stubWaitingStore) PromoteApprovalWaitingToMediaTx(_ context.Context, id, formID string, formVersion int64, kind, taskID, batchID string, expiresAt, now time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,19 +251,19 @@ func TestRunStatusForWaitingAndPromoteMediaWait(t *testing.T) {
 	now := time.Now().UTC()
 
 	// 直接登记 media_batch 等待并验证幂等性。
-	w1, err := engine.RegisterMediaWait(ctx, RegisterMediaWaitInput{
+	w1, err := engine.RegisterMediaWaitTx(ctx, store, RegisterMediaWaitInput{
 		UserID: "u1", ProjectID: "p1", ConversationID: "c1", Runtime: "api",
 		Kind: agentdto.WaitingCallKindMediaBatch, RunID: "run-1", CallID: "call-1",
 		ToolName: "generate_media_batch", BatchID: "batch-1", Now: now,
 	})
 	if err != nil || w1.Kind != agentdto.WaitingCallKindMediaBatch || w1.BatchID != "batch-1" {
-		t.Fatalf("RegisterMediaWait failed: %+v err=%v", w1, err)
+		t.Fatalf("RegisterMediaWaitTx failed: %+v err=%v", w1, err)
 	}
-	w1Dup, err := engine.RegisterMediaWait(ctx, RegisterMediaWaitInput{
+	w1Dup, err := engine.RegisterMediaWaitTx(ctx, store, RegisterMediaWaitInput{
 		Kind: agentdto.WaitingCallKindMediaBatch, RunID: "run-1", CallID: "call-1", BatchID: "batch-1",
 	})
 	if err != nil || w1Dup.ID != w1.ID {
-		t.Fatalf("RegisterMediaWait should be idempotent: %+v vs %+v", w1, w1Dup)
+		t.Fatalf("RegisterMediaWaitTx should be idempotent: %+v vs %+v", w1, w1Dup)
 	}
 
 	// approval 晋升为 media。
@@ -234,9 +271,9 @@ func TestRunStatusForWaitingAndPromoteMediaWait(t *testing.T) {
 		ID: "w-apv", Runtime: "api", Kind: agentdto.WaitingCallKindApproval, RunID: "run-2", CallID: "call-2",
 		FormID: "apv-2", FormVersion: 1, Status: agentdto.WaitingCallStatusWaiting, ExpiresAt: now.Add(time.Minute),
 	}
-	promoted, ok, err := engine.PromoteApprovalToMediaWait(ctx, "apv-2", agentdto.WaitingCallKindMedia, "task-99", "", now.Add(10*time.Minute), now)
+	promoted, ok, err := engine.PromoteApprovalToMediaWaitTx(ctx, store, "apv-2", agentdto.WaitingCallKindMedia, "task-99", "", now.Add(10*time.Minute), now)
 	if err != nil || !ok || promoted.Kind != agentdto.WaitingCallKindMedia || promoted.TaskID != "task-99" {
-		t.Fatalf("PromoteApprovalToMediaWait failed: ok=%v promoted=%+v err=%v", ok, promoted, err)
+		t.Fatalf("PromoteApprovalToMediaWaitTx failed: ok=%v promoted=%+v err=%v", ok, promoted, err)
 	}
 }
 
@@ -534,5 +571,39 @@ func TestWaitingExpiryInvokesRunExpiredHook(t *testing.T) {
 	engine.ExpireDueWaitingCalls(context.Background(), now)
 	if len(expiredRuns) != 1 || expiredRuns[0] != "run-batch-exp" {
 		t.Fatalf("expected OnRunExpired hook for run-batch-exp, got %+v", expiredRuns)
+	}
+}
+
+func TestDecideRunWakeUpTxBarrier(t *testing.T) {
+	store := newStubWaitingStore()
+	now := time.Now().UTC()
+	engine := NewEngine(EngineDeps{Store: store, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ctx := context.Background()
+
+	// 同 Run 存在 1 条 ready + 1 条仍在 waiting：绝不早醒，推进指针到队首活跃等待。
+	store.waits["w-done"] = &agentmodel.WaitingCall{
+		ID: "w-done", RunID: "run-b", Kind: agentdto.WaitingCallKindMedia,
+		Status: agentdto.WaitingCallStatusReady, CreatedAt: now, UpdatedAt: now,
+	}
+	store.waits["w-active"] = &agentmodel.WaitingCall{
+		ID: "w-active", RunID: "run-b", Kind: agentdto.WaitingCallKindMedia, TaskID: "task-2",
+		Status: agentdto.WaitingCallStatusWaiting, CreatedAt: now.Add(time.Second), UpdatedAt: now,
+	}
+	dec, err := engine.DecideRunWakeUpTx(ctx, store, "run-b", agentdto.RunStatusWaitingMedia, "w-done")
+	if err != nil {
+		t.Fatalf("DecideRunWakeUpTx err: %v", err)
+	}
+	if dec.ShouldWake || dec.NextWaitingID != "w-active" || dec.NextActiveTask != "task-2" || dec.ClearActiveList {
+		t.Fatalf("expected barrier hold while active waiting exists, got %+v", dec)
+	}
+
+	// 兄弟等待也变为 ready：屏障解除，唤醒转 queued 并清空 ActiveTaskIDs。
+	store.waits["w-active"].Status = agentdto.WaitingCallStatusReady
+	dec2, err := engine.DecideRunWakeUpTx(ctx, store, "run-b", agentdto.RunStatusWaitingMedia, "w-active")
+	if err != nil {
+		t.Fatalf("DecideRunWakeUpTx err: %v", err)
+	}
+	if !dec2.ShouldWake || dec2.NextRunStatus != agentdto.RunStatusQueued || !dec2.ClearActiveList || dec2.NextWaitingID == "" {
+		t.Fatalf("expected wake when all waitings ready, got %+v", dec2)
 	}
 }

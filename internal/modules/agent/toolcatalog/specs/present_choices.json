@@ -1,12 +1,12 @@
 {
   "name": "present_choices",
-  "description": "只在下一步确实需要用户选择或补充结构化信息时调用。提交 fields 与当前 workVersion，平台创建等待表单并暂停原调用，用户提交后自动携带真实答案恢复；不构成付费授权。",
+  "description": "只在下一步确实存在未解决且会实质改变创作结果的分叉选择时调用。提交 fields（一次合并问完相关偏好，最多 16 项），平台创建等待表单并暂停原调用，用户提交后自动携带真实答案恢复；用户已明确方向或卡片已有事实依据时不重复询问；不构成付费授权。",
   "domain": "control",
   "risk": "control",
   "inputSchema": {
     "type": "object",
     "properties": {
-      "workVersion": { "type": "integer", "minimum": 0 },
+      "workVersion": { "type": "integer", "minimum": 0, "description": "可选乐观锁版本号；API 运行时由服务端在会话租约内自动对齐，无需手工猜测。" },
       "fields": {
         "type": "array",
         "minItems": 1,
@@ -26,7 +26,7 @@
         }
       }
     },
-    "required": ["fields", "workVersion"],
+    "required": ["fields"],
     "additionalProperties": false
   },
   "policy": {

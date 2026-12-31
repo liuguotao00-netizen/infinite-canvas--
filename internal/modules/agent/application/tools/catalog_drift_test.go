@@ -80,8 +80,24 @@ func TestCatalogSchemasAndConditions(t *testing.T) {
 	if inspect.Available(toolcatalog.RuntimeContext{}) || !inspect.Available(toolcatalog.RuntimeContext{SupportsVision: true}) {
 		t.Fatal("视觉模型运行条件判定错误")
 	}
+	bridgeConditional := map[string]bool{
+		"bridge_list_devices":      true,
+		"bridge_list_capabilities": true,
+		"bridge_submit_job":        true,
+		"bridge_get_job":           true,
+		"bridge_cancel_job":        true,
+	}
+	for name := range bridgeConditional {
+		def := byName[name]
+		if !reflect.DeepEqual(def.Conditions, []toolcatalog.ConditionKey{toolcatalog.ConditionLocalBridgeAvailable}) {
+			t.Fatalf("%s 运行条件错误: %+v", name, def.Conditions)
+		}
+		if def.Available(toolcatalog.RuntimeContext{}) || !def.Available(toolcatalog.RuntimeContext{LocalBridgeAvailable: true}) {
+			t.Fatalf("%s 本地连接运行条件判定错误", name)
+		}
+	}
 	for _, definition := range definitions {
-		if definition.Name == "analyze_video" || definition.Name == "read_skill_file" || definition.Name == "skill_search" || definition.Name == "knowledge_search" || definition.Name == "memory_update" || definition.Name == "memory_search" || definition.Name == "canvas_inspect_image" {
+		if definition.Name == "analyze_video" || definition.Name == "read_skill_file" || definition.Name == "skill_search" || definition.Name == "knowledge_search" || definition.Name == "memory_update" || definition.Name == "memory_search" || definition.Name == "canvas_inspect_image" || bridgeConditional[definition.Name] {
 			continue
 		}
 		if len(definition.Conditions) != 0 || !definition.Available(toolcatalog.RuntimeContext{}) {

@@ -18,7 +18,18 @@ func (s *Store) CreateMediaBatchTx(ctx context.Context, row *agentmodel.MediaBat
 		if err := ensureConversationNotDeletedTx(ctx, tx, row.UserID, row.ProjectID, row.ConversationID); err != nil {
 			return err
 		}
-		return tx.WithContext(ctx).Create(row).Error
+		wantMaxRetries := row.MaxRetries
+		if err := tx.WithContext(ctx).Create(row).Error; err != nil {
+			return err
+		}
+		// GORM 对带 default:1 的零值字段会回退为数据库默认值 1；当显式关闭重试（MaxRetries=0）时在同一事务内显式写回 0。
+		if wantMaxRetries == 0 && row.MaxRetries != 0 {
+			if err := tx.WithContext(ctx).Model(&agentmodel.MediaBatch{}).Where("id = ?", row.ID).Update("max_retries", 0).Error; err != nil {
+				return err
+			}
+			row.MaxRetries = 0
+		}
+		return nil
 	})
 }
 
@@ -61,6 +72,20 @@ func (s *Store) LatestMediaBatchByRun(ctx context.Context, runID string) (*agent
 	return &row, true, nil
 }
 
+// ListNonDoneMediaBatchesByRun 返回指定 Run 下全部尚未进入 done 终态的批次，供停止 Run 时全量收尾。
+func (s *Store) ListNonDoneMediaBatchesByRun(ctx context.Context, runID string) ([]agentmodel.MediaBatch, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil, nil
+	}
+	var rows []agentmodel.MediaBatch
+	err := s.db.WithContext(ctx).
+		Where("run_id = ? AND phase <> ?", runID, agentdto.MediaBatchPhaseDone).
+		Order("created_at ASC, id ASC").
+		Find(&rows).Error
+	return rows, err
+}
+
 // HasActiveMediaBatchForRun 判断指定 Run 是否存在未终态的批量并发媒体任务，避免静默卡死守卫误杀正常推进中的批量生成。
 func (s *Store) HasActiveMediaBatchForRun(ctx context.Context, runID string) (bool, error) {
 	var count int64
@@ -71,6 +96,26 @@ func (s *Store) HasActiveMediaBatchForRun(ctx context.Context, runID string) (bo
 			agentdto.MediaBatchPhaseCanaryDone,
 			agentdto.MediaBatchPhaseRunning,
 		}).
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// HasActiveMediaBatchForConversation 判断指定会话是否存在未终态或待续跑的批量并发媒体任务，
+// 用于跨 Run 续跑场景下按需暴露 media_batch_control 与 generate_media_batch 工具。
+func (s *Store) HasActiveMediaBatchForConversation(ctx context.Context, userID, projectID, conversationID string) (bool, error) {
+	var count int64
+	err := s.db.WithContext(ctx).Model(&agentmodel.MediaBatch{}).
+		Where("user_id = ? AND project_id = ? AND conversation_id = ? AND phase IN ?",
+			strings.TrimSpace(userID), strings.TrimSpace(projectID), strings.TrimSpace(conversationID),
+			[]string{
+				agentdto.MediaBatchPhaseApproval,
+				agentdto.MediaBatchPhaseCanary,
+				agentdto.MediaBatchPhaseCanaryDone,
+				agentdto.MediaBatchPhaseRunning,
+			}).
 		Count(&count).Error
 	if err != nil {
 		return false, err

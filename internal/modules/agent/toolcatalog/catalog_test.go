@@ -64,6 +64,20 @@ func TestCatalogConditionsAreStructured(t *testing.T) {
 	if skillSearch.Available(RuntimeContext{}) || !skillSearch.Available(RuntimeContext{HasAvailableSkills: true}) {
 		t.Fatal("skill_search 技能池条件判定错误")
 	}
+	for _, bridgeTool := range []string{
+		"bridge_list_devices", "bridge_list_capabilities", "bridge_submit_job", "bridge_get_job", "bridge_cancel_job",
+	} {
+		def, ok := Lookup(bridgeTool)
+		if !ok {
+			t.Fatalf("缺少工具 %s", bridgeTool)
+		}
+		if !reflect.DeepEqual(def.Conditions, []ConditionKey{ConditionLocalBridgeAvailable}) {
+			t.Fatalf("%s 条件错误: %+v", bridgeTool, def.Conditions)
+		}
+		if def.Available(RuntimeContext{}) || !def.Available(RuntimeContext{LocalBridgeAvailable: true}) {
+			t.Fatalf("%s 本地连接条件判定错误", bridgeTool)
+		}
+	}
 }
 
 func TestEveryToolDeclaresExecutionPolicy(t *testing.T) {
@@ -105,6 +119,29 @@ func TestEveryToolDeclaresExecutionPolicy(t *testing.T) {
 	memory, _ := PolicyFor("memory_update")
 	if len(memory.Environments) != 1 || memory.Environments[0] != "api" {
 		t.Fatalf("记忆工具仅应暴露给 API 运行环境: %+v", memory)
+	}
+	for _, externalTool := range []string{
+		"anchor_card_search", "place_anchor_card", "upsert_character_card_node",
+		"upsert_product_card_node", "knowledge_search", "generate_media_batch",
+	} {
+		pol, ok := PolicyFor(externalTool)
+		if !ok || !reflect.DeepEqual(pol.Environments, []string{"api", "external"}) {
+			t.Fatalf("工具 %s 必须开放给 api 与 external: %+v", externalTool, pol)
+		}
+	}
+	batchControlPol, _ := PolicyFor("media_batch_control")
+	if !reflect.DeepEqual(batchControlPol.Environments, []string{"api"}) {
+		t.Fatalf("media_batch_control 仅限内部 API Run 使用，必须收紧为 api: %+v", batchControlPol)
+	}
+	detectPol, _ := PolicyFor("image_text_detect")
+	if !reflect.DeepEqual(detectPol.Environments, []string{"api"}) {
+		t.Fatalf("image_text_detect 强依赖 api-only 的 canvas_inspect_image，必须仅限 api: %+v", detectPol)
+	}
+	for _, bridgeWrite := range []string{"bridge_submit_job", "bridge_cancel_job"} {
+		pol, ok := PolicyFor(bridgeWrite)
+		if !ok || !pol.Write || pol.Billing || pol.Undoable || !pol.AlwaysApprove || !reflect.DeepEqual(pol.Environments, []string{"cloud"}) {
+			t.Fatalf("本地连接写工具 %s 策略不符合约束: %+v", bridgeWrite, pol)
+		}
 	}
 }
 

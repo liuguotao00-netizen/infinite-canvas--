@@ -28,7 +28,7 @@ func TestAutoCanvasWriteEmitsUndoReceiptAndTerminalRunUndoPreservesChatAndViewpo
 	ports, _, _, canvas, _, _ := newTestPorts()
 	canvas.mu.Lock()
 	canvas.project.Raw["chatSessions"] = []any{map[string]any{"id": "chat-1", "messages": []any{"历史对话"}}}
-	canvas.project.Raw["viewport"] = map[string]any{"x": 120.0, "y": 80.0, "zoom": 1.25}
+	canvas.project.Raw["viewport"] = map[string]any{"x": 120.0, "y": 80.0, "k": 1.25}
 	canvas.mu.Unlock()
 	_, svc := newTestService(t, ports)
 	insertActiveRun(t, svc, nil)
@@ -79,7 +79,7 @@ func TestAutoCanvasWriteEmitsUndoReceiptAndTerminalRunUndoPreservesChatAndViewpo
 	}
 	canvas.mu.Lock()
 	canvas.project.Raw["chatSessions"] = []any{map[string]any{"id": "chat-1", "messages": []any{"历史对话", "撤销前新消息"}}}
-	canvas.project.Raw["viewport"] = map[string]any{"x": 999.0, "y": -50.0, "zoom": 2.0}
+	canvas.project.Raw["viewport"] = map[string]any{"x": 999.0, "y": -50.0, "k": 2.0}
 	canvas.mu.Unlock()
 
 	undoResp, err := svc.UndoCanvasStep(ctx, "u1", testRunID, agentdto.UndoCanvasStepRequest{
@@ -266,14 +266,15 @@ func TestUndoCanvasStepRejectsConflictNonLatestNotUndoableAndLegacyDecideUndo(t 
 	}
 }
 
-func TestAgentToolsEnforceCanvasCapConnectionsCharacterVariantAndPromptSummary(t *testing.T) {
+func TestAgentToolsEnforceCanvasCapConnectionsCardNodesAndPromptSummary(t *testing.T) {
 	ports, _, _, canvas, _, _ := newTestPorts()
 	canvas.mu.Lock()
 	canvas.project.Nodes = append(canvas.project.Nodes,
 		map[string]any{"id": "grp1", "type": "group", "title": "分组", "position": map[string]any{"x": 0, "y": 0}, "width": 760.0, "height": 480.0, "metadata": map[string]any{}},
 		map[string]any{"id": "dir1", "type": "director", "title": "导演台", "position": map[string]any{"x": 0, "y": 0}, "width": 360.0, "height": 320.0, "metadata": map[string]any{}},
 		map[string]any{"id": "aud1", "type": "audio", "title": "音频", "position": map[string]any{"x": 0, "y": 0}, "width": 340.0, "height": 160.0, "metadata": map[string]any{}},
-		map[string]any{"id": "char1", "type": "text", "title": "角色卡", "position": map[string]any{"x": 0, "y": 0}, "width": 340.0, "height": 240.0, "metadata": map[string]any{"content": "原角色档案", "workflowKind": "character"}},
+		map[string]any{"id": "char1", "type": "character", "title": "角色卡", "position": map[string]any{"x": 0, "y": 0}, "width": 280.0, "height": 360.0, "metadata": map[string]any{"characterCard": map[string]any{"name": "林晓", "role": "女主", "outfits": []any{}}}},
+		map[string]any{"id": "prod1", "type": "product", "title": "商品卡", "position": map[string]any{"x": 0, "y": 0}, "width": 280.0, "height": 360.0, "metadata": map[string]any{"productCard": map[string]any{"name": "星云杯", "sellingPoints": []any{}, "activeImageIds": []any{}, "images": []any{}}}},
 	)
 	canvas.mu.Unlock()
 	_, svc := newTestService(t, ports)
@@ -281,7 +282,7 @@ func TestAgentToolsEnforceCanvasCapConnectionsCharacterVariantAndPromptSummary(t
 	enableAutoPermission(t, svc)
 	ctx := context.Background()
 
-	// 1. group 禁连、director 禁连 text、audio 禁连 text。
+	// 1. group 禁连、director 禁连 text、audio 禁连 text、任意节点禁连入 character/product、product 禁连 audio。
 	for _, tc := range []struct {
 		callID string
 		from   string
@@ -290,6 +291,9 @@ func TestAgentToolsEnforceCanvasCapConnectionsCharacterVariantAndPromptSummary(t
 		{"conn-group", "grp1", "n1"},
 		{"conn-dir-text", "dir1", "n1"},
 		{"conn-audio-text", "aud1", "n1"},
+		{"conn-to-char", "n1", "char1"},
+		{"conn-to-prod", "n1", "prod1"},
+		{"conn-prod-audio", "prod1", "aud1"},
 	} {
 		resp, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
 			ProtocolVersion: 1, RunID: testRunID, CallID: tc.callID, Name: "create_connection",
@@ -302,24 +306,75 @@ func TestAgentToolsEnforceCanvasCapConnectionsCharacterVariantAndPromptSummary(t
 			t.Fatalf("%s should be rejected as invalid_connection, got %+v", tc.callID, resp.Details)
 		}
 	}
+	// character -> director / audio、product -> director 允许连接。
+	for _, tc := range []struct {
+		callID string
+		from   string
+		to     string
+	}{
+		{"conn-char-dir", "char1", "dir1"},
+		{"conn-char-aud", "char1", "aud1"},
+		{"conn-prod-dir", "prod1", "dir1"},
+	} {
+		resp, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+			ProtocolVersion: 1, RunID: testRunID, CallID: tc.callID, Name: "create_connection",
+			Arguments: json.RawMessage(`{"fromNodeId":"` + tc.from + `","toNodeId":"` + tc.to + `"}`),
+		})
+		if err != nil || resp.Details["ok"] != true {
+			t.Fatalf("%s should succeed, got resp=%+v err=%v", tc.callID, resp.Details, err)
+		}
+	}
 
-	// 2. workflowKind="character" 角色卡变体禁止通过 update_text_node 改写正文，但允许改标题。
-	respContent, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
-		ProtocolVersion: 1, RunID: testRunID, CallID: "char-rewrite", Name: "update_text_node",
-		Arguments: json.RawMessage(`{"nodeId":"char1","content":"试图覆盖角色正文"}`),
-	})
-	if err != nil {
-		t.Fatal(err)
+	// 2. 独立 character 与 product 节点禁止通过 update_text_node 改写正文，但允许通过 patch_node 改标题与坐标，并支持按 type 查询。
+	for _, tc := range []struct {
+		callID   string
+		nodeID   string
+		nodeType string
+		newTitle string
+	}{
+		{"char", "char1", "character", "主角-林晓"},
+		{"prod", "prod1", "product", "主推-星云杯"},
+	} {
+		respContent, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+			ProtocolVersion: 1, RunID: testRunID, CallID: tc.callID + "-rewrite", Name: "update_text_node",
+			Arguments: json.RawMessage(`{"nodeId":"` + tc.nodeID + `","content":"试图覆盖卡片正文"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if respContent.Details["ok"] == true || respContent.Details["code"] != "invalid_node_type" {
+			t.Fatalf("%s content rewrite must be rejected as invalid_node_type, got %+v", tc.nodeType, respContent.Details)
+		}
+		respTitle, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+			ProtocolVersion: 1, RunID: testRunID, CallID: tc.callID + "-title", Name: "update_node",
+			Arguments: json.RawMessage(`{"nodeId":"` + tc.nodeID + `","title":"` + tc.newTitle + `"}`),
+		})
+		if err != nil || respTitle.Details["ok"] != true {
+			t.Fatalf("%s title update should succeed: resp=%+v err=%v", tc.nodeType, respTitle.Details, err)
+		}
+		respQuery, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+			ProtocolVersion: 1, RunID: testRunID, CallID: tc.callID + "-query", Name: "query_canvas_nodes",
+			Arguments: json.RawMessage(`{"type":"` + tc.nodeType + `"}`),
+		})
+		if err != nil || respQuery.Details["ok"] != true {
+			t.Fatalf("query_canvas_nodes type=%s failed: resp=%+v err=%v", tc.nodeType, respQuery.Details, err)
+		}
+		rawItems, err := json.Marshal(respQuery.Details["items"])
+		if err != nil {
+			t.Fatalf("marshal query_canvas_nodes items failed: %v", err)
+		}
+		var items []map[string]any
+		if err := json.Unmarshal(rawItems, &items); err != nil || len(items) != 1 || items[0]["id"] != tc.nodeID {
+			t.Fatalf("query_canvas_nodes type=%s unexpected items: %#v", tc.nodeType, respQuery.Details["items"])
+		}
 	}
-	if respContent.Details["ok"] == true || respContent.Details["code"] != "protected_node_variant" {
-		t.Fatalf("character content rewrite must be rejected as protected_node_variant, got %+v", respContent.Details)
-	}
-	respTitle, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
-		ProtocolVersion: 1, RunID: testRunID, CallID: "char-title", Name: "update_node",
-		Arguments: json.RawMessage(`{"nodeId":"char1","title":"主角-林晓"}`),
+	// arrange_nodes 底层走 patch_node 修改 position.x / position.y，验证 character 与 product 节点均可正常调坐标。
+	respArrange, err := svc.HandleTool(ctx, testFence(testRunID), agentdto.BridgeToolRequest{
+		ProtocolVersion: 1, RunID: testRunID, CallID: "cards-arrange", Name: "arrange_nodes",
+		Arguments: json.RawMessage(`{"nodeIds":["char1","prod1"],"mode":"grid"}`),
 	})
-	if err != nil || respTitle.Details["ok"] != true {
-		t.Fatalf("character title update should succeed: resp=%+v err=%v", respTitle.Details, err)
+	if err != nil || respArrange.Details["ok"] != true {
+		t.Fatalf("arrange_nodes for character/product failed: resp=%+v err=%v", respArrange.Details, err)
 	}
 
 	// 3. systemPromptSections 注入 canvascap.BuiltinRegistry().PromptSummary()（含版本与指纹）。

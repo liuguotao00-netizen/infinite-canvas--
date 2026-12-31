@@ -10,6 +10,7 @@ import (
 	"mfncanvas/internal/modules/agent/application/payment"
 	"mfncanvas/internal/modules/agent/application/stuckguard"
 	agentdto "mfncanvas/internal/modules/agent/dto"
+	"mfncanvas/internal/platform/database"
 )
 
 // RunRecoveryWorker 周期扫描 queued/running Run，并按 DB 租约抢占恢复（多实例单赢家）。
@@ -171,7 +172,9 @@ func (s *Service) observePendingDeliveriesWithCheck(ctx context.Context, now tim
 				if batch, found, getErr := s.store.GetMediaBatchByApproval(ctx, c.Approval.ID); getErr == nil && found && batch != nil && batch.Phase == agentdto.MediaBatchPhaseDone {
 					items, _ := mediabatch.DecodeItems(batch.ItemsJSON)
 					check, cancel := context.WithTimeout(ctx, 5*time.Second)
-					finishMediaBatchApproval(check, s, batch, items)
+					if s.mediaBatch != nil {
+						s.mediaBatch.FinishBatchApproval(check, batch, items)
+					}
 					cancel()
 				}
 				continue
@@ -327,31 +330,41 @@ func (s *Service) RunCleanupWorker(ctx context.Context) error {
 }
 
 func (s *Service) cleanupOnce(ctx context.Context) {
-	cutoff := time.Now().UTC().Add(-s.cfg.RunRetention)
-	runs, err := s.store.ListTerminalRunsBefore(ctx, cutoff, 200)
-	if err != nil {
-		if s.metrics != nil && s.metrics.AgentCleanup != nil {
-			s.metrics.AgentCleanup.WithLabelValues("error").Inc()
+	if s.store == nil || s.store.DB() == nil {
+		return
+	}
+	// 通过 PostgreSQL 会话级非阻塞咨询锁防多副本并发重复清理历史 Run 产物。
+	_, lockErr := database.TryWithAdvisoryLock(ctx, s.store.DB(), "agent-cleanup", func(lockCtx context.Context) error {
+		cutoff := time.Now().UTC().Add(-s.cfg.RunRetention)
+		runs, err := s.store.ListTerminalRunsBefore(lockCtx, cutoff, 200)
+		if err != nil {
+			if s.metrics != nil && s.metrics.AgentCleanup != nil {
+				s.metrics.AgentCleanup.WithLabelValues("error").Inc()
+			}
+			return err
 		}
-		return
-	}
-	if len(runs) == 0 {
-		return
-	}
-	ids := make([]string, 0, len(runs))
-	for i := range runs {
-		ids = append(ids, runs[i].ID)
-	}
-	if err := s.store.DeleteRunArtifacts(ctx, ids); err != nil {
-		if s.metrics != nil && s.metrics.AgentCleanup != nil {
-			s.metrics.AgentCleanup.WithLabelValues("error").Inc()
+		if len(runs) == 0 {
+			return nil
 		}
-		return
-	}
-	if err := s.store.ClearRunState(ctx, ids); err != nil {
-		s.logger.Warn("clear archived agent run state failed", "err", err)
-	}
-	if s.metrics != nil && s.metrics.AgentCleanup != nil {
-		s.metrics.AgentCleanup.WithLabelValues("ok").Inc()
+		ids := make([]string, 0, len(runs))
+		for i := range runs {
+			ids = append(ids, runs[i].ID)
+		}
+		if err := s.store.DeleteRunArtifacts(lockCtx, ids); err != nil {
+			if s.metrics != nil && s.metrics.AgentCleanup != nil {
+				s.metrics.AgentCleanup.WithLabelValues("error").Inc()
+			}
+			return err
+		}
+		if err := s.store.ClearRunState(lockCtx, ids); err != nil {
+			s.logger.Warn("clear archived agent run state failed", "err", err)
+		}
+		if s.metrics != nil && s.metrics.AgentCleanup != nil {
+			s.metrics.AgentCleanup.WithLabelValues("ok").Inc()
+		}
+		return nil
+	})
+	if lockErr != nil && ctx.Err() == nil {
+		s.logger.Warn("agent cleanup worker failed", "err", lockErr)
 	}
 }

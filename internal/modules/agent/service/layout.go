@@ -35,8 +35,6 @@ const (
 	layoutGapY          = 72
 	layoutColumns       = 3
 	layoutSourceOffsetX = 96
-	primaryScriptWidth  = 550
-	primaryScriptHeight = 600
 	groupPadding        = 48
 )
 
@@ -53,14 +51,11 @@ func nodeSizeForPlacement(nodeType string, override *Size) Size {
 	if override != nil && override.Width > 0 && override.Height > 0 {
 		return *override
 	}
-	if nodeType == "text" {
-		return Size{Width: primaryScriptWidth, Height: primaryScriptHeight}
-	}
 	return NodeSize(nodeType)
 }
 
-// NextNodeCenter 迁移前端 nextNodeCenter 布局算法：以来源节点（或画布顶层节点）最右节点为锚点，
-// 按 3 列网格寻找无碰撞槽位。
+// NextNodeCenter 迁移前端 nextNodeCenter 布局算法：以来源节点（或画布内容节点，含组内内容节点）最右节点为锚点，
+// 按 3 列网格寻找无碰撞槽位（碰撞检测跳过 group 容器虚框，避免源商品卡所在父组外框把新分镜踢飞）。
 func NextNodeCenter(nodes []LayoutNode, sourceIDs []string, nodeType string, sizeOverride *Size, canvasCenter Point) Point {
 	spec := nodeSizeForPlacement(nodeType, sizeOverride)
 	sourceSet := make(map[string]bool, len(sourceIDs))
@@ -75,7 +70,7 @@ func NextNodeCenter(nodes []LayoutNode, sourceIDs []string, nodeType string, siz
 	}
 	if len(candidates) == 0 {
 		for _, node := range nodes {
-			if node.Type == "group" || node.Type == "config" || node.Type == "director" || node.GroupID != "" {
+			if node.Type == "group" || node.Type == "note" || node.Type == "config" || node.Type == "director" {
 				continue
 			}
 			candidates = append(candidates, node)
@@ -98,6 +93,9 @@ func NextNodeCenter(nodes []LayoutNode, sourceIDs []string, nodeType string, siz
 		left, right := x-spec.Width/2, x+spec.Width/2
 		top, bottom := y-spec.Height/2, y+spec.Height/2
 		for _, node := range nodes {
+			if node.Type == "group" {
+				continue
+			}
 			if left < node.X+node.Width+layoutGapX && right+layoutGapX > node.X &&
 				top < node.Y+node.Height+layoutGapY && bottom+layoutGapY > node.Y {
 				return true
@@ -115,6 +113,9 @@ func NextNodeCenter(nodes []LayoutNode, sourceIDs []string, nodeType string, siz
 	}
 	maxY := canvasCenter.Y
 	for _, node := range nodes {
+		if node.Type == "group" {
+			continue
+		}
 		if candidate := node.Y + node.Height + layoutGapY + spec.Height/2; candidate > maxY {
 			maxY = candidate
 		}

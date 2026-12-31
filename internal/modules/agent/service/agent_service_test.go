@@ -29,8 +29,8 @@ func TestToolPolicyAndReadCache(t *testing.T) {
 	if !IsPrepareTool("canvas_inspect_image") || !IsVisionTool("canvas_inspect_image") || !IsPrepareTool("image_text_detect") || !IsPrepareTool("image_annotation_render") || IsWriteTool("canvas_inspect_image") || IsMediaTool("canvas_inspect_image") {
 		t.Fatal("KindPrepare 准备类工具分类错误")
 	}
-	if AllowedToolCount != 40 {
-		t.Fatalf("工具白名单数量应为 40，实际 %d", AllowedToolCount)
+	if AllowedToolCount != 49 {
+		t.Fatalf("工具白名单数量应为 49，实际 %d", AllowedToolCount)
 	}
 	cache := NewReadCache()
 	args := map[string]any{"nodeId": "n1"}
@@ -117,5 +117,18 @@ func TestBudgetParameterUnifiedSemantics(t *testing.T) {
 	}
 	if validReq.MaxCredits != 200 || validReq.MaxSteps != 0 || validReq.MaxGenerationTasks != 0 || validReq.MaxVideoSeconds != 0 {
 		t.Fatalf("规范化后预算字段异常: %+v", validReq)
+	}
+}
+
+func TestComposePromptWithAnchorBlockIdempotent(t *testing.T) {
+	anchor := "【角色锚点】红衣剑客，黑色长发"
+	raw := "站在竹林深处拔剑"
+	once := ComposePromptWithAnchorBlock(raw, anchor)
+	twice := ComposePromptWithAnchorBlock(once, anchor)
+	if once != anchor+"\n\n"+raw {
+		t.Fatalf("首次拼接结果异常: %q", once)
+	}
+	if twice != once {
+		t.Fatalf("二次拼接必须幂等防重: once=%q twice=%q", once, twice)
 	}
 }

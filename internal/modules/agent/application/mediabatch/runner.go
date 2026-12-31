@@ -13,6 +13,7 @@ import (
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
 	agentservice "mfncanvas/internal/modules/agent/service"
+	"mfncanvas/internal/platform/observability"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 // RunnerDeps 聚合托管批量媒体调度器所需依赖。
 type RunnerDeps struct {
 	Store            Store
+	Media            agentdto.MediaTaskPort
 	ActiveTaskBudget agentdto.ActiveTaskBudgetPort
 	Hooks            Hooks
 	Logger           *slog.Logger
@@ -33,6 +35,7 @@ type RunnerDeps struct {
 	FastInterval     time.Duration
 	SlowInterval     time.Duration
 	SlowAfterTicks   int
+	RetryBackoffBase time.Duration
 }
 
 type batchWorker struct {
@@ -55,6 +58,7 @@ type Runner struct {
 	cancel           context.CancelFunc
 	wg               sync.WaitGroup
 	store            Store
+	media            agentdto.MediaTaskPort
 	activeTaskBudget agentdto.ActiveTaskBudgetPort
 	hooks            Hooks
 	logger           *slog.Logger
@@ -63,6 +67,7 @@ type Runner struct {
 	fastInterval     time.Duration
 	slowInterval     time.Duration
 	slowAfterTicks   int
+	retryBackoffBase time.Duration
 }
 
 // NewRunner 构造托管批量媒体调度器。
@@ -94,6 +99,10 @@ func NewRunner(deps RunnerDeps) *Runner {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	retryBase := deps.RetryBackoffBase
+	if retryBase <= 0 {
+		retryBase = DefaultRetryBackoffBase
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Runner{
 		active:           make(map[string]*batchWorker),
@@ -101,6 +110,7 @@ func NewRunner(deps RunnerDeps) *Runner {
 		rootCtx:          ctx,
 		cancel:           cancel,
 		store:            deps.Store,
+		media:            deps.Media,
 		activeTaskBudget: deps.ActiveTaskBudget,
 		hooks:            deps.Hooks,
 		logger:           logger,
@@ -109,6 +119,7 @@ func NewRunner(deps RunnerDeps) *Runner {
 		fastInterval:     fast,
 		slowInterval:     slow,
 		slowAfterTicks:   slowAfter,
+		retryBackoffBase: retryBase,
 	}
 }
 
@@ -163,25 +174,38 @@ func (r *Runner) NotifyTaskDone(taskID string) bool {
 }
 
 // CloseAfterStop 在用户取消 Run 时调用：
-// 立即 CAS 把所有 pending 条目置为 cancelled 并推送 media_batch_progress；
-// 保留所有已 submitted 条目继续静默观察与画布回写，直至 inFlight==0 落 done 且绝不唤醒已取消 Run。
+// 遍历该 runID 下全部未进入 done 终态的批次，逐一 CAS 把所有 pending 条目置为 cancelled 并推送 media_batch_progress；
+// 保留所有已 submitted 条目继续静默观察与画布回写，直至 inFlight==0 落 done 且绝不唤醒已取消 Run；
+// 每次 CAS 成功后无条件调用 signalWake（不限于 inFlight > 0）即时退出可能阻塞在退避 sleep timer 上的活跃 worker。
 func (r *Runner) CloseAfterStop(ctx context.Context, runID string) error {
 	if r.store == nil || strings.TrimSpace(runID) == "" {
 		return nil
 	}
-	batch, found, err := r.store.LatestMediaBatchByRun(ctx, runID)
-	if err != nil || !found || batch == nil {
+	batches, err := r.store.ListNonDoneMediaBatchesByRun(ctx, runID)
+	if err != nil || len(batches) == 0 {
 		return err
 	}
-	if batch.Phase == agentdto.MediaBatchPhaseDone {
+	var firstErr error
+	for i := range batches {
+		batch := batches[i]
+		if closeErr := r.closeSingleBatchAfterStop(ctx, &batch); closeErr != nil && firstErr == nil {
+			firstErr = closeErr
+		}
+	}
+	return firstErr
+}
+
+func (r *Runner) closeSingleBatchAfterStop(ctx context.Context, batch *agentmodel.MediaBatch) error {
+	if batch == nil || batch.Phase == agentdto.MediaBatchPhaseDone {
 		return nil
 	}
 	for attempt := 0; attempt < 4; attempt++ {
 		if attempt > 0 {
-			batch, found, err = r.store.GetMediaBatch(ctx, batch.ID)
-			if err != nil || !found || batch == nil || batch.Phase == agentdto.MediaBatchPhaseDone {
+			latest, found, err := r.store.GetMediaBatch(ctx, batch.ID)
+			if err != nil || !found || latest == nil || latest.Phase == agentdto.MediaBatchPhaseDone {
 				return err
 			}
+			batch = latest
 		}
 		items, decErr := DecodeItems(batch.ItemsJSON)
 		if decErr != nil {
@@ -194,6 +218,7 @@ func (r *Runner) CloseAfterStop(ctx context.Context, runID string) error {
 			switch items[i].Status {
 			case agentdto.MediaBatchItemPending:
 				items[i].Status = agentdto.MediaBatchItemCancelled
+				items[i].NextRetryAt = nil
 				items[i].UpdatedAt = now
 				changed = append(changed, items[i])
 			case agentdto.MediaBatchItemSubmitting, agentdto.MediaBatchItemSubmitted:
@@ -224,8 +249,8 @@ func (r *Runner) CloseAfterStop(ctx context.Context, runID string) error {
 		batch.Phase = nextPhase
 		batch.ItemsJSON = encoded
 		batch.Revision++
-		if nextPhase == agentdto.MediaBatchPhaseDone && r.hooks.FinishBatchApproval != nil {
-			r.hooks.FinishBatchApproval(ctx, batch, items)
+		if nextPhase == agentdto.MediaBatchPhaseDone {
+			r.finishBatchApprovalOrHook(ctx, batch, items)
 		}
 		if r.hooks.EmitProgress != nil {
 			if nextPhase == agentdto.MediaBatchPhaseDone {
@@ -234,6 +259,8 @@ func (r *Runner) CloseAfterStop(ctx context.Context, runID string) error {
 				r.hooks.EmitProgress(ctx, batch.RunID, BuildDeltaProgressPayload(batch, len(items), changed...))
 			}
 		}
+		// CAS 成功后无条件唤醒可能正处于退避/兜底 sleep timer 的活跃 worker，避免空等 15s-30s。
+		r.wakeActiveWorker(batch.ID)
 		if inFlight > 0 {
 			r.indexSubmittedItems(batch.ID, items)
 			r.Start(batch.ID)
@@ -241,6 +268,15 @@ func (r *Runner) CloseAfterStop(ctx context.Context, runID string) error {
 		return nil
 	}
 	return nil
+}
+
+func (r *Runner) wakeActiveWorker(batchID string) {
+	r.mu.Lock()
+	worker := r.active[batchID]
+	r.mu.Unlock()
+	if worker != nil {
+		signalWake(worker.wakeCh)
+	}
 }
 
 // RecoverActiveBatches 在进程重启或恢复扫描时续接所有 canary / running 阶段的活跃批次。
@@ -289,13 +325,15 @@ func (r *Runner) Close() {
 func (r *Runner) runWorker(w *batchWorker) {
 	defer r.wg.Done()
 	defer r.cleanupWorker(w)
+	defer observability.RecoverGoroutine("agent_mediabatch_runner", nil)
 
 	ticks := 0
 	// 启动后立即推进首步，避免等待首个兜底定时器。
-	if r.stepBatch(r.rootCtx, w.batchID) {
+	done, retryWait := r.stepBatch(r.rootCtx, w.batchID)
+	if done {
 		return
 	}
-	timer := time.NewTimer(r.fastInterval)
+	timer := time.NewTimer(effectiveRunnerWait(r.fastInterval, retryWait))
 	defer timer.Stop()
 
 	for {
@@ -303,43 +341,46 @@ func (r *Runner) runWorker(w *batchWorker) {
 		case <-r.rootCtx.Done():
 			return
 		case <-w.wakeCh:
-			if r.stepBatch(r.rootCtx, w.batchID) {
+			done, retryWait = r.stepBatch(r.rootCtx, w.batchID)
+			if done {
 				return
 			}
-			resetRunnerTimer(timer, r.nextInterval(ticks))
+			resetRunnerTimer(timer, effectiveRunnerWait(r.nextInterval(ticks), retryWait))
 		case <-timer.C:
 			ticks++
-			if r.stepBatch(r.rootCtx, w.batchID) {
+			done, retryWait = r.stepBatch(r.rootCtx, w.batchID)
+			if done {
 				return
 			}
-			resetRunnerTimer(timer, r.nextInterval(ticks))
+			resetRunnerTimer(timer, effectiveRunnerWait(r.nextInterval(ticks), retryWait))
 		}
 	}
 }
 
-// stepBatch 执行一次批次状态推进：返回 true 表示该批次已进入暂停态（canary_done）或终态（done），协程应退出。
+// stepBatch 执行一次批次状态推进：返回 done=true 表示该批次已进入暂停态（canary_done）或终态（done），协程应退出；
+// retryWait > 0 表示存在处于 429 自动指数退避冷却期的 pending 条目，受控 Timer 按最早到期时间精准唤醒。
 // 多实例保护：每次推进先抢占/续租批次调度租约，单条先 CAS 落盘 submitting + ClientTaskID 再调用外部 SubmitItem，
 // 物理根绝跨实例重复提交与崩溃孤儿任务。
-func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
+func (r *Runner) stepBatch(ctx context.Context, batchID string) (bool, time.Duration) {
 	// 0. 抢占/续租批次调度租约（多实例集群单赢家调度）。
 	claimed, leaseErr := r.store.ClaimMediaBatchLease(ctx, batchID, r.leaseOwner, r.leaseTTL, time.Now().UTC())
 	if leaseErr != nil {
 		r.logger.Warn("claim media batch lease failed", "batch_id", batchID, "err", leaseErr)
-		return false
+		return false, 0
 	}
 	if !claimed {
 		// 其他实例持有未过期租约，本实例退让等待兜底定时器再查。
-		return false
+		return false, 0
 	}
 
 	batch, found, err := r.store.GetMediaBatch(ctx, batchID)
 	if err != nil || !found || batch == nil {
-		return err == nil
+		return err == nil, 0
 	}
 	items, err := DecodeItems(batch.ItemsJSON)
 	if err != nil {
 		r.logger.Warn("decode media batch items failed", "batch_id", batchID, "err", err)
-		return true
+		return true, 0
 	}
 
 	// 1. 若仍在 approval，先推进至 canary 或 running。
@@ -355,10 +396,10 @@ func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
 		})
 		if casErr != nil {
 			r.logger.Warn("promote media batch phase failed", "batch_id", batchID, "err", casErr)
-			return false
+			return false, 0
 		}
 		if !ok {
-			return false
+			return false, 0
 		}
 		batch.Phase = nextPhase
 		batch.Revision++
@@ -367,7 +408,7 @@ func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
 		}
 	}
 	if batch.Phase == agentdto.MediaBatchPhaseDone || batch.Phase == agentdto.MediaBatchPhaseCanaryDone {
-		return true
+		return true, 0
 	}
 
 	r.indexSubmittedItems(batch.ID, items)
@@ -376,7 +417,7 @@ func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
 	// 按已落盘的 ClientTaskID 幂等查单，确认已建单则转 submitted/终态，确认未建单则收敛 failed，绝不重复提交。
 	if reconciled := r.reconcileSubmittingItems(ctx, batch, items); len(reconciled) > 0 {
 		if !r.persistItemsCAS(ctx, batch, items, false, reconciled) {
-			return false
+			return false, 0
 		}
 	}
 
@@ -388,6 +429,8 @@ func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
 			if items[i].Status != agentdto.MediaBatchItemSubmitted {
 				continue
 			}
+			items[i].CanAutoRetry = false
+			items[i].ForbidAutoRetry = false
 			status, errMsg, done, obsErr := r.hooks.ObserveItem(ctx, batch, &items[i])
 			if obsErr != nil {
 				r.logger.Warn("observe media batch item failed", "batch_id", batchID, "node_id", items[i].NodeID, "err", obsErr)
@@ -403,33 +446,40 @@ func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
 			default:
 				items[i].Status = agentdto.MediaBatchItemFailed
 			}
-			items[i].Error = errMsg
-			items[i].UpdatedAt = now
+			if items[i].Status == agentdto.MediaBatchItemFailed && IsSafeAutoRetryFailure(batch, &items[i], errMsg, nil) {
+				r.scheduleItemAutoRetry(&items[i], errMsg, now)
+			} else {
+				items[i].Error = errMsg
+				items[i].NextRetryAt = nil
+				items[i].CanAutoRetry = false
+				items[i].ForbidAutoRetry = false
+				items[i].UpdatedAt = now
+			}
 			changed = append(changed, items[i])
 		}
 	}
 	if len(changed) > 0 {
 		if !r.persistItemsCAS(ctx, batch, items, false, changed) {
-			return false
+			return false, 0
 		}
 	}
 
 	// 4. 检查 canary 第 1 条是否已落定，或全批是否已落定。
 	if r.maybeFinishOrPause(ctx, batch, items) {
-		return true
+		return true, 0
 	}
 
 	// 5. 计算可用并发槽并逐条执行「先占 submitting(CAS) → 外部 SubmitItem → 重读按索引 CAS 回写」两阶段提交。
 	if r.hooks.SubmitItem == nil {
-		return false
+		return false, earliestPendingRetryWait(items, time.Now().UTC())
 	}
 	inFlight, pendingCount := countBatchStatus(items)
 	if pendingCount == 0 {
-		return false
+		return false, 0
 	}
 	slots := r.availableSlots(ctx, batch, inFlight)
 	if slots <= 0 {
-		return false
+		return false, earliestPendingRetryWait(items, time.Now().UTC())
 	}
 	submittedAny := false
 	for i := range items {
@@ -439,47 +489,52 @@ func (r *Runner) stepBatch(ctx context.Context, batchID string) bool {
 		if items[i].Status != agentdto.MediaBatchItemPending {
 			continue
 		}
-		renewed, renewErr := r.store.RenewMediaBatchLease(ctx, batch.ID, r.leaseOwner, r.leaseTTL, time.Now().UTC())
+		now := time.Now().UTC()
+		if items[i].NextRetryAt != nil && items[i].NextRetryAt.After(now) {
+			// 尚处于 429 自动退避冷却期内，交由受控 Timer 到期唤醒后重提。
+			continue
+		}
+		renewed, renewErr := r.store.RenewMediaBatchLease(ctx, batch.ID, r.leaseOwner, r.leaseTTL, now)
 		if renewErr != nil || !renewed {
 			// 失租时立即中止后续提交，防止双实例竞态。
-			return false
+			return false, 0
 		}
 		// 阶段 A：先在内存生成稳定 ClientTaskID 并 CAS 落盘 pending → submitting。
 		// 若 CAS 失败（例如并发触发了 CloseAfterStop 取消 pending 项），立即中止，0 外部调用！
-		now := time.Now().UTC()
 		nextAttempt := items[i].Attempts + 1
 		clientTaskID := fmt.Sprintf("batch:%s:%d:%d", batch.ID, items[i].Index, nextAttempt)
 		items[i].Status = agentdto.MediaBatchItemSubmitting
 		items[i].ClientTaskID = clientTaskID
 		items[i].Attempts = nextAttempt
+		items[i].NextRetryAt = nil
 		items[i].Error = ""
 		items[i].UpdatedAt = now
 		if !r.persistItemsCAS(ctx, batch, items, false, nil) {
-			return false
+			return false, 0
 		}
 
 		// 阶段 B：落盘占位成功后，在事务外调用 SubmitItem。
 		submitCopy := items[i]
 		taskID, subErr := r.hooks.SubmitItem(ctx, batch, &submitCopy)
 
-		// 阶段 C：重读最新 batch 按索引回写 submitting → submitted/failed，
+		// 阶段 C：重读最新 batch 按索引回写 submitting → submitted/failed（或可安全重试时置回 pending + NextRetryAt），
 		// 绝不覆盖提交期间并发 CloseAfterStop 写入的其他条目的 cancelled 状态。
-		updatedBatch, updatedItems, committed := r.commitSubmittingOutcome(ctx, batch.ID, i, clientTaskID, taskID, subErr)
+		updatedBatch, updatedItems, committed := r.commitSubmittingOutcome(ctx, batch.ID, i, clientTaskID, taskID, subErr, &submitCopy)
 		if !committed {
-			return false
+			return false, 0
 		}
 		batch = updatedBatch
 		items = updatedItems
 		submittedAny = true
 		slots--
 		if batch.Phase == agentdto.MediaBatchPhaseDone || batch.Phase == agentdto.MediaBatchPhaseCanaryDone {
-			return true
+			return true, 0
 		}
 	}
-	if submittedAny {
-		return r.maybeFinishOrPause(ctx, batch, items)
+	if submittedAny && r.maybeFinishOrPause(ctx, batch, items) {
+		return true, 0
 	}
-	return false
+	return false, earliestPendingRetryWait(items, time.Now().UTC())
 }
 
 // reconcileSubmittingItems 对进程崩溃遗留的 submitting 条目逐条执行幂等查单对账。
@@ -490,14 +545,16 @@ func (r *Runner) reconcileSubmittingItems(ctx context.Context, batch *agentmodel
 		if items[i].Status != agentdto.MediaBatchItemSubmitting {
 			continue
 		}
-		if r.hooks.ReconcileSubmittingItem == nil {
-			items[i].Status = agentdto.MediaBatchItemFailed
-			items[i].Error = "提交中断且未配置对账回调，请重试"
-			items[i].UpdatedAt = now
-			changed = append(changed, items[i])
-			continue
+		var (
+			taskID, status, errMsg string
+			done, foundTask        bool
+			recErr                 error
+		)
+		if r.hooks.ReconcileSubmittingItem != nil {
+			taskID, status, errMsg, done, foundTask, recErr = r.hooks.ReconcileSubmittingItem(ctx, batch, &items[i])
+		} else {
+			taskID, status, errMsg, done, foundTask, recErr = r.reconcileSubmittingViaPort(ctx, batch, &items[i])
 		}
-		taskID, status, errMsg, done, foundTask, recErr := r.hooks.ReconcileSubmittingItem(ctx, batch, &items[i])
 		if recErr != nil {
 			r.logger.Warn("reconcile submitting batch item failed", "batch_id", batch.ID, "node_id", items[i].NodeID, "err", recErr)
 			continue
@@ -533,8 +590,8 @@ func (r *Runner) reconcileSubmittingItems(ctx context.Context, batch *agentmodel
 }
 
 // commitSubmittingOutcome 在 SubmitItem 返回后重读最新 batch，仅将匹配 clientTaskID 的 submitting 条目
-// 原子回写为 submitted 或 failed（CAS 冲突有限重试，避免覆盖并发 CloseAfterStop 取消的其他 pending 条目）。
-func (r *Runner) commitSubmittingOutcome(ctx context.Context, batchID string, itemIdx int, clientTaskID, taskID string, subErr error) (*agentmodel.MediaBatch, []BatchItem, bool) {
+// 原子回写为 submitted 或 failed（若遇明确未建单 429 限流且在重试额度内则自动置回 pending + NextRetryAt）。
+func (r *Runner) commitSubmittingOutcome(ctx context.Context, batchID string, itemIdx int, clientTaskID, taskID string, subErr error, probe *BatchItem) (*agentmodel.MediaBatch, []BatchItem, bool) {
 	for attempt := 0; attempt < 5; attempt++ {
 		latest, found, err := r.store.GetMediaBatch(ctx, batchID)
 		if err != nil || !found || latest == nil {
@@ -548,16 +605,27 @@ func (r *Runner) commitSubmittingOutcome(ctx context.Context, batchID string, it
 			return latest, items, true
 		}
 		now := time.Now().UTC()
+		if probe != nil {
+			items[itemIdx].CanAutoRetry = probe.CanAutoRetry
+			items[itemIdx].ForbidAutoRetry = probe.ForbidAutoRetry
+		}
 		if subErr != nil {
-			items[itemIdx].Status = agentdto.MediaBatchItemFailed
-			items[itemIdx].Error = subErr.Error()
+			if IsSafeAutoRetryFailure(latest, &items[itemIdx], subErr.Error(), subErr) {
+				r.scheduleItemAutoRetry(&items[itemIdx], subErr.Error(), now)
+			} else {
+				items[itemIdx].Status = agentdto.MediaBatchItemFailed
+				items[itemIdx].Error = subErr.Error()
+				items[itemIdx].NextRetryAt = nil
+				items[itemIdx].UpdatedAt = now
+			}
 		} else {
 			items[itemIdx].Status = agentdto.MediaBatchItemSubmitted
 			items[itemIdx].TaskID = strings.TrimSpace(taskID)
+			items[itemIdx].NextRetryAt = nil
 			items[itemIdx].Error = ""
+			items[itemIdx].UpdatedAt = now
 			r.indexTask(items[itemIdx].TaskID, latest.ID)
 		}
-		items[itemIdx].UpdatedAt = now
 		if r.persistItemsCAS(ctx, latest, items, false, []BatchItem{items[itemIdx]}) {
 			// 单调跃迁 submitting→submitted 后触发一次非阻塞首检，
 			// 彻底消灭 SubmitItem 返回与 indexTask 之间因极速完成错过 NotifyTaskDone 导致的 15s 盲区。
@@ -653,8 +721,8 @@ func (r *Runner) transitionPhaseAndWake(ctx context.Context, batch *agentmodel.M
 	batch.Phase = targetPhase
 	batch.Revision++
 	batch.UpdatedAt = now
-	if targetPhase == agentdto.MediaBatchPhaseDone && r.hooks.FinishBatchApproval != nil {
-		r.hooks.FinishBatchApproval(ctx, batch, items)
+	if targetPhase == agentdto.MediaBatchPhaseDone {
+		r.finishBatchApprovalOrHook(ctx, batch, items)
 	}
 	if r.hooks.EmitProgress != nil {
 		r.hooks.EmitProgress(ctx, batch.RunID, BuildProgressPayload(batch, items))
@@ -675,50 +743,4 @@ func (r *Runner) isRunWakeable(ctx context.Context, runID string) bool {
 		return false
 	}
 	return !agentservice.IsTerminalStatus(run.Status)
-}
-
-func (r *Runner) indexSubmittedItems(batchID string, items []BatchItem) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, it := range items {
-		if it.Status == agentdto.MediaBatchItemSubmitted && strings.TrimSpace(it.TaskID) != "" {
-			r.taskIndex[strings.TrimSpace(it.TaskID)] = batchID
-		}
-	}
-}
-
-func (r *Runner) indexTask(taskID, batchID string) {
-	if taskID = strings.TrimSpace(taskID); taskID != "" {
-		r.mu.Lock()
-		r.taskIndex[taskID] = batchID
-		r.mu.Unlock()
-	}
-}
-
-func (r *Runner) unindexTask(taskID string) {
-	if taskID = strings.TrimSpace(taskID); taskID != "" {
-		r.mu.Lock()
-		delete(r.taskIndex, taskID)
-		r.mu.Unlock()
-	}
-}
-
-func (r *Runner) cleanupWorker(w *batchWorker) {
-	r.mu.Lock()
-	if cur, ok := r.active[w.batchID]; ok && cur == w {
-		delete(r.active, w.batchID)
-	}
-	for taskID, bid := range r.taskIndex {
-		if bid == w.batchID {
-			delete(r.taskIndex, taskID)
-		}
-	}
-	r.mu.Unlock()
-}
-
-func (r *Runner) nextInterval(ticks int) time.Duration {
-	if ticks >= r.slowAfterTicks {
-		return r.slowInterval
-	}
-	return r.fastInterval
 }

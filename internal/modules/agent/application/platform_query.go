@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	"mfncanvas/internal/modules/agent/application/tools"
 	"mfncanvas/internal/modules/agent/dto"
+	"mfncanvas/internal/modules/agent/repository"
 	"mfncanvas/internal/modules/agent/toolcatalog"
 	"mfncanvas/internal/platform/kernel"
 )
@@ -55,7 +57,30 @@ func (s *Service) QueryPlatformTool(ctx context.Context, user string, d dto.Plat
 	if err != nil {
 		return nil, kernel.BadRequest("工具配置暂不可用，请稍后重试")
 	}
-	_, decisions := evaluateTools(toolRuntimeContext(nil), toolPolicy)
+	rtCtx := toolRuntimeContext(nil)
+	knowledgeAutoSystem := false
+	var knowledgePinnedIDs []string
+	if name == "knowledge_search" && s.ports.Execution.Knowledge != nil {
+		// 为外部只读查询探测系统与用户可用知识库，确保外部 knowledge_search 走真实只读上下文。
+		hasSystem, sysErr := s.ports.Execution.Knowledge.HasActiveSystemKnowledge(ctx)
+		if sysErr != nil {
+			s.logger.Warn("probe system knowledge for platform query failed", "user_id", user, "err", sysErr)
+		}
+		userSources, srcErr := s.ports.Execution.Knowledge.ListUserKnowledgeSources(ctx, user)
+		if srcErr != nil {
+			s.logger.Warn("list user knowledge sources for platform query failed", "user_id", user, "err", srcErr)
+		}
+		if hasSystem || len(userSources) > 0 {
+			rtCtx.HasAvailableKnowledge = true
+			knowledgeAutoSystem = true
+			for _, src := range userSources {
+				if id := strings.TrimSpace(src.ID); id != "" {
+					knowledgePinnedIDs = append(knowledgePinnedIDs, id)
+				}
+			}
+		}
+	}
+	_, decisions := toolgate.Evaluate(rtCtx, toolPolicy)
 	decision, exists := decisions[name]
 	if !exists || !decision.Allowed {
 		if decision.Reason == toolRejectReasonDisabled {
@@ -67,6 +92,7 @@ func (s *Service) QueryPlatformTool(ctx context.Context, user string, d dto.Plat
 		Ctx: ctx, UserID: user, RunID: runKey, ConversationID: d.ConversationID, ProjectID: d.ProjectID, CallID: strings.TrimSpace(d.CallID),
 		Selection: d.Selection, SelectedNodeIDs: d.SelectedNodeIDs,
 		MaxCredits: d.Budget, MaxSteps: d.MaxSteps, MaxGenerationTasks: d.MaxGenerationTasks, MaxVideoSeconds: d.MaxVideoSeconds,
+		KnowledgeAutoSystem: knowledgeAutoSystem, KnowledgePinnedIDs: knowledgePinnedIDs,
 		ReadSnapshot: &snap,
 	}
 	result, _, err := s.registry.Execute(execCtx, name, d.Args)
@@ -76,5 +102,20 @@ func (s *Service) QueryPlatformTool(ctx context.Context, user string, d dto.Plat
 	if result == nil {
 		result = map[string]any{"ok": true}
 	}
+	if name == "get_canvas_summary" {
+		attachCurrentWorkVersion(ctx, s.store, user, d.ProjectID, d.ConversationID, result)
+	}
 	return result, nil
+}
+
+func attachCurrentWorkVersion(ctx context.Context, store *repository.Store, user, projectID, conversationID string, result map[string]any) {
+	if store == nil || result == nil || user == "" || projectID == "" || conversationID == "" {
+		return
+	}
+	if _, exists := result["workVersion"]; exists {
+		return
+	}
+	if work, err := store.ReadWork(ctx, user, projectID, conversationID); err == nil {
+		result["workVersion"] = work.Version
+	}
 }

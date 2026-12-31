@@ -189,6 +189,26 @@ func NormalizeCreateRequest(req *agentdto.CreateRunRequest) error {
 		}
 		req.PinnedSkillIDs = normalized
 	}
+	if req.Knowledge != nil && len(req.Knowledge.Presets) > 0 {
+		seen := make(map[string]struct{}, len(req.Knowledge.Presets))
+		normalized := make([]string, 0, len(req.Knowledge.Presets))
+		for _, item := range req.Knowledge.Presets {
+			trimmed := strings.ToLower(strings.TrimSpace(item))
+			switch trimmed {
+			case "ecommerce_main", "ecommerce_detail", "short_drama":
+				if _, ok := seen[trimmed]; !ok {
+					seen[trimmed] = struct{}{}
+					normalized = append(normalized, trimmed)
+				}
+			}
+		}
+		sort.Strings(normalized)
+		if len(normalized) == 0 {
+			req.Knowledge.Presets = nil
+		} else {
+			req.Knowledge.Presets = normalized
+		}
+	}
 	return nil
 }
 

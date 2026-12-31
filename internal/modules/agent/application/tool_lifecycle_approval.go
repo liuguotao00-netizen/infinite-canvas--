@@ -251,7 +251,7 @@ func (s *Service) finalizeWaitingToolCallTx(ctx context.Context, tx *repository.
 			}
 		}
 	}
-	s.recordToolOutcomeMetric(class)
+	recordToolOutcomeMetric(s.metrics, class)
 	return true, nil
 }
 

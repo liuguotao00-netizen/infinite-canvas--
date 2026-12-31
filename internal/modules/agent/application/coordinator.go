@@ -117,7 +117,9 @@ func NewService(db *gorm.DB, ports Ports, cfg Config, logger *slog.Logger, metri
 	// 独立注入零 DB 的 videoAnalyzer / imagePreparer，彻底斩断 Service <-> tools.Registry 循环依赖。
 	svc.registry = tools.NewRegistry(ports.Workspace.Canvas, ports.Media.Catalog, ports.Execution.Skills, ports.Media.Media, memoryService, videoAnalyzer, imagePreparer).
 		WithKnowledge(ports.Execution.Knowledge).
-		WithMediaAssets(ports.Media.Assets)
+		WithMediaAssets(ports.Media.Assets).
+		WithAnchorCards(ports.Execution.AnchorCards).
+		WithLocalBridge(ports.Execution.LocalBridge)
 	svc.waitingEng = waiting.NewEngine(waiting.EngineDeps{
 		Store:  waitingStoreAdapter{Store: store},
 		Logger: logger,
@@ -141,7 +143,7 @@ func NewService(db *gorm.DB, ports Ports, cfg Config, logger *slog.Logger, metri
 		waiting.MediaWaiterOptions{
 			Logger: logger,
 			OnPermanentFailure: func(ctx context.Context, card agentdto.ActionCard, taskID string, err error) {
-				failObservedMediaCard(ctx, svc, card, taskID, err)
+				svc.waitingEng.FailObservedMediaCard(ctx, card, taskID, err, svc.finishApprovalWaiting)
 			},
 		},
 	)
@@ -154,16 +156,10 @@ func NewService(db *gorm.DB, ports Ports, cfg Config, logger *slog.Logger, metri
 		LeaseOwner:       cfg.InstanceID,
 		LeaseTTL:         cfg.LeaseTTL,
 		Hooks: mediabatch.Hooks{
-			SubmitItem: svc.submitMediaBatchItem,
-			ReconcileSubmittingItem: func(ctx context.Context, batch *agentmodel.MediaBatch, item *mediabatch.BatchItem) (string, string, string, bool, bool, error) {
-				return reconcileSubmittingBatchItem(ctx, svc, batch, item)
-			},
+			SubmitItem:   svc.submitMediaBatchItem,
 			ObserveItem:  svc.observeMediaBatchItem,
 			EmitProgress: svc.emitMediaBatchProgress,
-			FinishBatchApproval: func(ctx context.Context, batch *agentmodel.MediaBatch, items []mediabatch.BatchItem) {
-				finishMediaBatchApproval(ctx, svc, batch, items)
-			},
-			WakeRun: svc.wakeRunAfterMediaBatch,
+			WakeRun:      svc.wakeRunAfterMediaBatch,
 		},
 	})
 	svc.paymentSvc = payment.New(payment.Deps{
@@ -491,18 +487,30 @@ func (s *Service) CreateRun(ctx context.Context, userID string, req agentdto.Cre
 		}
 		knowledgeState = prompting.BuildFrozenKnowledgeState(hasSystem, userSources, req.Prompt, req.Knowledge)
 	}
+	var localBridgeAvailable bool
+	if s.ports.Execution.LocalBridge != nil {
+		hasDevices, bridgeErr := s.ports.Execution.LocalBridge.HasActiveDevices(ctx, userID)
+		if bridgeErr != nil {
+			s.logger.Warn("check local bridge active devices failed", "user_id", userID, "err", bridgeErr)
+		} else {
+			localBridgeAvailable = hasDevices
+		}
+	}
+	candidateCardsEnabled := runContextData.CandidateCardsEnabled
 	state := &runState{
 		Prompt: req.Prompt, References: req.References,
-		SelectedNodeIDs:     uniqueNonEmpty(req.SelectedNodeIDs),
-		SkillPool:           skillPool.Entries,
-		PinnedSkillIDs:      skillPool.PinnedIDs,
-		MentionedSkillIDs:   skillPool.MentionedIDs,
-		SkillHints:          skillPool.Hints,
-		Knowledge:           knowledgeState,
-		AgentState:          restoredState,
-		EnableVideoAnalysis: req.EnableVideoAnalysis,
-		MemoryMode:          runContextData.MemoryMode,
-		ThinkingLevel:       thinkingLevel, UserThinkingLevel: thinkingLevel,
+		SelectedNodeIDs:       uniqueNonEmpty(req.SelectedNodeIDs),
+		SkillPool:             skillPool.Entries,
+		PinnedSkillIDs:        skillPool.PinnedIDs,
+		MentionedSkillIDs:     skillPool.MentionedIDs,
+		SkillHints:            skillPool.Hints,
+		Knowledge:             knowledgeState,
+		AgentState:            restoredState,
+		EnableVideoAnalysis:   req.EnableVideoAnalysis,
+		LocalBridgeAvailable:  localBridgeAvailable,
+		MemoryMode:            runContextData.MemoryMode,
+		CandidateCardsEnabled: &candidateCardsEnabled,
+		ThinkingLevel:         thinkingLevel, UserThinkingLevel: thinkingLevel,
 		Model: resolvedModel, RouteID: resolvedModel.RouteID,
 	}
 	now := time.Now().UTC()
@@ -646,9 +654,9 @@ func (s *Service) recordRunMetric(status string) {
 	recordRunMetric(s.metrics, status)
 }
 
-func (s *Service) recordNodeStart(result, reason string) {
-	if s.metrics != nil && s.metrics.AgentNodeStarts != nil {
-		s.metrics.AgentNodeStarts.WithLabelValues(result, reason).Inc()
+func recordNodeStartMetric(metrics *observability.Metrics, result, reason string) {
+	if metrics != nil && metrics.AgentNodeStarts != nil {
+		metrics.AgentNodeStarts.WithLabelValues(result, reason).Inc()
 	}
 }
 

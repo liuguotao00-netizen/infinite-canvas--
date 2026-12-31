@@ -7,6 +7,7 @@ import (
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/anchorcard"
 )
 
 const (
@@ -16,6 +17,8 @@ const (
 	MaxCanvasContextConnections = 240
 	// MaxCanvasContextTasks 限制写入系统提示词的任务摘要数量上限，避免大型画布导致上下文爆炸。
 	MaxCanvasContextTasks = 120
+	// MaxCanvasContextAnchorCards 限制顶层锚点卡索引条数上限。
+	MaxCanvasContextAnchorCards = 40
 )
 
 // CanvasContextInput 是构造当前真实画布上下文 JSON 所需的全部纯数据输入。
@@ -59,9 +62,10 @@ func BuildCanvasContextJSON(input CanvasContextInput) string {
 	}
 	for _, node := range project.Nodes {
 		id := strVal(node["id"])
+		nodeType := strVal(node["type"])
 		meta := mapFieldAny(node, "metadata")
 		status := strVal(meta["status"])
-		if status == "loading" || status == "error" {
+		if status == "loading" || status == "error" || nodeType == "character" || nodeType == "product" {
 			prioritized[id] = true
 		}
 	}
@@ -98,6 +102,16 @@ func BuildCanvasContextJSON(input CanvasContextInput) string {
 		}
 	}
 
+	anchorIndex := make([]anchorcard.IndexEntry, 0, 8)
+	for _, node := range project.Nodes {
+		if len(anchorIndex) >= MaxCanvasContextAnchorCards {
+			break
+		}
+		if entry, ok := anchorcard.BuildIndexEntry(node); ok {
+			anchorIndex = append(anchorIndex, entry)
+		}
+	}
+
 	tasks := selectCanvasContextTasks(project.Nodes, MaxCanvasContextTasks)
 	generation := input.GenerationConfig
 	if generation == nil {
@@ -116,6 +130,9 @@ func BuildCanvasContextJSON(input CanvasContextInput) string {
 		"connections":     connections,
 		"generation":      generation,
 		"tasks":           tasks,
+	}
+	if len(anchorIndex) > 0 {
+		payload["anchorCardIndex"] = anchorIndex
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -175,12 +192,36 @@ func canvasContextNode(node map[string]any) map[string]any {
 	out := map[string]any{
 		"id": strVal(node["id"]), "type": nodeType, "title": strVal(node["title"]),
 	}
-	if nodeType == "text" {
+	switch nodeType {
+	case "text":
 		out["text"] = kernel.TruncateRunes(content, 4000)
-	} else if content != "" {
-		out["hasMedia"] = true
-		if !strings.HasPrefix(content, "data:") {
-			out["mediaUrl"] = content
+	case "product":
+		// 商品卡 metadata.content 仅存卡片文字摘要，严禁误判为 mediaUrl；直接结构化投影已核对规格与卖点供首轮消费。
+		card, _ := anchorcard.ProductFromNode(node)
+		activeImgs := anchorcard.ActiveImagesFromProduct(card)
+		out["hasMedia"] = len(activeImgs) > 0
+		out["activeImageCount"] = len(activeImgs)
+		out["productCard"] = compactProductCardProjection(card)
+		if sourceCardID := strVal(meta["sourceCardId"]); sourceCardID != "" {
+			out["sourceCardId"] = sourceCardID
+		}
+	case "character":
+		// 角色卡 metadata.content 仅存卡片文字摘要，严禁误判为 mediaUrl；直接结构化投影造型、锁词与声音画像。
+		card, _ := anchorcard.CharacterFromNode(node)
+		activeImgs := anchorcard.ActiveImagesFromCharacter(card)
+		_, hasVoice := anchorcard.VoiceSampleFromNode(node)
+		out["hasMedia"] = len(activeImgs) > 0
+		out["activeImageCount"] = len(activeImgs)
+		out["characterCard"] = compactCharacterCardProjection(card, hasVoice)
+		if sourceCardID := strVal(meta["sourceCardId"]); sourceCardID != "" {
+			out["sourceCardId"] = sourceCardID
+		}
+	default:
+		if content != "" {
+			out["hasMedia"] = true
+			if !strings.HasPrefix(content, "data:") {
+				out["mediaUrl"] = content
+			}
 		}
 	}
 	for _, key := range []string{"status", "model", "size", "seconds", "generateAudio", "progress", "errorDetails", "groupId", "taskId"} {
@@ -198,4 +239,79 @@ func canvasContextNode(node map[string]any) map[string]any {
 	}
 	out["prompt"] = kernel.TruncateRunes(prompt, 4000)
 	return out
+}
+
+func compactProductCardProjection(card anchorcard.ProductCard) map[string]any {
+	sellingPoints := make([]string, 0, min(len(card.SellingPoints), 20))
+	for i, sp := range card.SellingPoints {
+		if i >= 20 {
+			break
+		}
+		if clean := kernel.TruncateRunes(strings.TrimSpace(sp), 200); clean != "" {
+			sellingPoints = append(sellingPoints, clean)
+		}
+	}
+	proj := map[string]any{
+		"name":          kernel.TruncateRunes(card.Name, 200),
+		"sellingPoints": sellingPoints,
+	}
+	if card.VisualAnchor != "" {
+		proj["visualAnchor"] = kernel.TruncateRunes(card.VisualAnchor, 600)
+	}
+	if card.VerifiedSpecs != "" {
+		proj["verifiedSpecs"] = kernel.TruncateRunes(card.VerifiedSpecs, 600)
+	}
+	if card.AvoidClaims != "" {
+		proj["avoidClaims"] = kernel.TruncateRunes(card.AvoidClaims, 600)
+	}
+	return proj
+}
+
+func compactCharacterCardProjection(card anchorcard.CharacterCard, hasVoiceSample bool) map[string]any {
+	selectedOutfit := ""
+	for _, o := range card.Outfits {
+		if o.ID == card.SelectedOutfitID {
+			selectedOutfit = kernel.FirstNonEmpty(o.Label, o.ID)
+			break
+		}
+	}
+	proj := map[string]any{
+		"name":           kernel.TruncateRunes(card.Name, 200),
+		"hasVoiceSample": hasVoiceSample,
+	}
+	if len(card.Aliases) > 0 {
+		aliases := make([]string, 0, min(len(card.Aliases), anchorcard.MaxAliases))
+		for _, a := range card.Aliases {
+			if clean := kernel.TruncateRunes(strings.TrimSpace(a), 80); clean != "" {
+				aliases = append(aliases, clean)
+			}
+		}
+		if len(aliases) > 0 {
+			proj["aliases"] = aliases
+		}
+	}
+	for _, kv := range []struct {
+		key   string
+		val   string
+		limit int
+	}{
+		{"role", card.Role, 120},
+		{"gender", card.Gender, 40},
+		{"age", card.Age, 60},
+		{"personality", card.Personality, 400},
+		{"appearance", card.Appearance, 600},
+		{"bodyStyle", card.BodyStyle, 300},
+		{"clothing", card.Clothing, 400},
+		{"props", card.Props, 300},
+		{"consistencyLock", card.ConsistencyLock, 400},
+		{"selectedOutfit", selectedOutfit, 120},
+		{"voiceName", card.VoiceName, 120},
+		{"voiceLanguage", card.VoiceLanguage, 120},
+		{"voiceTimbre", card.VoiceTimbre, 200},
+	} {
+		if kv.val != "" {
+			proj[kv.key] = kernel.TruncateRunes(kv.val, kv.limit)
+		}
+	}
+	return proj
 }

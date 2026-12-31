@@ -16,17 +16,6 @@ func applyAudioMediaMetadata(metadata, args map[string]any) {
 	}
 }
 
-// audioSpecOptions 提取音频节点生成合同中的专属参数项。
-func audioSpecOptions(metadata map[string]any) map[string]any {
-	options := map[string]any{}
-	for _, key := range []string{"audioVoice", "audioMode", "audioFormat", "audioSpeed", "audioLanguage", "audioDialect", "audioInstructions"} {
-		if value := stringValue(metadata[key]); value != "" {
-			options[key] = value
-		}
-	}
-	return options
-}
-
 // ReconcileMedia 仅对账既有尝试。无论任务是否绑定成功、是否已终态，此路径绝不调用创建端口。
 func (r *Registry) ReconcileMedia(execCtx *ExecContext, nodeID, attempt, bound string) (map[string]any, bool, error) {
 	result := map[string]any{"ok": false, "submitted": false, "reused": true, "nodeId": nodeID, "clientTaskId": attempt, "taskId": bound, "retryable": false, "requiredAction": agentdto.RequiredActionReview}

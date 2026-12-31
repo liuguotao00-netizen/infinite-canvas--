@@ -13,6 +13,7 @@ import (
 	"mfncanvas/internal/modules/agent/repository"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/platform/observability"
 )
 
 var errToolAlreadyTerminal = errors.New("tool call already terminal")
@@ -511,9 +512,16 @@ func cloneResultMap(result map[string]any) map[string]any {
 	return out
 }
 
+// toolTerminalSideEffects 描述工具终态落库事务内的强类型状态副作用，彻底消除 map 魔法键传递。
+type toolTerminalSideEffects struct {
+	MutateRunState func(*runState)
+	CanvasChanged  *agentdto.CanvasChangedPayload
+	ExtraColumns   map[string]any
+}
+
 // writeToolTerminal 是工具 completed/failed/deferred 的唯一终态写入器：
 // 调用行条件 CAS 命中才同事务追加一次事件；冲突方读取已有结果，不重复执行或计数。
-func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, epoch int64, callID, name string, result map[string]any, extraUpdates map[string]any) (map[string]any, bool, error) {
+func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, epoch int64, callID, name string, result map[string]any, effects *toolTerminalSideEffects) (map[string]any, bool, error) {
 	if result == nil {
 		result = agentservice.ToolErrorResult("tool_result_missing", "工具没有返回明确结果", agentdto.ErrorClassInternal, agentdto.RequiredActionReportToUser)
 	}
@@ -532,8 +540,8 @@ func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, ep
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			if mutateFn, ok := extraUpdates["__mutate_state"].(func(*runState)); ok && mutateFn != nil {
-				mutateFn(state)
+			if effects != nil && effects.MutateRunState != nil {
+				effects.MutateRunState(state)
 			}
 			class = agentservice.ClassifyToolResult(result)
 			var meta *toolCorrectionMeta
@@ -596,11 +604,13 @@ func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, ep
 				return nil, errToolAlreadyTerminal
 			}
 			updates := map[string]any{"state_json": encodeRunState(state)}
-			for key, value := range extraUpdates {
-				if key == "state_json" || strings.HasPrefix(key, "__") {
-					continue
+			if effects != nil {
+				for key, value := range effects.ExtraColumns {
+					if key == "state_json" {
+						continue
+					}
+					updates[key] = value
 				}
-				updates[key] = value
 			}
 			switch class.Status {
 			case agentdto.ToolStatusCompleted:
@@ -648,7 +658,7 @@ func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, ep
 		return nil, false, err
 	}
 	if applied {
-		s.recordToolOutcomeMetric(finalClass)
+		recordToolOutcomeMetric(s.metrics, finalClass)
 	}
 	if actual == nil {
 		actual = result
@@ -656,18 +666,18 @@ func (s *Service) writeToolTerminal(ctx context.Context, runID, owner string, ep
 	return actual, applied, nil
 }
 
-func (s *Service) recordToolOutcomeMetric(class agentservice.ToolClassification) {
-	if s.metrics == nil {
+func recordToolOutcomeMetric(metrics *observability.Metrics, class agentservice.ToolClassification) {
+	if metrics == nil {
 		return
 	}
-	if s.metrics.AgentToolOutcomes != nil {
-		s.metrics.AgentToolOutcomes.WithLabelValues(class.Status).Inc()
+	if metrics.AgentToolOutcomes != nil {
+		metrics.AgentToolOutcomes.WithLabelValues(class.Status).Inc()
 	}
-	if class.Status == agentdto.ToolStatusFailed && s.metrics.AgentToolErrorClasses != nil {
+	if class.Status == agentdto.ToolStatusFailed && metrics.AgentToolErrorClasses != nil {
 		errorClass := class.ErrorClass
 		if errorClass == "" {
 			errorClass = agentdto.ErrorClassUnknown
 		}
-		s.metrics.AgentToolErrorClasses.WithLabelValues(sanitizeMetricLabel(errorClass, agentdto.ErrorClassUnknown)).Inc()
+		metrics.AgentToolErrorClasses.WithLabelValues(sanitizeMetricLabel(errorClass, agentdto.ErrorClassUnknown)).Inc()
 	}
 }

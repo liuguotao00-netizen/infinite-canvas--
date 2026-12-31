@@ -430,3 +430,79 @@ func TestMergeExternalLimits(t *testing.T) {
 		t.Fatalf("已收紧可选上限遇请求0应保持5且不额外拦截: lim=%d changed=%v confirm=%v", lim, changed, confirm)
 	}
 }
+
+func TestMediaArgsFromFrozenPreservesCleanPromptAndVideoExtendedOptionsOnModelSwitch(t *testing.T) {
+	anchorBlock := "【角色锚点】黑发少女"
+	cleanPrompt := "站在雨夜霓虹街头回眸"
+	cmd := Command{
+		Args: map[string]any{
+			"nodeId":          "v-1",
+			"prompt":          cleanPrompt,
+			"promptExtend":    true,
+			"outputFormat":    "mov",
+			"cameraFixed":     true,
+			"returnLastFrame": true,
+		},
+		Request: agentdto.MediaTaskRequest{
+			NodeID: "v-1",
+			Prompt: anchorBlock + "\n\n" + cleanPrompt,
+			Selection: agentdto.ModelSelection{
+				LogicalModelID: "lm-video-old",
+			},
+			Options: map[string]any{
+				"promptExtend":    true,
+				"outputFormat":    "mov",
+				"cameraFixed":     true,
+				"returnLastFrame": true,
+			},
+		},
+	}
+	args := MediaArgsFromFrozen("generate_video", cmd, agentdto.CanvasProjectSnapshot{ID: "p1"})
+	if got := stringValue(args["prompt"]); got != cleanPrompt {
+		t.Fatalf("MediaArgsFromFrozen 不应把拼接了锚点锁词的 Request.Prompt 覆盖干净原文: got=%q want=%q", got, cleanPrompt)
+	}
+
+	// 验证模型切换时清空未显式指定的 4 项视频扩展偏好，且 cloneMediaPreference / isZeroMediaPreference 正确处理这 4 项。
+	tBool := true
+	basePref := agentdto.MediaPreference{
+		LogicalModelID:  "lm-video-old",
+		PromptExtend:    &tBool,
+		OutputFormat:    "mov",
+		CameraFixed:     &tBool,
+		ReturnLastFrame: &tBool,
+	}
+	cloned := cloneMediaPreference(basePref)
+	*cloned.PromptExtend = false
+	*cloned.CameraFixed = false
+	*cloned.ReturnLastFrame = false
+	if !*basePref.PromptExtend || !*basePref.CameraFixed || !*basePref.ReturnLastFrame {
+		t.Fatal("cloneMediaPreference 必须深拷贝 PromptExtend/CameraFixed/ReturnLastFrame 指针")
+	}
+	if isZeroMediaPreference(agentdto.MediaPreference{PromptExtend: &tBool}) ||
+		isZeroMediaPreference(agentdto.MediaPreference{OutputFormat: "mp4"}) ||
+		isZeroMediaPreference(agentdto.MediaPreference{CameraFixed: &tBool}) ||
+		isZeroMediaPreference(agentdto.MediaPreference{ReturnLastFrame: &tBool}) {
+		t.Fatal("isZeroMediaPreference 必须将 4 项视频扩展参数视为非零偏好")
+	}
+
+	allowed := mediaToolAllowedProperties("generate_video")
+	nextSel := ApplyMediaRevision(
+		"generate_video",
+		allowed,
+		args,
+		map[string]any{"logicalModelId": "lm-video-new"},
+		nil,
+		agentdto.ModelSelection{LogicalModelID: "lm-video-old", Media: map[string]agentdto.MediaPreference{"video": basePref}},
+		cmd.Request.Options,
+		"v-1",
+	)
+	nextPref := nextSel.Media["video"]
+	if nextPref.PromptExtend != nil || nextPref.OutputFormat != "" || nextPref.CameraFixed != nil || nextPref.ReturnLastFrame != nil {
+		t.Fatalf("切换视频模型后应清理未显式覆盖的旧模型 4 项扩展偏好: %+v", nextPref)
+	}
+	for _, key := range []string{"promptExtend", "outputFormat", "cameraFixed", "returnLastFrame"} {
+		if _, exists := args[key]; exists {
+			t.Fatalf("切换视频模型后应清理 args[%s]: %+v", key, args)
+		}
+	}
+}

@@ -32,83 +32,35 @@ func (s *Service) submitMediaBatchItem(ctx context.Context, batch *agentmodel.Me
 	if s.ports.Workspace.Canvas == nil {
 		return "", errors.New("画布服务未配置")
 	}
-	cleanOpts := mediabatch.CleanMediaOptions(item.Options)
-	if item.SpecHash != "" {
-		currentSpec := mediabatch.ComputeSpecHash(item.NodeID, batch.Mode, item.Prompt, item.DurationSeconds, cleanOpts, item.SourceNodeIDs)
-		if currentSpec != item.SpecHash {
-			return "", errors.New("批量条目规格已变化，未提交")
-		}
-	}
-	sourceIDs := item.SourceNodeIDs
-	if sourceIDs == nil {
-		sourceIDs = []string{}
-	}
-	args := map[string]any{
-		"nodeId":        item.NodeID,
-		"prompt":        item.Prompt,
-		"sourceNodeIds": sourceIDs,
-	}
-	for k, v := range cleanOpts {
-		args[k] = v
-	}
-	if batch.Mode == "video" && item.DurationSeconds > 0 {
-		args["seconds"] = item.DurationSeconds
-	}
-	if logicalID := strings.TrimSpace(item.Selection.LogicalModelID); logicalID != "" {
-		args["logicalModelId"] = logicalID
-	} else if ch, mk := strings.TrimSpace(item.Selection.ChannelID), strings.TrimSpace(item.Selection.ModelKey); ch != "" && mk != "" {
-		args["channelId"] = ch
-		args["modelKey"] = mk
-	}
-	toolName := map[string]string{
-		"image": "generate_image",
-		"video": "generate_video",
-		"audio": "generate_audio",
-	}[batch.Mode]
-	if toolName == "" {
-		return "", errors.New("无效的批量模式")
-	}
-	preview, err := (servicePaymentExecutor{svc: s}).PreviewMedia(ctx, payment.MediaPreviewInput{
-		Parent: agentdto.ActionIntent{
-			UserID:    batch.UserID,
-			ProjectID: batch.ProjectID,
-			RunID:     batch.RunID,
-			CallID:    fmt.Sprintf("%s:item:%d:%d", batch.CallID, item.Index, item.Attempts),
-		},
-		Tool:      toolName,
-		Selection: item.Selection,
-		Args:      args,
-	})
+	toolName, args, err := mediabatch.BuildItemToolArgs(batch.Mode, item)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(preview.Request.Mode) == "" && strings.TrimSpace(preview.Request.Prompt) == "" {
-		msg := stringValue(preview.Result["message"])
-		if msg == "" {
-			msg = "提交前预检未通过"
-		}
-		return "", errors.New(msg)
-	}
-	req := preview.Request
-	// 严格使用 Runner 预先 CAS 落盘的稳定 ClientTaskID，并同步对齐画布占位操作里的 metadata.clientTaskId，
-	// 保证画布节点、生成任务与批次条目三处 ClientTaskID 唯一一致，确保 ReconcileMedia 与崩溃恢复对账命中。
 	clientTaskID := strings.TrimSpace(item.ClientTaskID)
 	if clientTaskID == "" {
 		clientTaskID = fmt.Sprintf("batch:%s:%d:%d", batch.ID, item.Index, item.Attempts)
 		item.ClientTaskID = clientTaskID
 	}
+	if item.Attempts > 1 {
+		resetStaleRetryLoadingNode(ctx, s.ports.Workspace.Canvas, batch, item.NodeID, item.Index, clientTaskID)
+	}
+	preview, err := (servicePaymentExecutor{svc: s}).PreviewMedia(ctx, payment.MediaPreviewInput{
+		Parent: agentdto.ActionIntent{
+			UserID: batch.UserID, ProjectID: batch.ProjectID, RunID: batch.RunID,
+			CallID: fmt.Sprintf("%s:item:%d:%d", batch.CallID, item.Index, item.Attempts),
+		},
+		Tool: toolName, Selection: item.Selection, Args: args,
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(preview.Request.Mode) == "" && strings.TrimSpace(preview.Request.Prompt) == "" {
+		return "", errors.New(kernel.FirstNonEmpty(stringValue(preview.Result["message"]), "提交前预检未通过"))
+	}
+	req := preview.Request
 	req.IdempotencyKey = clientTaskID
 	req.ClientTaskID = clientTaskID
-	for _, op := range preview.Operations {
-		if op["type"] != "patch_node" {
-			continue
-		}
-		if patch, ok := op["patch"].(map[string]any); ok {
-			if _, hasKey := patch["metadata.clientTaskId"]; hasKey {
-				patch["metadata.clientTaskId"] = clientTaskID
-			}
-		}
-	}
+	mediabatch.AlignPreviewOperations(preview.Operations, clientTaskID, item.CreateNode)
 	price, err := s.ports.Media.Media.QuoteMedia(ctx, req)
 	if err != nil {
 		return "", err
@@ -127,7 +79,17 @@ func (s *Service) submitMediaBatchItem(ctx context.Context, batch *agentmodel.Me
 	if err := s.verifyBatchItemTurnBudget(ctx, batch, item, price); err != nil {
 		return "", err
 	}
-	// 严格在数据库事务外读取画布并校验操作前置条件，严禁在 req.Consume 事务内嵌套调用 Canvas.GetProject。
+	// 外部批次（RunID==""）将关联的外部 TurnBudget 写入建单请求，使累计积分/任务数/视频秒数真实计入 TurnUsage 账本。
+	if strings.TrimSpace(batch.RunID) == "" {
+		if extBudget, found, bErr := s.store.GetTurnBudget(ctx, agentdto.ExternalTurnBudgetScopeKey(batch.UserID, batch.ProjectID, batch.ConversationID)); bErr == nil && found && extBudget != nil {
+			req.AgentTurnID = strings.TrimSpace(extBudget.AgentTurnID)
+			if extBudget.MaxCreditsMicrocredits > 0 {
+				req.MaxCredits = float64(extBudget.MaxCreditsMicrocredits) / 1_000_000
+			}
+			req.MaxGenerationTasks = extBudget.MaxGenerationTasks
+			req.MaxVideoSeconds = extBudget.MaxVideoSeconds
+		}
+	}
 	var baseRevision int64
 	if len(preview.Operations) > 0 {
 		snap, getErr := s.ports.Workspace.Canvas.GetProject(ctx, batch.UserID, batch.ProjectID)
@@ -152,25 +114,54 @@ func (s *Service) submitMediaBatchItem(ctx context.Context, batch *agentmodel.Me
 			canvasUnit.NotifyCommitted(ctx, batch.UserID, batch.ProjectID)
 		}
 	}
-	res, err := s.ports.Media.Media.CreateAndWaitTask(ctx, req, func(id string) {
-		createdTaskID = strings.TrimSpace(id)
-	})
+	res, err := s.ports.Media.Media.CreateAndWaitTask(ctx, req, func(id string) { createdTaskID = strings.TrimSpace(id) })
 	if err != nil {
+		item.CanAutoRetry, item.ForbidAutoRetry = mediabatch.ClassifyTaskFactsAutoRetry(res.TaskFacts, res.Billing, res.Error)
 		return "", err
 	}
 	taskID := kernel.FirstNonEmpty(createdTaskID, strings.TrimSpace(res.TaskID))
 	if taskID == "" {
+		item.CanAutoRetry, item.ForbidAutoRetry = mediabatch.ClassifyTaskFactsAutoRetry(res.TaskFacts, res.Billing, res.Error)
 		return "", errors.New(kernel.FirstNonEmpty(res.Error, "未返回任务 ID"))
 	}
-	if incErr := (paymentStoreAdapter{Store: s.store}).IncrementRunMediaCountTx(ctx, batch.RunID, 1, item.DurationSeconds); incErr != nil {
-		s.logger.Warn("increment run media count after batch item submit failed", "run_id", batch.RunID, "batch_id", batch.ID, "err", incErr)
+	if strings.TrimSpace(batch.RunID) != "" {
+		if incErr := (paymentStoreAdapter{Store: s.store}).IncrementRunMediaCountTx(ctx, batch.RunID, 1, item.DurationSeconds); incErr != nil {
+			s.logger.Warn("increment run media count after batch item submit failed", "run_id", batch.RunID, "batch_id", batch.ID, "err", incErr)
+		}
 	}
 	return taskID, nil
 }
 
 // verifyBatchItemTurnBudget 在批量单条提交前复核 Run 存活态与轮次预算（积分、任务数、视频秒数）。
+// 外部无内部 Run 的批次同样读取对应的外部 TurnBudget + TurnUsage 累计账本，防止多批并发击穿会话硬上限。
 func (s *Service) verifyBatchItemTurnBudget(ctx context.Context, batch *agentmodel.MediaBatch, item *mediabatch.BatchItem, price agentdto.MediaPrice) error {
-	if batch == nil || strings.TrimSpace(batch.RunID) == "" {
+	if batch == nil {
+		return nil
+	}
+	if strings.TrimSpace(batch.RunID) == "" {
+		scopeKey := agentdto.ExternalTurnBudgetScopeKey(batch.UserID, batch.ProjectID, batch.ConversationID)
+		extBudget, found, err := s.store.GetTurnBudget(ctx, scopeKey)
+		if err != nil {
+			return err
+		}
+		if !found || extBudget == nil {
+			return nil
+		}
+		if s.ports.Media.Usage != nil && strings.TrimSpace(extBudget.AgentTurnID) != "" {
+			usage, usageErr := s.ports.Media.Usage.TurnUsage(ctx, batch.UserID, extBudget.AgentTurnID)
+			if usageErr != nil {
+				return errors.New("无法核实本轮外部积分预算占用")
+			}
+			if extBudget.MaxGenerationTasks > 0 && usage.MediaTasks >= extBudget.MaxGenerationTasks {
+				return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "本轮生成任务数量上限已用尽")
+			}
+			if extBudget.MaxVideoSeconds > 0 && item.DurationSeconds > 0 && usage.VideoSeconds+item.DurationSeconds > extBudget.MaxVideoSeconds {
+				return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "本轮视频生成总秒数超出上限")
+			}
+			if !price.IsFree() && extBudget.MaxCreditsMicrocredits > 0 && usage.HeldCreditsMicrocredits+price.ReservedAmount > extBudget.MaxCreditsMicrocredits {
+				return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "本轮积分预算不足，未提交")
+			}
+		}
 		return nil
 	}
 	run, found, err := s.store.GetRun(ctx, batch.RunID)
@@ -180,8 +171,7 @@ func (s *Service) verifyBatchItemTurnBudget(ctx context.Context, batch *agentmod
 	if !found || run == nil || agentservice.IsTerminalStatus(run.Status) {
 		return errors.New("所属 Run 已结束，停止提交新条目")
 	}
-	state, parseErr := parseRunState(run.StateJSON)
-	if parseErr == nil && state != nil {
+	if state, parseErr := parseRunState(run.StateJSON); parseErr == nil && state != nil {
 		if run.MaxGenerationTasks > 0 && state.GeneratedMediaTasks >= run.MaxGenerationTasks {
 			return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "本轮生成任务数量上限已用尽")
 		}
@@ -190,8 +180,7 @@ func (s *Service) verifyBatchItemTurnBudget(ctx context.Context, batch *agentmod
 		}
 	}
 	if !price.IsFree() && run.MaxCredits > 0 && s.ports.Media.Usage != nil && strings.TrimSpace(run.AgentTurnID) != "" {
-		maxMicro, convErr := agentbudget.CreditsToMicrocredits(run.MaxCredits)
-		if convErr == nil && maxMicro > 0 {
+		if maxMicro, convErr := agentbudget.CreditsToMicrocredits(run.MaxCredits); convErr == nil && maxMicro > 0 {
 			usage, usageErr := s.ports.Media.Usage.TurnUsage(ctx, batch.UserID, run.AgentTurnID)
 			if usageErr != nil {
 				return errors.New("无法核实本轮积分预算占用")
@@ -212,11 +201,7 @@ func (s *Service) observeMediaBatchItem(ctx context.Context, batch *agentmodel.M
 	}
 	attemptKey := kernel.FirstNonEmpty(strings.TrimSpace(item.ClientTaskID), fmt.Sprintf("batch:%s:%d:%d", batch.ID, item.Index, item.Attempts))
 	ec := &tools.ExecContext{
-		Ctx:       ctx,
-		UserID:    batch.UserID,
-		ProjectID: batch.ProjectID,
-		RunID:     batch.RunID,
-		// 按批次/条目/尝试/任务隔离 CallID，防止不同条目或与建单阶段碰撞画布 mutationID 幂等收据。
+		Ctx: ctx, UserID: batch.UserID, ProjectID: batch.ProjectID, RunID: batch.RunID,
 		CallID: fmt.Sprintf("observe:%s:%d:%d:%s", batch.ID, item.Index, item.Attempts, taskID),
 	}
 	res, _, err := s.registry.ReconcileMedia(ec, item.NodeID, attemptKey, taskID)
@@ -230,125 +215,8 @@ func (s *Service) observeMediaBatchItem(ctx context.Context, batch *agentmodel.M
 		return agentdto.MediaBatchItemSucceeded, "", true, nil
 	}
 	errMsg := kernel.FirstNonEmpty(stringValue(res["message"]), stringValue(res["code"]), "媒体任务未成功")
+	item.CanAutoRetry, item.ForbidAutoRetry = mediabatch.ClassifyTaskFactsAutoRetry(mapFromAny(res["taskFacts"]), mapFromAny(res["billing"]), stringValue(res["code"])+" "+errMsg)
 	return agentdto.MediaBatchItemFailed, errMsg, true, nil
-}
-
-// emitMediaBatchProgress 将全量或增量 media_batch_progress 事件追加到 Run 事件流并广播。
-func (s *Service) emitMediaBatchProgress(ctx context.Context, runID string, payload agentdto.MediaBatchProgressPayload) {
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		return
-	}
-	err := s.store.Transaction(ctx, func(tx *repository.Store) error {
-		if lockErr := tx.LockRunForEvents(ctx, runID); lockErr != nil {
-			return lockErr
-		}
-		return appendRunEventTx(ctx, tx, runID, agentdto.EventMediaBatchProgress, payload)
-	})
-	if err != nil {
-		s.logger.Warn("append media_batch_progress failed", "run_id", runID, "batch_id", payload.BatchID, "err", err)
-		return
-	}
-	s.broker.Publish(runID)
-}
-
-// wakeRunAfterMediaBatch 在 canary_done 或 done 时把批次汇总结果写入活跃等待调用并唤醒未终态 Run；
-// 优先按 batch_id 定位当前活跃 WaitingCall（兼容 media_batch_control continue/retry 新建的等待行），
-// 严格校验 UpdateRunCAS ok，冲突时回滚绝不发孤立事件；若 Run 已取消/失败则绝不唤醒。
-func (s *Service) wakeRunAfterMediaBatch(ctx context.Context, batch *agentmodel.MediaBatch, reason string) {
-	if batch == nil || strings.TrimSpace(batch.RunID) == "" {
-		return
-	}
-	run, found, err := s.store.GetRun(ctx, batch.RunID)
-	if err != nil || !found || run == nil || agentservice.IsTerminalStatus(run.Status) {
-		return
-	}
-	w, wFound, err := s.store.GetActiveWaitingCallByBatch(ctx, batch.ID)
-	if err != nil {
-		return
-	}
-	if !wFound || w == nil {
-		w, wFound, err = s.store.GetWaitingCallByRunCall(ctx, batch.RunID, batch.CallID)
-		if err != nil || !wFound || w == nil {
-			return
-		}
-	}
-	items, _ := mediabatch.DecodeItems(batch.ItemsJSON)
-	summary := map[string]any{
-		"ok":       true,
-		"batchId":  batch.ID,
-		"phase":    batch.Phase,
-		"reason":   reason,
-		"progress": mediabatch.BuildProgressPayload(batch, items),
-	}
-	resume := agentdto.WorkResumePayload{
-		WaitingCallID: w.ID,
-		CallID:        w.CallID,
-		Tool:          w.ToolName,
-		Kind:          agentdto.WaitingCallKindMediaBatch,
-		FormID:        w.FormID,
-		FormVersion:   w.FormVersion,
-		Approval: &agentdto.ApprovalResumePayload{
-			ApprovalID: batch.ApprovalID,
-			Tool:       w.ToolName,
-			Stage:      "media",
-			Decision:   "approved",
-			Executed:   true,
-			Outcome:    agentdto.ToolOutcomeCompleted,
-			Result:     summary,
-		},
-	}
-	rawResume, _ := json.Marshal(resume)
-	now := time.Now().UTC()
-	var wake bool
-	txErr := s.store.Transaction(ctx, func(tx *repository.Store) error {
-		if err := tx.LockRunForEvents(ctx, run.ID); err != nil {
-			return err
-		}
-		latest, ok, err := tx.GetRun(ctx, run.ID)
-		if err != nil || !ok || latest == nil || agentservice.IsTerminalStatus(latest.Status) {
-			return err
-		}
-		marked, err := tx.MarkWaitingCallReady(ctx, w.ID, w.FormID, w.FormVersion, string(rawResume), now)
-		if err != nil || !marked {
-			return err
-		}
-		emit := func(kind string, payload any) error {
-			return appendRunEventAtTx(ctx, tx, latest.ID, kind, payload, now)
-		}
-		if _, err := s.finalizeWaitingToolCallTx(ctx, tx, latest.ID, w, string(rawResume), latest.LeaseEpoch, emit, now); err != nil {
-			return err
-		}
-		if agentservice.IsWaitingStatus(latest.Status) && latest.WaitingCallID == w.ID {
-			if err := emit(agentdto.EventRunStatus, agentdto.RunStatusPayload{
-				Status:   agentdto.RunStatusQueued,
-				Revision: latest.Revision + 1,
-			}); err != nil {
-				return err
-			}
-			updated, casErr := tx.UpdateRunCAS(ctx, latest.ID, latest.Revision, map[string]any{
-				"status":     agentdto.RunStatusQueued,
-				"revision":   latest.Revision + 1,
-				"updated_at": now,
-			})
-			if casErr != nil {
-				return casErr
-			}
-			if !updated {
-				return ErrStaleLease
-			}
-			wake = true
-		}
-		return nil
-	})
-	if txErr != nil {
-		s.logger.Warn("wake run after media batch failed", "run_id", run.ID, "batch_id", batch.ID, "err", txErr)
-		return
-	}
-	if wake {
-		s.broker.Publish(run.ID)
-		s.scheduleResumeRun(run.ID)
-	}
 }
 
 // executeMediaBatchTool 处理 Bridge /tool 的 generate_media_batch 调用。
@@ -369,6 +237,7 @@ func (s *Service) executeMediaBatchTool(
 	rawArgs, _ := json.Marshal(args)
 	var decoded struct {
 		Mode              string                        `json:"mode"`
+		GroupTitle        string                        `json:"groupTitle"`
 		Items             []mediabatch.PrepareItemInput `json:"items"`
 		Concurrency       int                           `json:"concurrency"`
 		Canary            bool                          `json:"canary"`
@@ -394,12 +263,14 @@ func (s *Service) executeMediaBatchTool(
 		return s.finishToolFailureResult(ctx, fence, callID, "generate_media_batch", res, nil)
 	}
 	approvalID := "apv-" + uuid.NewString()
-	selection := agentdto.ModelSelection{
+	cleanOpts := mediabatch.CleanMediaOptions(args)
+	runMediaPrefs := decodeModelSelection(run.ModelSelectionJSON).Media
+	mediabatch.ApplyVideoPreferenceDefaults(decoded.Mode, cleanOpts, runMediaPrefs)
+	selection := mediabatch.ResolveBatchModelSelection(ctx, s.ports.Media.Catalog, run.UserID, decoded.Mode, runMediaPrefs, agentdto.ModelSelection{
 		LogicalModelID: strings.TrimSpace(decoded.LogicalModelID),
 		ChannelID:      strings.TrimSpace(decoded.ChannelID),
 		ModelKey:       strings.TrimSpace(decoded.ModelKey),
-	}
-	cleanOpts := mediabatch.CleanMediaOptions(args)
+	}, cleanOpts)
 	prepared, err := s.mediaBatch.Prepare(ctx, mediabatch.PrepareInput{
 		UserID:                  run.UserID,
 		ProjectID:               run.ProjectID,
@@ -408,6 +279,7 @@ func (s *Service) executeMediaBatchTool(
 		CallID:                  callID,
 		ApprovalID:              approvalID,
 		Mode:                    decoded.Mode,
+		GroupTitle:              decoded.GroupTitle,
 		Items:                   decoded.Items,
 		Concurrency:             decoded.Concurrency,
 		Canary:                  decoded.Canary,
@@ -440,62 +312,79 @@ func (s *Service) executeMediaBatchTool(
 		return s.finishToolFailureResult(ctx, fence, callID, "generate_media_batch", res, nil)
 	}
 	if authDecision.AutoExecute {
-		if _, actErr := s.activateMediaBatch(ctx, prepared.Batch.ID); actErr != nil {
-			res := agentservice.ToolErrorResult("media_batch_failed", actErr.Error(), agentdto.ErrorClassInternal, agentdto.RequiredActionReportToUser)
-			return s.finishToolFailureResult(ctx, fence, callID, "generate_media_batch", res, nil)
-		}
+		// 严格反转激活顺序（P1-4）：先在 Fenced 事务内校验 RunLeaseFence 并登记 WaitingCall(kind="media_batch")，
+		// 事务提交后再调用 activateMediaBatch 物化画布节点并启动 Runner，杜绝失租场景下的无 Fence 画布脏写。
 		var waitingCall *agentmodel.WaitingCall
 		_, txErr := s.withFencedRunTx(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, func(tx *repository.Store, row *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
 			freshState, parseErr := parseRunState(row.StateJSON)
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			w, waitErr := s.waitingEng.RegisterMediaWaitTx(ctx, waitingStoreAdapter{Store: tx}, waiting.RegisterMediaWaitInput{
-				UserID:         run.UserID,
-				ProjectID:      run.ProjectID,
-				ConversationID: run.ConversationID,
-				Runtime:        "api",
-				Kind:           agentdto.WaitingCallKindMediaBatch,
-				RunID:          run.ID,
-				CallID:         callID,
-				ToolName:       "generate_media_batch",
-				BatchID:        prepared.Batch.ID,
-				ArgumentsJSON:  string(rawArgs),
-				ExpiresAt:      now.Add(6 * time.Hour),
-				Now:            now,
-			})
-			if waitErr != nil {
-				return nil, waitErr
-			}
-			waitingCall = w
-			pending := pendingToolResult(agentdto.ToolPendingWaitingMedia, "批量媒体已自动放行，正在后台并发生成", map[string]any{
-				"batchId": prepared.Batch.ID, "waitingCallId": w.ID, "total": prepared.Batch.TotalItems,
-				"kind": agentdto.WaitingCallKindMediaBatch,
-			})
 			updates, settleErr := s.settlePreviousResumeTx(ctx, tx, row, freshState, emit, now)
 			if settleErr != nil {
 				return nil, settleErr
 			}
-			if _, err := tx.UpdateToolCallPending(ctx, run.ID, callID, w.ID, agentservice.EncodeToolResult(pending), fence.LeaseEpoch); err != nil {
+			w, err := stageMediaBatchWaitingTx(ctx, tx, s.waitingEng, fence.LeaseEpoch, row, freshState, updates, emit, mediaBatchWaitSpec{
+				CallID: callID, ToolName: "generate_media_batch", BatchID: prepared.Batch.ID,
+				ArgumentsJSON: string(rawArgs), Summary: "批量媒体已自动放行，正在后台并发生成",
+				Total: prepared.Batch.TotalItems, Now: now,
+			})
+			if err != nil {
 				return nil, err
 			}
-			if err := emit(agentdto.EventToolPending, agentdto.ToolPendingPayload{
-				CallID: callID, Name: "generate_media_batch", Code: agentdto.ToolPendingWaitingMedia,
-				Summary: "批量媒体已自动放行，正在后台并发生成", WaitingCallID: w.ID, BatchID: prepared.Batch.ID,
-				Kind: agentdto.WaitingCallKindMediaBatch,
-			}); err != nil {
-				return nil, err
-			}
-			if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(w)); err != nil {
-				return nil, err
-			}
-			freshState.WaitingCallID = w.ID
-			updates["waiting_call_id"] = w.ID
-			updates["state_json"] = encodeRunState(freshState)
+			waitingCall = w
 			return updates, nil
 		})
 		if txErr != nil {
 			return agentdto.BridgeToolResponse{}, txErr
+		}
+		if _, actErr := s.activateMediaBatch(ctx, prepared.Batch.ID); actErr != nil {
+			// 使用脱离原请求取消链的独立短超时上下文执行回滚，防止 ctx 取消/超时吞错致 WaitingCall 残留卡死 6 小时。
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cleanupCancel()
+			failNow := time.Now().UTC()
+			for idx := range prepared.Items {
+				prepared.Items[idx].Status = agentdto.MediaBatchItemFailed
+				prepared.Items[idx].Error = actErr.Error()
+				prepared.Items[idx].UpdatedAt = failNow
+			}
+			failedItemsJSON, _ := mediabatch.EncodeItems(prepared.Items)
+			if _, casErr := s.store.UpdateMediaBatchCAS(cleanupCtx, prepared.Batch.ID, prepared.Batch.Revision, map[string]any{
+				"phase":      agentdto.MediaBatchPhaseDone,
+				"items_json": failedItemsJSON,
+				"updated_at": failNow,
+			}); casErr != nil {
+				s.logger.Error("rollback media batch phase after activate failure failed", "run_id", fence.RunID, "batch_id", prepared.Batch.ID, "err", casErr)
+			}
+			if waitingCall != nil {
+				if _, rbErr := s.withFencedRunTx(cleanupCtx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, func(tx *repository.Store, row *agentdto.AgentRun, _ func(string, any) error) (map[string]any, error) {
+					if _, cancelErr := tx.CancelWaitingCall(cleanupCtx, waitingCall.ID, agentdto.WaitingCallStatusCancelled, actErr.Error(), failNow); cancelErr != nil {
+						return nil, cancelErr
+					}
+					updates := map[string]any{}
+					if strings.TrimSpace(row.WaitingCallID) == waitingCall.ID {
+						nextHeadID := ""
+						if _, actives, listErr := s.waitingEng.ActiveWaitingCallsForRun(cleanupCtx, waitingStoreAdapter{Store: tx}, fence.RunID); listErr == nil {
+							for _, activeW := range actives {
+								if activeW.ID != waitingCall.ID {
+									nextHeadID = activeW.ID
+									break
+								}
+							}
+						}
+						updates["waiting_call_id"] = nextHeadID
+						if st, parseErr := parseRunState(row.StateJSON); parseErr == nil && st != nil {
+							st.WaitingCallID = nextHeadID
+							updates["state_json"] = encodeRunState(st)
+						}
+					}
+					return updates, nil
+				}); rbErr != nil {
+					s.logger.Error("rollback media batch waiting call after activate failure failed", "run_id", fence.RunID, "batch_id", prepared.Batch.ID, "waiting_call_id", waitingCall.ID, "err", rbErr)
+				}
+			}
+			res := agentservice.ToolErrorResult("media_batch_failed", actErr.Error(), agentdto.ErrorClassInternal, agentdto.RequiredActionReportToUser)
+			return s.finishToolFailureResult(cleanupCtx, fence, callID, "generate_media_batch", res, nil)
 		}
 		s.mediaBatch.Runner().Start(prepared.Batch.ID)
 		pending := pendingToolResult(agentdto.ToolPendingWaitingMedia, "批量媒体已自动放行，正在后台并发生成", map[string]any{
@@ -590,47 +479,18 @@ func (s *Service) executeMediaBatchControlTool(
 				return nil, commitErr
 			}
 			ctrlRes = committedRes
-			w, waitErr := s.waitingEng.RegisterMediaWaitTx(ctx, waitingStoreAdapter{Store: tx}, waiting.RegisterMediaWaitInput{
-				UserID:         run.UserID,
-				ProjectID:      run.ProjectID,
-				ConversationID: run.ConversationID,
-				Runtime:        "api",
-				Kind:           agentdto.WaitingCallKindMediaBatch,
-				RunID:          run.ID,
-				CallID:         callID,
-				ToolName:       "media_batch_control",
-				BatchID:        ctrlRes.BatchID,
-				ArgumentsJSON:  string(rawArgs),
-				ExpiresAt:      now.Add(6 * time.Hour),
-				Now:            now,
-			})
-			if waitErr != nil {
-				return nil, waitErr
-			}
-			waitingCall = w
-			pending := pendingToolResult(agentdto.ToolPendingWaitingMedia, "批次已继续执行，正在等待完成", map[string]any{
-				"batchId": ctrlRes.BatchID, "waitingCallId": w.ID, "kind": agentdto.WaitingCallKindMediaBatch,
-			})
 			updates, settleErr := s.settlePreviousResumeTx(ctx, tx, row, freshState, emit, now)
 			if settleErr != nil {
 				return nil, settleErr
 			}
-			if _, err := tx.UpdateToolCallPending(ctx, run.ID, callID, w.ID, agentservice.EncodeToolResult(pending), fence.LeaseEpoch); err != nil {
+			w, err := stageMediaBatchWaitingTx(ctx, tx, s.waitingEng, fence.LeaseEpoch, row, freshState, updates, emit, mediaBatchWaitSpec{
+				CallID: callID, ToolName: "media_batch_control", BatchID: ctrlRes.BatchID,
+				ArgumentsJSON: string(rawArgs), Summary: "批次已继续执行，正在等待完成", Now: now,
+			})
+			if err != nil {
 				return nil, err
 			}
-			if err := emit(agentdto.EventToolPending, agentdto.ToolPendingPayload{
-				CallID: callID, Name: "media_batch_control", Code: agentdto.ToolPendingWaitingMedia,
-				Summary: "批次已继续执行，正在等待完成", WaitingCallID: w.ID, BatchID: ctrlRes.BatchID,
-				Kind: agentdto.WaitingCallKindMediaBatch,
-			}); err != nil {
-				return nil, err
-			}
-			if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(w)); err != nil {
-				return nil, err
-			}
-			freshState.WaitingCallID = w.ID
-			updates["waiting_call_id"] = w.ID
-			updates["state_json"] = encodeRunState(freshState)
+			waitingCall = w
 			return updates, nil
 		})
 		if txErr != nil {
@@ -663,4 +523,76 @@ func (s *Service) executeMediaBatchControlTool(
 		return agentdto.BridgeToolResponse{}, writeErr
 	}
 	return toolResponseFromResult(actual, false), nil
+}
+
+type mediaBatchWaitSpec struct {
+	CallID        string
+	ToolName      string
+	BatchID       string
+	ArgumentsJSON string
+	Summary       string
+	Total         int
+	Now           time.Time
+}
+
+// stageMediaBatchWaitingTx 统一登记 media_batch 等待行并写入 tool_pending / waiting_call 与 Run 等待指针。
+func stageMediaBatchWaitingTx(
+	ctx context.Context,
+	tx *repository.Store,
+	waitingEng *waiting.Engine,
+	leaseEpoch int64,
+	row *agentdto.AgentRun,
+	freshState *runState,
+	updates map[string]any,
+	emit func(string, any) error,
+	spec mediaBatchWaitSpec,
+) (*agentmodel.WaitingCall, error) {
+	w, err := waitingEng.RegisterMediaWaitTx(ctx, waitingStoreAdapter{Store: tx}, waiting.RegisterMediaWaitInput{
+		UserID: row.UserID, ProjectID: row.ProjectID, ConversationID: row.ConversationID,
+		Runtime: "api", Kind: agentdto.WaitingCallKindMediaBatch,
+		RunID: row.ID, CallID: spec.CallID, ToolName: spec.ToolName,
+		BatchID: spec.BatchID, ArgumentsJSON: spec.ArgumentsJSON,
+		ExpiresAt: spec.Now.Add(6 * time.Hour), Now: spec.Now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	extra := map[string]any{
+		"batchId": spec.BatchID, "waitingCallId": w.ID, "kind": agentdto.WaitingCallKindMediaBatch,
+	}
+	if spec.Total > 0 {
+		extra["total"] = spec.Total
+	}
+	pending := pendingToolResult(agentdto.ToolPendingWaitingMedia, spec.Summary, extra)
+	if _, err := tx.UpdateToolCallPending(ctx, row.ID, spec.CallID, w.ID, agentservice.EncodeToolResult(pending), leaseEpoch); err != nil {
+		return nil, err
+	}
+	if err := emit(agentdto.EventToolPending, agentdto.ToolPendingPayload{
+		CallID: spec.CallID, Name: spec.ToolName, Code: agentdto.ToolPendingWaitingMedia,
+		Summary: spec.Summary, WaitingCallID: w.ID, BatchID: spec.BatchID,
+		Kind: agentdto.WaitingCallKindMediaBatch,
+	}); err != nil {
+		return nil, err
+	}
+	if err := emit(agentdto.EventWaitingCall, waitingCallEventPayload(w)); err != nil {
+		return nil, err
+	}
+	if !containsString(freshState.WaitingCallIDs, w.ID) {
+		freshState.WaitingCallIDs = append(freshState.WaitingCallIDs, w.ID)
+	}
+	keepHead := false
+	if curID := strings.TrimSpace(row.WaitingCallID); curID != "" && curID != w.ID {
+		if curW, found, loadErr := tx.GetWaitingCallByID(ctx, curID); loadErr == nil && found && curW != nil &&
+			curW.RunID == row.ID && curW.Status == agentdto.WaitingCallStatusWaiting {
+			keepHead = true
+		}
+	}
+	if !keepHead {
+		freshState.WaitingCallID = w.ID
+		updates["waiting_call_id"] = w.ID
+	} else {
+		freshState.WaitingCallID = strings.TrimSpace(row.WaitingCallID)
+	}
+	updates["state_json"] = encodeRunState(freshState)
+	return w, nil
 }

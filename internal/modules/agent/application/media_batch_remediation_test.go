@@ -415,31 +415,42 @@ func TestMediaBatchAutoBudgetUsesRealTurnUsage(t *testing.T) {
 	}
 }
 
-// TestStagePlatformCallRejectsApiOnlyTools 验证 P1-9：
-// StagePlatformCall 补齐 policy.Environments 校验，拒绝外部模式调用仅限 "api" 的工具（如 generate_media_batch）。
+// TestStagePlatformCallRejectsApiOnlyTools 验证 StagePlatformCall 严格按 policy.Environments 校验，
+// 拒绝外部模式调用仅限 "api" / "cloud" 的工具（如 media_batch_control、bridge_submit_job）。
 func TestStagePlatformCallRejectsApiOnlyTools(t *testing.T) {
 	ctx := context.Background()
 	ports, _, _, canvas, _, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	seedBatchCanvasNodes(canvas, "image", 2)
 
-	_, err := svc.StagePlatformCall(ctx, "u1", agentdto.PlatformCall{
-		Execution:      "exec-ext-1",
-		CallID:         "call-ext-batch",
-		ProjectID:      "p1",
-		ConversationID: "conv-ext-1",
-		Name:           "generate_media_batch",
-		Args: map[string]any{
-			"mode":  "image",
-			"items": []any{map[string]any{"nodeId": "ph-0"}},
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{
+			name: "media_batch_control",
+			args: map[string]any{"action": "status"},
 		},
-		Budget: 100,
-	})
-	if err == nil {
-		t.Fatal("StagePlatformCall must reject api-only tool generate_media_batch")
-	}
-	var appErr *kernel.AppError
-	if !errors.As(err, &appErr) || appErr.Status != 400 {
-		t.Fatalf("expected 400 BadRequest, got %v", err)
+		{
+			name: "bridge_submit_job",
+			args: map[string]any{"deviceId": "dev-1", "command": "probe.system", "arguments": map[string]any{}},
+		},
+	} {
+		_, err := svc.StagePlatformCall(ctx, "u1", agentdto.PlatformCall{
+			Execution:      "exec-ext-1",
+			CallID:         "call-ext-" + tc.name,
+			ProjectID:      "p1",
+			ConversationID: "conv-ext-1",
+			Name:           tc.name,
+			Args:           tc.args,
+			Budget:         100,
+		})
+		if err == nil {
+			t.Fatalf("StagePlatformCall must reject non-external tool %s", tc.name)
+		}
+		var appErr *kernel.AppError
+		if !errors.As(err, &appErr) || appErr.Status != 400 {
+			t.Fatalf("expected 400 BadRequest for %s, got %v", tc.name, err)
+		}
 	}
 }

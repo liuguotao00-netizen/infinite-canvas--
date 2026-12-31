@@ -10,6 +10,7 @@ import (
 	"mfncanvas/internal/modules/agent/application/payment"
 	"mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/repository"
+	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
 )
 
@@ -111,11 +112,23 @@ func (s *Service) decisionCheck(ctx context.Context, source string, c dto.Action
 				if waitErr != nil {
 					return waitErr
 				}
+				var pointerOK bool
+				if found && waiting != nil {
+					var ptrErr error
+					pointerOK, ptrErr = tx.WaitingCallMatchesRunPointer(ctx, run.ID, run.WaitingCallID, waiting.ID)
+					if ptrErr != nil {
+						return ptrErr
+					}
+				}
+				// 多等待屏障下同一 Run 允许并存多个活跃 waiting_call（如并列审批卡或兄弟媒体在途）：
+				// 校验归属、审批版本、有效期、等待指针（支持同 Run 活跃兄弟队首）与 waiting 活跃态，
+				// 指针被篡改或指向无效孤儿调用时立即失效审批。
 				if !found || waiting == nil || waiting.RunID != run.ID || waiting.FormID != approval.ID || waiting.FormVersion != intent.Version ||
-					run.WaitingCallID != waiting.ID || !now.Before(waiting.ExpiresAt) || waiting.Status != dto.WaitingCallStatusWaiting {
+					!pointerOK || !now.Before(waiting.ExpiresAt) || waiting.Status != dto.WaitingCallStatusWaiting {
 					return decisionInvalidated("审批等待已过期或状态已变更")
 				}
-				parked := run.Status == dto.RunStatusWaitingApproval || run.Status == dto.RunStatusWaitingInput
+				// 涵盖 waiting_approval / waiting_input / waiting_media（兄弟媒体在途停驻态）全部停驻等待态。
+				parked := agentservice.IsWaitingStatus(run.Status)
 				activeLeaseValid := run.LeaseOwner != "" && run.LeaseEpoch > 0 && run.LeaseExpiresAt != nil && now.Before(*run.LeaseExpiresAt)
 				// 重报价新卡（binding.LeaseOwner == ""）在有效等待指针且 Run 非终态下允许批准（P1-3）。
 				if hasBinding && binding.LeaseOwner != "" {
@@ -138,7 +151,9 @@ func (s *Service) decisionCheck(ctx context.Context, source string, c dto.Action
 		if err != nil {
 			return err
 		}
-		if !found || budget == nil || budget.UserID != intent.UserID || budget.ProjectID != intent.ProjectID || budget.ConversationID != intent.ConversationID ||
+		convMatched := budget.ConversationID == intent.ConversationID ||
+			(intent.PermissionVersion == 0 && budget.ConversationID == dto.ExternalDirectBudgetConversationID)
+		if !found || budget == nil || budget.UserID != intent.UserID || budget.ProjectID != intent.ProjectID || !convMatched ||
 			budget.Runtime != dto.TurnBudgetRuntimeExternal || budget.Version != binding.BudgetVersion ||
 			budget.PermissionVersion != intent.PermissionVersion || budget.ExecutionID != binding.ExecutionID ||
 			budget.RunID != binding.RunID || binding.RunID != intent.RunID ||

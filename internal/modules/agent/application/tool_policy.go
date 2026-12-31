@@ -6,16 +6,18 @@ import (
 	"sort"
 	"strings"
 
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	"mfncanvas/internal/modules/agent/application/tools"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	"mfncanvas/internal/modules/agent/toolcatalog"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/platform/observability"
 )
 
 const (
-	toolRejectReasonDisabled          = "disabled"
-	toolRejectReasonConditionUnmet    = "condition_unmet"
-	toolRejectReasonPolicyUnavailable = "policy_unavailable"
+	toolRejectReasonDisabled          = toolgate.RejectReasonDisabled
+	toolRejectReasonConditionUnmet    = toolgate.RejectReasonConditionUnmet
+	toolRejectReasonPolicyUnavailable = toolgate.RejectReasonPolicyUnavailable
 )
 
 func defaultToolPolicy() agentdto.ToolPolicy {
@@ -51,40 +53,8 @@ func toolRuntimeContext(state *runState) toolcatalog.RuntimeContext {
 	ctx.SupportsVision = state.Model.SupportsImages && state.Model.MaxImages > 0
 	ctx.HasAvailableSkills = len(state.SkillPool) > 0
 	ctx.HasAvailableKnowledge = state.Knowledge.Available
+	ctx.LocalBridgeAvailable = state.LocalBridgeAvailable
 	return ctx
-}
-
-type toolDecision struct {
-	Name       string
-	Allowed    bool
-	Reason     string
-	Conditions []toolcatalog.Condition
-}
-
-// evaluateTools 是模型暴露、起始装配与 Bridge 执行共用的唯一工具判定函数。
-func evaluateTools(runtimeCtx toolcatalog.RuntimeContext, policy agentdto.ToolPolicy) ([]toolcatalog.Definition, map[string]toolDecision) {
-	disabled := make(map[string]bool, len(policy.DisabledTools))
-	for _, name := range policy.DisabledTools {
-		disabled[strings.TrimSpace(name)] = true
-	}
-	allowed := make([]toolcatalog.Definition, 0, toolcatalog.Count())
-	decisions := make(map[string]toolDecision, toolcatalog.Count())
-	for _, definition := range toolcatalog.All() {
-		decision := toolDecision{Name: definition.Name, Allowed: true}
-		if disabled[definition.Name] {
-			decision.Allowed = false
-			decision.Reason = toolRejectReasonDisabled
-		} else if !definition.Available(runtimeCtx) {
-			decision.Allowed = false
-			decision.Reason = toolRejectReasonConditionUnmet
-			decision.Conditions = toolcatalog.ConditionDetails(definition)
-		}
-		decisions[definition.Name] = decision
-		if decision.Allowed {
-			allowed = append(allowed, definition)
-		}
-	}
-	return allowed, decisions
 }
 
 func toolSpecsFromDefinitions(definitions []toolcatalog.Definition) []tools.ToolSpec {
@@ -97,17 +67,10 @@ func toolSpecsFromDefinitions(definitions []toolcatalog.Definition) []tools.Tool
 	return specs
 }
 
-func toolNameFromOpenAIItem(item map[string]any) string {
-	if fn, ok := item["function"].(map[string]any); ok {
-		return strings.TrimSpace(stringValue(fn["name"]))
-	}
-	return strings.TrimSpace(stringValue(item["name"]))
-}
-
-func filterOpenAIToolsByDecision(items []map[string]any, decisions map[string]toolDecision) []map[string]any {
+func filterOpenAIToolsByDecision(items []map[string]any, decisions map[string]toolgate.Decision) []map[string]any {
 	out := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		name := toolNameFromOpenAIItem(item)
+		name := toolgate.ToolNameFromOpenAIItem(item)
 		decision, known := decisions[name]
 		if !known || !decision.Allowed {
 			continue
@@ -117,26 +80,13 @@ func filterOpenAIToolsByDecision(items []map[string]any, decisions map[string]to
 	return out
 }
 
-func toolConditionLabelText(conditions []toolcatalog.Condition) string {
-	if len(conditions) == 0 {
-		return ""
-	}
-	labels := make([]string, 0, len(conditions))
-	for _, condition := range conditions {
-		if condition.Label != "" {
-			labels = append(labels, condition.Label)
-		}
-	}
-	return strings.Join(labels, "、")
-}
-
 func (s *Service) loadToolPolicy(ctx context.Context, runID, userID, boundary string) (agentdto.ToolPolicy, error) {
 	if s.ports.Governance.ToolPolicy == nil {
 		return defaultToolPolicy(), nil
 	}
 	policy, err := s.ports.Governance.ToolPolicy.ReadToolPolicy(ctx)
 	if err != nil {
-		s.metricsIncToolPolicyReadFailure(boundary)
+		metricsIncToolPolicyReadFailure(s.metrics, boundary)
 		s.logger.Error("agent tool policy read failed", "run_id", runID, "user_id", userID, "boundary", boundary, "err", err)
 		return agentdto.ToolPolicy{}, err
 	}
@@ -208,7 +158,7 @@ func (s *Service) UpdateAdminToolPolicy(ctx context.Context, actorID string, exp
 	if err != nil {
 		var appErr *kernel.AppError
 		if errors.As(err, &appErr) && appErr.Status == 409 {
-			s.metricsIncToolPolicyConflict()
+			metricsIncToolPolicyConflict(s.metrics)
 			s.logger.Warn("agent tool policy conflict", "actor_user_id", actorID, "expected_revision", expectedRevision)
 		}
 		return agentdto.AdminToolPolicyView{}, err
@@ -218,9 +168,9 @@ func (s *Service) UpdateAdminToolPolicy(ctx context.Context, actorID string, exp
 	return buildAdminToolPolicyView(saved), nil
 }
 
-func (s *Service) metricsIncToolPolicyReadFailure(boundary string) {
-	if s.metrics != nil && s.metrics.AgentToolPolicyReadFailures != nil {
-		s.metrics.AgentToolPolicyReadFailures.WithLabelValues(boundary).Inc()
+func metricsIncToolPolicyReadFailure(metrics *observability.Metrics, boundary string) {
+	if metrics != nil && metrics.AgentToolPolicyReadFailures != nil {
+		metrics.AgentToolPolicyReadFailures.WithLabelValues(boundary).Inc()
 	}
 }
 
@@ -249,8 +199,8 @@ func (s *Service) metricsIncToolPolicyRejection(toolName, reason string) {
 	s.metrics.AgentToolPolicyRejections.WithLabelValues(toolName, normalizeToolRejectReason(reason)).Inc()
 }
 
-func (s *Service) metricsIncToolPolicyConflict() {
-	if s.metrics != nil && s.metrics.AgentToolPolicyConflicts != nil {
-		s.metrics.AgentToolPolicyConflicts.Inc()
+func metricsIncToolPolicyConflict(metrics *observability.Metrics) {
+	if metrics != nil && metrics.AgentToolPolicyConflicts != nil {
+		metrics.AgentToolPolicyConflicts.Inc()
 	}
 }

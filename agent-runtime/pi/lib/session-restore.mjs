@@ -223,8 +223,51 @@ export function rebuildToolCallMetaFromSession(session, toolCallMeta) {
     }
 }
 
+// 提取当前会话最新 assistant 消息条目 ID，用于精准界定同一 assistant turn 内的工具调用批次。
+function latestAssistantTurnKey(ctx) {
+    try {
+        const entries = ctx?.sessionManager?.getEntries?.();
+        if (!Array.isArray(entries)) return "";
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+            const row = entries[i];
+            if (row?.type === "message" && row.message?.role === "assistant" && row.id) {
+                return String(row.id);
+            }
+        }
+    } catch {
+        // 忽略上下文读取异常，回退默认空键
+    }
+    return "";
+}
+
 // 注册自定义顺序工具：先校验坏参数元数据与 TypeBox Schema，再透传 Go Bridge /tool。
+// 混合批次停驻保护：Pi SDK 的 shouldTerminateToolBatch 要求同批所有工具结果均为 terminate === true 才会停止循环；
+// 若同一 assistant turn 内任一工具已返回 terminate: true（登记了 waiting_media / waiting_approval / waiting_input），
+// 而同批其他并列工具同步返回了错误或普通结果（terminate: false），必须将本批全部结果原地对齐为 terminate: true，
+// 确保整批并列工具执行完毕后立即安全 settled 退出停驻，绝不在后台仍有挂起等待时抢跑下一轮 /model 步。
 export function createCustomTools({ tools, runId, toolCallMeta, runAbortController, forward, reportValidationFailure }) {
+    let currentTurnKey = null;
+    let batchResults = [];
+    let batchHasTerminate = false;
+
+    const finalizeBatchResult = (turnKey, res) => {
+        if (turnKey !== "" && turnKey !== currentTurnKey) {
+            currentTurnKey = turnKey;
+            batchResults = [];
+            batchHasTerminate = false;
+        }
+        batchResults.push(res);
+        if (res.terminate === true) {
+            batchHasTerminate = true;
+        }
+        if (batchHasTerminate) {
+            for (const item of batchResults) {
+                item.terminate = true;
+            }
+        }
+        return res;
+    };
+
     return (tools || []).map((tool) =>
         defineTool({
             name: tool.name,
@@ -233,19 +276,20 @@ export function createCustomTools({ tools, runId, toolCallMeta, runAbortControll
             // 使用宽松入参让 SDK 不先于 Bridge 拒绝；由本地 TypeBox Schema 校验后回报 tool_validation_failed。
             parameters: Type.Unsafe({ type: "object", additionalProperties: true }),
             executionMode: "sequential",
-            execute: async (toolCallId, params, signal) => {
+            execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
                 const activeSignal = combineSignals(signal, runAbortController.signal);
                 if (activeSignal?.aborted) throw new DOMException("工具执行已取消", "AbortError");
+                const turnKey = latestAssistantTurnKey(ctx);
                 const meta = toolCallMeta.get(toolCallId);
                 if (meta?.argumentsError) {
                     const issue = buildArgumentsErrorIssue(meta.argumentsError);
                     const payload = await reportValidationFailure(tool, toolCallId, {}, [issue], meta, activeSignal);
-                    return formatToolResult(payload, true);
+                    return finalizeBatchResult(turnKey, formatToolResult(payload, true));
                 }
                 const issues = validateToolArguments(tool, params);
                 if (issues.length > 0) {
                     const payload = await reportValidationFailure(tool, toolCallId, params, issues, meta, activeSignal);
-                    return formatToolResult(payload, true);
+                    return finalizeBatchResult(turnKey, formatToolResult(payload, true));
                 }
                 const payload = await forward("/tool", {
                     protocolVersion: PROTOCOL_VERSION,
@@ -254,7 +298,7 @@ export function createCustomTools({ tools, runId, toolCallMeta, runAbortControll
                     name: tool.name,
                     arguments: params ?? {},
                 }, activeSignal);
-                return formatToolResult(payload, false);
+                return finalizeBatchResult(turnKey, formatToolResult(payload, false));
             },
         }),
     );

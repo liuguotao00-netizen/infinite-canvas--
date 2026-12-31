@@ -14,12 +14,20 @@ const (
 	AgentMemoryRevisionPending  = "pending"
 	AgentMemoryRevisionRejected = "rejected"
 
-	AgentMemoryActorAgent   = "agent"
-	AgentMemoryActorUser    = "user"
-	AgentMemoryActorRestore = "restore"
+	AgentMemoryActorAgent     = "agent"
+	AgentMemoryActorUser      = "user"
+	AgentMemoryActorRestore   = "restore"
+	AgentMemoryActorCandidate = "candidate"
 
 	AgentProfileScopeUser   = "user"
 	AgentProfileScopeCanvas = "canvas"
+
+	MemoryCandidateScopeCanvas = "canvas"
+	MemoryCandidateScopeGlobal = "global"
+
+	MemoryCandidateStatusPending   = "pending"
+	MemoryCandidateStatusConfirmed = "confirmed"
+	MemoryCandidateStatusDismissed = "dismissed"
 )
 
 // AgentMemoryEntry 是长期记忆文件里的一条记录；ID 在本文件内单调递增且不复用。

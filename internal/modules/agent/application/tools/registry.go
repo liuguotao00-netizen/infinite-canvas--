@@ -36,6 +36,20 @@ func (r *Registry) WithMediaAssets(assets agentdto.MediaAssetPort) *Registry {
 	return &Registry{deps: next}
 }
 
+// WithAnchorCards 返回注入跨画布角色卡/商品卡库端口的新 Registry 实例。
+func (r *Registry) WithAnchorCards(anchorCards agentdto.AnchorCardPort) *Registry {
+	next := r.deps
+	next.anchorCards = anchorCards
+	return &Registry{deps: next}
+}
+
+// WithLocalBridge 返回注入本地连接（mfn-bridge）端口的新 Registry 实例。
+func (r *Registry) WithLocalBridge(localBridge agentdto.LocalBridgePort) *Registry {
+	next := r.deps
+	next.localBridge = localBridge
+	return &Registry{deps: next}
+}
+
 // Execute 校验白名单/参数并分发到域实现。返回值 terminate 表示应结束当前 Run（present_choices）。
 func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]any) (map[string]any, bool, error) {
 	name = strings.TrimSpace(name)
@@ -61,6 +75,8 @@ func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]an
 		return r.readSkillFile(ctx, execCtx, args)
 	case "knowledge_search":
 		return r.knowledgeSearch(ctx, execCtx, args)
+	case "anchor_card_search":
+		return r.executeAnchorCardSearch(ctx, execCtx, args)
 	case "memory_search":
 		return r.memorySearch(ctx, execCtx, args)
 	case "agent_profile_read":
@@ -73,12 +89,17 @@ func (r *Registry) Execute(execCtx *ExecContext, name string, args map[string]an
 	case "canvas_inspect_image", "image_text_detect", "image_annotation_render":
 		return r.executePrepare(ctx, execCtx, name, args)
 	case "create_primary_script_node", "create_text_node", "update_text_node", "update_node",
-		"delete_node", "create_connection", "delete_connection", "create_group", "arrange_nodes":
+		"delete_node", "create_connection", "delete_connection", "create_group", "arrange_nodes",
+		"place_anchor_card", "upsert_character_card_node", "upsert_product_card_node":
 		return r.executeCanvasWrite(ctx, execCtx, name, args)
 	case "apply_canvas_batch":
 		return r.executeCanvasBatch(ctx, execCtx, args)
 	case "generate_image", "edit_image", "generate_video", "generate_audio":
 		return r.executeMedia(execCtx, name, args)
+	case "bridge_list_devices", "bridge_list_capabilities", "bridge_get_job":
+		return r.executeBridgeRead(ctx, execCtx, name, args)
+	case "bridge_submit_job", "bridge_cancel_job":
+		return r.executeBridgeWrite(ctx, execCtx, name, args)
 	default:
 		return errorResult("unsupported_tool", "未实现工具 "+name), false, nil
 	}

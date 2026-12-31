@@ -3,8 +3,6 @@ package mediabatch
 import (
 	"context"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -12,11 +10,14 @@ import (
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
+	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/platform/kernel"
+	"mfncanvas/internal/shared/canvascap"
 )
 
 // Prepare 校验批量媒体生成参数、核对占位节点状态并逐条无扣费 QuoteMedia，
-// 汇总封顶金额 capMicrocredits = sum(amount*(1+maxRetries)) 核对轮次预算后持久化为 phase="approval"。
+// 报价与建单共用唯一锚点卡展开器 agentservice.ExpandMediaSourcesFromMap 与锁定词拼接，
+// 汇总封顶金额 capMicrocredits = sum(reserved*(1+maxRetries)) 核对轮次预算后持久化为 phase="approval"。
 func (s *Service) Prepare(ctx context.Context, input PrepareInput) (*PrepareResult, error) {
 	if s.canvas == nil || s.media == nil || s.store == nil {
 		return nil, kernel.NewAppError(503, "批量媒体服务尚未就绪")
@@ -61,35 +62,80 @@ func (s *Service) Prepare(ctx context.Context, input PrepareInput) (*PrepareResu
 	var totalVideoSecs int
 	var modelName string
 	now := time.Now().UTC()
+	batchID := "mb-" + uuid.NewString()
+	groupTitle := strings.TrimSpace(input.GroupTitle)
+	capReg := canvascap.BuiltinRegistry()
 
 	for idx, rawItem := range input.Items {
 		nodeID := strings.TrimSpace(rawItem.NodeID)
-		if nodeID == "" {
-			return nil, kernel.BadRequest(fmt.Sprintf("第 %d 项缺少 nodeId", idx+1))
-		}
-		if _, dup := seenNodes[nodeID]; dup {
-			return nil, kernel.BadRequest("items 中存在重复的 nodeId：" + nodeID)
-		}
-		seenNodes[nodeID] = struct{}{}
+		createNode := false
+		var title, prompt string
+		var sourceIDs []string
+		var expanded agentservice.ExpandedMediaSources
 
-		node, ok := nodeByID[nodeID]
-		if !ok {
-			return nil, kernel.BadRequest("占位节点不存在：" + nodeID)
-		}
-		if err := validatePlaceholderNode(node, mode); err != nil {
-			return nil, err
+		if nodeID != "" {
+			if _, dup := seenNodes[nodeID]; dup {
+				return nil, kernel.BadRequest("items 中存在重复的 nodeId：" + nodeID)
+			}
+			seenNodes[nodeID] = struct{}{}
+
+			node, ok := nodeByID[nodeID]
+			if !ok {
+				return nil, kernel.BadRequest("占位节点不存在：" + nodeID)
+			}
+			if err := validatePlaceholderNode(node, mode); err != nil {
+				return nil, err
+			}
+			prompt = strings.TrimSpace(rawItem.Prompt)
+			if prompt == "" {
+				prompt = extractNodePrompt(node)
+			}
+			if prompt == "" {
+				return nil, kernel.BadRequest("占位节点缺少提示词：" + nodeID)
+			}
+			title = strings.TrimSpace(rawItem.Title)
+			if title == "" {
+				title = stringVal(node["title"])
+			}
+			explicitSources := uniqueTrimmedStrings(rawItem.SourceNodeIDs)
+			if len(explicitSources) > 0 {
+				var srcErr error
+				sourceIDs, expanded, srcErr = extractExplicitSourceReferences(explicitSources, mode, nodeByID, capReg)
+				if srcErr != nil {
+					return nil, srcErr
+				}
+			} else {
+				sourceIDs, expanded = extractIncomingReferences(nodeID, mode, nodeByID, project.Connections)
+			}
+		} else {
+			// 新建条目：预览/准备阶段仅预分配确定性 nodeId 并校验来源与预检报价，绝不向画布写入未批准的脏节点。
+			prompt = strings.TrimSpace(rawItem.Prompt)
+			if prompt == "" {
+				return nil, kernel.BadRequest(fmt.Sprintf("第 %d 项省略 nodeId 新建节点时必须提供非空 prompt", idx+1))
+			}
+			createNode = true
+			nodeID = allocateBatchPlaceholderNodeID(mode, batchID, input.RunID, input.CallID, idx, nodeByID, seenNodes)
+			seenNodes[nodeID] = struct{}{}
+			title = strings.TrimSpace(rawItem.Title)
+			if title == "" {
+				title = defaultBatchItemTitle(mode, idx, prompt)
+			}
+			explicitSources := uniqueTrimmedStrings(rawItem.SourceNodeIDs)
+			if len(explicitSources) > 0 {
+				var srcErr error
+				sourceIDs, expanded, srcErr = extractExplicitSourceReferences(explicitSources, mode, nodeByID, capReg)
+				if srcErr != nil {
+					return nil, srcErr
+				}
+			} else {
+				sourceIDs = []string{}
+			}
 		}
 
-		prompt := strings.TrimSpace(rawItem.Prompt)
-		if prompt == "" {
-			prompt = extractNodePrompt(node)
-		}
-		if prompt == "" {
-			return nil, kernel.BadRequest("占位节点缺少提示词：" + nodeID)
-		}
-
-		sourceIDs, refImgs, refVids, refAuds := extractIncomingReferences(nodeID, nodeByID, project.Connections)
 		opts := CleanMediaOptions(input.Options)
+		if itemSize := strings.TrimSpace(rawItem.Size); itemSize != "" {
+			opts["size"] = itemSize
+		}
 		durSecs := rawItem.DurationSeconds
 		if mode == "video" {
 			if durSecs <= 0 {
@@ -99,21 +145,38 @@ func (s *Service) Prepare(ctx context.Context, input PrepareInput) (*PrepareResu
 				opts["seconds"] = durSecs
 				totalVideoSecs += durSecs
 			}
+			if rawItem.PromptExtend != nil {
+				opts["promptExtend"] = *rawItem.PromptExtend
+			}
+			if outFmt := strings.ToLower(strings.TrimSpace(rawItem.OutputFormat)); outFmt == "mp4" || outFmt == "mov" {
+				opts["outputFormat"] = outFmt
+			}
+			if rawItem.CameraFixed != nil {
+				opts["cameraFixed"] = *rawItem.CameraFixed
+			}
+			if rawItem.ReturnLastFrame != nil {
+				opts["returnLastFrame"] = *rawItem.ReturnLastFrame
+			}
 		}
 
+		quotePrompt := agentservice.ComposePromptWithAnchorBlock(prompt, expanded.AnchorPromptBlock)
+		quoteKey := fmt.Sprintf("batch:%s:quote:%d", batchID, idx)
 		req := agentdto.MediaTaskRequest{
 			UserID:          input.UserID,
 			RunID:           input.RunID,
 			ProjectID:       input.ProjectID,
 			NodeID:          nodeID,
-			TaskType:        mode,
+			TaskType:        "canvas_" + mode,
 			Mode:            mode,
-			Prompt:          prompt,
+			Prompt:          quotePrompt,
 			Selection:       input.Selection,
 			Options:         opts,
-			ReferenceImages: refImgs,
-			ReferenceVideos: refVids,
-			ReferenceAudios: refAuds,
+			ReferenceImages: expanded.ImageRefs,
+			ReferenceVideos: expanded.VideoRefs,
+			ReferenceAudios: expanded.AudioRefs,
+			IdempotencyKey:  quoteKey,
+			ClientTaskID:    quoteKey,
+			SourceID:        input.ProjectID,
 			AgentTurnID:     input.AgentTurnID,
 			VideoSeconds:    durSecs,
 		}
@@ -142,16 +205,22 @@ func (s *Service) Prepare(ctx context.Context, input PrepareInput) (*PrepareResu
 		baseTotal += quotedAmount
 		capTotal += reservedAmount * int64(1+maxRetries)
 
+		itemGroupTitle := ""
+		if idx == 0 {
+			itemGroupTitle = groupTitle
+		}
 		items = append(items, BatchItem{
 			Index:                      idx,
 			NodeID:                     nodeID,
-			Title:                      stringVal(node["title"]),
+			CreateNode:                 createNode,
+			GroupTitle:                 itemGroupTitle,
+			Title:                      title,
 			Prompt:                     prompt,
 			DurationSeconds:            durSecs,
 			SourceNodeIDs:              sourceIDs,
-			ReferenceImages:            refImgs,
-			ReferenceVideos:            refVids,
-			ReferenceAudios:            refAuds,
+			ReferenceImages:            expanded.ImageRefs,
+			ReferenceVideos:            expanded.VideoRefs,
+			ReferenceAudios:            expanded.AudioRefs,
 			Selection:                  input.Selection,
 			Options:                    opts,
 			ResolvedHash:               ComputeResolvedHash(price),
@@ -177,7 +246,7 @@ func (s *Service) Prepare(ctx context.Context, input PrepareInput) (*PrepareResu
 		return nil, err
 	}
 	batch := &agentmodel.MediaBatch{
-		ID:              "mb-" + uuid.NewString(),
+		ID:              batchID,
 		UserID:          strings.TrimSpace(input.UserID),
 		ProjectID:       strings.TrimSpace(input.ProjectID),
 		ConversationID:  strings.TrimSpace(input.ConversationID),
@@ -209,7 +278,7 @@ func (s *Service) Prepare(ctx context.Context, input PrepareInput) (*PrepareResu
 	}, nil
 }
 
-// ReviseBatch 批量修改待审批批次的模型或规格参数，逐条无扣费重新报价并更新单价、哈希与总封顶。
+// ReviseBatch 批量修改待审批批次的模型或规格参数，逐条无扣费重新报价并更新单价、哈希、视频秒数预算与总封顶。
 func (s *Service) ReviseBatch(ctx context.Context, input ReviseBatchInput) (*agentmodel.MediaBatch, []BatchItem, error) {
 	if s.store == nil || s.media == nil {
 		return nil, nil, kernel.NewAppError(503, "批量媒体服务尚未就绪")
@@ -235,7 +304,20 @@ func (s *Service) ReviseBatch(ctx context.Context, input ReviseBatchInput) (*age
 	if err != nil {
 		return nil, nil, err
 	}
+	// 若画布可用，读取一次最新节点以补全锚点卡锁定提示词，保持与 Prepare/提交口径一致。
+	var nodeByID map[string]map[string]any
+	if s.canvas != nil {
+		if project, getErr := s.canvas.GetProject(ctx, batch.UserID, batch.ProjectID); getErr == nil {
+			nodeByID = make(map[string]map[string]any, len(project.Nodes))
+			for _, n := range project.Nodes {
+				if id := stringVal(n["id"]); id != "" {
+					nodeByID[id] = n
+				}
+			}
+		}
+	}
 	var capTotal int64
+	var totalVideoSecs int
 	var modelName string
 	now := time.Now().UTC()
 
@@ -248,20 +330,33 @@ func (s *Service) ReviseBatch(ctx context.Context, input ReviseBatchInput) (*age
 		if patchErr := applyBatchPatchToItem(it, input.Patch, oldModelKey); patchErr != nil {
 			return nil, nil, patchErr
 		}
+		if batch.Mode == "video" && it.DurationSeconds > 0 {
+			totalVideoSecs += it.DurationSeconds
+		}
 
+		quotePrompt := it.Prompt
+		if len(nodeByID) > 0 && len(it.SourceNodeIDs) > 0 {
+			if expanded, missing := agentservice.ExpandMediaSourcesFromMap(nodeByID, it.SourceNodeIDs, batch.Mode, nil); missing == "" {
+				quotePrompt = agentservice.ComposePromptWithAnchorBlock(it.Prompt, expanded.AnchorPromptBlock)
+			}
+		}
+		reviseKey := fmt.Sprintf("batch:%s:revise:%d:%d", batch.ID, batch.Revision+1, i)
 		req := agentdto.MediaTaskRequest{
 			UserID:          batch.UserID,
 			RunID:           batch.RunID,
 			ProjectID:       batch.ProjectID,
 			NodeID:          it.NodeID,
-			TaskType:        batch.Mode,
+			TaskType:        "canvas_" + batch.Mode,
 			Mode:            batch.Mode,
-			Prompt:          it.Prompt,
+			Prompt:          quotePrompt,
 			Selection:       it.Selection,
 			Options:         it.Options,
 			ReferenceImages: it.ReferenceImages,
 			ReferenceVideos: it.ReferenceVideos,
 			ReferenceAudios: it.ReferenceAudios,
+			IdempotencyKey:  reviseKey,
+			ClientTaskID:    reviseKey,
+			SourceID:        batch.ProjectID,
 			VideoSeconds:    it.DurationSeconds,
 		}
 		price, quoteErr := s.media.QuoteMedia(ctx, req)
@@ -297,8 +392,13 @@ func (s *Service) ReviseBatch(ctx context.Context, input ReviseBatchInput) (*age
 		capTotal += reservedAmount * int64(1+batch.MaxRetries)
 	}
 
-	if input.MaxCreditsMicrocredits > 0 && input.UsedCreditsMicrocredits+capTotal > input.MaxCreditsMicrocredits {
-		return nil, nil, kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "重报价后批量封顶超出本轮积分预算")
+	multiplier := 1 + batch.MaxRetries
+	if err := checkBatchTurnBudget(
+		input.MaxCreditsMicrocredits, input.UsedCreditsMicrocredits, capTotal,
+		input.MaxGenerationTasks, input.UsedGenerationTasks, len(items)*multiplier,
+		input.MaxVideoSeconds, input.UsedVideoSeconds, totalVideoSecs*multiplier,
+	); err != nil {
+		return nil, nil, err
 	}
 	encoded, err := EncodeItems(items)
 	if err != nil {
@@ -330,228 +430,4 @@ func (s *Service) ReviseBatch(ctx context.Context, input ReviseBatchInput) (*age
 	batch.Revision++
 	batch.UpdatedAt = now
 	return batch, items, nil
-}
-
-func validatePlaceholderNode(node map[string]any, mode string) error {
-	nodeID := stringVal(node["id"])
-	nodeType := strings.ToLower(stringVal(node["type"]))
-	if nodeType != mode {
-		return kernel.BadRequest(fmt.Sprintf("节点 %s 类型为 %s，与批次模式 %s 不匹配", nodeID, nodeType, mode))
-	}
-	if nodeMetaBool(node, "locked") {
-		return kernel.BadRequest("占位节点已锁定，不能批量生成：" + nodeID)
-	}
-	status := strings.ToLower(nodeMetaString(node, "status"))
-	if status == "loading" || status == "running" || status == "generating" || status == "pending" {
-		return kernel.BadRequest("占位节点已有在途生成任务：" + nodeID)
-	}
-	if taskID := nodeMetaString(node, "taskId"); taskID != "" && (status == "loading" || status == "running") {
-		return kernel.BadRequest("占位节点已有在途生成任务：" + nodeID)
-	}
-	return nil
-}
-
-func extractNodePrompt(node map[string]any) string {
-	return nodeMetaString(node, "prompt", "composerContent", "content", "text", "description")
-}
-
-func extractIncomingReferences(nodeID string, nodeByID map[string]map[string]any, connections []map[string]any) ([]string, []agentdto.MediaRefInfo, []agentdto.MediaRefInfo, []agentdto.MediaRefInfo) {
-	sourceIDs := make([]string, 0)
-	var imgs, vids, auds []agentdto.MediaRefInfo
-	for _, conn := range connections {
-		if stringVal(conn["toNodeId"]) != nodeID {
-			continue
-		}
-		fromID := stringVal(conn["fromNodeId"])
-		if fromID == "" {
-			continue
-		}
-		sourceIDs = append(sourceIDs, fromID)
-		src, ok := nodeByID[fromID]
-		if !ok {
-			continue
-		}
-		ref := agentdto.MediaRefInfo{
-			StorageKey: nodeMetaString(src, "storageKey"),
-			URL:        nonDataMediaURL(nodeMetaString(src, "mediaUrl", "url", "src", "content")),
-			MimeType:   nodeMetaString(src, "mimeType"),
-			Role:       stringVal(conn["role"]),
-		}
-		if ref.StorageKey == "" && ref.URL == "" {
-			continue
-		}
-		switch strings.ToLower(stringVal(src["type"])) {
-		case "image":
-			imgs = append(imgs, ref)
-		case "video":
-			vids = append(vids, ref)
-		case "audio":
-			auds = append(auds, ref)
-		}
-	}
-	return sourceIDs, imgs, vids, auds
-}
-
-// ComputeResolvedHash 计算单条解析后模型/渠道/价档指纹，供提交前一致性复核。
-func ComputeResolvedHash(price agentdto.MediaPrice) string {
-	return sha256Hex(map[string]any{
-		"model":                  price.Model,
-		"channel":                price.Channel,
-		"tier":                   price.Tier,
-		"version":                price.Version,
-		"pricePolicy":            price.PricePolicy,
-		"logicalModelId":         price.LogicalModelID,
-		"logicalModelRevisionId": price.LogicalModelRevisionID,
-		"billingMode":            price.BillingMode,
-	})
-}
-
-// ComputeSpecHash 计算单条生成规格与来源节点指纹，供提交前一致性复核。
-// 对 nil 与空切片统一归一为 []string{}，避免 JSON omitempty 反序列化为 nil 导致哈希漂移。
-func ComputeSpecHash(nodeID, mode, prompt string, durSecs int, opts map[string]any, sources []string) string {
-	if sources == nil {
-		sources = []string{}
-	}
-	return sha256Hex(map[string]any{
-		"nodeId":          nodeID,
-		"mode":            mode,
-		"prompt":          prompt,
-		"durationSeconds": durSecs,
-		"options":         CleanMediaOptions(opts),
-		"sourceNodeIds":   sources,
-	})
-}
-
-func checkBatchTurnBudget(maxCredits, usedCredits, capMicro int64, maxTasks, usedTasks, batchMaxTasks, maxSecs, usedSecs, batchMaxSecs int) error {
-	if maxCredits > 0 && capMicro > 0 && usedCredits+capMicro > maxCredits {
-		return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "批量媒体封顶金额超出本轮积分预算")
-	}
-	if maxTasks > 0 && usedTasks+batchMaxTasks > maxTasks {
-		return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "批量媒体任务数超出本轮生成任务上限")
-	}
-	if maxSecs > 0 && batchMaxSecs > 0 && usedSecs+batchMaxSecs > maxSecs {
-		return kernel.NewBusinessError(kernel.ReasonAgentBudgetExceeded, "批量媒体视频总秒数超出本轮上限")
-	}
-	return nil
-}
-
-func batchModelIdentity(sel agentdto.ModelSelection) string {
-	return strings.TrimSpace(sel.LogicalModelID) + "|" + strings.TrimSpace(sel.ChannelID) + "|" + strings.TrimSpace(sel.ModelKey)
-}
-
-func applyBatchPatchToItem(item *BatchItem, patch map[string]any, oldModelKey string) error {
-	if item.Options == nil {
-		item.Options = map[string]any{}
-	}
-	if logicalID := stringVal(patch["logicalModelId"]); logicalID != "" {
-		item.Selection.LogicalModelID = logicalID
-		item.Selection.ChannelID = ""
-		item.Selection.ModelKey = ""
-	} else if ch, mk := stringVal(patch["channelId"]), stringVal(patch["modelKey"]); ch != "" || mk != "" {
-		item.Selection.LogicalModelID = ""
-		item.Selection.ChannelID = ch
-		item.Selection.ModelKey = mk
-	}
-	modelSwitched := batchModelIdentity(item.Selection) != oldModelKey
-	specKeys := []string{"size", "aspectRatio", "quality", "vquality", "seconds", "generateAudio", "audioFormat", "audioSpeed", "voice", "instructions"}
-	allowedSpec := map[string]bool{
-		"size": true, "aspectRatio": true, "quality": true, "vquality": true,
-		"seconds": true, "generateAudio": true, "audioFormat": true, "audioSpeed": true,
-		"voice": true, "instructions": true,
-	}
-	if modelSwitched {
-		for _, k := range specKeys {
-			if _, explicitlySet := patch[k]; !explicitlySet {
-				delete(item.Options, k)
-				if k == "seconds" {
-					item.DurationSeconds = 0
-				}
-			}
-		}
-	}
-	// 显式支持 clearKeys（数组字符串）清空旧规格字段，恢复模型默认档位。
-	for _, ck := range extractClearKeys(patch["clearKeys"]) {
-		if !allowedSpec[ck] {
-			continue
-		}
-		delete(item.Options, ck)
-		if ck == "seconds" {
-			item.DurationSeconds = 0
-		}
-	}
-	for _, k := range specKeys {
-		val, exists := patch[k]
-		if !exists {
-			continue
-		}
-		if val == nil || (stringVal(val) == "" && isString(val)) {
-			delete(item.Options, k)
-			if k == "seconds" {
-				item.DurationSeconds = 0
-			}
-			continue
-		}
-		if k == "audioSpeed" {
-			speed, ok := parseAudioSpeed(val)
-			if !ok || math.IsNaN(speed) || math.IsInf(speed, 0) || speed < 0.25 || speed > 4 {
-				return kernel.BadRequest("audioSpeed 必须是 0.25..4 之间的数值")
-			}
-			item.Options[k] = speed
-			continue
-		}
-		item.Options[k] = val
-		if k == "seconds" {
-			item.DurationSeconds = intVal(val)
-		}
-	}
-	return nil
-}
-
-func extractClearKeys(raw any) []string {
-	switch typed := raw.(type) {
-	case []string:
-		out := make([]string, 0, len(typed))
-		for _, s := range typed {
-			if k := strings.TrimSpace(s); k != "" {
-				out = append(out, k)
-			}
-		}
-		return out
-	case []any:
-		out := make([]string, 0, len(typed))
-		for _, item := range typed {
-			if k := stringVal(item); k != "" {
-				out = append(out, k)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-func parseAudioSpeed(v any) (float64, bool) {
-	switch t := v.(type) {
-	case float64:
-		return t, true
-	case float32:
-		return float64(t), true
-	case int:
-		return float64(t), true
-	case int64:
-		return float64(t), true
-	case string:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
-		if err != nil {
-			return 0, false
-		}
-		return parsed, true
-	default:
-		return 0, false
-	}
-}
-
-func isString(v any) bool {
-	_, ok := v.(string)
-	return ok
 }

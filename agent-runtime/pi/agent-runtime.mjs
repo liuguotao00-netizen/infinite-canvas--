@@ -407,19 +407,24 @@ async function main() {
             }
             const customType = String(resume.customType || "waiting_call_result");
             if (hasInjectedResumeStage(sessionManager.getEntries(), stageKey, customType)) {
-                try {
-                    await session.agent.continue();
-                } catch (continueError) {
-                    const message = continueError instanceof Error ? continueError.message : String(continueError);
-                    if (!/Cannot continue from message role|No messages to continue/i.test(message)) throw continueError;
+                // 若恢复期回放崩溃遗留的工具调用已触发新的等待屏障，绝不抢跑 /model，直接 settled 停驻。
+                if (!recoveredPendingTerminate) {
+                    try {
+                        await session.agent.continue();
+                    } catch (continueError) {
+                        const message = continueError instanceof Error ? continueError.message : String(continueError);
+                        if (!/Cannot continue from message role|No messages to continue/i.test(message)) throw continueError;
+                    }
                 }
             } else {
+                // 若 recoveredPendingTerminate 为 true，仅将 resume 消息落盘并发布快照（triggerTurn: false），
+                // 绝不触发新的 /model 回合，直接进入 settled 停驻等待新屏障。
                 await session.sendCustomMessage({
                     customType,
                     content: [{ type: "text", text: resume.content }],
                     display: true,
                     details: { ...(resume.details || {}), stageKey },
-                }, { triggerTurn: true });
+                }, { triggerTurn: !recoveredPendingTerminate });
             }
         } else if (recoveredPendingToolCalls > 0) {
             if (!recoveredPendingTerminate) {

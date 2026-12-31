@@ -26,18 +26,43 @@ func PiToolSpecs(ctx toolcatalog.RuntimeContext) ([]ToolSpec, error) {
 	return result, nil
 }
 
-// FrontendSchema 生成前端 Codex 使用的 schema 投影。
+// FrontendToolPolicy 是导出到前端 Codex 工具目录的执行策略投影（唯一规范源为 toolcatalog/specs/*.json）。
+type FrontendToolPolicy struct {
+	Environments []string `json:"environments"`
+	ReadOnly     bool     `json:"readOnly"`
+	Write        bool     `json:"write"`
+	Billing      bool     `json:"billing"`
+	Prepare      bool     `json:"prepare"`
+	Undoable     bool     `json:"undoable"`
+}
+
+// FrontendToolSchema 生成前端 Codex 使用的工具 schema、所属域与执行策略投影。
 type FrontendToolSchema struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Parameters  map[string]any `json:"parameters"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Domain      string             `json:"domain"`
+	Policy      FrontendToolPolicy `json:"policy"`
+	Parameters  map[string]any     `json:"parameters"`
 }
 
 func FrontendSchemas() ([]FrontendToolSchema, error) {
 	definitions := toolcatalog.All()
 	out := make([]FrontendToolSchema, 0, len(definitions))
 	for _, definition := range definitions {
-		out = append(out, FrontendToolSchema{Name: definition.Name, Description: definition.Description, Parameters: definition.InputSchema})
+		out = append(out, FrontendToolSchema{
+			Name:        definition.Name,
+			Description: definition.Description,
+			Domain:      definition.Domain,
+			Policy: FrontendToolPolicy{
+				Environments: append([]string(nil), definition.Policy.Environments...),
+				ReadOnly:     definition.Policy.ReadOnly,
+				Write:        definition.Policy.Write,
+				Billing:      definition.Policy.Billing,
+				Prepare:      definition.Policy.Prepare,
+				Undoable:     definition.Policy.Undoable,
+			},
+			Parameters: definition.InputSchema,
+		})
 	}
 	return out, nil
 }

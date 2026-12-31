@@ -119,7 +119,7 @@
    - sourceNodeIds：用户明确提供的故事、Brief 或其他真实来源。
    - 不要求画布为空；画布已有无关图片、视频或文本不影响本次主剧本尺寸。
    - 已有正式剧本时不得调用该工具，直接使用已有剧本节点。
-   - 已有剧本、新剧本版本、镜头、角色、产品、场景和声音文本节点继续使用 create_text_node，不携带 projectTitle。
+   - 已有剧本、新剧本版本、镜头、场景和声音说明文本节点继续使用 create_text_node，不携带 projectTitle；角色与产品锚点统一使用角色卡/商品卡工具，不再用文本节点冒充。
 3. 工具成功后记录真实 nodeId。
 4. 使用 set_agent_state 保存：phase=script、brief、targetDurationSeconds、approvedPlan、approvedNodeIds 包含真实剧本 nodeId。
 5. 项目标题由执行层在首次成功创建正式主剧本时按 autoTitlePending 状态决定是否更新；后续文本节点创建不得重新总结或修改项目标题。
@@ -250,7 +250,11 @@
 
 找出阻塞镜头 1 或下一计划片段的第一个角色、变体、产品、地点或声音锚点。
 
-必要时使用 create_text_node 创建“角色设定｜名称”“产品设定｜名称”“场景设定｜名称”“声音需求｜名称”，并连接剧本或相关镜头。不要把每个名词都变成节点。
+### 锚点落地规则（一等角色卡 / 商品卡）
+
+- 角色与产品锚点严禁再用 `create_text_node` 创建“角色设定｜名称”或“产品设定｜名称”文本节点。
+- 优先调用 `anchor_card_search` 检索跨画布角色卡/商品卡库，命中后直接 `place_anchor_card` 放到画布；若库中无卡，先生成定妆照/四视图或使用已有实拍图，再调用 `upsert_character_card_node` / `upsert_product_card_node` 建卡入库。
+- 仅场景与声音说明在必要时使用 `create_text_node` 创建“场景设定｜名称”“声音需求｜名称”并连接剧本或相关镜头。不要把每个名词都变成节点。
 
 ## 13. 规划回报
 

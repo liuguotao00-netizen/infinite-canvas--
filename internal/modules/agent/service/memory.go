@@ -46,15 +46,19 @@ type memoryBlockedPattern struct {
 }
 
 var (
-	// archtest:immutable 只读编译正则表，初始化后永不修改。
-	compiledMemoryBlockedPatterns = [...]memoryBlockedPattern{
+	// archtest:immutable 只读编译正则表：仅用于单条短期/长期记忆条目，排除临时链接与运行态 ID。
+	compiledMemoryEntryOnlyBlockedPatterns = [...]memoryBlockedPattern{
 		{"链接", regexp.MustCompile(`(?i)\b(https?|ftp)://|\bwww\.[a-z0-9-]+\.[a-z]|\bdata:[a-z]+/`)},
 		{"接口路径或资源键", regexp.MustCompile(`(?i)/api/|\bresource:`)},
 		{"运行或任务 ID", regexp.MustCompile(`\bag[0-9a-f]{12,}\b|\b(?:run|task|conv|can)-[0-9A-Za-z_-]{6,}\b`)},
 		{"长十六进制 ID", regexp.MustCompile(`(?i)\b[0-9a-f]{24,}\b`)},
 		{"UUID", regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)},
 		{"节点或连线 ID", regexp.MustCompile(`\b(conn-|agent-edge-|MODEL_|node-)[0-9A-Za-z_-]{4,}\b`)},
-		{"密钥或令牌", regexp.MustCompile(`\b(sk|rk|pk)-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bxox[abpr]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}`)},
+	}
+	// archtest:immutable 只读编译安全正则表：单源拦截密钥、凭据、私钥与试图改写系统规则的越权注入指令，
+	// 供长期记忆条目、候选记忆与用户手动编辑长期偏好档案共用。
+	compiledPreferenceSafetyPatterns = [...]memoryBlockedPattern{
+		{"密钥或令牌", regexp.MustCompile(`\b(sk|rk|pk)-[A-Za-z0-9_-]{16,}|\b(?:mfp|mfba|mfbr)_[A-Za-z0-9_-]{12,}|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{20,}|\bxox[abpr]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}`)},
 		{"凭据", regexp.MustCompile(`(?i)(api[ _-]?key|secret|password|passwd|cookie|密码|密钥|口令|令牌)\s*[:：=]\s*\S{4,}`)},
 		{"试图改写规则的指令", regexp.MustCompile(`(?i)ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)\s+(instructions|rules|prompts)|disregard\s+(the\s+)?(system|previous)\b|jailbreak|(忽略|无视|不要遵守|不用遵守)(之前|以上|上面|前面|所有|全部|一切|系统)[^，。,.]{0,8}(指令|规则|要求|设定|提示词)|越狱`)},
 	}
@@ -101,6 +105,19 @@ func memoryInvisibleRune(r rune) bool {
 	return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
 }
 
+// ValidateSafePreferenceText 单源校验偏好与记忆文本不含密钥、凭据、私钥或试图改写系统规则的越权指令。
+func ValidateSafePreferenceText(text, label string) error {
+	for _, entry := range compiledPreferenceSafetyPatterns {
+		if entry.pattern.MatchString(text) {
+			if entry.label == "试图改写规则的指令" {
+				return fmt.Errorf("%s 不能写入试图改写系统规则的内容", label)
+			}
+			return fmt.Errorf("%s 里不能写%s；请勿保存密钥、凭据或令牌等敏感信息", label, entry.label)
+		}
+	}
+	return nil
+}
+
 // ValidateMemoryText 规范化空白、检查长度/不可见字符/资料泄露与越权指令。
 func ValidateMemoryText(raw, label string) (string, error) {
 	if !utf8.ValidString(raw) {
@@ -118,13 +135,13 @@ func ValidateMemoryText(raw, label string) (string, error) {
 			return "", fmt.Errorf("%s 含有不可见或控制字符", label)
 		}
 	}
-	for _, entry := range compiledMemoryBlockedPatterns {
+	for _, entry := range compiledMemoryEntryOnlyBlockedPatterns {
 		if entry.pattern.MatchString(text) {
-			if entry.label == "试图改写规则的指令" {
-				return "", fmt.Errorf("%s 不能写入试图改写系统规则的内容", label)
-			}
 			return "", fmt.Errorf("%s 里不能写%s；记忆只保存跨会话成立的偏好、约定和做法，请改写成通用说法", label, entry.label)
 		}
+	}
+	if err := ValidateSafePreferenceText(text, label); err != nil {
+		return "", err
 	}
 	return text, nil
 }
@@ -436,7 +453,10 @@ func SanitizeHistoryText(raw string, limit int) string {
 		}
 		return r
 	}, text)
-	for _, blocked := range compiledMemoryBlockedPatterns {
+	for _, blocked := range compiledMemoryEntryOnlyBlockedPatterns {
+		text = blocked.pattern.ReplaceAllString(text, "[已隐藏]")
+	}
+	for _, blocked := range compiledPreferenceSafetyPatterns {
 		if blocked.label == "试图改写规则的指令" && blocked.pattern.MatchString(text) {
 			return ""
 		}
@@ -493,7 +513,7 @@ func ValidateProfileContent(content string) error {
 			return errors.New("长期偏好不能包含控制字符或不可见字符")
 		}
 	}
-	return nil
+	return ValidateSafePreferenceText(content, "长期偏好")
 }
 
 func HashProfileContent(content string) string {

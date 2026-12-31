@@ -85,10 +85,10 @@ type RunToolProjection struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// KnowledgeRunConfig 是启动 Run 时的知识库检索边界配置，不侵入对话正文。
+// KnowledgeRunConfig 是启动 Run 时的知识库检索边界配置（Presets 为空代表智能自动；支持多场景并集挂载），不侵入对话正文。
 type KnowledgeRunConfig struct {
 	AutoSystem         *bool    `json:"autoSystem,omitempty"`
-	Preset             string   `json:"preset,omitempty"`
+	Presets            []string `json:"presets,omitempty"`
 	PinnedSourceIDs    []string `json:"pinnedSourceIds,omitempty"`
 	MentionedSourceIDs []string `json:"mentionedSourceIds,omitempty"`
 }
@@ -125,18 +125,22 @@ type Reference struct {
 
 // MediaPreference 是启动 Run 时的有效媒体配置快照，仅允许传入公开模型标识和生成偏好。
 type MediaPreference struct {
-	LogicalModelID string `json:"logicalModelId,omitempty"`
-	ChannelID      string `json:"channelId,omitempty"`
-	ModelKey       string `json:"modelKey,omitempty"`
-	Size           string `json:"size,omitempty"`
-	Quality        string `json:"quality,omitempty"`
-	Vquality       string `json:"vquality,omitempty"`
-	Seconds        int    `json:"seconds,omitempty"`
-	GenerateAudio  *bool  `json:"generateAudio,omitempty"`
-	Voice          string `json:"voice,omitempty"`
-	Instructions   string `json:"instructions,omitempty"`
-	AudioFormat    string `json:"audioFormat,omitempty"`
-	AudioSpeed     string `json:"audioSpeed,omitempty"`
+	LogicalModelID  string `json:"logicalModelId,omitempty"`
+	ChannelID       string `json:"channelId,omitempty"`
+	ModelKey        string `json:"modelKey,omitempty"`
+	Size            string `json:"size,omitempty"`
+	Quality         string `json:"quality,omitempty"`
+	Vquality        string `json:"vquality,omitempty"`
+	Seconds         int    `json:"seconds,omitempty"`
+	GenerateAudio   *bool  `json:"generateAudio,omitempty"`
+	PromptExtend    *bool  `json:"promptExtend,omitempty"`
+	OutputFormat    string `json:"outputFormat,omitempty"`
+	CameraFixed     *bool  `json:"cameraFixed,omitempty"`
+	ReturnLastFrame *bool  `json:"returnLastFrame,omitempty"`
+	Voice           string `json:"voice,omitempty"`
+	Instructions    string `json:"instructions,omitempty"`
+	AudioFormat     string `json:"audioFormat,omitempty"`
+	AudioSpeed      string `json:"audioSpeed,omitempty"`
 }
 type ModelSelection struct {
 	Media          map[string]MediaPreference `json:"media,omitempty"`

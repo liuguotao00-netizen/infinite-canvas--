@@ -14,7 +14,7 @@ var promptKnowledgeMentionPattern = regexp.MustCompile(`@\[knowledge:([A-Za-z0-9
 type FrozenKnowledgeState struct {
 	Available          bool                              `json:"available,omitempty"`
 	AutoSystem         bool                              `json:"autoSystem,omitempty"`
-	Preset             string                            `json:"preset,omitempty"`
+	Presets            []string                          `json:"presets,omitempty"`
 	PinnedSourceIDs    []string                          `json:"pinnedSourceIds,omitempty"`
 	MentionedSourceIDs []string                          `json:"mentionedSourceIds,omitempty"`
 	MountedCatalog     []agentdto.KnowledgeSourceSummary `json:"mountedCatalog,omitempty"`
@@ -51,15 +51,13 @@ func BuildFrozenKnowledgeState(
 	cfg *agentdto.KnowledgeRunConfig,
 ) FrozenKnowledgeState {
 	autoSystem := true
-	preset := "auto"
+	var presets []string
 	var pinnedReq, mentionedReq []string
 	if cfg != nil {
 		if cfg.AutoSystem != nil {
 			autoSystem = *cfg.AutoSystem
 		}
-		if p := strings.TrimSpace(cfg.Preset); p != "" {
-			preset = p
-		}
+		presets = normalizeKnowledgePresets(cfg.Presets)
 		pinnedReq = cfg.PinnedSourceIDs
 		mentionedReq = cfg.MentionedSourceIDs
 	}
@@ -86,6 +84,17 @@ func BuildFrozenKnowledgeState(
 
 	available := (autoSystem && hasSystem) || len(mountedCatalog) > 0
 	var hintsBuilder strings.Builder
+	if autoSystem && hasSystem && len(presets) > 0 {
+		labels := make([]string, 0, len(presets))
+		for _, p := range presets {
+			if label := knowledgePresetLabel(p); label != "" {
+				labels = append(labels, label)
+			}
+		}
+		if len(labels) > 0 {
+			hintsBuilder.WriteString("【本轮激活系统知识场景】" + strings.Join(labels, "、") + "（检索时优先覆盖对应平台规范与视觉方法）\n")
+		}
+	}
 	if len(mountedCatalog) > 0 {
 		hintsBuilder.WriteString("【本轮已挂载的私有知识库目录】\n")
 		for _, src := range mountedCatalog {
@@ -97,11 +106,46 @@ func BuildFrozenKnowledgeState(
 	return FrozenKnowledgeState{
 		Available:          available,
 		AutoSystem:         autoSystem && hasSystem,
-		Preset:             preset,
+		Presets:            presets,
 		PinnedSourceIDs:    pinned,
 		MentionedSourceIDs: mentioned,
 		MountedCatalog:     mountedCatalog,
 		Hints:              strings.TrimSpace(hintsBuilder.String()),
+	}
+}
+
+func normalizeKnowledgePresets(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		clean := strings.TrimSpace(strings.ToLower(item))
+		switch clean {
+		case "ecommerce_main", "ecommerce_detail", "short_drama":
+			if !seen[clean] {
+				seen[clean] = true
+				out = append(out, clean)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func knowledgePresetLabel(preset string) string {
+	switch preset {
+	case "ecommerce_main":
+		return "电商主图"
+	case "ecommerce_detail":
+		return "详情长图"
+	case "short_drama":
+		return "短剧分镜"
+	default:
+		return ""
 	}
 }
 

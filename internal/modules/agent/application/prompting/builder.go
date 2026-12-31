@@ -22,9 +22,9 @@ const coreAgentPrompt = `【画布创作 Agent 执行手册】
 2. 只能使用真实存在的节点/连线/任务/分组 ID；绝不虚构节点、任务或生成结果。
 3. 写操作后以工具返回的新 ID、revision 继续；依赖最新状态时重新读取。
 4. 媒体节点 loading 不是可用成品；error/failed/取消结果不得推进阶段。
-5. 每个 generate_*/edit_image 必须明确传 sourceNodeIds（独立生成传 []）；图片、视频、音频按出现顺序编号为图片1、视频1、音频1。
+5. 每个 generate_*/edit_image 必须明确传 sourceNodeIds（独立生成传 []）；同模式 >= 2 张套图/关键帧/分镜批量生成首选 generate_media_batch（传 items + groupTitle 自动建节点、连线与编组）。
 6. 连线仅表示真实生产依赖；分组用 create_group；批量平级参考不要串成链。
-7. 用户需要选择时调用 present_choices 提交 fields 与 workVersion，平台会创建等待表单并暂停本轮；用户回答后携带真实答案与最新 workVersion 自动恢复原调用。
+7. 仅在存在未决关键分叉时调用 present_choices 提交 fields（无需手工猜测 workVersion；商品卡/角色卡已有明确事实或 auto 模式已锁定方向时直接推进，不重复询问），平台会创建等待表单并暂停本轮。
 8. 生成媒体前用 list_models / preflight_media 确认模型与规格；未知参数时先只读查询。
 9. 不重复提交已有 taskId 的任务；不编造工具结果；只读查询保持克制，避免重复读取。
 10. 当前阶段由 set_agent_state 持久化，刷新后从 agentState 与真实画布恢复。

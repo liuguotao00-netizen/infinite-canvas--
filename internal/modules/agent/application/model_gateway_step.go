@@ -27,7 +27,7 @@ type preparedModelStep struct {
 	resuming          bool
 	selection         agentdto.ModelSelection
 	toolPolicy        agentdto.ToolPolicy
-	toolDecisions     map[string]toolDecision
+	toolDecisions     map[string]toolgate.Decision
 	systemPrompt      string
 	systemSections    []promptSection
 	canonicalMessages []map[string]any
@@ -36,6 +36,7 @@ type preparedModelStep struct {
 	exposedToolNames  []string
 	tools             []map[string]any
 	consumedHideRead  bool
+	enableCandidates  bool
 }
 
 // prepareModelStep 执行模型步前置守卫、预算/纠偏检查、步骤推进、模型解析、系统提示词构造与历史消息修复。
@@ -119,7 +120,7 @@ func (s *Service) prepareModelStep(
 	if policyErr != nil {
 		return preparedModelStep{}, &agentdto.BridgeModelResponse{ErrorCode: "policy_unavailable", Error: "工具配置暂不可用，请稍后重试"}, nil
 	}
-	allowedToolDefinitions, toolDecisions := evaluateTools(toolRuntimeContext(state), toolPolicy)
+	allowedToolDefinitions, toolDecisions := toolgate.Evaluate(toolRuntimeContext(state), toolPolicy)
 	allowedToolSpecs := toolSpecsFromDefinitions(allowedToolDefinitions)
 
 	resuming := state.InFlightStep > 0
@@ -253,33 +254,89 @@ func (s *Service) prepareModelStep(
 	canonicalMessages := attachProviderContinuity(repairedMessages, state)
 	canonicalSources := remapMessageSources(messageSources, sourceMap, len(canonicalMessages))
 	canonicalMessages, canonicalSources = injectInspectedImagesWithSources(canonicalMessages, canonicalSources, state, state.Model.MaxImages)
-	if runCtx, runCtxErr := s.getRunContext(ctx, runID); runCtxErr != nil {
+	hasAnyProfile := false
+	if runCtx, runCtxErr := getRunContext(ctx, s.store, runID); runCtxErr != nil {
 		return preparedModelStep{}, &agentdto.BridgeModelResponse{ErrorCode: "run_context_unavailable", Error: "读取记忆上下文失败，请稍后重试"}, nil
 	} else if runCtx != nil {
 		ctxMsgs := memory.BuildRunContextMessages(runCtx.MemoryMode, runCtx.MemoryJSON, runCtx.WorkRecallJSON, runCtx.ProfileJSON)
 		canonicalMessages, canonicalSources = prompting.InsertRunContextMessagesSourced(canonicalMessages, canonicalSources, ctxMsgs)
+		hasAnyProfile = strings.TrimSpace(runCtx.ProfileJSON) != ""
 	}
 	if facts, e := s.workPrompt(ctx, run); e != nil {
 		return preparedModelStep{}, nil, e
 	} else {
 		systemPrompt += facts
 	}
-	systemPrompt += agentservice.SuggestionPrompt
+	// 复用 Run 启动期在 BuildRunContext 中冻结的 CandidateCardsEnabled 开关，避免每个思考步重复查库与画布鉴权。
+	enableCandidates := strings.TrimSpace(state.MemoryMode) != agentdto.AgentMemoryModeOff
+	if enableCandidates && state.CandidateCardsEnabled != nil {
+		enableCandidates = *state.CandidateCardsEnabled
+	}
+	systemPrompt += agentservice.BuildFinalTailPrompt(enableCandidates)
 	tools := req.Tools
 	if len(tools) == 0 {
 		tools = openAIToolsFromSpecs(allowedToolSpecs)
 	} else {
 		tools = filterOpenAIToolsByDecision(tools, toolDecisions)
 	}
+	allowedStepToolCount := len(tools)
+	usedToolNames := make(map[string]bool, len(historyReceipts))
+	for _, receipt := range historyReceipts {
+		if name := strings.TrimSpace(receipt.Name); name != "" {
+			usedToolNames[name] = true
+		}
+	}
+	permMode := ""
+	if perm, permErr := s.store.Permission(ctx, run.UserID, run.ProjectID, run.ConversationID); permErr == nil {
+		permMode = perm.Mode
+	}
+	var surfacePrompt strings.Builder
+	surfacePrompt.WriteString(state.Prompt)
+	for _, ref := range state.References {
+		if ref.Title != "" {
+			surfacePrompt.WriteByte(' ')
+			surfacePrompt.WriteString(ref.Title)
+		}
+		if ref.Label != "" {
+			surfacePrompt.WriteByte(' ')
+			surfacePrompt.WriteString(ref.Label)
+		}
+	}
+	for _, key := range []string{"phase", "brief", "goal", "approvedPlan", "summary"} {
+		if raw, ok := state.AgentState[key].(string); ok && strings.TrimSpace(raw) != "" {
+			surfacePrompt.WriteByte(' ')
+			surfacePrompt.WriteString(raw)
+		}
+	}
+	hasActiveBatch := usedToolNames["generate_media_batch"]
+	if !hasActiveBatch && run != nil {
+		if active, batchErr := s.store.HasActiveMediaBatchForConversation(ctx, run.UserID, run.ProjectID, run.ConversationID); batchErr == nil {
+			hasActiveBatch = active
+		}
+	}
+	surfaceSignals := toolgate.BuildSurfaceSignalsFromCanvas(
+		project.Nodes,
+		project.Connections,
+		permMode,
+		surfacePrompt.String(),
+		piMessagesContainImages(req.Messages),
+		hasActiveBatch,
+		len(state.ActiveTaskIDs) > 0,
+		hasAnyProfile,
+		usedToolNames,
+	)
+	tools = toolgate.SelectStepTools(tools, surfaceSignals)
 	consumedHideRead := false
 	if state.HideReadToolsForNextStep {
 		tools = filterReadOnlyTools(tools)
 		systemPrompt += "\n\n【只读工具本轮已隐藏】当前上下文已足够，请直接执行写入/生成或向用户说明，不要重复读取。"
 		consumedHideRead = true
 	}
-	// 记录本轮实际暴露给模型的工具名，参数错误回执只允许携带这些工具的参数契约。
+	// 记录本轮实际暴露给模型的工具名，参数错误回执只允许携带这些工具的完整参数契约。
 	exposedSchemas := toolgate.ExposedToolSchemas(tools)
 	exposedToolNames := toolgate.OpenAIToolNames(tools)
+	// 发往上游 LLM 前对工具描述与冗余参数说明做引擎态瘦身，降低 Token 占用而不影响参数纠偏契约。
+	tools = toolgate.SlimStepTools(tools)
 	// 视觉能力不支持时不得默默丢图后声称已读图（涵盖原始用户附图与 canvas_inspect_image 交付图）。
 	if !state.Model.SupportsImages && (piMessagesContainImages(req.Messages) || mediainspect.CanonicalMessagesContainImages(canonicalMessages)) {
 		visionErrMsg := "当前文本模型不支持图片输入，请切换支持视觉的模型或仅使用文本/节点元数据"
@@ -305,7 +362,7 @@ func (s *Service) prepareModelStep(
 		}, nil
 	}
 	systemSections := promptSectionsFromSpans(systemPrompt, state.SystemPromptSections)
-	s.logger.Debug("agent tool policy applied to model step", "run_id", runID, "step", step, "policy_revision", toolPolicy.Revision, "enabled_tool_count", len(tools))
+	s.logger.Debug("agent tool policy applied to model step", "run_id", runID, "step", step, "policy_revision", toolPolicy.Revision, "allowed_tool_count", allowedStepToolCount, "enabled_tool_count", len(tools))
 	return preparedModelStep{
 		run:               run,
 		state:             state,
@@ -322,6 +379,7 @@ func (s *Service) prepareModelStep(
 		exposedToolNames:  exposedToolNames,
 		tools:             tools,
 		consumedHideRead:  consumedHideRead,
+		enableCandidates:  enableCandidates,
 	}, nil, nil
 }
 
@@ -346,7 +404,7 @@ func (s *Service) commitModelStepSuccess(
 	var plan toolgate.BatchPlan
 	if len(result.ToolCalls) > 0 {
 		// 先在执行前完成整步结构检查：无效/重复 ID、无效工具名、批次或整体参数超限时整步拒绝，零工具副作用。
-		plan = toolgate.PlanModelToolBatch(result.ToolCalls, toToolgateDecisions(prep.toolDecisions))
+		plan = toolgate.PlanModelToolBatch(result.ToolCalls, prep.toolDecisions)
 		if plan.Structural != nil {
 			latest, err := s.mutateStateFenced(ctx, fence, nil, func(st *runState) {
 				st.LastErrorCode = plan.Structural.Code
@@ -412,8 +470,14 @@ func (s *Service) commitModelStepSuccess(
 	var nextFinalText string
 	hasFinal := marked && len(result.ToolCalls) == 0 && result.Text != ""
 	if hasFinal {
-		nextSuggestions = s.extractStepSuggestions(ctx, run, state, tail, prep.tools)
+		var candidateDrafts []agentdto.MemoryCandidateDraft
+		nextSuggestions, candidateDrafts = s.extractStepTail(ctx, run, state, tail, prep.tools, prep.enableCandidates)
 		nextFinalText = result.Text
+		if len(candidateDrafts) > 0 && s.memory != nil && run != nil {
+			if _, stageErr := s.memory.StageCandidates(ctx, run.UserID, run.ProjectID, run.ConversationID, run.ID, candidateDrafts); stageErr != nil {
+				s.logger.Warn("stage agent memory candidates failed", "run_id", runID, "err", stageErr)
+			}
+		}
 	}
 	finalModel := state.Model
 	hasMessageContent := result.Text != "" || result.Reasoning != ""

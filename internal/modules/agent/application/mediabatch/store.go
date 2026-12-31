@@ -18,11 +18,15 @@ type Store interface {
 	GetMediaBatch(ctx context.Context, id string) (*agentmodel.MediaBatch, bool, error)
 	GetMediaBatchByApproval(ctx context.Context, approvalID string) (*agentmodel.MediaBatch, bool, error)
 	LatestMediaBatchByRun(ctx context.Context, runID string) (*agentmodel.MediaBatch, bool, error)
+	ListNonDoneMediaBatchesByRun(ctx context.Context, runID string) ([]agentmodel.MediaBatch, error)
 	ListActiveMediaBatches(ctx context.Context, limit int) ([]agentmodel.MediaBatch, error)
 	UpdateMediaBatchCAS(ctx context.Context, id string, expectedRevision int64, updates map[string]any) (bool, error)
 	ClaimMediaBatchLease(ctx context.Context, batchID, owner string, ttl time.Duration, now time.Time) (bool, error)
 	RenewMediaBatchLease(ctx context.Context, batchID, owner string, ttl time.Duration, now time.Time) (bool, error)
 	GetRun(ctx context.Context, runID string) (*agentdto.AgentRun, bool, error)
+	ActionCards(ctx context.Context, userID, projectID, conversationID, approvalID string) ([]agentdto.ActionCard, error)
+	ClaimAction(ctx context.Context, card agentdto.ActionCard, now time.Time) (bool, error)
+	FinishAction(ctx context.Context, attemptID, state, receipt string) error
 }
 
 // Hooks 声明组合根注入的提交、对账、观察、事件推送、审批收敛与唤醒回调。
@@ -57,6 +61,7 @@ type Deps struct {
 	FastInterval     time.Duration
 	SlowInterval     time.Duration
 	SlowAfterTicks   int
+	RetryBackoffBase time.Duration
 }
 
 // Service 聚合批量媒体准备、重报价、托管调度与批控能力。
@@ -86,6 +91,7 @@ func New(deps Deps) *Service {
 	}
 	s.runner = NewRunner(RunnerDeps{
 		Store:            deps.Store,
+		Media:            deps.Media,
 		ActiveTaskBudget: deps.ActiveTaskBudget,
 		Hooks:            deps.Hooks,
 		Logger:           logger,
@@ -94,8 +100,18 @@ func New(deps Deps) *Service {
 		FastInterval:     deps.FastInterval,
 		SlowInterval:     deps.SlowInterval,
 		SlowAfterTicks:   deps.SlowAfterTicks,
+		RetryBackoffBase: deps.RetryBackoffBase,
 	})
 	return s
+}
+
+// FinishBatchApproval 在批次进入 phase="done" 时同步收敛关联审批卡的 ActionAttempt，
+// 彻底解除会话与画布删除时的 409 ErrPaymentUnresolved 死锁。
+func (s *Service) FinishBatchApproval(ctx context.Context, batch *agentmodel.MediaBatch, items []BatchItem) {
+	if s == nil || s.runner == nil {
+		return
+	}
+	s.runner.FinishBatchApproval(ctx, batch, items)
 }
 
 // Runner 返回托管并发调度器实例，供组合根桥接 NotifyTaskDone、RecoverActiveBatches 与 Close。

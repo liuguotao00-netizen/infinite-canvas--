@@ -12,19 +12,27 @@ import (
 )
 
 const (
-	MaxItems           = 40
-	MinConcurrency     = 1
-	MaxConcurrency     = 10
-	DefaultConcurrency = 3
-	MaxRetriesLimit    = 2
-	DefaultMaxRetries  = 1
+	MaxItems                = 40
+	MinConcurrency          = 1
+	MaxConcurrency          = 10
+	DefaultConcurrency      = 2
+	MaxRetriesLimit         = 2
+	DefaultMaxRetries       = 1
+	DefaultRetryBackoffBase = 2500 * time.Millisecond
 )
 
-// PrepareItemInput 是 generate_media_batch 中单条占位节点的输入规格。
+// PrepareItemInput 是 generate_media_batch 中单条媒体条目的输入规格（支持复用已有 nodeId 或省略 nodeId 直接新建节点）。
 type PrepareItemInput struct {
-	NodeID          string `json:"nodeId"`
-	Prompt          string `json:"prompt,omitempty"`
-	DurationSeconds int    `json:"durationSeconds,omitempty"`
+	NodeID          string   `json:"nodeId,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Prompt          string   `json:"prompt,omitempty"`
+	SourceNodeIDs   []string `json:"sourceNodeIds,omitempty"`
+	Size            string   `json:"size,omitempty"`
+	DurationSeconds int      `json:"durationSeconds,omitempty"`
+	PromptExtend    *bool    `json:"promptExtend,omitempty"`
+	OutputFormat    string   `json:"outputFormat,omitempty"`
+	CameraFixed     *bool    `json:"cameraFixed,omitempty"`
+	ReturnLastFrame *bool    `json:"returnLastFrame,omitempty"`
 }
 
 // PrepareInput 是批量并发媒体生成准备阶段的完整输入。
@@ -36,6 +44,7 @@ type PrepareInput struct {
 	CallID                  string
 	ApprovalID              string
 	Mode                    string
+	GroupTitle              string
 	Items                   []PrepareItemInput
 	Concurrency             int
 	Canary                  bool
@@ -71,6 +80,10 @@ type ReviseBatchInput struct {
 	Patch                   map[string]any
 	MaxCreditsMicrocredits  int64
 	UsedCreditsMicrocredits int64
+	MaxGenerationTasks      int
+	UsedGenerationTasks     int
+	MaxVideoSeconds         int
+	UsedVideoSeconds        int
 }
 
 // ControlItemInput 是 media_batch_control retry 动作的单条定位与可选提示词微调。
@@ -117,6 +130,8 @@ type ControlResult struct {
 type BatchItem struct {
 	Index                      int                     `json:"index"`
 	NodeID                     string                  `json:"nodeId"`
+	CreateNode                 bool                    `json:"createNode,omitempty"`
+	GroupTitle                 string                  `json:"groupTitle,omitempty"`
 	Title                      string                  `json:"title,omitempty"`
 	Prompt                     string                  `json:"prompt"`
 	DurationSeconds            int                     `json:"durationSeconds,omitempty"`
@@ -138,8 +153,11 @@ type BatchItem struct {
 	ClientTaskID               string                  `json:"clientTaskId,omitempty"`
 	Attempts                   int                     `json:"attempts,omitempty"`
 	RetryCount                 int                     `json:"retryCount,omitempty"`
+	NextRetryAt                *time.Time              `json:"nextRetryAt,omitempty"`
 	Error                      string                  `json:"error,omitempty"`
 	UpdatedAt                  time.Time               `json:"updatedAt,omitempty"`
+	CanAutoRetry               bool                    `json:"-"`
+	ForbidAutoRetry            bool                    `json:"-"`
 }
 
 // ExternalItemStatus 将后端内部过渡态 submitting 映射为对外稳定的 submitted 态，保持跨端 5 态契约不变。
@@ -257,17 +275,6 @@ func intVal(v any) int {
 	}
 }
 
-func cloneMap(src map[string]any) map[string]any {
-	if src == nil {
-		return map[string]any{}
-	}
-	out := make(map[string]any, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
-}
-
 // CleanMediaOptions 剥离批量顶层控制与选模字段，只保留可安全传给底层单媒工具的规格参数。
 func CleanMediaOptions(src map[string]any) map[string]any {
 	if len(src) == 0 {
@@ -276,7 +283,7 @@ func CleanMediaOptions(src map[string]any) map[string]any {
 	out := make(map[string]any, len(src))
 	for k, v := range src {
 		switch k {
-		case "items", "mode", "concurrency", "canary", "maxRetriesPerItem", "maxRetries",
+		case "items", "mode", "groupTitle", "concurrency", "canary", "maxRetriesPerItem", "maxRetries",
 			"logicalModelId", "channelId", "modelKey":
 			continue
 		default:
@@ -294,39 +301,30 @@ func nodeMeta(node map[string]any) map[string]any {
 	return meta
 }
 
-// nodeMetaString 优先从真实画布结构的 node["metadata"] 读取非空字符串，平滑兜底顶层字段。
+// nodeMetaString 严格仅从规范画布结构的 node["metadata"] 读取非空字符串（硬切移除旧顶层键兜底）。
 func nodeMetaString(node map[string]any, keys ...string) string {
-	if node == nil {
+	meta := nodeMeta(node)
+	if meta == nil {
 		return ""
 	}
-	meta := nodeMeta(node)
 	for _, key := range keys {
-		if meta != nil {
-			if val := stringVal(meta[key]); val != "" {
-				return val
-			}
-		}
-		if val := stringVal(node[key]); val != "" {
+		if val := stringVal(meta[key]); val != "" {
 			return val
 		}
 	}
 	return ""
 }
 
-// nodeMetaBool 优先从真实画布结构的 node["metadata"] 读取布尔值，平滑兜底顶层字段。
+// nodeMetaBool 严格仅从规范画布结构的 node["metadata"] 读取布尔值（硬切移除旧顶层键兜底）。
 func nodeMetaBool(node map[string]any, key string) bool {
-	if node == nil {
+	meta := nodeMeta(node)
+	if meta == nil {
 		return false
 	}
-	if meta := nodeMeta(node); meta != nil {
-		if val, exists := meta[key]; exists {
-			return boolVal(val)
-		}
-	}
-	return boolVal(node[key])
+	return boolVal(meta[key])
 }
 
-// nodePos 优先从真实画布结构的 node["position"]["x"/"y"] 读取坐标，平滑兜底顶层 x/y。
+// nodePos 严格仅从规范画布结构的 node["position"]["x"/"y"] 读取坐标（硬切移除旧顶层 x/y 兜底）。
 func nodePos(node map[string]any) (float64, float64) {
 	if node == nil {
 		return 0, 0
@@ -334,7 +332,7 @@ func nodePos(node map[string]any) (float64, float64) {
 	if pos, ok := node["position"].(map[string]any); ok && pos != nil {
 		return floatVal(pos["x"]), floatVal(pos["y"])
 	}
-	return floatVal(node["x"]), floatVal(node["y"])
+	return 0, 0
 }
 
 func existingMetaVal(meta map[string]any, key string) any {

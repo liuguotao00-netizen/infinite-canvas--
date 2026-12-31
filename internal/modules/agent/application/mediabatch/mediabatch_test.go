@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentmodel "mfncanvas/internal/modules/agent/model"
+	"mfncanvas/internal/platform/kernel"
 )
 
 type stubBatchStore struct {
@@ -72,6 +74,18 @@ func (s *stubBatchStore) LatestMediaBatchByRun(_ context.Context, runID string) 
 		}
 	}
 	return latest, latest != nil, nil
+}
+
+func (s *stubBatchStore) ListNonDoneMediaBatchesByRun(_ context.Context, runID string) ([]agentmodel.MediaBatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]agentmodel.MediaBatch, 0)
+	for _, row := range s.batches {
+		if row.RunID == runID && row.Phase != agentdto.MediaBatchPhaseDone {
+			out = append(out, *row)
+		}
+	}
+	return out, nil
 }
 
 func (s *stubBatchStore) ListActiveMediaBatches(_ context.Context, limit int) ([]agentmodel.MediaBatch, error) {
@@ -157,6 +171,18 @@ func (s *stubBatchStore) GetRun(_ context.Context, runID string) (*agentdto.Agen
 	return &copied, true, nil
 }
 
+func (s *stubBatchStore) ActionCards(_ context.Context, _, _, _, _ string) ([]agentdto.ActionCard, error) {
+	return nil, nil
+}
+
+func (s *stubBatchStore) ClaimAction(_ context.Context, _ agentdto.ActionCard, _ time.Time) (bool, error) {
+	return true, nil
+}
+
+func (s *stubBatchStore) FinishAction(_ context.Context, _, _, _ string) error {
+	return nil
+}
+
 type stubCanvasPort struct {
 	mu        sync.Mutex
 	project   agentdto.CanvasProjectSnapshot
@@ -188,6 +214,12 @@ type stubMediaQuote struct {
 }
 
 func (m stubMediaQuote) QuoteMedia(_ context.Context, req agentdto.MediaTaskRequest) (agentdto.MediaPrice, error) {
+	if strings.TrimSpace(req.IdempotencyKey) == "" {
+		return agentdto.MediaPrice{}, kernel.BadRequest("缺少 idempotencyKey")
+	}
+	if req.TaskType != "canvas_"+req.Mode {
+		return agentdto.MediaPrice{}, kernel.BadRequest("非法 taskType: " + req.TaskType)
+	}
 	return m.priceFn(req), nil
 }
 func (m stubMediaQuote) AgentMediaTaskID(_ context.Context, _, _, _, _ string) (string, error) {
@@ -219,10 +251,10 @@ func TestPrepareAndReviseBatch(t *testing.T) {
 			ID:       "p1",
 			Revision: 3,
 			Nodes: []map[string]any{
-				{"id": "ref-1", "type": "image", "storageKey": "k-ref-1", "mimeType": "image/png"},
-				{"id": "img-1", "type": "image", "title": "镜头1", "prompt": "海边日落", "status": "idle"},
-				{"id": "img-2", "type": "image", "title": "镜头2", "prompt": "雨夜街头", "status": "idle"},
-				{"id": "img-locked", "type": "image", "prompt": "锁定", "locked": true},
+				{"id": "ref-1", "type": "image", "position": map[string]any{"x": 0.0, "y": 0.0}, "metadata": map[string]any{"storageKey": "k-ref-1", "mimeType": "image/png"}},
+				{"id": "img-1", "type": "image", "title": "镜头1", "position": map[string]any{"x": 400.0, "y": 0.0}, "metadata": map[string]any{"prompt": "海边日落", "status": "idle"}},
+				{"id": "img-2", "type": "image", "title": "镜头2", "position": map[string]any{"x": 800.0, "y": 0.0}, "metadata": map[string]any{"prompt": "雨夜街头", "status": "idle"}},
+				{"id": "img-locked", "type": "image", "position": map[string]any{"x": 1200.0, "y": 0.0}, "metadata": map[string]any{"prompt": "锁定", "locked": true}},
 			},
 			Connections: []map[string]any{
 				{"id": "c1", "fromNodeId": "ref-1", "toNodeId": "img-1", "role": "style"},
@@ -785,5 +817,238 @@ func TestReviseBatchClearKeysAndAudioSpeed(t *testing.T) {
 	}
 	if speed, ok := opts["audioSpeed"].(float64); !ok || speed != 1.25 {
 		t.Fatalf("expected float64 audioSpeed=1.25, got %T %v", opts["audioSpeed"], opts["audioSpeed"])
+	}
+}
+
+func TestExtractIncomingReferencesExpandsAnchorCards(t *testing.T) {
+	nodeByID := map[string]map[string]any{
+		"char-1": {
+			"id": "char-1", "type": "character", "title": "林晚",
+			"metadata": map[string]any{
+				"characterCard": map[string]any{
+					"name":                   "林晚",
+					"selectedOutfitId":       "outfit-1",
+					"voiceSampleResourceKey": "resource:voice-1",
+					"outfits": []any{
+						map[string]any{"id": "outfit-1", "label": "日常", "storageKey": "resource:char-img-1"},
+					},
+				},
+			},
+		},
+		"prod-1": {
+			"id": "prod-1", "type": "product", "title": "保温杯",
+			"metadata": map[string]any{
+				"productCard": map[string]any{
+					"name":           "保温杯",
+					"activeImageIds": []any{"img-1", "img-2"},
+					"images": []any{
+						map[string]any{"id": "img-1", "angle": "cutout", "storageKey": "resource:prod-img-1"},
+						map[string]any{"id": "img-2", "angle": "front", "storageKey": "resource:prod-img-2"},
+					},
+				},
+			},
+		},
+	}
+	conns := []map[string]any{
+		{"fromNodeId": "char-1", "toNodeId": "target-1", "role": "reference"},
+		{"fromNodeId": "prod-1", "toNodeId": "target-1", "role": "reference"},
+	}
+
+	// 视频模式：角色造型图 + 角色声音样本 + 商品 2 张图 + 锚点锁定提示词
+	_, expV := extractIncomingReferences("target-1", "video", nodeByID, conns)
+	if len(expV.ImageRefs) != 3 {
+		t.Fatalf("video mode expected 3 expanded images, got %+v", expV.ImageRefs)
+	}
+	if len(expV.AudioRefs) != 1 || expV.AudioRefs[0].StorageKey != "resource:voice-1" {
+		t.Fatalf("video mode expected 1 character voice audio, got %+v", expV.AudioRefs)
+	}
+	if strings.TrimSpace(expV.AnchorPromptBlock) == "" {
+		t.Fatalf("expected non-empty anchor prompt block")
+	}
+
+	// 图片模式：仅展开 3 张参考图，不注入声音样本
+	_, expI := extractIncomingReferences("target-1", "image", nodeByID, conns)
+	if len(expI.ImageRefs) != 3 || len(expI.AudioRefs) != 0 {
+		t.Fatalf("image mode expected 3 images and 0 audio, got imgs=%+v auds=%+v", expI.ImageRefs, expI.AudioRefs)
+	}
+}
+
+func TestDirectCreateMaterializeAndSubmitRetrySafety(t *testing.T) {
+	store := newStubBatchStore()
+	store.runs["run-1"] = &agentdto.AgentRun{ID: "run-1", Status: agentdto.RunStatusWaitingMedia}
+	canvas := &stubCanvasPort{
+		project: agentdto.CanvasProjectSnapshot{
+			ID:       "p1",
+			Revision: 1,
+			Nodes: []map[string]any{
+				{"id": "src-1", "type": "image", "position": map[string]any{"x": 0.0, "y": 0.0}, "width": 320.0, "height": 240.0, "metadata": map[string]any{"storageKey": "resource:src-1", "status": "success"}},
+			},
+		},
+	}
+
+	var mu sync.Mutex
+	attemptsByIdx := map[int]int{}
+	wokeCh := make(chan string, 1)
+
+	svc := New(Deps{
+		Store:            store,
+		Canvas:           canvas,
+		RetryBackoffBase: 40 * time.Millisecond,
+		FastInterval:     5 * time.Second,
+		Media: stubMediaQuote{
+			priceFn: func(_ agentdto.MediaTaskRequest) agentdto.MediaPrice {
+				return agentdto.MediaPrice{Model: "m1", Amount: 100_000, ReservedAmount: 100_000, ChargeLimit: 100_000}
+			},
+		},
+		Hooks: Hooks{
+			SubmitItem: func(_ context.Context, _ *agentmodel.MediaBatch, item *BatchItem) (string, error) {
+				mu.Lock()
+				attemptsByIdx[item.Index]++
+				cur := attemptsByIdx[item.Index]
+				mu.Unlock()
+				if item.Index == 0 && cur == 1 {
+					return "", &RetryableSubmitError{Message: "429 Too Many Requests"}
+				}
+				if item.Index == 1 && cur == 1 {
+					// 模拟未知账单 uncertain，即使含 429 字样也绝不允许自动重提！
+					item.ForbidAutoRetry = true
+					return "", fmt.Errorf("429 upstream uncertain billing")
+				}
+				return fmt.Sprintf("task-%d-%d", item.Index, cur), nil
+			},
+			ObserveItem: func(_ context.Context, _ *agentmodel.MediaBatch, _ *BatchItem) (string, string, bool, error) {
+				return agentdto.MediaBatchItemSucceeded, "", true, nil
+			},
+			WakeRun: func(_ context.Context, _ *agentmodel.MediaBatch, reason string) {
+				select {
+				case wokeCh <- reason:
+				default:
+				}
+			},
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer svc.Runner().Close()
+
+	prepared, err := svc.Prepare(context.Background(), PrepareInput{
+		UserID: "u1", ProjectID: "p1", ConversationID: "c1", RunID: "run-1", CallID: "call-1", ApprovalID: "apv-1",
+		Mode:       "image",
+		GroupTitle: "自动编组测试",
+		Items: []PrepareItemInput{
+			{Title: "图1", Prompt: "p1", SourceNodeIDs: []string{"src-1"}, Size: "1:1"},
+			{Title: "图2", Prompt: "p2", SourceNodeIDs: []string{"src-1"}, Size: "3:4"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Prepare direct items failed: %v", err)
+	}
+	if len(canvas.appliedOp) != 0 {
+		t.Fatalf("Prepare must not touch canvas before activation, got %d ops", len(canvas.appliedOp))
+	}
+	changed, err := svc.MaterializeOnActivate(context.Background(), prepared.Batch)
+	if err != nil || changed == nil || len(canvas.appliedOp) != 1 {
+		t.Fatalf("MaterializeOnActivate failed: changed=%+v ops=%d err=%v", changed, len(canvas.appliedOp), err)
+	}
+
+	svc.Runner().Start(prepared.Batch.ID)
+	select {
+	case reason := <-wokeCh:
+		if reason != agentdto.MediaBatchPhaseDone {
+			t.Fatalf("expected phase done, got %s", reason)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for batch runner")
+	}
+
+	finalBatch, _, _ := store.GetMediaBatch(context.Background(), prepared.Batch.ID)
+	finalItems, _ := DecodeItems(finalBatch.ItemsJSON)
+	if finalItems[0].Status != agentdto.MediaBatchItemSucceeded || finalItems[0].Attempts != 2 {
+		t.Fatalf("item 0 expected auto-retried and succeeded on attempt 2, got %+v", finalItems[0])
+	}
+	if finalItems[1].Status != agentdto.MediaBatchItemFailed || finalItems[1].Attempts != 1 {
+		t.Fatalf("item 1 with ForbidAutoRetry/uncertain must NOT auto-retry, got %+v", finalItems[1])
+	}
+}
+
+func TestIsSafeAutoRetryFailureRejectsContextErrors(t *testing.T) {
+	batch := &agentmodel.MediaBatch{ID: "mb-ctx", MaxRetries: 2}
+	item := &BatchItem{Index: 0, Attempts: 1, RetryCount: 0, CanAutoRetry: true}
+	if IsSafeAutoRetryFailure(batch, item, "429 rate limit", context.Canceled) {
+		t.Fatal("context.Canceled 即使带 429/CanAutoRetry 也不得自动重试")
+	}
+	if IsSafeAutoRetryFailure(batch, item, "429 rate limit", context.DeadlineExceeded) {
+		t.Fatal("context.DeadlineExceeded 即使带 429/CanAutoRetry 也不得自动重试")
+	}
+}
+
+func TestCloseAfterStopTraversesAllNonDoneBatchesAndWakesIdleBackoffWorker(t *testing.T) {
+	store := newStubBatchStore()
+	now := time.Now().UTC()
+	futureRetry := now.Add(10 * time.Minute)
+
+	items1, _ := EncodeItems([]BatchItem{
+		{Index: 0, NodeID: "n1", Status: agentdto.MediaBatchItemPending, NextRetryAt: &futureRetry},
+	})
+	items2, _ := EncodeItems([]BatchItem{
+		{Index: 0, NodeID: "n2", Status: agentdto.MediaBatchItemPending},
+	})
+	_ = store.CreateMediaBatchTx(context.Background(), &agentmodel.MediaBatch{
+		ID: "mb-stop-1", UserID: "u1", ProjectID: "p1", ConversationID: "c1", RunID: "run-multi-stop",
+		Mode: "image", Phase: agentdto.MediaBatchPhaseRunning, TotalItems: 1, Concurrency: 1,
+		ItemsJSON: items1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	})
+	_ = store.CreateMediaBatchTx(context.Background(), &agentmodel.MediaBatch{
+		ID: "mb-stop-2", UserID: "u1", ProjectID: "p1", ConversationID: "c1", RunID: "run-multi-stop",
+		Mode: "image", Phase: agentdto.MediaBatchPhaseApproval, TotalItems: 1, Concurrency: 1,
+		ItemsJSON: items2, Revision: 1, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+	})
+
+	runner := NewRunner(RunnerDeps{
+		Store:        store,
+		FastInterval: 30 * time.Second,
+		SlowInterval: 60 * time.Second,
+		Hooks: Hooks{
+			SubmitItem: func(_ context.Context, _ *agentmodel.MediaBatch, _ *BatchItem) (string, error) {
+				t.Fatal("处于退避冷却期且立即被 CloseAfterStop 取消的批次不应再提交")
+				return "", nil
+			},
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer runner.Close()
+
+	// 启动第一个批次的 worker，它会进入长达 30s 的退避/兜底 sleep timer。
+	if !runner.Start("mb-stop-1") {
+		t.Fatal("expected runner.Start to succeed")
+	}
+	// 等待 worker 挂载进入 active
+	deadline := time.Now().Add(time.Second)
+	for runner.ActiveCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := runner.CloseAfterStop(context.Background(), "run-multi-stop"); err != nil {
+		t.Fatalf("CloseAfterStop failed: %v", err)
+	}
+
+	// 验证同 runID 下两个非 done 批次全部收敛为 done 且 pending 置为 cancelled。
+	for _, id := range []string{"mb-stop-1", "mb-stop-2"} {
+		b, found, _ := store.GetMediaBatch(context.Background(), id)
+		if !found || b.Phase != agentdto.MediaBatchPhaseDone {
+			t.Fatalf("batch %s expected phase=done, got %+v", id, b)
+		}
+		its, _ := DecodeItems(b.ItemsJSON)
+		if len(its) != 1 || its[0].Status != agentdto.MediaBatchItemCancelled {
+			t.Fatalf("batch %s expected item cancelled, got %+v", id, its)
+		}
+	}
+
+	// 验证 inFlight==0 时 CloseAfterStop 无条件调用 signalWake，worker 在 1s 内立即退出（无需等待 30s sleep timer）。
+	exitDeadline := time.Now().Add(1 * time.Second)
+	for runner.ActiveCount() > 0 && time.Now().Before(exitDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if runner.ActiveCount() != 0 {
+		t.Fatalf("expected worker to wake immediately and exit, still active=%d", runner.ActiveCount())
 	}
 }

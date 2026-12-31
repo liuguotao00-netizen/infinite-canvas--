@@ -46,6 +46,6 @@
     "undoable": false,
     "cacheScope": "turn",
     "scope": "run",
-    "environments": ["api"]
+    "environments": ["api", "external"]
   }
 }

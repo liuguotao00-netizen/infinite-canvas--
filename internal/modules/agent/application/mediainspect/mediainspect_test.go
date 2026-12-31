@@ -191,11 +191,11 @@ func TestImagePreparerAndVisualContextHelpers(t *testing.T) {
 		t.Fatalf("InspectCanvasImages failed: res=%+v staged=%+v err=%v", res, staged, err)
 	}
 
-	detectRes, err := preparer.DetectImageText(context.Background(), agentdto.ImageTextDetectRequest{
+	detectRes, err := preparer.PrepareImageTextDetect(context.Background(), agentdto.ImageTextDetectRequest{
 		UserID: "u1", ProjectID: "p1", NodeID: "img-1",
 	})
 	if err != nil || detectRes["ok"] != true || detectRes["status"] != "ready_for_visual_detection" {
-		t.Fatalf("DetectImageText failed: res=%+v err=%v", detectRes, err)
+		t.Fatalf("PrepareImageTextDetect failed: res=%+v err=%v", detectRes, err)
 	}
 
 	renderRes, err := preparer.RenderImageAnnotation(context.Background(), agentdto.ImageAnnotationRenderRequest{

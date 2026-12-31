@@ -14,34 +14,36 @@ import (
 	"mfncanvas/internal/platform/kernel"
 )
 
-// settlePreviousResumeTx 在同一事务内确认上一恢复等待已消费并收尾，再登记新的等待 B。
+// settlePreviousResumeTx 在同一事务内确认上一恢复等待批次均已消费并统一收尾为 resumed，再登记新的等待 B。
 func (s *Service) settlePreviousResumeTx(ctx context.Context, tx *repository.Store, run *agentdto.AgentRun, state *runState, emit func(string, any) error, now time.Time) (map[string]any, error) {
 	updates := map[string]any{}
-	if run == nil || strings.TrimSpace(run.ResumeWaitingCallID) == "" {
+	if run == nil || (strings.TrimSpace(run.ResumeWaitingCallID) == "" && run.ResumeEpoch == 0) {
 		return updates, nil
 	}
-	waiting, found, err := tx.GetWaitingCallByID(ctx, run.ResumeWaitingCallID)
-	if err != nil {
-		return nil, err
-	}
-	if !found || waiting == nil {
-		updates["resume_waiting_call_id"] = ""
-		updates["resume_epoch"] = int64(0)
-		if state != nil {
-			state.PendingConsumeWaitingCallID = ""
+	var batch []agentmodel.WaitingCall
+	if run.ResumeEpoch > 0 {
+		loaded, listErr := tx.ListResumingWaitingCallsForEpoch(ctx, run.ID, run.ResumeEpoch)
+		if listErr != nil {
+			return nil, listErr
 		}
-		return updates, nil
+		batch = loaded
 	}
-	if waiting.Status == agentdto.WaitingCallStatusResuming && waiting.ConsumedAt != nil {
-		ok, completeErr := tx.CompleteWaitingCallResume(ctx, waiting.ID, waiting.FormID, waiting.FormVersion, waiting.ResumeEpoch, now)
-		if completeErr != nil {
-			return nil, completeErr
+	if len(batch) == 0 && strings.TrimSpace(run.ResumeWaitingCallID) != "" {
+		waiting, found, err := tx.GetWaitingCallByID(ctx, run.ResumeWaitingCallID)
+		if err != nil {
+			return nil, err
 		}
-		if ok {
-			if _, finalizeErr := s.finalizeWaitingToolCallTx(ctx, tx, run.ID, waiting, waiting.ResumeJSON, run.LeaseEpoch, emit, now); finalizeErr != nil {
-				return nil, finalizeErr
+		if !found || waiting == nil {
+			updates["resume_waiting_call_id"] = ""
+			updates["resume_epoch"] = int64(0)
+			if state != nil {
+				state.PendingConsumeWaitingCallID = ""
 			}
+			return updates, nil
 		}
+		batch = []agentmodel.WaitingCall{*waiting}
+	}
+	if len(batch) == 0 {
 		updates["resume_waiting_call_id"] = ""
 		updates["resume_epoch"] = int64(0)
 		if state != nil {
@@ -49,7 +51,27 @@ func (s *Service) settlePreviousResumeTx(ctx context.Context, tx *repository.Sto
 		}
 		return updates, nil
 	}
-	if waiting.Status == agentdto.WaitingCallStatusResumed || waiting.Status == agentdto.WaitingCallStatusCancelled || waiting.Status == agentdto.WaitingCallStatusExpired {
+	allSettled := true
+	for i := range batch {
+		w := &batch[i]
+		if w.Status == agentdto.WaitingCallStatusResuming && w.ConsumedAt != nil {
+			ok, completeErr := tx.CompleteWaitingCallResume(ctx, w.ID, w.FormID, w.FormVersion, w.ResumeEpoch, now)
+			if completeErr != nil {
+				return nil, completeErr
+			}
+			if ok {
+				if _, finalizeErr := s.finalizeWaitingToolCallTx(ctx, tx, run.ID, w, w.ResumeJSON, run.LeaseEpoch, emit, now); finalizeErr != nil {
+					return nil, finalizeErr
+				}
+			}
+			continue
+		}
+		if w.Status == agentdto.WaitingCallStatusResumed || w.Status == agentdto.WaitingCallStatusCancelled || w.Status == agentdto.WaitingCallStatusExpired {
+			continue
+		}
+		allSettled = false
+	}
+	if allSettled {
 		updates["resume_waiting_call_id"] = ""
 		updates["resume_epoch"] = int64(0)
 		if state != nil {
@@ -157,54 +179,83 @@ func projectWaitingDeferredTx(ctx context.Context, tx *repository.Store, runID s
 	return true, nil
 }
 
-// consumeResumeWaitingIfNeeded 在后续模型步持久记录中确认恢复载荷已消费：
+// consumeResumeWaitingIfNeeded 在后续模型步持久记录中确认恢复载荷（支持单条与同批多条就绪回执）已消费：
 // 先要求请求历史包含稳定阶段标识；若快照尚未到达则记录待确认，快照到达后补消费；
 // 已注入则由 CAS 标记 consumed 并投影等待调用终态，所有写入严格绑定不可变 RunLeaseFence。
 func (s *Service) consumeResumeWaitingIfNeeded(ctx context.Context, fence agentdto.RunLeaseFence, run *agentdto.AgentRun, state *runState, rawMessages []json.RawMessage) error {
 	if !fence.Valid() {
 		return ErrStaleLease
 	}
-	if run == nil || strings.TrimSpace(run.ResumeWaitingCallID) == "" {
+	if run == nil || (strings.TrimSpace(run.ResumeWaitingCallID) == "" && run.ResumeEpoch == 0) {
 		return nil
 	}
-	waiting, found, err := s.store.GetWaitingCallByID(ctx, run.ResumeWaitingCallID)
-	if err != nil || !found || waiting == nil {
-		return err
+	var batch []agentmodel.WaitingCall
+	if run.ResumeEpoch > 0 {
+		loaded, listErr := s.store.ListResumingWaitingCallsForEpoch(ctx, run.ID, run.ResumeEpoch)
+		if listErr != nil {
+			return listErr
+		}
+		batch = loaded
 	}
-	if waiting.Status != agentdto.WaitingCallStatusResuming || waiting.RunID != run.ID || waiting.ResumeEpoch != run.ResumeEpoch {
+	if len(batch) == 0 && strings.TrimSpace(run.ResumeWaitingCallID) != "" {
+		waiting, found, err := s.store.GetWaitingCallByID(ctx, run.ResumeWaitingCallID)
+		if err != nil || !found || waiting == nil {
+			return err
+		}
+		if waiting.Status == agentdto.WaitingCallStatusResuming && waiting.RunID == run.ID && waiting.ResumeEpoch == run.ResumeEpoch {
+			batch = []agentmodel.WaitingCall{*waiting}
+		}
+	}
+	if len(batch) == 0 {
 		return nil
 	}
 	serialized, _ := json.Marshal(rawMessages)
-	if !strings.Contains(string(serialized), waiting.StageKey()) {
-		return nil
+	rawText := string(serialized)
+	anyMissingInject := false
+	for i := range batch {
+		// 当快照已证明注入（InjectedAt != nil）时，即使后续 Compaction 压缩掉了早期消息里的原始 StageKey，
+		// 也允许直接推进 ConsumedAt，彻底消除压缩引发的 resuming 状态死锁；
+		// 仅在尚未收到快照注入证明时要求模型请求历史包含原始 StageKey。
+		if batch[i].InjectedAt == nil {
+			if !strings.Contains(rawText, batch[i].StageKey()) {
+				return nil
+			}
+			anyMissingInject = true
+		}
 	}
 	now := time.Now().UTC()
-	if waiting.InjectedAt == nil {
+	anchorID := batch[0].ID
+	if anyMissingInject {
 		// 注入证据以带阶段标识的有效会话快照为准；先持久待确认标记，避免快照事件乱序丢失消费。
-		state.PendingConsumeWaitingCallID = waiting.ID
+		state.PendingConsumeWaitingCallID = anchorID
 		_, txErr := s.withFencedRunTx(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, func(tx *repository.Store, dbRun *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
 			fresh, parseErr := parseRunState(dbRun.StateJSON)
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			fresh.PendingConsumeWaitingCallID = waiting.ID
+			fresh.PendingConsumeWaitingCallID = anchorID
 			return map[string]any{"state_json": encodeRunState(fresh)}, nil
 		})
 		return txErr
 	}
-	consumed := false
+	consumedAny := false
 	_, txErr := s.withFencedRunTx(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, func(tx *repository.Store, dbRun *agentdto.AgentRun, emit func(string, any) error) (map[string]any, error) {
-		ok, markErr := tx.MarkWaitingCallConsumed(ctx, waiting.ID, waiting.FormID, waiting.FormVersion, waiting.ResumeEpoch, now)
-		if markErr != nil {
-			return nil, markErr
+		for i := range batch {
+			w := &batch[i]
+			ok, markErr := tx.MarkWaitingCallConsumed(ctx, w.ID, w.FormID, w.FormVersion, w.ResumeEpoch, now)
+			if markErr != nil {
+				return nil, markErr
+			}
+			if ok {
+				consumedAny = true
+				w.ConsumedAt = &now
+				if _, finErr := s.finalizeWaitingToolCallTx(ctx, tx, fence.RunID, w, w.ResumeJSON, fence.LeaseEpoch, emit, now); finErr != nil {
+					return nil, finErr
+				}
+			}
 		}
-		if !ok {
+		if !consumedAny {
 			return nil, errNoop
-		}
-		consumed = true
-		waiting.ConsumedAt = &now
-		if _, finErr := s.finalizeWaitingToolCallTx(ctx, tx, fence.RunID, waiting, waiting.ResumeJSON, fence.LeaseEpoch, emit, now); finErr != nil {
-			return nil, finErr
 		}
 		fresh, parseErr := parseRunState(dbRun.StateJSON)
 		if parseErr != nil {
@@ -216,7 +267,7 @@ func (s *Service) consumeResumeWaitingIfNeeded(ctx context.Context, fence agentd
 	if errors.Is(txErr, errNoop) {
 		return nil
 	}
-	if txErr == nil && consumed {
+	if txErr == nil && consumedAny {
 		state.PendingConsumeWaitingCallID = ""
 	}
 	return txErr

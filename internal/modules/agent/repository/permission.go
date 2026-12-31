@@ -13,7 +13,8 @@ import (
 	"mfncanvas/internal/shared/agentbudget"
 )
 
-func (s *Store) Permission(ctx context.Context, user, project, conversation string) (dto.SessionPermission, error) {
+// PermissionWithExplicit 读取会话权限配置，同时返回用户是否曾显式持久化过该会话的权限记录。
+func (s *Store) PermissionWithExplicit(ctx context.Context, user, project, conversation string) (dto.SessionPermission, bool, error) {
 	var p agentmodel.SessionPermission
 	err := s.db.WithContext(ctx).Where("user_id=? AND project_id=? AND conversation_id=?", user, project, conversation).Take(&p).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -24,9 +25,29 @@ func (s *Store) Permission(ctx context.Context, user, project, conversation stri
 			Version:                0,
 			Mode:                   "request_approval",
 			MaxCreditsMicrocredits: agentbudget.DefaultMaxCreditsMicrocredits,
-		}, nil
+		}, false, nil
 	}
-	return dto.SessionPermission(p), err
+	if err != nil {
+		return dto.SessionPermission{}, false, err
+	}
+	return dto.SessionPermission(p), true, nil
+}
+
+func (s *Store) Permission(ctx context.Context, user, project, conversation string) (dto.SessionPermission, error) {
+	perm, _, err := s.PermissionWithExplicit(ctx, user, project, conversation)
+	return perm, err
+}
+
+// HasExplicitReadOnlyPermission 检查用户在当前画布是否已显式保存过任意只读保护会话，
+// 防止外部可信通道通过更换随机 conversationId 绕过画布级只读保护。
+func (s *Store) HasExplicitReadOnlyPermission(ctx context.Context, user, project string) (bool, error) {
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&agentmodel.SessionPermission{}).
+		Where("user_id=? AND project_id=? AND mode=?", user, project, "read_only").
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 // SetPermission 以单调版本 CAS 保存会话权限与用户确认预算：

@@ -49,12 +49,12 @@ func TestSuggestionStreamAndTerminalSnapshot(t *testing.T) {
 	ports, model, _, _, _, _ := newTestPorts()
 	_, svc := newTestService(t, ports)
 	run := insertActiveRun(t, svc, nil)
-	const raw = `正文␞[{"text":"请分析源节点内容","nodeId":"n1"},{"text":"请分析失效内容","nodeId":"missing"},{"text":"请自动生成视频"}]`
+	const raw = `正文␞{"suggestions":[{"text":"请分析源节点内容","nodeId":"n1"},{"text":"请分析失效内容","nodeId":"missing"},{"text":"请自动生成视频"}],"memoryCandidates":[{"text":"电商主图统一采用冷白柔光 3:4 竖版","scope":"canvas","section":"notes","reason":"用户明确要求"}]}`
 	model.execute = func(in dto.ModelStepInput, onDelta func(kind, delta string)) (dto.ModelStepResult, error) {
 		if !strings.Contains(in.SystemPrompt, "␞") {
 			t.Fatal("没有协议")
 		}
-		for _, delta := range []string{"正", "文␞", `[{"text":`, `"请分析源节点内容"}]`} {
+		for _, delta := range []string{"正", "文␞", `{"suggestions":[{"text":`, `"请分析源节点内容"}]}`} {
 			onDelta("text", delta)
 		}
 		return dto.ModelStepResult{Text: raw, ResponseItems: []map[string]any{{"text": raw}}}, nil

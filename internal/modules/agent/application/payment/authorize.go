@@ -182,7 +182,16 @@ func (s *Service) Prepare(ctx context.Context, parent agentdto.ActionIntent, pro
 		return zero, zeroDecision, err
 	}
 	price = price.Normalize()
-	decision, err := DecideAuthorization(permission, turn, price)
+	effectivePermission := permission
+	if proposal.ExternalDirectAuto && permission.Version == 0 {
+		// 外部直通创作通道在用户未显式配置会话审批模式时允许在硬预算与账号真实余额内直接扣费建单；
+		// 若超出外部传入的正预算收紧上限，立即返回预算超限业务错误，绝不挂起审批卡。
+		if !price.IsFree() && turn.MaxCreditsMicrocredits > 0 && turn.HeldCreditsMicrocredits+price.ReservedAmount > turn.MaxCreditsMicrocredits {
+			return zero, zeroDecision, &BudgetError{Code: string(kernel.ReasonAgentBudgetExceeded), Message: "本轮 Agent 积分预算不足"}
+		}
+		effectivePermission.Mode = "auto"
+	}
+	decision, err := DecideAuthorization(effectivePermission, turn, price)
 	if err != nil {
 		return zero, zeroDecision, err
 	}
@@ -343,7 +352,9 @@ func (s *Service) verifyHardLimits(ctx context.Context, intent agentdto.ActionIn
 		if err != nil {
 			return err
 		}
-		if !found || budget == nil || budget.UserID != intent.UserID || budget.ProjectID != intent.ProjectID || budget.ConversationID != intent.ConversationID || budget.Runtime != agentdto.TurnBudgetRuntimeExternal {
+		convMatched := budget.ConversationID == intent.ConversationID ||
+			(intent.PermissionVersion == 0 && budget.ConversationID == agentdto.ExternalDirectBudgetConversationID)
+		if !found || budget == nil || budget.UserID != intent.UserID || budget.ProjectID != intent.ProjectID || !convMatched || budget.Runtime != agentdto.TurnBudgetRuntimeExternal {
 			return errors.New("授权已失效：轮次预算不存在")
 		}
 		if budget.Version != auth.BudgetVersion || budget.PermissionVersion != intent.PermissionVersion {

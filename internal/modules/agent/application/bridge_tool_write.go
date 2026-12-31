@@ -293,6 +293,17 @@ func (s *Service) finalizeAutoCanvasTool(
 		}
 		return result, false, agentdto.BridgeToolResponse{}, "", nil
 	}
+	if done.Attempt.State == "failed" {
+		var receipt map[string]any
+		if json.Unmarshal([]byte(done.Attempt.Receipt), &receipt) != nil || len(receipt) == 0 {
+			receipt = agentservice.ToolErrorResult("anchor_card_sync_failed", "画布写入前置同步失败", agentdto.ErrorClassStateConflict, agentdto.RequiredActionRereadCanvas)
+		}
+		receipt["ok"] = false
+		if done.Approval.ID != "" {
+			receipt["approvalId"] = done.Approval.ID
+		}
+		return receipt, false, agentdto.BridgeToolResponse{}, "", nil
+	}
 	// 结果未知：保留调用 pending 待核对。
 	pending := pendingToolResult(agentdto.ToolPendingNeedsReview, "画布提交结果待核对", map[string]any{"approvalId": done.Approval.ID, "requiredAction": agentdto.RequiredActionReview})
 	if err := s.updateToolPendingReview(ctx, fence.RunID, fence.LeaseOwner, fence.LeaseEpoch, callID, done.Approval.ID, name, pending, time.Now().UTC()); errors.Is(err, ErrStaleLease) {
@@ -329,7 +340,7 @@ func (s *Service) handleMemoryUpdateTool(
 		return s.finishToolFailureResult(ctx, fence, callID, "memory_update", result, nil)
 	}
 	toolCtx := agentdto.MemoryToolContext{
-		UserID: run.UserID, RunID: runID, CallID: callID,
+		UserID: run.UserID, CanvasID: run.ProjectID, RunID: runID, CallID: callID,
 		MemoryMode: memoryMode, ProfileJSON: profileJSON,
 	}
 	var result map[string]any

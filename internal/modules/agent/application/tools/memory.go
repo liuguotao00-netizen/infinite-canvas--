@@ -8,7 +8,7 @@ import (
 
 func memoryToolContext(execCtx *ExecContext) agentdto.MemoryToolContext {
 	return agentdto.MemoryToolContext{
-		UserID: execCtx.UserID, RunID: execCtx.RunID, CallID: execCtx.CallID,
+		UserID: execCtx.UserID, CanvasID: execCtx.ProjectID, RunID: execCtx.RunID, CallID: execCtx.CallID,
 		MemoryMode: execCtx.MemoryMode, ProfileJSON: execCtx.ProfileJSON,
 	}
 }

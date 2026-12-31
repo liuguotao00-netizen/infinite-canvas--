@@ -17,6 +17,7 @@ import (
 	prommodel "github.com/prometheus/client_model/go"
 	"gorm.io/gorm"
 
+	"mfncanvas/internal/modules/agent/application/toolgate"
 	agentdto "mfncanvas/internal/modules/agent/dto"
 	agentservice "mfncanvas/internal/modules/agent/service"
 	"mfncanvas/internal/modules/agent/toolcatalog"
@@ -102,7 +103,7 @@ func newPolicyTestService(t *testing.T, ports Ports, metrics *observability.Metr
 func toolNamesFromOpenAI(items []map[string]any) []string {
 	names := make([]string, 0, len(items))
 	for _, item := range items {
-		names = append(names, toolNameFromOpenAIItem(item))
+		names = append(names, toolgate.ToolNameFromOpenAIItem(item))
 	}
 	return names
 }
@@ -134,7 +135,7 @@ func metricCounterValue(t *testing.T, collector prometheus.Collector) float64 {
 }
 
 func TestEvaluateToolsAdminDisabledWinsOverConditions(t *testing.T) {
-	allowed, decisions := evaluateTools(toolcatalog.RuntimeContext{}, agentdto.ToolPolicy{
+	allowed, decisions := toolgate.Evaluate(toolcatalog.RuntimeContext{}, agentdto.ToolPolicy{
 		Revision: 2, DisabledTools: []string{"analyze_video", "get_node"},
 	})
 	allowedNames := map[string]bool{}
@@ -379,7 +380,7 @@ func TestToolRuntimeContextReflectsSkillPoolAvailability(t *testing.T) {
 	if !ctx.HasAvailableSkills || ctx.EnableVideoAnalysis {
 		t.Fatalf("runtime context wrong: %+v", ctx)
 	}
-	_, decisions := evaluateTools(ctx, agentdto.ToolPolicy{Revision: 1, DisabledTools: []string{}})
+	_, decisions := toolgate.Evaluate(ctx, agentdto.ToolPolicy{Revision: 1, DisabledTools: []string{}})
 	if !decisions["read_skill_file"].Allowed || !decisions["skill_search"].Allowed || decisions["analyze_video"].Allowed {
 		t.Fatalf("conditional decisions wrong: read_skill_file=%+v skill_search=%+v analyze_video=%+v", decisions["read_skill_file"], decisions["skill_search"], decisions["analyze_video"])
 	}

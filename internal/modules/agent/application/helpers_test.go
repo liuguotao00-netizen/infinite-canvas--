@@ -194,7 +194,7 @@ func newFakeCanvas() *fakeCanvas {
 			{"id": "v1", "type": "video", "title": "视频", "position": map[string]any{"x": 400, "y": 0}, "width": 420.0, "height": 236.0, "metadata": map[string]any{"content": "/api/resources/r1/file", "storageKey": "sk-video", "status": "success"}},
 		},
 		Connections: []map[string]any{},
-		Raw:         map[string]any{"viewport": map[string]any{"x": 0.0, "y": 0.0, "zoom": 1.0}, "autoTitlePending": true},
+		Raw:         map[string]any{"viewport": map[string]any{"x": 0.0, "y": 0.0, "k": 1.0}, "autoTitlePending": true},
 	}}
 }
 

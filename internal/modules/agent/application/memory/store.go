@@ -37,6 +37,18 @@ type Store interface {
 	SaveProfile(ctx context.Context, profile *agentmodel.AgentProfile) error
 	ListProfiles(ctx context.Context, userID string) ([]agentmodel.AgentProfile, error)
 
+	GetCanvasMemorySettings(ctx context.Context, userID, canvasID string) (*agentmodel.AgentCanvasMemorySettings, bool, error)
+	GetCanvasMemorySettingsForUpdate(ctx context.Context, userID, canvasID string) (*agentmodel.AgentCanvasMemorySettings, bool, error)
+	CreateCanvasMemorySettings(ctx context.Context, row *agentmodel.AgentCanvasMemorySettings) error
+	SaveCanvasMemorySettings(ctx context.Context, row *agentmodel.AgentCanvasMemorySettings) error
+
+	ListMemoryCandidates(ctx context.Context, userID, canvasID, status string, limit int) ([]agentmodel.AgentMemoryCandidate, error)
+	ListMemoryCandidatesForUpdateByIDs(ctx context.Context, userID, canvasID string, ids []string) ([]agentmodel.AgentMemoryCandidate, error)
+	ListMemoryCandidateFingerprints(ctx context.Context, userID, canvasID string, statuses []string) ([]string, error)
+	CreateMemoryCandidates(ctx context.Context, items []agentmodel.AgentMemoryCandidate) error
+	UpdateMemoryCandidatesStatus(ctx context.Context, userID, canvasID string, ids []string, status string, decidedAt time.Time) error
+	TrimPendingMemoryCandidates(ctx context.Context, userID, canvasID string, keep int) error
+
 	ListRecentCompletedRuns(ctx context.Context, userID, excludeRunID string, limit int) ([]agentdto.AgentRun, error)
 	ListMemoryDocuments(ctx context.Context, userID string, page, pageSize int) ([]agentmodel.AgentMemoryDocument, int64, int, int, error)
 	DeleteUserMemoryData(ctx context.Context, userID string) error

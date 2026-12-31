@@ -187,10 +187,12 @@ func mediaArgsFromFrozen(toolName string, cmd Command, p agentdto.CanvasProjectS
 	if _, ok := allowed["nodeId"]; ok && strings.TrimSpace(cmd.Request.NodeID) != "" {
 		args["nodeId"] = cmd.Request.NodeID
 	}
-	if _, ok := allowed["prompt"]; ok && cmd.Request.Prompt != "" {
+	if _, ok := allowed["prompt"]; ok && stringValue(args["prompt"]) == "" && strings.TrimSpace(cmd.Request.Prompt) != "" {
+		// 仅在冻结原始入参缺少 prompt 时才回退 cmd.Request.Prompt，
+		// 避免把已拼接锚点锁词的 Request.Prompt 写回 args["prompt"] 导致重报价二次叠加锚点锁词。
 		args["prompt"] = cmd.Request.Prompt
 	}
-	for _, key := range []string{"size", "count", "seconds", "generateAudio", "voice", "instructions"} {
+	for _, key := range []string{"size", "count", "seconds", "generateAudio", "promptExtend", "outputFormat", "cameraFixed", "returnLastFrame", "voice", "instructions"} {
 		if _, ok := allowed[key]; !ok {
 			continue
 		}
@@ -297,6 +299,27 @@ func ApplyMediaRevision(
 		if pref.Vquality == "" {
 			pref.Vquality = stringValue(frozenOptions["vquality"])
 		}
+		if pref.PromptExtend == nil {
+			if b, ok := frozenOptions["promptExtend"].(bool); ok {
+				val := b
+				pref.PromptExtend = &val
+			}
+		}
+		if pref.OutputFormat == "" {
+			pref.OutputFormat = stringValue(frozenOptions["outputFormat"])
+		}
+		if pref.CameraFixed == nil {
+			if b, ok := frozenOptions["cameraFixed"].(bool); ok {
+				val := b
+				pref.CameraFixed = &val
+			}
+		}
+		if pref.ReturnLastFrame == nil {
+			if b, ok := frozenOptions["returnLastFrame"].(bool); ok {
+				val := b
+				pref.ReturnLastFrame = &val
+			}
+		}
 	case "audio":
 		if pref.AudioFormat == "" {
 			pref.AudioFormat = stringValue(frozenOptions["audioFormat"])
@@ -324,7 +347,7 @@ func ApplyMediaRevision(
 				}
 				if isZeroMediaPreference(v) {
 					pref = agentdto.MediaPreference{}
-					for _, optKey := range []string{"size", "seconds", "generateAudio", "voice", "instructions"} {
+					for _, optKey := range []string{"size", "seconds", "generateAudio", "promptExtend", "outputFormat", "cameraFixed", "returnLastFrame", "voice", "instructions"} {
 						delete(args, optKey)
 					}
 					continue
@@ -408,6 +431,22 @@ func ApplyMediaRevision(
 		if !explicitPref["seconds"] {
 			pref.Seconds = 0
 			delete(args, "seconds")
+		}
+		if !explicitPref["promptExtend"] {
+			pref.PromptExtend = nil
+			delete(args, "promptExtend")
+		}
+		if !explicitPref["outputFormat"] {
+			pref.OutputFormat = ""
+			delete(args, "outputFormat")
+		}
+		if !explicitPref["cameraFixed"] {
+			pref.CameraFixed = nil
+			delete(args, "cameraFixed")
+		}
+		if !explicitPref["returnLastFrame"] {
+			pref.ReturnLastFrame = nil
+			delete(args, "returnLastFrame")
 		}
 	}
 
@@ -534,6 +573,37 @@ func mergeModeMediaPreference(
 			args["generateAudio"] = val
 		}
 	}
+	if override.PromptExtend != nil {
+		val := *override.PromptExtend
+		pref.PromptExtend = &val
+		explicit["promptExtend"] = true
+		if _, ok := allowed["promptExtend"]; ok {
+			args["promptExtend"] = val
+		}
+	}
+	if outputFormat := strings.TrimSpace(override.OutputFormat); outputFormat != "" {
+		pref.OutputFormat = outputFormat
+		explicit["outputFormat"] = true
+		if _, ok := allowed["outputFormat"]; ok {
+			args["outputFormat"] = outputFormat
+		}
+	}
+	if override.CameraFixed != nil {
+		val := *override.CameraFixed
+		pref.CameraFixed = &val
+		explicit["cameraFixed"] = true
+		if _, ok := allowed["cameraFixed"]; ok {
+			args["cameraFixed"] = val
+		}
+	}
+	if override.ReturnLastFrame != nil {
+		val := *override.ReturnLastFrame
+		pref.ReturnLastFrame = &val
+		explicit["returnLastFrame"] = true
+		if _, ok := allowed["returnLastFrame"]; ok {
+			args["returnLastFrame"] = val
+		}
+	}
 	if voice := strings.TrimSpace(override.Voice); voice != "" {
 		pref.Voice = voice
 		if _, ok := allowed["voice"]; ok {
@@ -568,6 +638,20 @@ func syncMediaPrefFromArg(pref *agentdto.MediaPreference, key string, value any)
 		if b, ok := value.(bool); ok {
 			pref.GenerateAudio = &b
 		}
+	case "promptExtend":
+		if b, ok := value.(bool); ok {
+			pref.PromptExtend = &b
+		}
+	case "outputFormat":
+		pref.OutputFormat = stringValue(value)
+	case "cameraFixed":
+		if b, ok := value.(bool); ok {
+			pref.CameraFixed = &b
+		}
+	case "returnLastFrame":
+		if b, ok := value.(bool); ok {
+			pref.ReturnLastFrame = &b
+		}
 	case "voice":
 		pref.Voice = stringValue(value)
 	case "instructions":
@@ -583,6 +667,14 @@ func clearClearedMediaPrefField(pref *agentdto.MediaPreference, key string) {
 		pref.Seconds = 0
 	case "generateAudio":
 		pref.GenerateAudio = nil
+	case "promptExtend":
+		pref.PromptExtend = nil
+	case "outputFormat":
+		pref.OutputFormat = ""
+	case "cameraFixed":
+		pref.CameraFixed = nil
+	case "returnLastFrame":
+		pref.ReturnLastFrame = nil
 	case "voice":
 		pref.Voice = ""
 	case "instructions":

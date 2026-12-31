@@ -114,7 +114,116 @@ func TestBuilderWithPromptAssetDirAndSuggestions(t *testing.T) {
 	if !strings.Contains(joined, "CUSTOM CORE") || !strings.Contains(joined, "WORKFLOW SKILL") {
 		t.Fatalf("expected core and workflow skills loaded from PromptAssetDir, got: %s", joined)
 	}
-	if got := ExtractReplySuggestions(`["继续生成"]`, "继续", agentdto.WorkSnapshot{}, "auto", nil, map[string]bool{"generate_image": true}, "wait-1"); got != nil {
+	if got, _ := ExtractFinalReplyTail(`{"suggestions":[{"text":"请继续分析分镜"}]}`, "继续", agentdto.WorkSnapshot{}, "auto", nil, map[string]bool{"generate_image": true}, "wait-1", true); got != nil {
 		t.Fatalf("expected nil suggestions when waitingCallID is non-empty, got %+v", got)
+	}
+}
+
+func TestBuildCanvasContextJSONProjectsProductAndCharacterCardsWithoutFakeMediaURL(t *testing.T) {
+	nodes := []map[string]any{
+		{
+			"id":    "prod-1",
+			"type":  "product",
+			"title": "植萃洗衣液商品卡",
+			"metadata": map[string]any{
+				"status":       "success",
+				"content":      "植萃香氛洗衣液 · 深蓝磨砂提手大桶装",
+				"sourceCardId": "card-prod-1",
+				"productCard": map[string]any{
+					"name":           "植萃香氛洗衣液",
+					"visualAnchor":   "深蓝磨砂提手大桶装，金色泵头与白色植物插画标贴",
+					"verifiedSpecs":  "5kg/桶",
+					"sellingPoints":  []any{"72小时留香", "深层酵素去渍", "低泡易漂洗"},
+					"avoidClaims":    "禁写100%除菌与医疗级杀菌",
+					"activeImageIds": []any{"img-1", "img-2"},
+					"images": []any{
+						map[string]any{"id": "img-1", "angle": "front", "storageKey": "resource:r-front"},
+						map[string]any{"id": "img-2", "angle": "back", "storageKey": "resource:r-back"},
+						map[string]any{"id": "img-3", "angle": "detail", "storageKey": "resource:r-detail"},
+					},
+				},
+			},
+		},
+		{
+			"id":    "char-1",
+			"type":  "character",
+			"title": "林晓角色卡",
+			"metadata": map[string]any{
+				"status":  "success",
+				"content": "林晓 · 女主角 · 造型：都市风衣",
+				"characterCard": map[string]any{
+					"name":                   "林晓",
+					"role":                   "女主角",
+					"aliases":                []any{"晓晓"},
+					"gender":                 "女",
+					"age":                    "26岁",
+					"personality":            "冷静果断",
+					"appearance":             "齐肩黑发，琥珀色瞳孔",
+					"bodyStyle":              "高挑修长",
+					"clothing":               "米色双排扣风衣",
+					"props":                  "银色怀表",
+					"consistencyLock":        "右眼下方泪痣，琥珀色瞳孔",
+					"voiceName":              "温柔御姐音",
+					"voiceLanguage":          "普通话",
+					"voiceTimbre":            "清冷低沉",
+					"voiceSampleResourceKey": "resource:voice-1",
+					"selectedOutfitId":       "outfit-1",
+					"outfits": []any{
+						map[string]any{"id": "outfit-1", "label": "都市风衣", "storageKey": "resource:char-1"},
+					},
+				},
+			},
+		},
+	}
+
+	raw := BuildCanvasContextJSON(CanvasContextInput{
+		Project: agentdto.CanvasProjectSnapshot{
+			ID: "p-anchor", Title: "电商与短剧画布", Nodes: nodes,
+		},
+	})
+	if !strings.Contains(raw, "5kg/桶") || !strings.Contains(raw, "72小时留香") {
+		t.Fatalf("expected BuildCanvasContextJSON to contain product verifiedSpecs and sellingPoints, got: %s", raw)
+	}
+
+	var decoded struct {
+		Nodes           []map[string]any `json:"nodes"`
+		AnchorCardIndex []map[string]any `json:"anchorCardIndex"`
+	}
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("unmarshal canvas context failed: %v", err)
+	}
+	if len(decoded.AnchorCardIndex) != 2 {
+		t.Fatalf("expected 2 entries in anchorCardIndex, got %+v", decoded.AnchorCardIndex)
+	}
+
+	byID := map[string]map[string]any{}
+	for _, n := range decoded.Nodes {
+		id, _ := n["id"].(string)
+		byID[id] = n
+	}
+
+	prodNode := byID["prod-1"]
+	if _, hasFakeURL := prodNode["mediaUrl"]; hasFakeURL {
+		t.Fatalf("product node must NOT leak metadata.content into mediaUrl: %+v", prodNode)
+	}
+	if prodNode["hasMedia"] != true || prodNode["activeImageCount"] != float64(2) {
+		t.Fatalf("unexpected product media flags: %+v", prodNode)
+	}
+	prodCard, _ := prodNode["productCard"].(map[string]any)
+	if prodCard["verifiedSpecs"] != "5kg/桶" || prodCard["avoidClaims"] != "禁写100%除菌与医疗级杀菌" {
+		t.Fatalf("unexpected productCard projection: %+v", prodCard)
+	}
+
+	charNode := byID["char-1"]
+	if _, hasFakeURL := charNode["mediaUrl"]; hasFakeURL {
+		t.Fatalf("character node must NOT leak metadata.content into mediaUrl: %+v", charNode)
+	}
+	if charNode["hasMedia"] != true || charNode["activeImageCount"] != float64(1) {
+		t.Fatalf("unexpected character media flags: %+v", charNode)
+	}
+	charCard, _ := charNode["characterCard"].(map[string]any)
+	if charCard["name"] != "林晓" || charCard["selectedOutfit"] != "都市风衣" || charCard["hasVoiceSample"] != true ||
+		charCard["voiceName"] != "温柔御姐音" || charCard["consistencyLock"] != "右眼下方泪痣，琥珀色瞳孔" {
+		t.Fatalf("unexpected characterCard projection: %+v", charCard)
 	}
 }
