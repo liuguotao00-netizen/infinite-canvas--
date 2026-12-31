@@ -1,6 +1,8 @@
 import { z } from "zod";
 
+import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 
 /**
  * 生成配置持久化 schema（zod 硬切校验）：
@@ -10,7 +12,12 @@ import { defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
  */
 
 const publicChannelSchema = z.object({ id: z.string().optional() }).catchall(z.unknown());
-const stringRecord = z.record(z.string(), z.string());
+const imageParameterValueSchema = z.union([z.string(), z.number().finite(), z.boolean()]);
+/** 强类型图片扩展参数字典；兼容读取历史已序列化的 JSON 字符串并保留原生 boolean/number/string。 */
+const imageParametersSchema = z.preprocess((raw) => {
+    if (typeof raw === "string") return parseImageParameters(raw);
+    return raw;
+}, z.record(z.string(), imageParameterValueSchema));
 
 const aiConfigSchema = z
     .object({
@@ -37,6 +44,10 @@ const aiConfigSchema = z
         vquality: z.string(),
         videoGenerateAudio: z.string(),
         videoWatermark: z.string(),
+        videoPromptExtend: z.string().optional(),
+        videoOutputFormat: z.string().optional(),
+        videoCameraFixed: z.string().optional(),
+        videoReturnLastFrame: z.string().optional(),
         fpsBand: z.string().optional(),
         videoCharacterOrientation: z.string(),
         systemPrompt: z.string(),
@@ -47,7 +58,7 @@ const aiConfigSchema = z
         audioModels: z.array(z.string()),
         quality: z.string(),
         imageResolution: z.string().optional(),
-        imageParameters: stringRecord,
+        imageParameters: imageParametersSchema,
         imageOutputFormat: z.string().optional(),
         size: z.string(),
         videoSize: z.string(),
@@ -81,7 +92,7 @@ export function parsePersistedAiConfig(raw: unknown): AiConfig {
     const candidate = parsed.success ? (parsed.data.state?.config ?? {}) : {};
     const config = { ...defaultConfig, ...candidate } as AiConfig;
     config.systemPrompts = { ...defaultConfig.systemPrompts, ...(candidate.systemPrompts || {}) };
-    config.imageParameters = { ...(candidate.imageParameters || {}) };
+    config.imageParameters = { ...(candidate.imageParameters || {}) } as Record<string, ImageParameterValue>;
     config.videoMultiPrompt = candidate.videoMultiPrompt?.length ? candidate.videoMultiPrompt : defaultConfig.videoMultiPrompt;
     config.videoElementList = candidate.videoElementList?.length ? (candidate.videoElementList as AiConfig["videoElementList"]) : defaultConfig.videoElementList;
     return config;

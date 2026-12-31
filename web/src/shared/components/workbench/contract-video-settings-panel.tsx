@@ -56,7 +56,19 @@ function normalizeVideoSizeValue(value: string) {
     return ["9:16", "2:3", "3:4"].includes(value) ? "720x1280" : "1280x720";
 }
 
-type VideoSettingKey = "vquality" | "size" | "videoSeconds" | "videoMode" | "videoNegativePrompt" | "videoGenerateAudio" | "videoWatermark" | "fpsBand";
+export type VideoSettingKey =
+    | "vquality"
+    | "size"
+    | "videoSeconds"
+    | "videoMode"
+    | "videoNegativePrompt"
+    | "videoGenerateAudio"
+    | "videoWatermark"
+    | "videoPromptExtend"
+    | "videoOutputFormat"
+    | "videoCameraFixed"
+    | "videoReturnLastFrame"
+    | "fpsBand";
 
 type Props = {
     config: AiConfig;
@@ -133,7 +145,7 @@ export function ContractVideoSettingsPanel({ config, operation: operationProp, m
         <ImageSettingsTheme theme={theme}>
             <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                 {showTitle ? <div className="text-lg font-semibold">视频设置</div> : null}
-                <MediaSettingsNotice config={{ ...config, size: preserved.size, videoSeconds: preserved.videoSeconds, vquality: preserved.vquality }} capability="video" onChange={(field, value) => onConfigChange(field as VideoSettingKey, value)} />
+                <MediaSettingsNotice config={{ ...config, size: preserved.size, videoSeconds: preserved.videoSeconds, vquality: preserved.vquality }} capability="video" onChange={(field, value) => onConfigChange(field as VideoSettingKey, String(value))} />
                 {resolutions.length ? (
                     <div className="space-y-2">
                         <div className="text-sm opacity-70">分辨率</div>
@@ -235,6 +247,60 @@ export function ContractVideoSettingsPanel({ config, operation: operationProp, m
                     <div className="flex items-center justify-between gap-3">
                         <div className="text-sm opacity-70">水印</div>
                         <Switch checked={config.videoWatermark === "true"} onChange={(checked) => onConfigChange("videoWatermark", checked ? "true" : "false")} />
+                    </div>
+                ) : null}
+                {!visualOnly && contract.promptExtend?.supported ? (
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="text-sm opacity-70">智能优化提示词</div>
+                        <Switch
+                            checked={
+                                config.videoPromptExtend === "true" || config.videoPromptExtend === "false"
+                                    ? config.videoPromptExtend === "true"
+                                    : Boolean(contract.promptExtend.default)
+                            }
+                            onChange={(checked) => onConfigChange("videoPromptExtend", checked ? "true" : "false")}
+                        />
+                    </div>
+                ) : null}
+                {!visualOnly && contract.outputFormat?.supported && (contract.outputFormat.values?.length || 0) > 0 ? (
+                    <div className="space-y-2">
+                        <div className="text-sm opacity-70">输出格式</div>
+                        <div className="grid grid-cols-4 gap-2.5">
+                            {(contract.outputFormat.values || []).map((fmt) => {
+                                const currentFmt = (config.videoOutputFormat || contract.outputFormat?.default || "").toLowerCase();
+                                return (
+                                    <OptionPill key={fmt} selected={currentFmt === fmt.toLowerCase()} theme={theme} onClick={() => onConfigChange("videoOutputFormat", fmt)}>
+                                        {fmt.toUpperCase()}
+                                    </OptionPill>
+                                );
+                            })}
+                        </div>
+                    </div>
+                ) : null}
+                {!visualOnly && contract.cameraFixed?.supported ? (
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="text-sm opacity-70">固定镜头</div>
+                        <Switch
+                            checked={
+                                config.videoCameraFixed === "true" || config.videoCameraFixed === "false"
+                                    ? config.videoCameraFixed === "true"
+                                    : Boolean(contract.cameraFixed.default)
+                            }
+                            onChange={(checked) => onConfigChange("videoCameraFixed", checked ? "true" : "false")}
+                        />
+                    </div>
+                ) : null}
+                {!visualOnly && contract.returnLastFrame?.supported ? (
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="text-sm opacity-70">返回尾帧图</div>
+                        <Switch
+                            checked={
+                                config.videoReturnLastFrame === "true" || config.videoReturnLastFrame === "false"
+                                    ? config.videoReturnLastFrame === "true"
+                                    : Boolean(contract.returnLastFrame.default)
+                            }
+                            onChange={(checked) => onConfigChange("videoReturnLastFrame", checked ? "true" : "false")}
+                        />
                     </div>
                 ) : null}
                 {!hideNegativePrompt ? (

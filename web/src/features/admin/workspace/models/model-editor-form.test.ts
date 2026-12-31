@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AdminChannelModelDetail } from "@/features/admin/services/channel-models";
 
-import { detailToForm, tierToPayload } from "./model-editor-form";
+import { detailToForm, emptyTier, serializeEditorFormSnapshot, tierToPayload } from "./model-editor-form";
 
 describe("channel model cost-only tier save round-trip", () => {
     it("keeps enabled cost-only tier without channel sale price", () => {
@@ -162,5 +162,43 @@ describe("channel model token rules, currency and video selector round-trip", ()
         const second = secondForm.tiers.map((tier, index) => tierToPayload(tier, index, secondForm.billingMode));
         expect(second[0].selector).toEqual(first[0].selector);
         expect(second[1].selector).toEqual(first[1].selector);
+    });
+
+    it("serializeEditorFormSnapshot produces deterministic snapshots independent of JSON key ordering", () => {
+        const snapA = serializeEditorFormSnapshot({
+            channelId: "ch-1",
+            modelKey: "seedream-4.5",
+            displayName: "Seedream",
+            capability: "image",
+            protocol: "ark-images",
+            billingMode: "fixed_request",
+            priceCurrency: "credits",
+            capabilityConfigText: '{"b":2,"a":1}',
+            tiers: [{ ...emptyTier("fixed_request"), unitPrice: 5 }],
+        });
+        const snapB = serializeEditorFormSnapshot({
+            channelId: " ch-1 ",
+            modelKey: "seedream-4.5",
+            displayName: "Seedream ",
+            capability: "image",
+            protocol: "ark-images",
+            billingMode: "fixed_request",
+            priceCurrency: "credits",
+            capabilityConfigText: '{\n  "a": 1,\n  "b": 2\n}',
+            tiers: [{ ...emptyTier("fixed_request"), unitPrice: 5 }],
+        });
+        const snapDirty = serializeEditorFormSnapshot({
+            channelId: "ch-1",
+            modelKey: "seedream-4.5",
+            displayName: "Seedream Pro",
+            capability: "image",
+            protocol: "ark-images",
+            billingMode: "fixed_request",
+            priceCurrency: "credits",
+            capabilityConfigText: '{"a":1,"b":2}',
+            tiers: [{ ...emptyTier("fixed_request"), unitPrice: 5 }],
+        });
+        expect(snapA).toBe(snapB);
+        expect(snapA).not.toBe(snapDirty);
     });
 });

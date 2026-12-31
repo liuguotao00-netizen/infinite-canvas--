@@ -1,4 +1,3 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { Gift, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, Button, Card, Flex, Input, InputNumber, Select, Tag, Tooltip, Typography } from "antd";
@@ -192,7 +191,7 @@ export default function AdminUserStoragePage() {
                         <ProTable<AdminUserStorageGrant>
                             rowKey="id"
                             search={false}
-                            options={adminProTableOptions()}
+                            options={false}
                             pagination={false}
                             columns={columns}
                             dataSource={detailQuery.data?.grants || []}

@@ -1,4 +1,4 @@
-import { Button, Flex, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
+import { Button, Input, InputNumber, Select, Space, Switch, Tooltip, Typography } from "antd";
 import { Check, Plus, Star } from "lucide-react";
 import { useState } from "react";
 
@@ -15,7 +15,7 @@ import { imageSingleSizeTier, imageSizeConfigWithPresets, imageSizePresets, prot
 
 
 
-import { AdminImageSizePresetsEditor } from "@/features/admin/components/admin/admin-image-size-presets-editor";
+import { ImageSizeMatrixEditor } from "./image-size-matrix-editor";
 
 
 /** 图片参数编辑子控件：输入/枚举/结构/尺寸四类编辑器独立，主面板只做配置编排。 */
@@ -184,58 +184,92 @@ export function ImageParameterSchemaEditor({
     const update = (name: string, patch: Partial<ImageParameter>) => onChange(parameters.map((p) => (p.name === name ? { ...p, ...patch } : p)));
     if (!parameters.length) return null;
     return (
-        <div className="space-y-3">
+        <div className="amd-rows has-top-border">
             {parameters.map((field) => {
                 const declared = definitions.find((p) => p.name === field.name) || field;
                 const common = commonImageParameter(field.name);
                 const definition = common ? { ...common, required: declared.required } : declared;
                 const offersChoices = field.type === "string" || Boolean(definition.values?.length || field.values?.length);
                 const suggestions = declared.values?.length ? declared.values : field.name === "imageResolution" ? ["1k", "2k", "4k"] : [];
+                const tipParts = [field.name, definition.pricing ? "可参与计价" : "", field.description || ""].filter(Boolean);
+                const isNumericRange = (field.type === "number" || field.type === "integer") && !definition.values?.length;
                 return (
-                    <section key={field.name} aria-label={field.label} className="min-w-0 space-y-2 border-b border-neutral-200 pb-4 last:border-0 dark:border-white/10">
-                        <Flex justify="space-between" align="center" gap={12} wrap="wrap">
-                            <div>
-                                <Typography.Text strong>{field.label}</Typography.Text>
-                                <Typography.Text type="secondary" className="ml-2 text-xs">
-                                    {field.name}
-                                </Typography.Text>
-                                {definition.pricing ? (
-                                    <Typography.Text type="secondary" className="ml-2 text-xs">
-                                        可计价
-                                    </Typography.Text>
-                                ) : null}
-                            </div>
-                            <Switch checked={field.enabled !== false} disabled={disabled || definition.required} onChange={(enabled) => update(field.name, { enabled })} />
-                        </Flex>
-                        {field.description ? (
-                            <Typography.Paragraph type="secondary" className="!mb-0 text-xs">
-                                {field.description}
-                            </Typography.Paragraph>
-                        ) : null}
-                        {field.enabled !== false ? (
-                            <div className="grid min-w-0 gap-3">
-                                {offersChoices ? <ImageParameterChoices field={field} definition={definition} suggestions={suggestions} disabled={disabled} update={(patch) => update(field.name, patch)} /> : null}
-                                {(field.type === "number" || field.type === "integer") && !definition.values?.length ? (
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <label className="space-y-1 text-xs">
-                                            <span>最小值</span>
-                                            <InputNumber className="w-full" disabled={disabled} min={definition.min} max={field.max} value={field.min} onChange={(min) => update(field.name, { min: min ?? definition.min })} />
-                                        </label>
-                                        <label className="space-y-1 text-xs">
-                                            <span>最大值</span>
-                                            <InputNumber className="w-full" disabled={disabled} min={field.min} max={definition.max} value={field.max} onChange={(max) => update(field.name, { max: max ?? definition.max })} />
-                                        </label>
-                                    </div>
-                                ) : null}
-                                {!field.values?.length ? (
-                                    <div className="space-y-1 text-xs">
-                                        <span>默认值</span>
-                                        <ImageParameterInput field={definition.values?.length ? { ...field, values: definition.values } : field} value={field.default} disabled={disabled} onChange={(value) => update(field.name, { default: value })} />
-                                    </div>
-                                ) : null}
-                            </div>
-                        ) : null}
-                    </section>
+                    <div key={field.name} aria-label={field.label} className="amd-row">
+                        <span className="amd-row-k">
+                            <span>{field.label}</span>
+                            {tipParts.length ? (
+                                <Tooltip title={tipParts.join(" · ")}>
+                                    <span className="amd-tip-icon">?</span>
+                                </Tooltip>
+                            ) : null}
+                        </span>
+                        <div className="amd-row-v">
+                            <Switch
+                                size="small"
+                                checked={field.enabled !== false}
+                                disabled={disabled || definition.required}
+                                onChange={(enabled) => update(field.name, { enabled })}
+                            />
+                            {field.enabled !== false ? (
+                                <>
+                                    {offersChoices ? (
+                                        <ImageParameterChoices
+                                            field={field}
+                                            definition={definition}
+                                            suggestions={suggestions}
+                                            disabled={disabled}
+                                            update={(patch) => update(field.name, patch)}
+                                        />
+                                    ) : null}
+                                    {isNumericRange ? (
+                                        <>
+                                            <span className="amd-inline-kv">
+                                                最小
+                                                <InputNumber
+                                                    size="small"
+                                                    style={{ width: 78 }}
+                                                    disabled={disabled}
+                                                    min={definition.min}
+                                                    max={field.max}
+                                                    value={field.min}
+                                                    onChange={(min) => update(field.name, { min: min ?? definition.min })}
+                                                />
+                                            </span>
+                                            <span className="amd-sep-dot">·</span>
+                                            <span className="amd-inline-kv">
+                                                最大
+                                                <InputNumber
+                                                    size="small"
+                                                    style={{ width: 78 }}
+                                                    disabled={disabled}
+                                                    min={field.min}
+                                                    max={definition.max}
+                                                    value={field.max}
+                                                    onChange={(max) => update(field.name, { max: max ?? definition.max })}
+                                                />
+                                            </span>
+                                            <span className="amd-sep-dot">·</span>
+                                        </>
+                                    ) : null}
+                                    {!field.values?.length ? (
+                                        <span className="amd-inline-kv">
+                                            默认
+                                            <span style={{ minWidth: field.type === "boolean" ? "auto" : 112 }}>
+                                                <ImageParameterInput
+                                                    field={definition.values?.length ? { ...field, values: definition.values } : field}
+                                                    value={field.default}
+                                                    disabled={disabled}
+                                                    onChange={(value) => update(field.name, { default: value })}
+                                                />
+                                            </span>
+                                        </span>
+                                    ) : null}
+                                </>
+                            ) : (
+                                <span className="text-xs opacity-50">不发送</span>
+                            )}
+                        </div>
+                    </div>
                 );
             })}
         </div>
@@ -246,13 +280,17 @@ export function ImageParameterSizeEditor({
     profile,
     definition: declared,
     disabled,
+    toolsHost,
     onChange,
+    onChangeTiers,
     protocol,
 }: {
     profile: ImageCapabilityConfig;
     definition: ImageParameter;
     disabled?: boolean;
+    toolsHost?: HTMLElement | null;
     onChange: (profile: ImageCapabilityConfig) => void;
+    onChangeTiers?: (nextTiers: string[], nextDefaultTier: string) => void;
     protocol?: string;
 }) {
     const definition = { ...commonImageParameter("size")!, encoding: declared.encoding, required: declared.required };
@@ -298,23 +336,23 @@ export function ImageParameterSizeEditor({
     const activePresets = imageSizePresets(profile);
     const editorProfile = !grouped && pixelSize && activePresets.length ? { ...profile, size: imageSizeConfigWithPresets(profile, activePresets) } : profile;
     return (
-        <section className="min-w-0 space-y-3 border-b border-neutral-200 pb-4 dark:border-white/10">
-            <Flex justify="space-between" align="center" gap={12} wrap="wrap">
-                <Typography.Text strong>尺寸参数</Typography.Text>
-                <Switch disabled={disabled || definition.required} checked={field.enabled !== false} onChange={(enabled) => updateField({ enabled })} />
-            </Flex>
+        <section className="min-w-0">
             {!grouped && pixelSize && singleTier === undefined && (profile.size.presets?.length ?? 0) > 0 ? (
-                <Typography.Text type="danger">已有多组尺寸，请先开启分辨率并设置默认档位，再关闭分辨率。</Typography.Text>
+                <div className="px-5 py-2">
+                    <Typography.Text type="danger">已有多组尺寸，请先开启分辨率并设置默认档位，再关闭分辨率。</Typography.Text>
+                </div>
             ) : null}
             {field.enabled !== false ? (
                 grouped && !tiers.length ? (
-                    <Typography.Text type="secondary">请先在上方启用分辨率并选择支持的档位，再配置各档位的比例和尺寸。</Typography.Text>
+                    <div className="px-5 py-3">
+                        <Typography.Text type="secondary">请先在上方启用分辨率并选择支持的档位，再配置各档位的比例和尺寸。</Typography.Text>
+                    </div>
                 ) : grouped || pixelSize ? (
-                    <AdminImageSizePresetsEditor
+                    <ImageSizeMatrixEditor
                         profile={editorProfile}
-                        tiers={tiers}
-                        grouped={grouped}
-                        ratios={
+                        disabled={disabled}
+                        toolsHost={toolsHost}
+                        allowedRatios={
                             definition.values?.length
                                 ? [
                                       ...new Set([
@@ -328,13 +366,13 @@ export function ImageParameterSizeEditor({
                         }
                         defaultPresets={protocolImageSizePresets(protocol)}
                         allowCustomRatio={!definition.values?.length}
-                        disabled={disabled}
                         onClearDefault={!definition.required ? () => updateField({ default: undefined }) : undefined}
-                        onChange={updateSize}
+                        onChangeTiers={grouped ? onChangeTiers : undefined}
+                        onChangeSize={updateSize}
                     />
                 ) : (
-                    <>
-                        <div className="image-size-ratios" role="group" aria-label="支持的宽高比">
+                    <div className="space-y-3 px-5 py-4">
+                        <div className="image-size-ratios flex flex-wrap gap-1.5" role="group" aria-label="支持的宽高比">
                             {ratios.map((ratio) => (
                                 <Button key={ratio} size="small" type={profile.size.values.includes(ratio) ? "primary" : "default"} disabled={disabled} onClick={() => toggle(ratio)}>
                                     {ratio}
@@ -367,9 +405,19 @@ export function ImageParameterSizeEditor({
                                 ))}
                             </div>
                         </div>
-                    </>
+                    </div>
                 )
-            ) : null}
+            ) : (
+                <div className="amd-rows">
+                    <div className="amd-row">
+                        <span className="amd-row-k">尺寸参数</span>
+                        <div className="amd-row-v">
+                            <Switch size="small" disabled={disabled || definition.required} checked={false} onChange={(enabled) => updateField({ enabled })} />
+                            <span className="text-xs opacity-50">不发送</span>
+                        </div>
+                    </div>
+                </div>
+            )}
         </section>
     );
 }

@@ -15,6 +15,7 @@ import {
 } from "@/shared/api/plugins";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
+import { AdminProtocolIcon } from "@/features/admin/components/admin-protocol-icon";
 import { AdminPluginDetailDrawer } from "./admin-plugin-detail-drawer";
 
 const kindOptions = [
@@ -124,13 +125,29 @@ export default function AdminPluginsPage() {
         {
             title: "插件名称",
             key: "name",
-            width: 160,
+            width: 220,
             ellipsis: true,
-            render: (_, row) => (
-                <Button type="link" className="!h-auto max-w-full !p-0 font-medium" onClick={() => setDetailId(row.manifest.id)}>
-                    <span className="truncate">{row.manifest.name}</span>
-                </Button>
-            ),
+            render: (_, row) => {
+                const paymentList = row.manifest.contributes?.paymentProviders;
+                const paymentIcon = Array.isArray(paymentList) && paymentList[0] && typeof paymentList[0] === "object" && "icon" in paymentList[0]
+                    ? String((paymentList[0] as { icon?: unknown }).icon || "")
+                    : undefined;
+                return (
+                    <div className="flex min-w-0 items-center gap-2.5">
+                        <AdminProtocolIcon
+                            id={row.manifest.id}
+                            name={row.manifest.name}
+                            author={row.manifest.author}
+                            kind={row.management.kind}
+                            paymentIcon={paymentIcon}
+                            size="sm"
+                        />
+                        <Button type="link" className="!h-auto min-w-0 flex-1 justify-start !p-0 font-medium" onClick={() => setDetailId(row.manifest.id)}>
+                            <span className="truncate">{row.manifest.name}</span>
+                        </Button>
+                    </div>
+                );
+            },
         },
         {
             title: "插件 ID",

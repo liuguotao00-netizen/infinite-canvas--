@@ -14,6 +14,7 @@ import { clearLocalMediaObjectUrls } from "@/shared/media/local-media-object-url
 import { installPendingMediaSync, resetPendingMediaSync } from "@/shared/media/pending-media-sync";
 import { clearResourceBlobCache } from "@/shared/media/resource-blob-cache";
 import { invalidateAgentSkillCache, useAgentSkillStore } from "@/shared/stores/use-agent-skill-store";
+import { resetKnowledgeStoreForAccountSwitch } from "@/shared/stores/use-knowledge-store";
 import { useAssetStore, flushAssetStorePersistence } from "@/features/asset-state";
 import { CANVAS_STORE_KEY, clearAllCanvasTransientState, clearAllUploadPreviews, clearCanvasVideoPreviewCache, flushCanvasStorePersistence, useCanvasStore } from "@/features/canvas";
 import { CONFIG_STORE_KEY, defaultConfig } from "@/shared/lib/model-config-pure";
@@ -79,6 +80,7 @@ function resetAccountScopedMemory() {
         usePluginStore.setState({ hydrated: false, installations: [], runtimeStatuses: {}, pluginStates: {} });
         invalidateAgentSkillCache();
         useAgentSkillStore.setState({ systemSkills: [], userSkills: [] });
+        resetKnowledgeStoreForAccountSwitch();
         useAssetStore.setState({ assets: [], accountAssetsReady: false, persistenceStatus: "idle", persistenceError: "" });
         resetGenerationOperationKeyMemory();
         resetGenerationHistoryTombstoneMemory();
@@ -129,6 +131,7 @@ async function hydrateScopedStores(generation: number, userId: string) {
     if (canvasSnap == null && !userId) useCanvasStore.setState({ projects: [] });
     if (pluginSnap == null) usePluginStore.setState({ installations: [], runtimeStatuses: {}, pluginStates: {} });
     if (!userId) useAssetStore.setState({ accountAssetsReady: true });
+    resetKnowledgeStoreForAccountSwitch(userId || "guest");
 }
 
 function applyRemoteUserModelConfig(modelConfig?: unknown) {

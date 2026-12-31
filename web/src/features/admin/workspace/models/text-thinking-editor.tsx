@@ -1,7 +1,16 @@
 import { Input, InputNumber, Select, Segmented } from "antd";
+import type { ReactNode } from "react";
 
-import { Field } from "./capability-field-chrome";
 import { THINKING_LEVEL_LABELS, THINKING_LEVELS, type TextThinkingConfig, thinkingPresetConfig, thinkingPresets } from "./text-thinking-presets";
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+    return (
+        <label className="admin-capability-field">
+            <span className="admin-capability-field-label">{label}</span>
+            {children}
+        </label>
+    );
+}
 
 type TextThinkingEditorProps = {
     value?: TextThinkingConfig;

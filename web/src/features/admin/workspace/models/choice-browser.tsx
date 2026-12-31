@@ -7,6 +7,7 @@ import "./choice-browser.css";
 type BrowserChoice = {
     value: string;
     label: string;
+    icon?: ReactNode;
     badge?: ReactNode;
     subtitle?: string;
     vendor?: string;
@@ -25,6 +26,7 @@ export function ChoiceBrowser({
     loading = false,
     error = "",
     disabled = false,
+    inDrawer = false,
     id,
     ...aria
 }: {
@@ -36,6 +38,7 @@ export function ChoiceBrowser({
     loading?: boolean;
     error?: string;
     disabled?: boolean;
+    inDrawer?: boolean;
     id?: string;
     "aria-describedby"?: string;
     "aria-invalid"?: boolean | "true" | "false";
@@ -48,7 +51,7 @@ export function ChoiceBrowser({
     const unavailable = disabled || loading || Boolean(error);
 
     return (
-        <div className="choice-browser">
+        <div className={`choice-browser${inDrawer ? " is-drawer" : ""}`}>
             <Input
                 id={id}
                 {...aria}
@@ -70,10 +73,17 @@ export function ChoiceBrowser({
                         {visible.map((option) => (
                             <label key={option.value} className="choice-browser-option" data-selected={option.value === value || undefined}>
                                 <span className="choice-browser-main">
-                                    <strong>
-                                        {option.label} {option.badge}
-                                    </strong>
-                                    <span title={option.subtitle}>{option.subtitle}</span>
+                                    <span className="flex min-w-0 items-center gap-2">
+                                        {option.icon}
+                                        <span className="min-w-0 flex-1">
+                                            <strong>
+                                                {option.label} {option.badge}
+                                            </strong>
+                                            <span className="block truncate" title={option.subtitle}>
+                                                {option.subtitle}
+                                            </span>
+                                        </span>
+                                    </span>
                                 </span>
                                 <span className="choice-browser-vendor" title={option.vendor}>
                                     {option.vendor}
@@ -91,7 +101,10 @@ export function ChoiceBrowser({
                         <span>当前选择</span>
                         {selected ? (
                             <>
-                                <strong>{selected.label}</strong>
+                                <strong className="flex items-center gap-2">
+                                    {selected.icon}
+                                    <span>{selected.label}</span>
+                                </strong>
                                 <dl>
                                     {selected.details.map((detail) => (
                                         <div key={detail.label}>

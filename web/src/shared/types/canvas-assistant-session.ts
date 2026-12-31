@@ -1,4 +1,5 @@
 import type {
+    CanvasAgentActionName,
     CanvasAgentErrorClass,
     CanvasAgentMediaBatchProgress,
     CanvasAgentProtocolIssue,
@@ -11,7 +12,7 @@ import type {
     CanvasAgentToolPendingCode,
     CanvasAgentWaitingCallStatus,
 } from "./canvas-agent";
-import type { ApiCanvasAgentContextUsageState, CanvasAgentContextUsage } from "./canvas-context-usage";
+import type { ApiCanvasAgentContextUsageState } from "./canvas-context-usage";
 import type { CanvasNodeType, InsertAssetPayload } from "./canvas-node";
 
 export type CanvasAssistantReference = {
@@ -46,22 +47,7 @@ export type CanvasAssistantImage = {
     source?: "asset" | "library";
 };
 
-export type CanvasAgentPhase =
-    | "intake"
-    | "concept"
-    | "script"
-    | "breakdown"
-    | "references"
-    | "storyboard"
-    | "video"
-    | "audio"
-    | "review"
-    | "complete";
-
 export type CanvasAgentConfig = {
-    mode?: "api" | "codex";
-    codexModel?: string;
-    codexEffort?: string;
     textModel?: string;
     textChannelId?: string;
     maxCredits?: number;
@@ -75,18 +61,7 @@ export type CanvasAgentConfig = {
     videoSize: string;
 };
 
-export type CanvasAgentState = {
-    phase: CanvasAgentPhase;
-    brief?: string;
-    targetDurationSeconds?: number;
-    approvedPlan?: string;
-    approvedNodeIds: string[];
-    referenceNodeIds: string[];
-    pendingTaskIds: string[];
-    completedTaskIds: string[];
-};
-
-export type CanvasAssistantMessageStatus = "thinking" | "running" | "waiting" | "success" | "error";
+type CanvasAssistantMessageStatus = "thinking" | "running" | "waiting" | "success" | "error";
 
 export type CanvasAgentMemoryUpdate = {
     revisionId: string;
@@ -209,7 +184,7 @@ export type CanvasAgentToolReceipt = {
 export type CanvasAgentToolEvent = {
     id: string;
     groupId?: string;
-    name: string;
+    name: CanvasAgentActionName | (string & {});
     status: CanvasAgentToolEventStatus;
     summary?: string;
     arguments?: Record<string, unknown>;
@@ -287,15 +262,4 @@ export type ApiCanvasAssistantSession = CanvasAssistantSessionBase & {
     retryContexts?: Record<string, CanvasAgentRetryContext>;
 };
 
-/** Codex 本地模式会话：保留 Codex 线程与本地动作状态，不与 API Run 字段混用。 */
-export type CodexCanvasAssistantSession = CanvasAssistantSessionBase & {
-    provider: "codex";
-    codexThreadId?: string;
-    codexServiceId?: string;
-    codexModel?: string;
-    codexEffort?: string;
-    agentState?: CanvasAgentState;
-    contextUsage?: CanvasAgentContextUsage;
-};
-
-export type CanvasAssistantSession = ApiCanvasAssistantSession | CodexCanvasAssistantSession;
+export type CanvasAssistantSession = ApiCanvasAssistantSession;

@@ -143,6 +143,10 @@ export function useVideoResultActions({ state, logActions, refActions }: VideoRe
         updateConfig("videoNegativePrompt", result.config.videoNegativePrompt || "");
         if (result.config.videoGenerateAudio) updateConfig("videoGenerateAudio", result.config.videoGenerateAudio);
         if (result.config.videoWatermark) updateConfig("videoWatermark", result.config.videoWatermark);
+        updateConfig("videoPromptExtend", result.config.videoPromptExtend || "");
+        updateConfig("videoOutputFormat", result.config.videoOutputFormat || "");
+        updateConfig("videoCameraFixed", result.config.videoCameraFixed || "");
+        updateConfig("videoReturnLastFrame", result.config.videoReturnLastFrame || "");
         updateConfig("videoCharacterOrientation", normalizeCharacterOrientation(result.config.videoCharacterOrientation));
     };
 

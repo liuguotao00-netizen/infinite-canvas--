@@ -1,7 +1,6 @@
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { CircleHelp, CircleMinus, Plus } from "lucide-react";
+import { CircleHelp, CircleMinus, Plus, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Alert, App, Button, Drawer, Flex, Form, Input, InputNumber, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -48,6 +47,8 @@ type UserGroupFormValues = {
     pointsPerUsd: number;
     pointsPerCny: number;
     allChannels: boolean;
+    maxCharacterCards: number;
+    maxProductCards: number;
     channelIds: string[];
     modelOverrides: OverrideFormValue[];
 };
@@ -73,6 +74,8 @@ function emptyForm(): UserGroupFormValues {
         pointsPerUsd: 7,
         pointsPerCny: 1,
         allChannels: true,
+        maxCharacterCards: 0,
+        maxProductCards: 0,
         channelIds: [],
         modelOverrides: [],
     };
@@ -90,6 +93,8 @@ function formFromGroup(group: Partial<AdminUserGroup>): UserGroupFormValues {
         pointsPerUsd: (group.pointsPerUsdMicrocredits || 0) / MICRO,
         pointsPerCny: (group.pointsPerCnyMicrocredits || 0) / MICRO,
         allChannels: group.allChannels !== false,
+        maxCharacterCards: group.maxCharacterCards || 0,
+        maxProductCards: group.maxProductCards || 0,
         channelIds: group.channelIds || [],
         modelOverrides: (group.modelOverrides || []).map((item) => ({
             modelKey: item.modelKey,
@@ -125,6 +130,8 @@ function toPayload(values: UserGroupFormValues): AdminUserGroupPayload {
         pointsPerUsdMicrocredits: toUnits(values.pointsPerUsd, MICRO),
         pointsPerCnyMicrocredits: toUnits(values.pointsPerCny, MICRO),
         allChannels: values.allChannels === true,
+        maxCharacterCards: Math.max(0, Math.floor(values.maxCharacterCards || 0)),
+        maxProductCards: Math.max(0, Math.floor(values.maxProductCards || 0)),
         channelIds: values.allChannels ? [] : values.channelIds || [],
         modelOverrides: (values.modelOverrides || [])
             .filter((item) => item?.modelKey?.trim())
@@ -250,6 +257,16 @@ export default function AdminUserGroupsPage() {
             ),
         },
         { title: "渠道", width: 90, render: (_, r) => (r.allChannels ? "全部" : `${(r.channelIds || []).length} 个`) },
+        {
+            title: "卡库配额",
+            width: 140,
+            render: (_, r) => (
+                <div style={{ fontSize: 12, lineHeight: 1.5 }}>
+                    <div>角色卡：{r.maxCharacterCards ? `${r.maxCharacterCards} 张` : "不限"}</div>
+                    <div>商品卡：{r.maxProductCards ? `${r.maxProductCards} 张` : "不限"}</div>
+                </div>
+            ),
+        },
         { title: "用户数", dataIndex: "userCount", width: 80, render: (_, r) => r.userCount ?? 0 },
         { title: "排序", dataIndex: "sortOrder", width: 70 },
         {
@@ -285,9 +302,12 @@ export default function AdminUserGroupsPage() {
                         <Tag>{items.length} 个</Tag>
                     </Space>
                 }
-                options={adminProTableOptions(() => void groupsQuery.refetch())}
+                options={false}
                 pagination={false}
                 toolBarRender={() => [
+                    <Tooltip key="refresh" title="刷新">
+                        <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void groupsQuery.refetch()} aria-label="刷新" />
+                    </Tooltip>,
                     <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setEditing({ badgeStyle: "none", allChannels: true, ratioBasisPoints: BPS })}>
                         新建用户组
                     </Button>,
@@ -371,6 +391,28 @@ export default function AdminUserGroupsPage() {
                     <Form.Item name="channelIds" label="可见渠道">
                         <Select mode="multiple" disabled={allChannels} options={channels.map((item) => ({ label: item.name, value: item.id }))} placeholder={allChannels ? "已开放全部渠道" : "选择可见渠道"} />
                     </Form.Item>
+
+                    <SectionTitle title="锚点卡库配额" tip="控制该分组单账号可保存的角色卡与商品卡上限；0 表示不限。" />
+                    <Space.Compact block>
+                        <Form.Item
+                            name="maxCharacterCards"
+                            label="角色卡上限"
+                            tooltip="0 表示不限"
+                            rules={[{ type: "number", min: 0, max: 1_000_000 }]}
+                            style={{ width: "50%" }}
+                        >
+                            <InputNumber min={0} max={1_000_000} precision={0} placeholder="0 表示不限" style={{ width: "100%" }} />
+                        </Form.Item>
+                        <Form.Item
+                            name="maxProductCards"
+                            label="商品卡上限"
+                            tooltip="0 表示不限"
+                            rules={[{ type: "number", min: 0, max: 1_000_000 }]}
+                            style={{ width: "50%" }}
+                        >
+                            <InputNumber min={0} max={1_000_000} precision={0} placeholder="0 表示不限" style={{ width: "100%" }} />
+                        </Form.Item>
+                    </Space.Compact>
 
                     <SectionTitle title="模型单独倍率" tip="按模型标识匹配；留空表示沿用分组默认值。" />
                     <Form.List name="modelOverrides">

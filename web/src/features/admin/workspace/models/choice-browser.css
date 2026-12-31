@@ -134,6 +134,16 @@
     opacity: 0.55;
 }
 
+.choice-browser.is-drawer .choice-browser-list {
+    height: calc(100vh - 204px);
+    min-height: 360px;
+}
+
+.choice-browser.is-drawer .choice-browser-detail {
+    max-height: calc(100vh - 204px);
+    min-height: 360px;
+}
+
 @container (max-width: 620px) {
     .choice-browser-panels {
         grid-template-columns: minmax(0, 1fr);

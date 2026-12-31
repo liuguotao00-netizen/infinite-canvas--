@@ -1,4 +1,3 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { Copy, ExternalLink, Eye, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { Button, Card, Flex, Form, Image, Input, InputNumber, Modal, Select, Space, Tag, Tooltip, Typography } from "antd";
@@ -262,9 +261,17 @@ export default function AdminPromptsPage() {
                                 <Tag>{total} 条</Tag>
                             </Space>
                         }
-                        options={adminProTableOptions(() => void refreshPrompts())}
+                        options={false}
                         rowSelection={{ selectedRowKeys: selectedPromptIds, onChange: (keys) => setSelectedPromptIds(keys.map(String)) }}
                         toolBarRender={() => [
+                            <Tooltip key="refresh" title="刷新">
+                                <Button
+                                    icon={<RefreshCw size={14} />}
+                                    loading={isLoading}
+                                    onClick={() => void refreshPrompts()}
+                                    aria-label="刷新提示词列表"
+                                />
+                            </Tooltip>,
                             <Button key="sync" icon={<RefreshCw size={14} />} onClick={() => setIsSyncOpen(true)}>
                                 外部同步
                             </Button>,

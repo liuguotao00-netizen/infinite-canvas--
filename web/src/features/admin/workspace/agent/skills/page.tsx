@@ -1,4 +1,3 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { ChevronDown, FilePlus, FolderOpen, FolderPlus, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -283,7 +282,7 @@ export default function AdminSkillsPage() {
                     tableLayout="fixed"
                     cardProps={{ variant: "borderless" }}
                     headerTitle={<Space><Typography.Text strong>系统预设 Skill</Typography.Text><Tag>{skills.length} 条</Tag></Space>}
-                    options={adminProTableOptions()}
+                    options={false}
                     pagination={{ defaultPageSize: 10, showSizeChanger: true }}
                     toolBarRender={() => [
                         <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setEditingSkill({ enabled: true, sort: 0 })}>新增</Button>,

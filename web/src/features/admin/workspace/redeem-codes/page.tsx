@@ -1,7 +1,6 @@
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { CircleHelp, Plus } from "lucide-react";
+import { CircleHelp, Plus, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, Button, DatePicker, Drawer, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,21 +8,16 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
 
 import { createAdminRedeemBatch, disableAdminRedeemBatch, fetchAdminRedeemBatches, type AdminRedeemBatch } from "@/features/admin";
+import { ADMIN_CAPABILITY_LABELS, formatAdminCapabilityLabel } from "@/features/admin/lib/capability-labels";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 import { formatRedeemCredits, parseRedeemCreditsInput } from "./credits-input";
 
 const capabilityOptions = [
     { label: "不限", value: "all" },
-    { label: "图片", value: "image" },
-    { label: "视频", value: "video" },
+    { label: ADMIN_CAPABILITY_LABELS.image, value: "image" },
+    { label: ADMIN_CAPABILITY_LABELS.video, value: "video" },
 ];
-
-const capabilityLabel: Record<string, string> = {
-    "": "不限",
-    image: "图片",
-    video: "视频",
-};
 
 type RedeemFormValues = {
     creditsInput: string;
@@ -69,7 +63,7 @@ function BatchPreview({
 }) {
     const safeCount = BigInt(Math.max(0, Math.trunc(Number.isFinite(count) ? count : 0)));
     const totalMicrocredits = amountMicrocredits == null ? null : BigInt(amountMicrocredits) * safeCount;
-    const rangeLabel = capabilityLabel[allowedCapability === "all" ? "" : allowedCapability] || "无限制";
+    const rangeLabel = allowedCapability === "all" ? "无限制" : formatAdminCapabilityLabel(allowedCapability, "无限制");
     const cells = [
         { label: "单码算力", value: amountMicrocredits == null ? "—" : formatRedeemCredits(amountMicrocredits) },
         { label: "生成数量", value: `${count || 0} 个` },
@@ -212,7 +206,7 @@ export default function AdminRedeemCodesPage() {
         { title: "已兑", dataIndex: "redeemedCount", width: 70 },
         { title: "作废", dataIndex: "disabledCount", width: 70 },
         { title: "每人一次", dataIndex: "onePerUser", width: 90, render: (_, r) => (r.onePerUser ? <Tag color="blue">是</Tag> : <Tag>否</Tag>) },
-        { title: "能力池", dataIndex: "allowedCapability", width: 90, render: (_, r) => capabilityLabel[r.allowedCapability] || "不限" },
+        { title: "能力池", dataIndex: "allowedCapability", width: 90, render: (_, r) => formatAdminCapabilityLabel(r.allowedCapability, "不限") },
         { title: "过期", dataIndex: "expiresAt", width: 170, render: (_, r) => (r.expiresAt ? dayjs(r.expiresAt).format("YYYY-MM-DD HH:mm") : "不过期") },
         { title: "创建时间", dataIndex: "createdAt", width: 170, render: (_, r) => (r.createdAt ? dayjs(r.createdAt).format("YYYY-MM-DD HH:mm") : "-") },
         {
@@ -241,9 +235,12 @@ export default function AdminRedeemCodesPage() {
                         <Tag>{items.length} 条</Tag>
                     </Space>
                 }
-                options={adminProTableOptions(() => void query.refetch())}
+                options={false}
                 pagination={false}
                 toolBarRender={() => [
+                    <Tooltip key="refresh" title="刷新">
+                        <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
+                    </Tooltip>,
                     <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
                         新建批次
                     </Button>,

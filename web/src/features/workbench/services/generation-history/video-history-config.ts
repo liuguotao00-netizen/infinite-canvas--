@@ -30,6 +30,10 @@ export function parseBackendVideoRequest(value?: string, _task?: VideoResponse) 
         videoMode: pick("videoMode"),
         negativePrompt: pick("videoNegativePrompt"),
         characterOrientation: pick("videoCharacterOrientation"),
+        promptExtend: pick("videoPromptExtend"),
+        outputFormat: pick("videoOutputFormat"),
+        cameraFixed: pick("videoCameraFixed"),
+        returnLastFrame: pick("videoReturnLastFrame"),
         multiShot: pick("videoMultiShot"),
         shotType: pick("videoShotType"),
         multiPrompt: parseRequestMultiPrompt(config.videoMultiPrompt ?? parsed.videoMultiPrompt),
@@ -55,6 +59,10 @@ export function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogCo
         videoElementList: normalizeKlingElementList(log.config?.videoElementList),
         videoGenerateAudio: log.config?.videoGenerateAudio || "false",
         videoWatermark: log.config?.videoWatermark || "false",
+        videoPromptExtend: log.config?.videoPromptExtend || "",
+        videoOutputFormat: log.config?.videoOutputFormat || "",
+        videoCameraFixed: log.config?.videoCameraFixed || "",
+        videoReturnLastFrame: log.config?.videoReturnLastFrame || "",
         videoCharacterOrientation: normalizeCharacterOrientation(log.config?.videoCharacterOrientation),
     };
 }
@@ -110,6 +118,10 @@ export function buildLog({
         videoElementList: config.videoElementList,
         videoGenerateAudio: config.videoGenerateAudio,
         videoWatermark: config.videoWatermark,
+        videoPromptExtend: config.videoPromptExtend,
+        videoOutputFormat: config.videoOutputFormat,
+        videoCameraFixed: config.videoCameraFixed,
+        videoReturnLastFrame: config.videoReturnLastFrame,
         videoCharacterOrientation: normalizeCharacterOrientation(config.videoCharacterOrientation),
     };
     return {

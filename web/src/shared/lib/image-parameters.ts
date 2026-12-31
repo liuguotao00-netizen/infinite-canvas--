@@ -62,14 +62,30 @@ export function commonImageParameter(name: string): ImageParameter | undefined {
     return fields[name];
 }
 
-export function imageParameterRequest(profile: ImageCapabilityConfig, config: { imageParameters?: string; size?: string; imageResolution?: string; quality?: string; count?: string; transparentBackground?: string }, strict = false) {
+type ImageParameterRequestInput = {
+    imageParameters?: Record<string, ImageParameterValue> | string;
+    size?: string;
+    imageResolution?: string;
+    quality?: string;
+    count?: number | string;
+    transparentBackground?: boolean | string;
+};
+
+/** 将宿主参数与强类型扩展参数字典合并校验为后端规范请求字典（兼容读取历史 JSON 字符串）。 */
+export function imageParameterRequest(profile: ImageCapabilityConfig, config: ImageParameterRequestInput, strict = false) {
     if (!profile.parameters) return undefined;
-    if (strict && config.imageParameters) {
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(config.imageParameters);
-        } catch {
-            throw new Error("图片扩展参数格式无效，请重新设置");
+    if (strict && config.imageParameters !== undefined) {
+        let parsed: unknown = config.imageParameters;
+        if (typeof parsed === "string") {
+            if (parsed.trim()) {
+                try {
+                    parsed = JSON.parse(parsed);
+                } catch {
+                    throw new Error("图片扩展参数格式无效，请重新设置");
+                }
+            } else {
+                parsed = {};
+            }
         }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("图片扩展参数必须是对象");
         for (const field of profile.parameters) {
@@ -79,9 +95,15 @@ export function imageParameterRequest(profile: ImageCapabilityConfig, config: { 
     const values = parseImageParameters(config.imageParameters);
     for (const field of profile.parameters) {
         if (!imageHostControls.has(field.name)) continue;
-        const raw = config[field.name as keyof typeof config];
+        const raw = config[field.name as keyof ImageParameterRequestInput];
         if (raw === undefined || raw === "" || ((field.name === "quality" || field.name === "imageResolution") && raw === "auto" && !field.values?.includes("auto"))) continue;
-        values[field.name] = field.type === "boolean" ? raw === "true" : field.type === "number" || field.type === "integer" ? Number(raw) : raw;
+        if (field.type === "boolean") {
+            values[field.name] = typeof raw === "boolean" ? raw : raw === "true";
+        } else if (field.type === "number" || field.type === "integer") {
+            values[field.name] = typeof raw === "number" ? raw : Number(raw);
+        } else {
+            values[field.name] = String(raw);
+        }
     }
     const size = profile.parameters.find((p) => p.name === "size" && p.enabled !== false);
     if (size && values.size !== undefined) {

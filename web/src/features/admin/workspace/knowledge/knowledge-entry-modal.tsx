@@ -65,9 +65,9 @@ export function KnowledgeEntryModal({ open, entry, sources, submitting, onCancel
         form.resetFields();
         form.setFieldsValue({
             knowledgeDomain: "KB01",
-            entryType: "rule",
+            entryType: "platform_rule",
             reviewStatus: "approved",
-            trustLevel: "verified",
+            trustLevel: "first_party",
             platforms: [],
             tags: [],
             validUntil: null,
@@ -84,6 +84,7 @@ export function KnowledgeEntryModal({ open, entry, sources, submitting, onCancel
         inFlightRef.current = true;
         try {
             const values = await form.validateFields();
+            const clearedValidUntil = Boolean(entry?.validUntil) && !values.validUntil;
             const payload: AdminKnowledgeEntryPayload = {
                 sourceId: values.sourceId || undefined,
                 title: values.title.trim(),
@@ -97,6 +98,7 @@ export function KnowledgeEntryModal({ open, entry, sources, submitting, onCancel
                 trustLevel: values.trustLevel || undefined,
                 sourceUrl: values.sourceUrl?.trim() || undefined,
                 validUntil: values.validUntil ? values.validUntil.toISOString() : undefined,
+                ...(clearedValidUntil ? { clearValidUntil: true } : {}),
             };
             await onSubmit(payload, entry?.id);
         } catch {
@@ -135,7 +137,7 @@ export function KnowledgeEntryModal({ open, entry, sources, submitting, onCancel
                     <Col xs={24} sm={12}>
                         <Form.Item name="entryType" label="条目类型" rules={[{ required: true, message: "请输入或选择条目类型" }]}>
                             <AutoComplete
-                                placeholder="例如：rule / playbook / checklist"
+                                placeholder="例如：platform_rule / photography / visual_style"
                                 options={KNOWLEDGE_ENTRY_TYPE_OPTIONS}
                                 filterOption={(inputValue, option) =>
                                     `${option?.value ?? ""} ${option?.label ?? ""}`.toLowerCase().includes(inputValue.trim().toLowerCase())

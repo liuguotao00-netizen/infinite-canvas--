@@ -4,6 +4,7 @@ import { imageQualityLabel } from "@/shared/components/workbench/image-settings-
 import { coalesceImageSettingsChange } from "@/shared/components/workbench/image-profile-controls";
 import { CompactOptionSelect, type CompactOption } from "./compact-option-select";
 import { AspectParamIcon, CountParamIcon, ResolutionParamIcon } from "./workbench-compact-param-icons";
+import { catalogHasPricedSelector, catalogPriceTiersForModel } from "@/shared/lib/catalog-capability";
 import { imageSettingsFromAiConfig, withPreservedImageConfig } from "@/shared/lib/image-config-preserve";
 import {
     imageDeclaredSizePresets,
@@ -15,7 +16,7 @@ import {
     imageSizePresets,
     imageTierAvailable,
 } from "@/shared/lib/image-size-presets";
-import type { ImageResolutionOption, ImageResolutionTier } from "@/shared/types/image-capability";
+import type { ImageParameterValue, ImageResolutionOption, ImageResolutionTier } from "@/shared/types/image-capability";
 import { preserveImageSettings } from "@/shared/lib/media-settings";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
 import { catalogModelProtocol, type AiConfig } from "@/shared/lib/model-config-pure";
@@ -38,7 +39,10 @@ export function ImageCompactOptions({
     if (!profile) return null;
     const protocol = catalogModelProtocol(resolvedConfig, model, resolvedConfig.imageChannelId) || undefined;
     const normalized = preserveImageSettings(profile, imageSettingsFromAiConfig(resolvedConfig), protocol);
-    const updateParameters = (patch: Record<string, string>) => updateConfig("imageParameters", { ...(resolvedConfig.imageParameters || {}), ...patch });
+    const updateParameters = (patch: Record<string, ImageParameterValue>) =>
+        updateConfig("imageParameters", { ...(resolvedConfig.imageParameters || {}), ...patch });
+    const tiers = catalogPriceTiersForModel(resolvedConfig, model, resolvedConfig.imageChannelId);
+    const priced = (selector: Record<string, string | number | undefined>) => !tiers.length || catalogHasPricedSelector(tiers, selector);
 
     const declaredPresets = imageDeclaredSizePresets(profile);
     const presets = (declaredPresets.length ? declaredPresets : imageSizePresets(profile)).filter((preset) => imageTierAvailable(profile, preset.tier));
@@ -76,26 +80,59 @@ export function ImageCompactOptions({
 
     const resolutionOptions: CompactOption[] = [];
     if (profile.resolution.supported && profile.resolution.values.length) {
-        for (const value of profile.resolution.values) resolutionOptions.push({ value, label: value.toUpperCase() });
+        for (const value of profile.resolution.values) {
+            resolutionOptions.push({
+                value,
+                label: value.toUpperCase(),
+                disabled: !priced({ imageResolution: value, resolution: value }),
+            });
+        }
     } else if (visibleTiers.length && (profile.size.parameter === "size" || !profile.quality.supported || imageResolutionUsesQuality(profile))) {
-        for (const tier of visibleTiers) resolutionOptions.push({ value: tier, label: tier.toUpperCase() });
+        for (const tier of visibleTiers) {
+            const tierQuality = imageResolutionUsesQuality(profile) ? imageQualityForTier(profile, tier) : undefined;
+            resolutionOptions.push({
+                value: tier,
+                label: tier.toUpperCase(),
+                disabled: !priced({
+                    resolution: tier,
+                    imageResolution: tier,
+                    ...(tierQuality ? { quality: tierQuality } : {}),
+                }),
+            });
+        }
     }
     const currentResolution = resolutionOptions.find((item) => item.value.toLowerCase() === (resolutionValue || currentTier).toLowerCase())?.value || resolutionOptions[0]?.value || "";
 
     const ratioOptions: CompactOption[] = [];
     if (profile.size.parameter !== "none") {
-        if (sizeValue === "auto" || profile.size.values.includes("auto")) ratioOptions.push({ value: "auto", label: "自动" });
+        if (sizeValue === "auto" || profile.size.values.includes("auto")) {
+            ratioOptions.push({ value: "auto", label: "自动", disabled: !priced({ size: "auto" }) });
+        }
         const seen = new Set<string>();
         for (const preset of ratioCandidates) {
             if (seen.has(preset.ratio)) continue;
             seen.add(preset.ratio);
-            ratioOptions.push({ value: preset.ratio, label: preset.ratio });
+            const encodedSize = imagePresetValue(profile, preset);
+            ratioOptions.push({
+                value: preset.ratio,
+                label: preset.ratio,
+                disabled: !priced({
+                    size: encodedSize,
+                    ...(resolutionValue ? { imageResolution: resolutionValue } : {}),
+                }),
+            });
         }
-        if (sizeValue !== "auto" && currentRatio && !seen.has(currentRatio)) ratioOptions.push({ value: currentRatio, label: currentRatio });
+        if (sizeValue !== "auto" && currentRatio && !seen.has(currentRatio)) {
+            ratioOptions.push({ value: currentRatio, label: currentRatio });
+        }
     }
     const currentRatioValue = ratioOptions.find((item) => item.value === currentRatio)?.value || ratioOptions[0]?.value || "";
 
-    const qualityOptions: CompactOption[] = profile.quality.values.map((value) => ({ value, label: imageQualityLabel(value) }));
+    const qualityOptions: CompactOption[] = profile.quality.values.map((value) => ({
+        value,
+        label: imageQualityLabel(value),
+        disabled: !priced({ quality: value, size: sizeValue }),
+    }));
     const effectiveMaxCount = Math.min(maxCount, Math.max(1, profile.maxOutputs || 1));
     const count = Math.max(1, Math.min(effectiveMaxCount, Math.floor(Number(normalized.count || config.count || 1)) || 1));
     const countOptions: CompactOption[] = effectiveMaxCount > 1 ? Array.from({ length: effectiveMaxCount }, (_, index) => ({ value: String(index + 1), label: `${index + 1}个` })) : [];

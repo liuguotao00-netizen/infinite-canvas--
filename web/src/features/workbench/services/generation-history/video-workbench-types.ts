@@ -83,6 +83,10 @@ export type GenerationLogConfig = Pick<
     | "videoElementList"
     | "videoGenerateAudio"
     | "videoWatermark"
+    | "videoPromptExtend"
+    | "videoOutputFormat"
+    | "videoCameraFixed"
+    | "videoReturnLastFrame"
     | "videoCharacterOrientation"
 >;
 

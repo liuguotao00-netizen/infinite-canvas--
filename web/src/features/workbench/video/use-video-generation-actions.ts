@@ -22,7 +22,8 @@ import { workflowProviderFromProtocol } from "@/shared/lib/model-channel";
 
 
 import { catalogVideoCapability, videoDraftSupportsReferenceOnly, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
-import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { buildWorkflowFieldValuesPayload, getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 
 import { useUserStore } from "@/shared/stores/use-user-store";
 import type { ReferenceImage } from "@/shared/types/image";
@@ -266,6 +267,10 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                 const channelId = snapshot.config.videoChannelId || channelIdForActiveModel({ ...snapshot.config, model: snapshot.model, videoModel: snapshot.model });
                 const provider = workflowProviderFromProtocol(catalogModelProtocol(snapshot.config, snapshot.model, channelId));
                 const mediaProvider = provider === "comfyui" || provider === "runninghub" ? provider : undefined;
+                const customFields = getCustomExposedWorkflowFields(
+                    catalogModelCostFor(snapshot.config, snapshot.model, channelId)?.capabilityConfig,
+                );
+                const fieldValues = buildWorkflowFieldValuesPayload(customFields, snapshot.config.workflowFieldValues);
                 const referenceImages = [snapshot.firstFrame, ...snapshot.references, snapshot.lastFrame].filter((item): item is ReferenceImage => Boolean(item));
                 const [workflowImages, workflowVideos, workflowAudios] = await Promise.all([
                     Promise.all(referenceImages.map((item) => workflowMediaSource(item.dataUrl, mediaProvider))),
@@ -283,6 +288,7 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                         expectedCapability: "video",
                         prompt: snapshot.text,
                         systemPrompt: snapshot.config.systemPrompt,
+                        fieldValues,
                         referenceImages: workflowImages,
                         referenceVideos: workflowVideos,
                         referenceAudios: workflowAudios,
@@ -291,6 +297,10 @@ export function useVideoGenerationActions({ state, logActions }: VideoGeneration
                         vquality: snapshot.config.vquality,
                         videoGenerateAudio: boolConfig(snapshot.config.videoGenerateAudio, false),
                         videoWatermark: boolConfig(snapshot.config.videoWatermark, false),
+                        videoPromptExtend: snapshot.config.videoPromptExtend,
+                        videoOutputFormat: snapshot.config.videoOutputFormat,
+                        videoCameraFixed: snapshot.config.videoCameraFixed,
+                        videoReturnLastFrame: snapshot.config.videoReturnLastFrame,
                         source: "video-workbench",
                         sourceId: pendingLog.id,
                         clientTaskId: pendingLog.task?.id,

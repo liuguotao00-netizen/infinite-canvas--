@@ -46,6 +46,10 @@ export function buildVideoConfig(config: AiConfig, model: string): AiConfig {
         vquality: normalizeVideoResolutionValue(config.vquality || ""),
         videoGenerateAudio: videoGenerateAudioSupported(video) ? String(boolConfig(config.videoGenerateAudio, false)) : "false",
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
+        videoPromptExtend: config.videoPromptExtend === "true" || config.videoPromptExtend === "false" ? config.videoPromptExtend : "",
+        videoOutputFormat: (config.videoOutputFormat || "").trim().toLowerCase(),
+        videoCameraFixed: config.videoCameraFixed === "true" || config.videoCameraFixed === "false" ? config.videoCameraFixed : "",
+        videoReturnLastFrame: config.videoReturnLastFrame === "true" || config.videoReturnLastFrame === "false" ? config.videoReturnLastFrame : "",
         videoCharacterOrientation: normalizeCharacterOrientation(config.videoCharacterOrientation),
     };
 }

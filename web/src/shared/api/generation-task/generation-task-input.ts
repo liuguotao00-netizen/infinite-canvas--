@@ -74,11 +74,7 @@ function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode,
     const cost = catalogModelCostFor(config, config.model, channelId);
     const spec = cost?.logicalCapabilitySpec as { options?: Record<string, unknown> } | undefined;
     if (mode === "image") {
-        const values = imageParameterRequest(
-            modelCapabilityConfigFor(config, config.model, channelId).image!,
-            { ...config, imageParameters: typeof config.imageParameters === "string" ? config.imageParameters : JSON.stringify(config.imageParameters || {}) },
-            true,
-        );
+        const values = imageParameterRequest(modelCapabilityConfigFor(config, config.model, channelId).image!, config, true);
         if (values) return values;
     }
     const effectiveVQuality =
@@ -95,6 +91,16 @@ function logicalCapabilityOptions(config: AiConfig, mode: BackendGenerationMode,
                     ...(effectiveVQuality ? { vquality: effectiveVQuality } : {}),
                     videoGenerateAudio: config.videoGenerateAudio === "true",
                     videoWatermark: config.videoWatermark === "true",
+                    ...(config.videoPromptExtend === "true" || config.videoPromptExtend === "false"
+                        ? { videoPromptExtend: config.videoPromptExtend === "true" }
+                        : {}),
+                    ...(config.videoCameraFixed === "true" || config.videoCameraFixed === "false"
+                        ? { videoCameraFixed: config.videoCameraFixed === "true" }
+                        : {}),
+                    ...(config.videoReturnLastFrame === "true" || config.videoReturnLastFrame === "false"
+                        ? { videoReturnLastFrame: config.videoReturnLastFrame === "true" }
+                        : {}),
+                    ...(config.videoOutputFormat?.trim() ? { videoOutputFormat: config.videoOutputFormat.trim() } : {}),
                 }
               : mode === "audio"
                 ? { audioVoice: config.audioVoice, audioFormat: config.audioFormat, audioSpeed: Number(config.audioSpeed), audioLanguage: config.audioLanguage, audioDialect: config.audioDialect }
@@ -129,6 +135,22 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         if (size) input.size = size;
         if (videoGenerateAudioSupported(video)) input.videoGenerateAudio = String(boolConfig(config.videoGenerateAudio, false));
         if (video?.watermark?.supported) input.videoWatermark = String(boolConfig(config.videoWatermark, false));
+        if (video?.promptExtend?.supported) {
+            const val = config.videoPromptExtend === "true" || config.videoPromptExtend === "false" ? config.videoPromptExtend : String(Boolean(video.promptExtend.default));
+            input.videoPromptExtend = val;
+        }
+        if (video?.outputFormat?.supported) {
+            const fmt = (config.videoOutputFormat || video.outputFormat.default || "").trim();
+            if (fmt) input.videoOutputFormat = fmt;
+        }
+        if (video?.cameraFixed?.supported) {
+            const val = config.videoCameraFixed === "true" || config.videoCameraFixed === "false" ? config.videoCameraFixed : String(Boolean(video.cameraFixed.default));
+            input.videoCameraFixed = val;
+        }
+        if (video?.returnLastFrame?.supported) {
+            const val = config.videoReturnLastFrame === "true" || config.videoReturnLastFrame === "false" ? config.videoReturnLastFrame : String(Boolean(video.returnLastFrame.default));
+            input.videoReturnLastFrame = val;
+        }
         if (config.videoNegativePrompt?.trim()) input.videoNegativePrompt = config.videoNegativePrompt.trim();
         return input;
     }
@@ -145,8 +167,9 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
         if (quality) input.quality = quality;
         const imageResolution = omittedImageQuality(resolved.imageResolution);
         if (imageResolution) input.imageResolution = imageResolution;
-        if (profile?.transparentBackground.supported && resolved.imageParameters?.transparentBackground) {
-            input.transparentBackground = resolved.imageParameters.transparentBackground;
+        const rawTransparent = resolved.imageParameters?.transparentBackground ?? resolved.transparentBackground;
+        if (profile?.transparentBackground.supported && rawTransparent !== undefined && rawTransparent !== "") {
+            input.transparentBackground = String(rawTransparent);
         }
         const imageParameters = profile?.parameters
             ? imageParameterRequest(
@@ -156,8 +179,8 @@ function generationOptions(config: AiConfig, mode: BackendGenerationMode, refs: 
                       quality: resolved.quality,
                       imageResolution: resolved.imageResolution,
                       count: resolved.count,
-                      transparentBackground: resolved.imageParameters?.transparentBackground,
-                      imageParameters: JSON.stringify(resolved.imageParameters || {}),
+                      transparentBackground: typeof rawTransparent === "boolean" || typeof rawTransparent === "string" ? rawTransparent : undefined,
+                      imageParameters: resolved.imageParameters,
                   },
                   true,
               )

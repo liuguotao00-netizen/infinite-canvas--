@@ -1,4 +1,5 @@
 import type { AdminApiLogParams, AdminClientDiagnosticQuery } from "@/features/admin";
+import { formatAdminCapabilityLabel } from "@/features/admin/lib/capability-labels";
 import { browserTimeZone, formatDateTime, normalizeDateQueryParam, positiveIntQueryParam } from "@/features/admin/lib/query-params";
 import { normalizeLogView, type LogView } from "./log-view";
 
@@ -117,7 +118,7 @@ function isDefaultSearchValue(key: string, value: string | number) {
 }
 
 export function normalizeCapabilityLabel(value: string) {
-    return { text: "文本", image: "图片", video: "视频", audio: "音频" }[value] || value;
+    return formatAdminCapabilityLabel(value, value);
 }
 
 export function formatLogDateTime(value: string) {

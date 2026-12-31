@@ -27,6 +27,7 @@ const basePolicy: AdminAgentToolPolicy = {
         { name: "get_node", description: "读取节点", domain: "read", risk: "read", conditions: [], enabled: false },
         { name: "generate_image", description: "生成图片", domain: "media", risk: "media", conditions: [], enabled: true },
         { name: "read_skill_file", description: "读取技能文档", domain: "read", risk: "read", conditions: [{ key: "skill_pool_available", label: "需有可用技能", description: "当前用户存在已启用技能时可用", source: "run_context" }], enabled: true },
+        { name: "skill_search", description: "搜索可用技能", domain: "read", risk: "read", conditions: [{ key: "skill_pool_available", label: "需有可用技能", description: "当前用户存在已启用技能时可用", source: "run_context" }], enabled: true },
         { name: "analyze_video", description: "分析视频画面", domain: "vision", risk: "read", conditions: [{ key: "video_analysis_required", label: "需开启视频分析", description: "仅开启视频分析时可用", source: "run_context" }], enabled: true },
     ],
 };
@@ -88,7 +89,7 @@ describe("AdminAgentToolsPage", () => {
         renderPage();
 
         expect(await screen.findByText("Agent 工具调用配置")).toBeTruthy();
-        expect(screen.getByText(/仅作用于 API 服务端 Agent，不影响 Codex 本地模式/)).toBeTruthy();
+        expect(screen.getByText(/作用于全站服务端 Agent 工具目录与外部桥接工具能力/)).toBeTruthy();
         expect(screen.getByText(/当前为全站统一策略/)).toBeTruthy();
         expect(screen.getByText(/已提交的媒体任务继续按原流程执行和计费/)).toBeTruthy();
 
@@ -97,7 +98,7 @@ describe("AdminAgentToolsPage", () => {
         const analyzeRow = document.querySelector('[data-tool-name="analyze_video"]') as HTMLElement;
         expect(analyzeRow.textContent).toContain("条件可用");
         expect(analyzeRow.textContent).toContain("需开启视频分析");
-        expect(document.body.textContent).toContain("已启用：3");
+        expect(document.body.textContent).toContain("已启用：4");
         expect(screen.getByText("当前版本：v2")).toBeTruthy();
 
         fireEvent.click(switchFor("generate_image"));
@@ -140,9 +141,24 @@ describe("AdminAgentToolsPage", () => {
         renderPage();
         await screen.findByText("Agent 工具调用配置");
         fireEvent.change(screen.getByLabelText("搜索 Agent 工具"), { target: { value: "图片" } });
-        expect(screen.getByText("显示 1 / 4 个工具")).toBeTruthy();
+        expect(screen.getByText("显示 1 / 5 个工具")).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: "禁用筛选结果（1）" }));
         fireEvent.click(screen.getByRole("button", { name: /保存配置/ }));
         await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ expectedRevision: 2, disabledTools: ["generate_image", "get_node"] }));
+    });
+
+    test("disabling skill_search prompts confirmation dialog before saving", async () => {
+        mocks.save.mockResolvedValue(policyWith(["get_node", "skill_search"]));
+        renderPage();
+        await screen.findByText("Agent 工具调用配置");
+
+        fireEvent.click(switchFor("skill_search"));
+        fireEvent.click(screen.getByRole("button", { name: /保存配置/ }));
+
+        expect((await screen.findAllByText("禁用 skill_search？")).length).toBeGreaterThan(0);
+        expect(mocks.save).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole("button", { name: "确认禁用" }));
+        await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ expectedRevision: 2, disabledTools: ["get_node", "skill_search"] }));
     });
 });

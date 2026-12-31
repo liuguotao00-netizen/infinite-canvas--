@@ -2,10 +2,11 @@ import type { AssetCategory } from "@/shared/types/asset";
 
 export type { AssetCategory };
 
-const ASSET_CATEGORIES: readonly AssetCategory[] = ["character", "environment", "prop", "material", "other"] as const;
+const ASSET_CATEGORIES: readonly AssetCategory[] = ["character", "product", "environment", "prop", "material", "other"] as const;
 
 const LABELS: Record<AssetCategory, string> = {
     character: "角色",
+    product: "商品",
     environment: "场景",
     prop: "道具",
     material: "素材",

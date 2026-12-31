@@ -49,7 +49,6 @@ function renderTierForm(
                                     referenceVideoBilling={false}
                                     capabilityConfig={capabilityConfig}
                                     modelUpstream="gpt-image-1"
-                                    onRemove={() => undefined}
                                 />
                             ))
                         }
@@ -110,7 +109,7 @@ describe("PriceTierFields 图片 operation 选择器回归", () => {
         });
     });
 
-    test("图片价档将生成方式改回任意(*)时仍保持按规格定价，仅显式切回统一价格才清空", async () => {
+    test("图片价档将生成方式改回任意(*)时统一清空 operation 键以对齐默认档位", async () => {
         const { getSelector } = renderTierForm({ operation: "text_to_image" }, "image");
 
         const opDisplay = await screen.findByText("文生图");
@@ -118,15 +117,8 @@ describe("PriceTierFields 图片 operation 选择器回归", () => {
         fireEvent.click(await screen.findByText("任意"));
 
         await waitFor(() => {
-            expect(getSelector()).toEqual({ operation: "*" });
-        });
-        expect(screen.queryByText(/所有请求使用同一价格/)).toBeNull();
-
-        fireEvent.click(screen.getByText("统一价格"));
-        await waitFor(() => {
             expect(getSelector()).toEqual({});
         });
-        expect(screen.getByText(/所有请求使用同一价格/)).toBeTruthy();
     });
 
     test("视频帧率档仅在 operations 含 enhance 且 fpsPolicy=user_select 时显示，并按 fpsOptions 收紧可选档位", async () => {

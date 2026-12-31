@@ -1,17 +1,18 @@
-import { Pencil } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 import type { ProColumns } from "@ant-design/pro-components";
 import { Button, Switch, Tag } from "antd";
 import type { AdminChannelModelHealth, AdminChannelModelListItem } from "@/features/admin/services/channel-models";
 import { capabilityOptions, formatRate, healthKey } from "./model-page-utils";
 import { ChannelModelIdentity } from "./channel-model-identity";
 
-/** 管理端模型表格列定义：健康度、启停与编辑入口。 */
+/** 管理端模型表格列定义：健康度、启停、编辑与删除入口。 */
 export function buildChannelModelColumns(input: {
     healthMap: Map<string, AdminChannelModelHealth>;
     onEdit: (row: AdminChannelModelListItem) => void;
+    onDelete: (row: AdminChannelModelListItem) => void;
     onToggleEnabled: (row: AdminChannelModelListItem, enabled: boolean) => void;
 }): ProColumns<AdminChannelModelListItem>[] {
-    const { healthMap, onEdit, onToggleEnabled } = input;
+    const { healthMap, onEdit, onDelete, onToggleEnabled } = input;
     return [
         { title: "渠道", dataIndex: "channelName", ellipsis: true, width: 120 },
         {
@@ -54,11 +55,14 @@ export function buildChannelModelColumns(input: {
         },
         {
             title: "操作",
-            width: 100,
+            width: 148,
             valueType: "option",
             render: (_, row) => [
-                <Button key="edit" type="link" icon={<Pencil size={14} />} onClick={() => onEdit(row)}>
+                <Button key="edit" type="link" size="small" className="!px-1" icon={<Pencil size={13} />} onClick={() => onEdit(row)}>
                     编辑
+                </Button>,
+                <Button key="delete" type="link" size="small" danger className="!px-1" icon={<Trash2 size={13} />} onClick={() => onDelete(row)}>
+                    删除
                 </Button>,
             ],
         },

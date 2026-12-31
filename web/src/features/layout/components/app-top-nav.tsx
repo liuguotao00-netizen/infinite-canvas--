@@ -17,6 +17,7 @@ export function AppTopNav() {
     const pathname = useLocation().pathname;
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const pluginCenterEnabled = useConfigStore((state) => state.publicSettings?.features?.pluginCenterEnabled);
+    const localBridgeEnabled = useConfigStore((state) => state.publicSettings?.features?.localBridgeEnabled);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
@@ -45,7 +46,11 @@ export function AppTopNav() {
 
                             <nav className="hide-scrollbar ml-8 hidden h-16 min-w-0 items-center gap-7 overflow-x-auto md:flex">
                                 {navigationTools
-                                    .filter((tool) => tool.slug !== "plugins" || pluginCenterEnabled === true)
+                                    .filter(
+                                        (tool) =>
+                                            (tool.slug !== "plugins" || pluginCenterEnabled === true) &&
+                                            (tool.slug !== "bridge" || localBridgeEnabled === true),
+                                    )
                                     .map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;

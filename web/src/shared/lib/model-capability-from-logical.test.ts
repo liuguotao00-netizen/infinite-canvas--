@@ -5,6 +5,9 @@ import { catalogVideoCapability, videoDurationOptions } from "@/shared/lib/catal
 import { defaultConfig, type AiConfig } from "@/shared/lib/model-config-pure";
 import { catalogImageProfile } from "@/shared/lib/model-image-capability";
 import { modelCompatibilityError } from "@/shared/lib/model-selection";
+import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
+import { catalogModelProtocol } from "@/shared/lib/model-config-pure";
+import { getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 import { logicalModelToCatalogCost } from "./model-capability-from-logical";
 
 function configWithLogicalModel(model: PublicLogicalModel): AiConfig {
@@ -204,5 +207,73 @@ describe("logicalModelToCatalogCost 完整投影能力规格", () => {
         expect(profile?.quality).toEqual({ supported: true, values: ["medium", "high"], default: "high" });
         expect(profile?.transparentBackground).toEqual({ supported: true, default: true });
         expect(profile?.maxOutputs).toBe(8);
+    });
+
+    test("P1-22 完整投影逻辑模型视频 4 项扩展参数（promptExtend/cameraFixed/returnLastFrame/outputFormat）", () => {
+        const logicalVideo: PublicLogicalModel = {
+            id: "lm-video-wan",
+            code: "video-wan",
+            name: "万相视频逻辑模型",
+            capability: "video",
+            available: true,
+            capabilitySpec: {
+                version: 1,
+                capability: "video",
+                operations: ["text_to_video", "image_to_video"],
+                inputs: { image: { min: 0, max: 2 } },
+                options: {
+                    size: { values: ["16:9", "9:16"] },
+                    vquality: { values: ["720p", "1080p"] },
+                    videoSeconds: { values: [5, 10] },
+                    videoPromptExtend: { values: [false, true] },
+                    videoCameraFixed: { values: [false, true] },
+                    videoReturnLastFrame: { values: [false, true] },
+                    videoOutputFormat: { values: ["mp4", "mov"] },
+                },
+            },
+            defaultOptions: {
+                size: "16:9",
+                vquality: "1080p",
+                videoSeconds: 5,
+                videoPromptExtend: true,
+                videoCameraFixed: false,
+                videoReturnLastFrame: true,
+                videoOutputFormat: "mov",
+            },
+        };
+
+        const video = catalogVideoCapability(configWithLogicalModel(logicalVideo), logicalVideo.id, "logical");
+        expect(video?.promptExtend).toEqual({ supported: true, default: true });
+        expect(video?.cameraFixed).toEqual({ supported: true, default: false });
+        expect(video?.returnLastFrame).toEqual({ supported: true, default: true });
+        expect(video?.outputFormat).toEqual({ supported: true, values: ["mp4", "mov"], default: "mov" });
+    });
+
+    test("完整投影工作流逻辑模型的 protocol 与脱敏 workflow.fields 契约", () => {
+        const logicalWorkflow: PublicLogicalModel = {
+            id: "lm-comfy-portrait",
+            code: "comfy-portrait",
+            name: "人像精修工作流",
+            capability: "image",
+            available: true,
+            protocol: "workflow",
+            workflow: {
+                kind: "workflow",
+                fields: [
+                    { nodeId: "6", fieldName: "text", source: "prompt", enabled: true },
+                    { nodeId: "3", fieldName: "steps", fieldType: "INT", label: "采样步数", fieldValue: 20, min: 1, max: 50, step: 1, enabled: true },
+                ],
+            },
+        };
+
+        const cost = logicalModelToCatalogCost(logicalWorkflow);
+        const config = configWithLogicalModel(logicalWorkflow);
+
+        expect(cost.protocol).toBe("workflow");
+        expect(isWorkflowProviderProtocol(catalogModelProtocol(config, logicalWorkflow.id, "logical"))).toBe(true);
+        const customFields = getCustomExposedWorkflowFields(cost.capabilityConfig);
+        expect(customFields).toHaveLength(1);
+        expect(customFields[0]?.nodeId).toBe("3");
+        expect(customFields[0]?.fieldName).toBe("steps");
     });
 });

@@ -13,15 +13,16 @@ export const INDEX_FILE = /(^|\/)index\.(tsx?|mts|cts)$/;
 export const FEATURE_DEPENDENCY_MATRIX = {
     auth: [],
     "asset-state": [],
+    bridge: [],
     plugins: [],
     prompts: [],
     workflows: ["assets"],
     assets: ["asset-state"],
-    canvas: ["assets", "asset-state", "plugins", "prompts"],
+    canvas: ["assets", "asset-state", "bridge", "plugins", "prompts"],
     inspiration: ["asset-state", "assets", "prompts"],
     workbench: ["assets", "prompts", "workflows"],
     account: ["auth"],
-    layout: ["account", "plugins"],
+    layout: ["account", "bridge", "plugins"],
     admin: ["account", "layout", "plugins", "workflows"],
 };
 
@@ -126,6 +127,14 @@ export function checkImportLayerRules({ rel, kind, isTestFile, entry, depRel, ad
         }
         if (targetsLegacyLayer) {
             addViolation("shared-boundary", rel, `${spec}:legacy`, `${rel}: shared 禁止依赖旧业务层 lib/services/components（${spec}）`);
+        }
+        if (!isTestFile && rel !== "shared/runtime-bridge.ts" && matchesDepPath(depRel, "shared/runtime-bridge")) {
+            addViolation(
+                "shared-no-runtime-bridge",
+                rel,
+                spec,
+                `${rel}: shared 层纯基础设施禁止反向依赖 shared/runtime-bridge（${spec}），请将编排用例归位至具体 feature`,
+            );
         }
     }
 }

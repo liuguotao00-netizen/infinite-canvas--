@@ -107,7 +107,11 @@ function mergeModelCatalogIntoSettings(
     };
 }
 
-function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["modelChannel"] | null) {
+function resolveEffectiveConfig(
+    config: AiConfig,
+    modelChannel: PublicSettings["modelChannel"] | null,
+    imageCompressEnabled = false,
+) {
     const publicChannels = modelChannel?.channels || [];
     const models = normalizeModelList(publicChannels.flatMap((channel) => channel.models || []));
     const textModels = modelChannel ? filterChannelModelsByCapability(publicChannels, "text") : [];
@@ -122,6 +126,7 @@ function resolveEffectiveConfig(config: AiConfig, modelChannel: PublicSettings["
         ...config,
         publicChannels: publicChannels as AiConfig["publicChannels"],
         displayGroupOrder: modelChannel?.displayGroupOrder || [],
+        imageCompressEnabled,
         models,
         imageModels,
         videoModels,
@@ -259,5 +264,11 @@ export const useConfigStore = create<ConfigStore>()(
 export function useEffectiveConfig() {
     const config = useConfigStore((state) => state.config);
     const modelChannel = useConfigStore((state) => state.publicSettings?.modelChannel || null);
-    return useMemo(() => resolveEffectiveConfig(config, modelChannel), [config, modelChannel]);
+    const imageCompressEnabled = useConfigStore(
+        (state) => state.publicSettings?.generationPolicy?.imageCompressEnabled === true,
+    );
+    return useMemo(
+        () => resolveEffectiveConfig(config, modelChannel, imageCompressEnabled),
+        [config, imageCompressEnabled, modelChannel],
+    );
 }

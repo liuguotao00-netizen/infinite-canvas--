@@ -151,6 +151,47 @@ function projectVideoCapability(
           })()
         : fallback?.watermark;
 
+    const promptExtend = spec?.options?.videoPromptExtend
+        ? (() => {
+              const supported = optionSupportsTrue(spec.options.videoPromptExtend);
+              return { supported, default: supported ? optionDefaultBool(item.defaultOptions?.videoPromptExtend, false) : false };
+          })()
+        : hasDeclaredOptions
+          ? undefined
+          : fallback?.promptExtend;
+
+    const cameraFixed = spec?.options?.videoCameraFixed
+        ? (() => {
+              const supported = optionSupportsTrue(spec.options.videoCameraFixed);
+              return { supported, default: supported ? optionDefaultBool(item.defaultOptions?.videoCameraFixed, false) : false };
+          })()
+        : hasDeclaredOptions
+          ? undefined
+          : fallback?.cameraFixed;
+
+    const returnLastFrame = spec?.options?.videoReturnLastFrame
+        ? (() => {
+              const supported = optionSupportsTrue(spec.options.videoReturnLastFrame);
+              return { supported, default: supported ? optionDefaultBool(item.defaultOptions?.videoReturnLastFrame, false) : false };
+          })()
+        : hasDeclaredOptions
+          ? undefined
+          : fallback?.returnLastFrame;
+
+    const outputFormat = spec?.options?.videoOutputFormat
+        ? (() => {
+              const values = optionStringValues(spec.options.videoOutputFormat);
+              const supported = values.length > 0;
+              return {
+                  supported,
+                  values,
+                  default: supported ? pickDefaultString(values, defaultOptions.videoOutputFormat, fallback?.outputFormat?.default, true) : "",
+              };
+          })()
+        : hasDeclaredOptions
+          ? undefined
+          : fallback?.outputFormat;
+
     const references: CatalogVideoCapability["references"] = hasDeclaredInputs
         ? {
               ...fallback?.references,
@@ -185,6 +226,10 @@ function projectVideoCapability(
         ...(durationProjection.duration ? { duration: durationProjection.duration } : { duration: undefined }),
         ...(generateAudio ? { generateAudio } : {}),
         ...(watermark ? { watermark } : {}),
+        ...(promptExtend ? { promptExtend } : {}),
+        ...(cameraFixed ? { cameraFixed } : {}),
+        ...(returnLastFrame ? { returnLastFrame } : {}),
+        ...(outputFormat ? { outputFormat } : {}),
         ...(references ? { references } : {}),
         ...(processing ? { processing } : {}),
         ...(item.videoDraft ? { draft: item.videoDraft } : {}),
@@ -328,11 +373,19 @@ export function logicalModelToCatalogCost(item: PublicLogicalModel): CatalogMode
                   },
               }
             : {}),
+        ...(item.workflow
+            ? {
+                  workflow: {
+                      ...(item.workflow.kind ? { kind: item.workflow.kind } : {}),
+                      ...(Array.isArray(item.workflow.fields) ? { fields: item.workflow.fields } : {}),
+                  },
+              }
+            : {}),
     };
     return {
         model: item.id,
         capability,
-        protocol: "",
+        protocol: item.protocol || "",
         displayName: item.name || item.code,
         channelLabel: item.name || item.code,
         logicalModelId: item.id,

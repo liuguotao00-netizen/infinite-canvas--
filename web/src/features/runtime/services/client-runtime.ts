@@ -33,8 +33,45 @@ export function createClientRuntime() {
 
     bindCanvasAssetReferences({
         referencedAssetIds: () => canvasStatePort.getProjects().flatMap((project) => project.nodes.flatMap((node) => (node.metadata?.assetId ? [node.metadata.assetId] : []))),
-        referencedStorageKeys: () =>
-            canvasStatePort.getProjects().flatMap((project) => project.nodes.flatMap((node) => (node.metadata?.storageKey ? [node.metadata.storageKey] : []))),
+        referencedStorageKeys: () => {
+            const keys: string[] = [];
+            const push = (value?: string) => {
+                const trimmed = value?.trim();
+                if (trimmed) keys.push(trimmed);
+            };
+            for (const project of canvasStatePort.getProjects()) {
+                for (const node of project.nodes) {
+                    const meta = node.metadata;
+                    if (!meta) continue;
+                    push(meta.storageKey);
+                    push(meta.drawingStorageKey);
+                    push(meta.mask);
+                    if (Array.isArray(meta.references)) {
+                        for (const ref of meta.references) push(ref);
+                    }
+                    if (meta.characterCard) {
+                        push(meta.characterCard.voiceSampleResourceKey);
+                        push(meta.characterCard.voiceSampleUrl);
+                        for (const outfit of meta.characterCard.outfits || []) {
+                            push(outfit.storageKey);
+                            push(outfit.previewUrl);
+                        }
+                    }
+                    if (meta.productCard) {
+                        for (const img of meta.productCard.images || []) {
+                            push(img.storageKey);
+                            push(img.previewUrl);
+                        }
+                    }
+                    // mediaConversion 的结果键已落于 meta.storageKey；若有额外资源引用一并透传。
+                    if (meta.mediaConversion && typeof meta.mediaConversion === "object") {
+                        const conv = meta.mediaConversion as Record<string, unknown>;
+                        if (typeof conv.storageKey === "string") push(conv.storageKey);
+                    }
+                }
+            }
+            return keys;
+        },
     });
 
     const mediaAssets = createCanvasMediaAssetService({ assets: assetStatePort, scope: getActiveUserScope });

@@ -1,9 +1,9 @@
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { formatDateTime } from "@/features/admin/lib/format";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
-import { App, Button, Card, Col, Form, Popconfirm, Row, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Card, Col, Form, Popconfirm, Row, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { RefreshCw } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -149,7 +149,12 @@ export default function AdminOffloadJobsPage() {
                             <Tag>{total} 条</Tag>
                         </Space>
                     }
-                    options={adminProTableOptions(() => void query.refetch())}
+                    options={false}
+                    toolBarRender={() => [
+                        <Tooltip key="refresh" title="刷新">
+                            <Button icon={<RefreshCw size={14} />} loading={loading} onClick={() => void query.refetch()} aria-label="刷新" />
+                        </Tooltip>,
+                    ]}
                     scroll={{ x: 1100 }}
                     pagination={{
                         current: page,

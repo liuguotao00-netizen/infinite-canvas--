@@ -1,3 +1,4 @@
+import { ADMIN_CAPABILITY_LABELS } from "@/features/admin/lib/capability-labels";
 import { bindableProtocolSupportsCapability } from "@/features/admin/lib/channel-model-protocol-options";
 import type { AdminCapabilityTemplate } from "@/features/admin/services/api/capability-templates";
 import type {
@@ -26,12 +27,7 @@ export type ChannelModelBatchDraft = {
     groups?: Partial<Record<BatchModelGroupKey, BatchModelGroupDraft>>;
 };
 
-export const protocolCapabilityLabels: Record<Exclude<BatchModelGroupKey, "unset">, string> = {
-    text: "文本",
-    image: "图片",
-    video: "视频",
-    audio: "音频",
-};
+export const protocolCapabilityLabels: Record<Exclude<BatchModelGroupKey, "unset">, string> = ADMIN_CAPABILITY_LABELS;
 
 export function batchModelGroups(items: AdminChannelModelListItem[]) {
     return ([...Object.entries(protocolCapabilityLabels), ["unset", "未设置类型"]] as Array<[BatchModelGroupKey, string]>)

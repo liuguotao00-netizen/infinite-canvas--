@@ -1,31 +1,35 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
     ChevronDown,
     Download,
     Ellipsis,
-    FolderPlus,
     ImagePlus,
     ListChecks,
-    PencilLine,
     Plus,
     RotateCcw,
     Search,
-    Trash2,
     Upload,
     X,
 } from "lucide-react";
 import { saveAs } from "file-saver";
-import { Button, Checkbox, Dropdown, Empty, Input, Modal, Spin } from "antd";
+import { Button, Checkbox, Dropdown, Empty, Input, Spin } from "antd";
 
-import { AssetFilterGroup } from "./asset-filter-group";
-import { kindOptions } from "@/features/assets/lib/asset-library-helpers";
-import type { Asset, AssetKind } from "@/features/asset-state";
+import { AnchorCardLibraryPanel } from "./anchor-cards/anchor-card-library-panel";
+import { CharacterCardEditorModal } from "./anchor-cards/character-card-editor-modal";
+import { ProductCardEditorModal } from "./anchor-cards/product-card-editor-modal";
+import type { Asset } from "@/features/asset-state";
 import { AssetFormModal } from "./asset-form-modal";
 import { AssetCard, AssetDrawer } from "./asset-library-items";
-import { formatStorageBytes } from "@/shared/lib/storage-format";
+import { AssetsLibraryConfirmModals } from "./assets-library-confirm-modals";
+import { AssetsLibrarySidebar, type AssetsPageSection } from "./assets-library-sidebar";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { cn } from "@/shared/lib/utils";
 import { exportAssets } from "@/features/assets/services/asset-transfer";
+import {
+    EMPTY_CHARACTER_CARD,
+    EMPTY_PRODUCT_CARD,
+    useAnchorCardLibrary,
+} from "../hooks/use-anchor-card-library";
 import { useAssetLibrary } from "../hooks/use-asset-library";
 import "./assets-page.css";
 
@@ -109,6 +113,31 @@ export default function AssetsLibraryPage() {
     const copyText = useCopyText();
     const scrollContainerRef = useRef<HTMLElement>(null);
     const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
+    const [pageSection, setPageSection] = useState<AssetsPageSection>("assets");
+    const {
+        characterCards,
+        productCards,
+        voices,
+        charactersLoading,
+        productsLoading,
+        characterModal,
+        setCharacterModal,
+        productModal,
+        setProductModal,
+        savingCard,
+        analyzingProduct,
+        removingBgImageId,
+        uploadAnchorMedia,
+        handleAutoSaveCharacterCard,
+        handleSaveCharacterCard,
+        handleSaveProductCard,
+        confirmDeleteAnchorCard,
+        handleRemoveProductImageBackground,
+        handleAnalyzeProductImages,
+    } = useAnchorCardLibrary({
+        token,
+        loadVoices: pageSection === "characters",
+    });
 
     const folderById = useMemo(() => new Map(folders.map((folder) => [folder.id, folder])), [folders]);
 
@@ -140,208 +169,95 @@ export default function AssetsLibraryPage() {
     }
 
     const switchToLibrary = () => {
+        if (pageSection !== "assets") setPageSection("assets");
         if (viewMode !== "library") {
             setViewMode("library");
             setSelectedIds([]);
         }
     };
 
-    const isTrash = viewMode === "trash";
+    const isTrash = pageSection === "assets" && viewMode === "trash";
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-zinc-900 dark:text-zinc-100">
             <main ref={scrollContainerRef} className="assets-library-page hover-scrollbar min-h-0 flex-1 overflow-y-auto">
                 <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:items-start lg:gap-8">
-                    {/* 左侧极简筛选侧栏 */}
-                    <aside
-                        className="w-full shrink-0 lg:sticky lg:top-6 lg:w-[220px]"
-                        aria-label="筛选"
-                    >
-                        <div className="flex flex-col gap-5">
-                            {/* 顶部云端存储配额 */}
-                            <div className="border-b border-zinc-200/70 px-2.5 pb-4 dark:border-zinc-800/70">
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[11px] font-medium tracking-wide text-zinc-400 dark:text-zinc-500">
-                                        云端空间
-                                    </span>
-                                    <button
-                                        type="button"
-                                        className="cursor-pointer border-0 !bg-transparent p-0 text-[11px] font-medium !text-zinc-500 transition-colors hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!text-zinc-100"
-                                        onClick={() => navigate("/recharge?tab=storage")}
-                                    >
-                                        扩容
-                                    </button>
-                                </div>
-                                {storageUsageLoading ? (
-                                    <div className="mt-2 space-y-2" aria-hidden>
-                                        <div className="h-3.5 w-28 animate-pulse rounded bg-zinc-200/80 dark:bg-zinc-800/60" />
-                                        <div className="h-1.5 w-full animate-pulse rounded-full bg-zinc-200/80 dark:bg-zinc-800/60" />
-                                    </div>
-                                ) : (
-                                    <>
-                                        <div className="mt-1.5 flex items-baseline gap-1 text-xs tabular-nums">
-                                            <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                                                {formatStorageBytes(storageUsage?.bytes ?? 0)}
-                                            </span>
-                                            <span className="text-zinc-400 dark:text-zinc-500">
-                                                /{" "}
-                                                {storageUsage?.unlimited || !(storageUsage?.quotaBytes ?? 0)
-                                                    ? "不限"
-                                                    : formatStorageBytes(storageUsage?.quotaBytes ?? 0)}
-                                            </span>
-                                        </div>
-                                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-                                            <div
-                                                className={cn(
-                                                    "h-full rounded-full transition-all",
-                                                    storageUsage?.readOnly || storageUsage?.overLimit
-                                                        ? "bg-red-500"
-                                                        : "bg-zinc-900 dark:bg-zinc-200",
-                                                )}
-                                                style={{
-                                                    width: `${
-                                                        storageUsage?.unlimited || !(storageUsage?.quotaBytes ?? 0)
-                                                            ? 0
-                                                            : Math.min(
-                                                                  100,
-                                                                  ((storageUsage?.bytes ?? 0) /
-                                                                      (storageUsage?.quotaBytes ?? 1)) *
-                                                                      100,
-                                                              )
-                                                    }%`,
-                                                }}
-                                            />
-                                        </div>
-                                    </>
-                                )}
-                                {storageUsage?.readOnly ? (
-                                    <p className="mt-1.5 mb-0 text-[11px] leading-4 text-red-600 dark:text-red-400">
-                                        空间已超额且宽限期结束，当前只读，请清理或扩容。
-                                    </p>
-                                ) : storageUsage?.overLimit ? (
-                                    <p className="mt-1.5 mb-0 text-[11px] leading-4 text-amber-700 dark:text-amber-400">
-                                        空间已超额，宽限期至{" "}
-                                        {storageUsage.readOnlyAt
-                                            ? new Date(storageUsage.readOnlyAt).toLocaleDateString()
-                                            : "到期"}
-                                        。
-                                    </p>
-                                ) : null}
-                            </div>
-
-                            <AssetFilterGroup
-                                title="类型"
-                                options={kindOptions}
-                                value={isTrash ? undefined : kindFilter}
-                                counts={kindCounts}
-                                onChange={(value) => {
-                                    switchToLibrary();
-                                    setKindFilter(value as AssetKind | "all");
-                                }}
-                            />
-                            <AssetFilterGroup
-                                title="分类"
-                                options={categoryOptions}
-                                value={isTrash ? undefined : categoryFilter}
-                                counts={categoryCounts}
-                                onChange={(value) => {
-                                    switchToLibrary();
-                                    setCategoryFilter(value);
-                                }}
-                            />
-                            <AssetFilterGroup
-                                title="文件夹"
-                                headerAction={
-                                    <button
-                                        type="button"
-                                        aria-label="新建文件夹"
-                                        title="新建文件夹"
-                                        className="grid size-5 cursor-pointer place-items-center rounded !bg-transparent !text-zinc-400 transition-colors hover:!bg-zinc-100 hover:!text-zinc-700 dark:hover:!bg-zinc-800 dark:hover:!text-zinc-200"
-                                        onClick={() => {
-                                            setFolderEditor("new");
-                                            setFolderName("");
-                                        }}
-                                    >
-                                        <FolderPlus className="size-3.5" />
-                                    </button>
-                                }
-                                options={folderOptions}
-                                value={isTrash ? undefined : folderFilter}
-                                counts={folderCounts}
-                                onChange={(value) => {
-                                    switchToLibrary();
-                                    setFolderFilter(value);
-                                }}
-                                renderItemAction={(option) => {
-                                    const folder = folderById.get(option.value);
-                                    if (!folder) return null;
-                                    return (
-                                        <Dropdown
-                                            trigger={["click"]}
-                                            placement="bottomRight"
-                                            menu={{
-                                                items: [
-                                                    {
-                                                        key: "rename",
-                                                        icon: <PencilLine className="size-3.5" />,
-                                                        label: "重命名",
-                                                        onClick: ({ domEvent }) => {
-                                                            domEvent.stopPropagation();
-                                                            setFolderEditor(folder);
-                                                            setFolderName(folder.name);
-                                                        },
-                                                    },
-                                                    {
-                                                        key: "delete",
-                                                        danger: true,
-                                                        icon: <Trash2 className="size-3.5" />,
-                                                        label: "删除",
-                                                        onClick: ({ domEvent }) => {
-                                                            domEvent.stopPropagation();
-                                                            void removeFolder(folder);
-                                                        },
-                                                    },
-                                                ],
-                                            }}
-                                        >
-                                            <button
-                                                type="button"
-                                                aria-label={`更多操作：${folder.name}`}
-                                                className="grid size-6 cursor-pointer place-items-center rounded-md !bg-transparent !text-zinc-400 transition-colors hover:!bg-zinc-200/70 hover:!text-zinc-800 dark:hover:!bg-zinc-700/70 dark:hover:!text-zinc-100"
-                                                onClick={(event) => event.stopPropagation()}
-                                            >
-                                                <Ellipsis className="size-3.5" />
-                                            </button>
-                                        </Dropdown>
-                                    );
-                                }}
-                            />
-
-                            {/* 回收站入口 */}
-                            <div className="border-t border-zinc-200/70 pt-3 dark:border-zinc-800/70">
-                                <button
-                                    type="button"
-                                    aria-pressed={isTrash}
-                                    className={cn(
-                                        "flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg border-0 px-2.5 text-[13px] transition-colors",
-                                        isTrash
-                                            ? "!bg-zinc-100 font-medium !text-zinc-900 dark:!bg-zinc-800/80 dark:!text-zinc-50"
-                                            : "!bg-transparent !text-zinc-600 hover:!bg-zinc-100/70 hover:!text-zinc-900 dark:!text-zinc-400 dark:hover:!bg-zinc-800/50 dark:hover:!text-zinc-100",
-                                    )}
-                                    onClick={() => {
-                                        setViewMode(isTrash ? "library" : "trash");
-                                        setSelectedIds([]);
-                                    }}
-                                >
-                                    <Trash2 className="size-3.5 shrink-0" />
-                                    <span>回收站</span>
-                                </button>
-                            </div>
-                        </div>
-                    </aside>
+                    <AssetsLibrarySidebar
+                        storageUsage={storageUsage}
+                        storageUsageLoading={storageUsageLoading}
+                        pageSection={pageSection}
+                        onSelectSection={setPageSection}
+                        totalAssets={total}
+                        characterCardsCount={characterCards.length}
+                        productCardsCount={productCards.length}
+                        isTrash={isTrash}
+                        kindFilter={kindFilter}
+                        categoryFilter={categoryFilter}
+                        folderFilter={folderFilter}
+                        categoryOptions={categoryOptions}
+                        folderOptions={folderOptions}
+                        kindCounts={kindCounts}
+                        categoryCounts={categoryCounts}
+                        folderCounts={folderCounts}
+                        folderById={folderById}
+                        onNavigateExpandStorage={() => navigate("/recharge?tab=storage")}
+                        onSelectKind={(value) => {
+                            switchToLibrary();
+                            setKindFilter(value);
+                        }}
+                        onSelectCategory={(value) => {
+                            switchToLibrary();
+                            setCategoryFilter(value);
+                        }}
+                        onSelectFolder={(value) => {
+                            switchToLibrary();
+                            setFolderFilter(value);
+                        }}
+                        onCreateFolder={() => {
+                            setFolderEditor("new");
+                            setFolderName("");
+                        }}
+                        onRenameFolder={(folder) => {
+                            setFolderEditor(folder);
+                            setFolderName(folder.name);
+                        }}
+                        onRemoveFolder={(folder) => void removeFolder(folder)}
+                        onToggleTrash={() => {
+                            setPageSection("assets");
+                            setViewMode(isTrash ? "library" : "trash");
+                            setSelectedIds([]);
+                        }}
+                    />
 
                     {/* 右侧主内容区 */}
                     <div className="flex min-w-0 flex-1 flex-col gap-5">
+                        {pageSection !== "assets" ? (
+                            !token ? (
+                                <Empty
+                                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                    description="请先登录后管理跨画布角色卡与商品卡"
+                                    className="py-24"
+                                />
+                            ) : (
+                                <AnchorCardLibraryPanel
+                                    kind={pageSection === "characters" ? "character" : "product"}
+                                    characterCards={characterCards}
+                                    productCards={productCards}
+                                    loading={pageSection === "characters" ? charactersLoading : productsLoading}
+                                    mode="manage"
+                                    onCreateNew={(kind) =>
+                                        kind === "character"
+                                            ? setCharacterModal({ mode: "create", value: EMPTY_CHARACTER_CARD })
+                                            : setProductModal({ mode: "create", value: EMPTY_PRODUCT_CARD })
+                                    }
+                                    onEditCharacter={(card) => setCharacterModal({ mode: "edit", card })}
+                                    onEditProduct={(card) => setProductModal({ mode: "edit", card })}
+                                    onDeleteCharacter={(card) => confirmDeleteAnchorCard("characters", card.id, card.name)}
+                                    onDeleteProduct={(card) => confirmDeleteAnchorCard("products", card.id, card.name)}
+                                />
+                            )
+                        ) : (
+                            <>
                         {/* 单行紧凑工具栏 */}
                         <section
                             className="flex flex-wrap items-center justify-between gap-2.5"
@@ -725,9 +641,41 @@ export default function AssetsLibraryPage() {
                                 ) : null}
                             </>
                         )}
+                            </>
+                        )}
                     </div>
                 </div>
             </main>
+
+            <CharacterCardEditorModal
+                open={Boolean(characterModal)}
+                value={characterModal ? (characterModal.mode === "create" ? characterModal.value : characterModal.card.definition) : EMPTY_CHARACTER_CARD}
+                title={characterModal?.mode === "edit" ? `编辑角色卡 · ${characterModal.card.name}` : "新建角色卡"}
+                saving={savingCard}
+                voices={voices}
+                sourceCardId={characterModal?.mode === "edit" ? characterModal.card.id : undefined}
+                sourceCardRevision={characterModal?.mode === "edit" ? characterModal.card.revision : undefined}
+                onClose={() => setCharacterModal(null)}
+                onSubmit={handleSaveCharacterCard}
+                onAutoSave={characterModal?.mode === "edit" ? handleAutoSaveCharacterCard : undefined}
+                onUploadImage={(file) => uploadAnchorMedia(file, "image")}
+                onUploadAudio={(file) => uploadAnchorMedia(file, "audio")}
+            />
+            <ProductCardEditorModal
+                open={Boolean(productModal)}
+                value={productModal ? (productModal.mode === "create" ? productModal.value : productModal.card.definition) : EMPTY_PRODUCT_CARD}
+                title={productModal?.mode === "edit" ? `编辑商品卡 · ${productModal.card.name}` : "新建商品卡"}
+                saving={savingCard}
+                analyzing={analyzingProduct}
+                removingBgImageId={removingBgImageId}
+                sourceCardId={productModal?.mode === "edit" ? productModal.card.id : undefined}
+                sourceCardRevision={productModal?.mode === "edit" ? productModal.card.revision : undefined}
+                onClose={() => setProductModal(null)}
+                onSubmit={handleSaveProductCard}
+                onUploadImage={(file) => uploadAnchorMedia(file, "image")}
+                onRemoveBackgroundToCutout={handleRemoveProductImageBackground}
+                onAnalyzeImages={handleAnalyzeProductImages}
+            />
 
             <AssetFormModal
                 open={isAssetOpen}
@@ -758,74 +706,28 @@ export default function AssetsLibraryPage() {
                 className="hidden"
                 onChange={(event) => void importImageFiles(event.target.files)}
             />
-            <Modal
-                title="重命名素材"
-                open={Boolean(renamingAsset)}
-                onCancel={() => setRenamingAsset(null)}
-                onOk={() => void saveRename()}
-                okText="保存"
-                cancelText="取消"
-            >
-                <Input
-                    value={renameTitle}
-                    maxLength={80}
-                    onChange={(event) => setRenameTitle(event.target.value)}
-                    placeholder="素材名称"
-                    onPressEnter={() => void saveRename()}
-                />
-            </Modal>
-
-            <Modal
-                title="移入回收站"
-                open={Boolean(archivingAsset)}
-                onCancel={() => setArchivingAsset(null)}
-                onOk={() => archivingAsset && void changeStatus([archivingAsset.id], "archived")}
-                okText="移入回收站"
-                cancelText="取消"
-            >
-                确定把「{archivingAsset?.title}」移入回收站吗？文件仍占用存储，可随时恢复。
-            </Modal>
-            <Modal
-                title="永久删除"
-                open={Boolean(deletingAsset)}
-                onCancel={() => setDeletingAsset(null)}
-                onOk={() => deletingAsset && void purgeIds([deletingAsset.id])}
-                okText="永久删除"
-                okButtonProps={{ danger: true, loading: batchWorking }}
-                cancelText="取消"
-            >
-                确定永久删除「{deletingAsset?.title}」吗？此操作不能恢复。
-            </Modal>
-            <Modal
-                title="强制彻底删除素材"
-                open={Boolean(forceDeleteTarget)}
-                onCancel={cancelForceDelete}
-                onOk={() => void confirmForceDelete()}
-                okText="强制彻底删除"
-                okButtonProps={{ danger: true, loading: batchWorking }}
-                cancelText="取消"
-            >
-                <p className="m-0">
-                    该素材仍被画布引用（涉及 {forceDeleteTarget?.canvasCount ?? 1}{" "}
-                    个画布），强制删除将立即释放存储空间并清除画布中对应失效预览，是否强制彻底删除？
-                </p>
-            </Modal>
-            <Modal
-                title={folderEditor === "new" ? "新建文件夹" : "重命名文件夹"}
-                open={Boolean(folderEditor)}
-                onCancel={() => setFolderEditor(null)}
-                onOk={() => void saveFolder()}
-                okText="保存"
-                cancelText="取消"
-            >
-                <Input
-                    value={folderName}
-                    maxLength={40}
-                    onChange={(event) => setFolderName(event.target.value)}
-                    placeholder="文件夹名称"
-                    onPressEnter={() => void saveFolder()}
-                />
-            </Modal>
+            <AssetsLibraryConfirmModals
+                renamingAsset={renamingAsset}
+                renameTitle={renameTitle}
+                onRenameTitleChange={setRenameTitle}
+                onCloseRename={() => setRenamingAsset(null)}
+                onSaveRename={() => void saveRename()}
+                archivingAsset={archivingAsset}
+                onCloseArchive={() => setArchivingAsset(null)}
+                onConfirmArchive={(assetId) => void changeStatus([assetId], "archived")}
+                deletingAsset={deletingAsset}
+                batchWorking={batchWorking}
+                onCloseDelete={() => setDeletingAsset(null)}
+                onConfirmDelete={(assetId) => void purgeIds([assetId])}
+                forceDeleteTarget={forceDeleteTarget}
+                onCancelForceDelete={cancelForceDelete}
+                onConfirmForceDelete={() => void confirmForceDelete()}
+                folderEditor={folderEditor}
+                folderName={folderName}
+                onFolderNameChange={setFolderName}
+                onCloseFolderEditor={() => setFolderEditor(null)}
+                onSaveFolder={() => void saveFolder()}
+            />
         </div>
     );
 

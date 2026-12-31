@@ -654,3 +654,16 @@ test("web/scripts/**/*.mjs 自身纳入单文件 1200 行阈值自检", (t) => {
     assert.ok(result.errors.some((err) => err.includes("scripts/too-big.mjs") && err.includes("超过阈值")));
     assert.ok(!result.errors.some((err) => err.includes("scripts/too-big.test.mjs")));
 });
+
+test("shared 层其他生产文件禁止反向导入 shared/runtime-bridge（shared-no-runtime-bridge）", (t) => {
+    const { srcRoot } = createFixture(t, {
+        "shared/runtime-bridge.ts": "export const runTask = () => null;\n",
+        "shared/media/bad-runner.ts": 'import { runTask } from "@/shared/runtime-bridge";\nexport const run = () => runTask();\n',
+        "shared/runtime-bridge.test.ts": 'import { runTask } from "@/shared/runtime-bridge";\nrunTask();\n',
+        "app/main.tsx": 'import { run } from "@/shared/media/bad-runner";\nexport const x = run;\n',
+    });
+    const result = analyzeProject({ srcRoot });
+    const keys = keysOf(result);
+    assert.ok(keys.has("shared-no-runtime-bridge|shared/media/bad-runner.ts|@/shared/runtime-bridge"));
+    assert.ok(!keys.has("shared-no-runtime-bridge|shared/runtime-bridge.test.ts|@/shared/runtime-bridge"));
+});

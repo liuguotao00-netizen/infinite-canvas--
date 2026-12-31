@@ -1,7 +1,6 @@
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { RotateCcw, Search } from "lucide-react";
+import { RefreshCw, RotateCcw, Search } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { App, AutoComplete, Button, DatePicker, Flex, Input, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -273,7 +272,17 @@ export default function AdminAuditEventsPage() {
                             <Tag>{total} 条</Tag>
                         </Space>
                     }
-                    options={adminProTableOptions(() => void query.refetch())}
+                    options={false}
+                    toolBarRender={() => [
+                        <Tooltip key="refresh" title="刷新">
+                            <Button
+                                icon={<RefreshCw size={14} />}
+                                loading={loading}
+                                onClick={() => void query.refetch()}
+                                aria-label="刷新审计日志"
+                            />
+                        </Tooltip>,
+                    ]}
                     pagination={{
                         current: page,
                         pageSize,

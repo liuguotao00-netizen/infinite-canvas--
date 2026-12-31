@@ -23,19 +23,38 @@ import type {
     KnowledgeSourceItem,
 } from "@/shared/types/knowledge";
 
-const PREF_STORAGE_PREFIX = "mfncanvas:knowledge:mount-prefs:v1";
+const PREF_STORAGE_PREFIX = "mfncanvas:knowledge:mount-prefs:v2";
+const PRESET_ORDER: readonly KnowledgePreset[] = ["ecommerce_main", "ecommerce_detail", "short_drama"];
 
-function prefStorageKey(scope = getActiveUserScope()): string {
+function resolvePrefScope(): string {
+    return useUserStore.getState().user?.id || getActiveUserScope() || "guest";
+}
+
+function prefStorageKey(scope = resolvePrefScope()): string {
     return `${PREF_STORAGE_PREFIX}:${scope || "guest"}`;
 }
 
 const DEFAULT_MOUNT_PREF: KnowledgeProjectMountPref = {
     autoSystem: true,
-    preset: "auto",
+    presets: [],
     pinnedSourceIds: [],
 };
 
-function readMountPrefs(scope = getActiveUserScope()): Record<string, KnowledgeProjectMountPref> {
+function isValidPreset(v: unknown): v is KnowledgePreset {
+    return v === "ecommerce_main" || v === "ecommerce_detail" || v === "short_drama";
+}
+
+/** 去重并按固定场景顺序稳定化 presets 数组（空数组代表「智能自动」）。 */
+function normalizePresets(raw: unknown): KnowledgePreset[] {
+    if (!Array.isArray(raw)) return [];
+    const selected = new Set<KnowledgePreset>();
+    for (const item of raw) {
+        if (isValidPreset(item)) selected.add(item);
+    }
+    return PRESET_ORDER.filter((preset) => selected.has(preset));
+}
+
+function readMountPrefs(scope = resolvePrefScope()): Record<string, KnowledgeProjectMountPref> {
     if (typeof window === "undefined") return {};
     try {
         const raw = window.localStorage.getItem(prefStorageKey(scope));
@@ -46,7 +65,7 @@ function readMountPrefs(scope = getActiveUserScope()): Record<string, KnowledgeP
             if (!v || typeof v !== "object") continue;
             out[k] = {
                 autoSystem: v.autoSystem !== false,
-                preset: isValidPreset(v.preset) ? v.preset : "auto",
+                presets: normalizePresets(v.presets),
                 pinnedSourceIds: Array.isArray(v.pinnedSourceIds)
                     ? v.pinnedSourceIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
                     : [],
@@ -58,7 +77,7 @@ function readMountPrefs(scope = getActiveUserScope()): Record<string, KnowledgeP
     }
 }
 
-function writeMountPrefs(prefs: Record<string, KnowledgeProjectMountPref>, scope = getActiveUserScope()) {
+function writeMountPrefs(prefs: Record<string, KnowledgeProjectMountPref>, scope = resolvePrefScope()) {
     if (typeof window === "undefined") return;
     try {
         const keys = Object.keys(prefs);
@@ -67,10 +86,6 @@ function writeMountPrefs(prefs: Record<string, KnowledgeProjectMountPref>, scope
     } catch {
         // 仅轻量 UI 偏好，静默忽略配额限制
     }
-}
-
-function isValidPreset(v: unknown): v is KnowledgePreset {
-    return v === "auto" || v === "ecommerce_main" || v === "ecommerce_detail" || v === "short_drama";
 }
 
 type KnowledgeStore = {
@@ -91,8 +106,12 @@ type KnowledgeStore = {
     deleteEntry: (sourceId: string, entryId: string) => Promise<void>;
     getMountPref: (projectId: string) => KnowledgeProjectMountPref;
     setAutoSystem: (projectId: string, autoSystem: boolean) => void;
-    setPreset: (projectId: string, preset: KnowledgePreset) => void;
+    setPresets: (projectId: string, presets: KnowledgePreset[]) => void;
+    togglePreset: (projectId: string, preset: KnowledgePreset) => void;
+    addPresets: (projectId: string, presets: KnowledgePreset[]) => void;
     togglePinnedSource: (projectId: string, sourceId: string) => void;
+    /** 账号切换/登出时重置账号级知识库内存并按目标 scope 重新加载挂载偏好。 */
+    resetForAccountScope: (scope?: string) => void;
 };
 
 let loadedUserKey = "";
@@ -270,10 +289,40 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => ({
         });
     },
 
-    setPreset: (projectId, preset) => {
+    setPresets: (projectId, presets) => {
         set((state) => {
             const cur = state.mountPrefs[projectId] ?? DEFAULT_MOUNT_PREF;
-            const nextPrefs = { ...state.mountPrefs, [projectId]: { ...cur, preset } };
+            const nextPrefs = { ...state.mountPrefs, [projectId]: { ...cur, presets: normalizePresets(presets) } };
+            writeMountPrefs(nextPrefs);
+            return { mountPrefs: nextPrefs };
+        });
+    },
+
+    togglePreset: (projectId, preset) => {
+        if (!isValidPreset(preset)) return;
+        set((state) => {
+            const cur = state.mountPrefs[projectId] ?? DEFAULT_MOUNT_PREF;
+            const nextList = cur.presets.includes(preset)
+                ? cur.presets.filter((item) => item !== preset)
+                : normalizePresets([...cur.presets, preset]);
+            const nextPrefs = { ...state.mountPrefs, [projectId]: { ...cur, presets: nextList } };
+            writeMountPrefs(nextPrefs);
+            return { mountPrefs: nextPrefs };
+        });
+    },
+
+    addPresets: (projectId, presets) => {
+        set((state) => {
+            const cur = state.mountPrefs[projectId] ?? DEFAULT_MOUNT_PREF;
+            const merged = normalizePresets([...cur.presets, ...presets]);
+            const nextPrefs = {
+                ...state.mountPrefs,
+                [projectId]: {
+                    ...cur,
+                    autoSystem: true,
+                    presets: merged,
+                },
+            };
             writeMountPrefs(nextPrefs);
             return { mountPrefs: nextPrefs };
         });
@@ -291,4 +340,23 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => ({
             return { mountPrefs: nextPrefs };
         });
     },
+
+    resetForAccountScope: (scope) => {
+        loadedUserKey = "";
+        inflightLoad = null;
+        set({
+            systemAvailable: true,
+            systemCount: 0,
+            userSources: [],
+            entriesBySource: {},
+            mountPrefs: scope !== undefined ? readMountPrefs(scope) : {},
+            isLoading: false,
+            loadingEntriesSourceId: null,
+        });
+    },
 }));
+
+/** 切号/登出清理入口：清空账号级知识库状态与请求缓存，并按目标 scope 刷新本地挂载偏好，杜绝跨号串写 localStorage。 */
+export function resetKnowledgeStoreForAccountSwitch(scope?: string) {
+    useKnowledgeStore.getState().resetForAccountScope(scope);
+}

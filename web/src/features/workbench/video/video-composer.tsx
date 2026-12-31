@@ -3,6 +3,7 @@ import { Sparkles, Trash2 } from "lucide-react";
 
 import { Switch } from "antd";
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
+import { WorkflowCustomFieldsPopover } from "@/shared/components/workbench/workflow-custom-fields-popover";
 import { CompactOptionBar, CompactOptionSelect, type CompactOption } from "@/features/workbench/components/compact-option-select";
 import { AspectParamIcon, CountParamIcon, DurationParamIcon, ResolutionParamIcon } from "@/features/workbench/components/workbench-compact-param-icons";
 import { MediaUploadZone, type MediaUploadCount } from "@/features/workbench/components/media-upload-zone";
@@ -29,7 +30,8 @@ import { boolConfig } from "@/shared/lib/seedance-video";
 import { CreditSymbol } from "@/shared/constant/credits";
 import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { applyModelSelection } from "@/shared/lib/model-selection";
-import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 import { planVideoInput, validateVideoInput } from "@/shared/lib/video-input-plan";
 import { cn } from "@/shared/lib/utils";
 
@@ -106,6 +108,12 @@ export function WorkbenchPanel({
         [audioReferences, config, firstFrame, lastFrame, model, references, videoReferences],
     );
     const workflowSelected = plan.workflowSelected;
+    const customWorkflowFields = useMemo(() => {
+        if (!workflowSelected) return [];
+        const channelId = config.videoChannelId || channelIdForActiveModel({ ...config, model, videoModel: model });
+        const cost = catalogModelCostFor(config, model, channelId);
+        return getCustomExposedWorkflowFields(cost?.capabilityConfig);
+    }, [config, model, workflowSelected]);
     const videoCapability = plan.capability;
     const contractOperations = plan.contractOperations;
     const selectedOperation = plan.selectedOperation;
@@ -271,17 +279,85 @@ export function WorkbenchPanel({
         </div>
     ) : null;
 
-    const promptSettings = audioGenerationEnabled ? (
+    const promptExtendSupported = videoContract?.promptExtend?.supported === true;
+    const outputFormatValues =
+        videoContract?.outputFormat?.supported && videoContract.outputFormat.values?.length
+            ? videoContract.outputFormat.values
+            : [];
+    const cameraFixedSupported = videoContract?.cameraFixed?.supported === true;
+    const returnLastFrameSupported = videoContract?.returnLastFrame?.supported === true;
+    const hasPromptSettings =
+        audioGenerationEnabled ||
+        promptExtendSupported ||
+        outputFormatValues.length > 0 ||
+        cameraFixedSupported ||
+        returnLastFrameSupported;
+    const effectiveBoolValue = (raw: string | undefined, defaultValue?: boolean) =>
+        raw === "true" || raw === "false" ? raw : String(Boolean(defaultValue));
+    const currentOutputFormat = (
+        config.videoOutputFormat ||
+        videoContract?.outputFormat?.default ||
+        outputFormatValues[0] ||
+        ""
+    ).toLowerCase();
+
+    const promptSettings = hasPromptSettings ? (
         <WorkbenchPromptSettingsPanel>
-            <WorkbenchPromptSettingRow
-                label="声音配置"
-                value={generateAudio ? "true" : "false"}
-                options={[
-                    { value: "false", label: "声音关闭" },
-                    { value: "true", label: "自动配音" },
-                ]}
-                onChange={(value) => updateConfig("videoGenerateAudio", value)}
-            />
+            {audioGenerationEnabled ? (
+                <WorkbenchPromptSettingRow
+                    label="声音配置"
+                    value={generateAudio ? "true" : "false"}
+                    options={[
+                        { value: "false", label: "声音关闭" },
+                        { value: "true", label: "自动配音" },
+                    ]}
+                    onChange={(value) => updateConfig("videoGenerateAudio", value)}
+                />
+            ) : null}
+            {promptExtendSupported ? (
+                <WorkbenchPromptSettingRow
+                    label="智能改写"
+                    value={effectiveBoolValue(config.videoPromptExtend, videoContract?.promptExtend?.default)}
+                    options={[
+                        { value: "false", label: "原样输入" },
+                        { value: "true", label: "智能优化" },
+                    ]}
+                    onChange={(value) => updateConfig("videoPromptExtend", value)}
+                />
+            ) : null}
+            {outputFormatValues.length > 0 ? (
+                <WorkbenchPromptSettingRow
+                    label="输出格式"
+                    value={currentOutputFormat}
+                    options={outputFormatValues.map((fmt) => ({
+                        value: fmt.toLowerCase(),
+                        label: fmt.toUpperCase(),
+                    }))}
+                    onChange={(value) => updateConfig("videoOutputFormat", value)}
+                />
+            ) : null}
+            {cameraFixedSupported ? (
+                <WorkbenchPromptSettingRow
+                    label="固定镜头"
+                    value={effectiveBoolValue(config.videoCameraFixed, videoContract?.cameraFixed?.default)}
+                    options={[
+                        { value: "false", label: "自由运镜" },
+                        { value: "true", label: "固定镜头" },
+                    ]}
+                    onChange={(value) => updateConfig("videoCameraFixed", value)}
+                />
+            ) : null}
+            {returnLastFrameSupported ? (
+                <WorkbenchPromptSettingRow
+                    label="返回尾帧"
+                    value={effectiveBoolValue(config.videoReturnLastFrame, videoContract?.returnLastFrame?.default)}
+                    options={[
+                        { value: "false", label: "不返回" },
+                        { value: "true", label: "返回尾帧" },
+                    ]}
+                    onChange={(value) => updateConfig("videoReturnLastFrame", value)}
+                />
+            ) : null}
         </WorkbenchPromptSettingsPanel>
     ) : null;
 
@@ -462,13 +538,25 @@ export function WorkbenchPanel({
                         value={prompt}
                         onChange={onPromptChange}
                         placeholder={
-                            canDraftReferenceOnly
-                                ? "描述镜头运动、主体动作、场景氛围和画面风格（可留空，直接按参考素材生成样片）"
-                                : "描述镜头运动、主体动作、场景氛围和画面风格"
+                            workflowSelected
+                                ? "可选补充视频提示词（若工作流已内置默认正向词可直接留空生成）"
+                                : canDraftReferenceOnly
+                                  ? "描述镜头运动、主体动作、场景氛围和画面风格（可留空，直接按参考素材生成样片）"
+                                  : "描述镜头运动、主体动作、场景氛围和画面风格"
                         }
                         onOpenPromptLibrary={onOpenPromptLibrary}
                         onOpenAssetPicker={() => onOpenAssetPicker()}
                     />
+                    {workflowSelected && customWorkflowFields.length > 0 ? (
+                        <div className="flex items-center">
+                            <WorkflowCustomFieldsPopover
+                                fields={customWorkflowFields}
+                                values={config.workflowFieldValues}
+                                placement="topLeft"
+                                onChange={(workflowFieldValues) => updateConfig("workflowFieldValues", workflowFieldValues)}
+                            />
+                        </div>
+                    ) : null}
                     {promptSettings}
                 </div>
             </div>

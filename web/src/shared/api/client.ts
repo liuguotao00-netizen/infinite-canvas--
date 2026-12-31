@@ -1,3 +1,4 @@
+import pRetry, { AbortError as RetryAbortError } from "p-retry";
 import { getDeviceId } from "@/shared/lib/device-id";
 import { createLinkedAbortSignal } from "@/shared/lib/abort";
 import { createAbortError, isAbortError } from "@/shared/lib/abort-error";
@@ -236,7 +237,6 @@ class RefreshInProgressError extends Error {
 
 /** 执行一次 Cookie 刷新；后端返回 409 refresh_in_progress（其他 Tab/请求刚完成轮换）时携带最新 Cookie 短暂重试。 */
 async function doRefreshCookieSession(): Promise<void> {
-    const { default: pRetry, AbortError: RetryAbortError } = await import("p-retry");
     const deviceId = getDeviceId();
     try {
         await pRetry(
@@ -752,7 +752,6 @@ export async function uploadWithProgress(url: string, body: FormData | Blob | nu
         }
         return response;
     };
-    const { default: pRetry, AbortError } = await import("p-retry");
     return pRetry(
         async () => {
             const response = await requestOnce();
@@ -770,9 +769,9 @@ export async function uploadWithProgress(url: string, body: FormData | Blob | nu
             factor: 2,
             signal: options.signal,
             onFailedAttempt: ({ error }) => {
-                if (options.signal?.aborted) throw new AbortError(error);
-                if (isAbortError(error)) throw new AbortError(error);
-                if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw new AbortError(error);
+                if (options.signal?.aborted) throw new RetryAbortError(error);
+                if (isAbortError(error)) throw new RetryAbortError(error);
+                if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw new RetryAbortError(error);
             },
         },
     ).catch((error: unknown) => {

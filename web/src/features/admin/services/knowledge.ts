@@ -59,6 +59,8 @@ export type AdminKnowledgeEntryPayload = {
     trustLevel?: string;
     reviewStatus?: KnowledgeReviewStatus;
     validUntil?: string;
+    /** 编辑条目时清空原有有效期必须显式传 true，避免 undefined 被忽略。 */
+    clearValidUntil?: boolean;
 };
 
 /** 获取管理后台知识库统计概览与全部系统知识源。 */

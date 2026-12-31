@@ -2,9 +2,13 @@ import { useEffect, useRef } from "react";
 import { nanoid } from "nanoid";
 
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
-import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { isWorkflowProviderProtocol, workflowProviderFromProtocol } from "@/shared/lib/model-channel";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { isAbortError } from "@/shared/lib/abort-error";
-import { requestImageQuestion } from "@/shared/api/image";
+import { buildWorkflowFieldValuesPayload, getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
+import { requestImageQuestion, type CanvasImageTask } from "@/shared/api/image";
+import { submitWorkflowTask, workflowMediaSource } from "@/shared/api/workflow-generation";
+import { imageToDataUrl } from "@/shared/media/image-storage";
 import { createCanvasImageTask } from "@/shared/runtime-bridge";
 import { ensureWorkflowCategory, saveWorkflowHistoryLog } from "@/features/workflows/lib/workflow-history";
 import { buildImageHistoryLog, type ImageHistoryLog } from "@/features/workflows/lib/workflow-workspace";
@@ -312,17 +316,66 @@ export function useCreativeWorkflowRunActions(ctx: CreativeWorkflowActionContext
                 task: { id: clientTaskId, status: "queued", progress: 0, source: "workflow", sourceId: id, createdAt: startedAt.toString() },
             });
         });
+        const channelId = runConfig.imageChannelId || channelIdForActiveModel(runConfig);
+        const protocol = catalogModelProtocol(runConfig, model, channelId);
+        const usesWorkflowProtocol = isWorkflowProviderProtocol(protocol);
         const settled = await Promise.allSettled(
             taskLogs.map(async (log, index) => {
                 if (isAborted(activeSignal)) return;
                 try {
-                    const task = await createCanvasImageTask(
-                        { ...runConfig, seedIndex: index, seedCount: count, count: "1" },
-                        prompt,
-                        references,
-                        { source: "workflow", sourceId: log.id, clientTaskId: log.task?.id || `${taskId}:${index}`, signal: activeSignal },
-                    );
-                    await saveWorkflowTaskLog({ ...log, task, lastPolledAt: Date.now() });
+                    let task: CanvasImageTask;
+                    if (usesWorkflowProtocol) {
+                        const provider = workflowProviderFromProtocol(protocol);
+                        const mediaProvider = provider === "comfyui" || provider === "runninghub" ? provider : undefined;
+                        const customFields = getCustomExposedWorkflowFields(
+                            catalogModelCostFor(runConfig, model, channelId)?.capabilityConfig,
+                        );
+                        const fieldValues = buildWorkflowFieldValuesPayload(customFields, runConfig.workflowFieldValues);
+                        const referenceImages = await Promise.all(
+                            references.map(async (image) => workflowMediaSource(await imageToDataUrl(image), mediaProvider)),
+                        );
+                        if (isAborted(activeSignal)) return;
+                        const created = await submitWorkflowTask(
+                            {
+                                channelId,
+                                modelKey: model,
+                                config: runConfig,
+                                surface: "workbench",
+                                expectedCapability: "image",
+                                prompt,
+                                systemPrompt: runConfig.systemPrompt,
+                                fieldValues,
+                                referenceImages,
+                                size: runConfig.size,
+                                quality: runConfig.quality,
+                                count: 1,
+                                source: "workflow",
+                                sourceId: log.id,
+                                clientTaskId: log.task?.id || `${taskId}:${index}`,
+                            },
+                            activeSignal,
+                        );
+                        task = {
+                            id: created.id,
+                            status: created.status,
+                            progress: created.progress,
+                            source: "workflow",
+                            sourceId: log.id,
+                        };
+                    } else {
+                        task = await createCanvasImageTask(
+                            { ...runConfig, seedIndex: index, seedCount: count, count: "1" },
+                            prompt,
+                            references,
+                            { source: "workflow", sourceId: log.id, clientTaskId: log.task?.id || `${taskId}:${index}`, signal: activeSignal },
+                        );
+                    }
+                    await saveWorkflowTaskLog({
+                        ...log,
+                        ...(usesWorkflowProtocol ? { taskBackend: "workflow" as const } : {}),
+                        task,
+                        lastPolledAt: Date.now(),
+                    });
                 } catch (error) {
                     if (isAborted(activeSignal) || isAbortError(error)) throw error;
                     const messageText = error instanceof Error ? error.message : "工作流图片任务创建失败";

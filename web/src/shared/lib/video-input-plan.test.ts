@@ -159,3 +159,32 @@ test("模型未声明图片上限时模式 maxImages 不得放宽（与服务端
     expect(plan.imageLimit).toBe(0);
     expect(validateVideoInput(plan)).toContain("当前模式不支持图片引用");
 });
+
+test("P1-25 开启服务端图片自动压缩时对 PNG/JPEG/WebP 放宽单图门槛至 32MiB，超限与非位图仍拦截", () => {
+    const capability: CatalogVideoCapability = {
+        operations: ["reference_to_video"],
+        defaultOperation: "reference_to_video",
+        references: { maxImages: 3, maxImageBytes: 10 * 1024 * 1024, maxVideos: 0, maxAudios: 0 },
+        modeLimits: { reference_to_video: { maxImages: 3, inputRoles: ["reference_image"] } },
+    };
+    const baseConfig = { ...videoConfig("model-img-limit", capability), videoMode: "reference_to_video" };
+    const photo25MB = { ...image("p1", "resource:p1"), name: "hero.jpg", type: "image/jpeg", bytes: 25 * 1024 * 1024 };
+    const photo33MB = { ...image("p2", "resource:p2"), name: "huge.png", type: "image/png", bytes: 33 * 1024 * 1024 };
+    const gif15MB = { ...image("g1", "resource:g1"), name: "anim.gif", type: "image/gif", bytes: 15 * 1024 * 1024 };
+
+    // 未开启压缩：25MB JPEG 按模型 10MB 拦截
+    const planDisabled = planVideoInput(baseConfig, "model-img-limit", { references: [photo25MB] }, { imageCompressEnabled: false });
+    expect(validateVideoInput(planDisabled)).toEqual(["参考图「hero.jpg」超过 10MB"]);
+
+    // 开启压缩：25MB JPEG 放行（<= 32MiB）
+    const planEnabled = planVideoInput(baseConfig, "model-img-limit", { references: [photo25MB] }, { imageCompressEnabled: true });
+    expect(validateVideoInput(planEnabled)).toEqual([]);
+
+    // 开启压缩但超过 32MiB：报错并提示具体文件名与 32MB
+    const planTooBig = planVideoInput(baseConfig, "model-img-limit", { references: [photo33MB] }, { imageCompressEnabled: true });
+    expect(validateVideoInput(planTooBig)).toEqual(["参考图「huge.png」超过 32MB"]);
+
+    // 开启压缩但非可压缩位图（GIF）：仍按模型 10MB 拦截
+    const planGif = planVideoInput(baseConfig, "model-img-limit", { references: [gif15MB] }, { imageCompressEnabled: true });
+    expect(validateVideoInput(planGif)).toEqual(["参考图「anim.gif」超过 10MB"]);
+});

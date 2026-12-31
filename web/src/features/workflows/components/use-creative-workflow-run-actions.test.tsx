@@ -3,12 +3,24 @@ import { renderHook, act } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const createCanvasImageTaskMock = vi.fn();
+const submitWorkflowTaskMock = vi.fn();
+const workflowMediaSourceMock = vi.fn(async (url: string, _provider?: "runninghub" | "comfyui") => `https://cdn.example.com/${encodeURIComponent(url)}`);
+const imageToDataUrlMock = vi.fn(async (image: { dataUrl?: string }) => image.dataUrl || "data:image/png;base64,AAA");
 const requestImageQuestionMock = vi.fn();
 const saveWorkflowHistoryLogMock = vi.fn(async (..._args: unknown[]) => undefined);
 const ensureWorkflowCategoryMock = vi.fn(async (..._args: unknown[]) => ({ id: "cat-1", name: "测试工作流" }));
 
 vi.mock("@/shared/runtime-bridge", () => ({
     createCanvasImageTask: (...args: unknown[]) => createCanvasImageTaskMock(...args),
+}));
+
+vi.mock("@/shared/api/workflow-generation", () => ({
+    submitWorkflowTask: (...args: unknown[]) => submitWorkflowTaskMock(...args),
+    workflowMediaSource: (url: string, provider?: "runninghub" | "comfyui") => workflowMediaSourceMock(url, provider),
+}));
+
+vi.mock("@/shared/media/image-storage", () => ({
+    imageToDataUrl: (image: { dataUrl?: string }) => imageToDataUrlMock(image),
 }));
 
 vi.mock("@/shared/api/image", () => ({
@@ -139,6 +151,9 @@ function createContext(overrides: Partial<CreativeWorkflowActionContext> = {}): 
 describe("useCreativeWorkflowRunActions 防连点双扣与卸载取消 (HIGH-34)", () => {
     beforeEach(() => {
         createCanvasImageTaskMock.mockReset();
+        submitWorkflowTaskMock.mockReset();
+        workflowMediaSourceMock.mockClear();
+        imageToDataUrlMock.mockClear();
         requestImageQuestionMock.mockReset();
         saveWorkflowHistoryLogMock.mockClear();
         ensureWorkflowCategoryMock.mockClear();
@@ -247,5 +262,77 @@ describe("useCreativeWorkflowRunActions 防连点双扣与卸载取消 (HIGH-34)
         resolveFirst({ id: "srv-d1", status: "queued" });
         await batchPromise;
         expect(createCanvasImageTaskMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("步骤绑定工作流协议模型（protocol=workflow）时改走 submitWorkflowTask 并透传参考图与 fieldValues", async () => {
+        submitWorkflowTaskMock.mockResolvedValueOnce({
+            id: "wf-image-99",
+            status: "queued",
+            progress: 0,
+        });
+
+        const workflow = createWorkflow("single_image");
+        workflow.config.model = "lm-wf-portrait";
+        workflow.config.imageModel = "lm-wf-portrait";
+        workflow.config.imageChannelId = "logical";
+
+        const ctx = createContext({
+            runningWorkflow: workflow,
+            workflowReferences: [
+                { id: "ref-1", name: "ref.png", type: "image/png", dataUrl: "data:image/png;base64,REF1" },
+            ],
+            effectiveConfig: {
+                ...defaultConfig,
+                model: "lm-wf-portrait",
+                imageModel: "lm-wf-portrait",
+                imageChannelId: "logical",
+                activeChannelId: "logical",
+                models: ["lm-wf-portrait"],
+                workflowFieldValues: { "field:3:steps": 28 },
+                publicChannels: [
+                    {
+                        id: "logical",
+                        name: "前台模型",
+                        enabled: true,
+                        models: ["lm-wf-portrait"],
+                        modelCosts: [
+                            {
+                                model: "lm-wf-portrait",
+                                capability: "image",
+                                protocol: "workflow",
+                                logicalModelId: "lm-wf-portrait",
+                                capabilityConfig: {
+                                    workflow: {
+                                        kind: "workflow",
+                                        fields: [
+                                            { nodeId: "3", fieldName: "steps", fieldType: "INT", fieldValue: 20, enabled: true },
+                                        ],
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        });
+
+        const { result } = renderHook(() => useCreativeWorkflowRunActions(ctx));
+        await act(async () => {
+            await result.current.runWorkflow();
+        });
+
+        expect(createCanvasImageTaskMock).not.toHaveBeenCalled();
+        expect(submitWorkflowTaskMock).toHaveBeenCalledTimes(1);
+        expect(submitWorkflowTaskMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                channelId: "logical",
+                modelKey: "lm-wf-portrait",
+                expectedCapability: "image",
+                prompt: "商业摄影海报",
+                fieldValues: { "field:3:steps": 28 },
+                referenceImages: ["https://cdn.example.com/data%3Aimage%2Fpng%3Bbase64%2CREF1"],
+            }),
+            expect.any(AbortSignal),
+        );
     });
 });

@@ -11,12 +11,15 @@ import {
     AdminChannelsPage,
     AdminCreditOperationsPage,
     AdminFeaturesPage,
+    AdminGatewayPolicyPage,
     AdminHomeBannersPage,
     AdminHomePage,
     AdminKnowledgePage,
     AdminLayout,
     AdminLogicalModelsPage,
     AdminLogsPage,
+    AdminModelDetailPage,
+    AdminModelPerformancePage,
     AdminModelsPage,
     AdminOffloadJobsPage,
     AdminPaymentsPage,
@@ -36,6 +39,7 @@ import {
     AdminUserStoragePage,
     AdminWorkflowsPage,
 } from "@/features/admin/pages";
+import { BridgeAuthorizePage, BridgePage } from "@/features/bridge/pages";
 import { RootLayout, RouteErrorPage } from "@/features/layout";
 import UserLayout from "@/app/(user)/layout";
 import { RouteFallback } from "./route-fallback";
@@ -93,6 +97,8 @@ export const router = createBrowserRouter([
                     { path: "video", element: lazyPage(VideoPage) },
                     { path: "inspiration", element: lazyPage(InspirationPage) },
                     { path: "plugins", element: lazyPage(PluginsPage) },
+                    { path: "bridge", element: lazyPage(BridgePage) },
+                    { path: "bridge/authorize", element: lazyPage(BridgeAuthorizePage) },
                     { path: "assets", element: lazyPage(AssetsPage) },
                     { path: "asset-library", element: <Navigate to="/inspiration" replace /> },
                     { path: "recharge", element: lazyPage(RechargePage) },
@@ -105,6 +111,7 @@ export const router = createBrowserRouter([
                             { path: "billing", element: lazyPage(AccountBillingPage) },
                             { path: "preferences", element: lazyPage(AccountPreferencesPage) },
                             { path: "memory", element: lazyPage(AccountMemoryPage) },
+                            { path: "external-agent", element: <Navigate to="/bridge" replace /> },
                             { path: "version", element: lazyPage(AccountVersionPage) },
                         ],
                     },
@@ -115,6 +122,7 @@ export const router = createBrowserRouter([
                 element: layoutElement(AdminLayout),
                 children: [
                     { index: true, element: lazyPage(AdminHomePage) },
+                    { path: "model-performance", element: lazyPage(AdminModelPerformancePage) },
                     { path: "logs", element: lazyPage(AdminLogsPage) },
                     { path: "security-logs", element: lazyPage(AdminSecurityLogsPage) },
                     { path: "users", element: lazyPage(AdminUsersPage) },
@@ -130,7 +138,10 @@ export const router = createBrowserRouter([
                     { path: "runtime-policy", element: lazyPage(AdminRuntimePolicyPage) },
                     { path: "offload-jobs", element: lazyPage(AdminOffloadJobsPage) },
                     { path: "channels", element: lazyPage(AdminChannelsPage) },
+                    { path: "gateway-policy", element: lazyPage(AdminGatewayPolicyPage) },
                     { path: "models", element: lazyPage(AdminModelsPage) },
+                    { path: "models/new", element: lazyPage(AdminModelDetailPage) },
+                    { path: "models/:id", element: lazyPage(AdminModelDetailPage) },
                     { path: "logical-models", element: lazyPage(AdminLogicalModelsPage) },
                     { path: "plugins", element: lazyPage(AdminPluginsPage) },
                     { path: "request-protocols", element: lazyPage(AdminRequestProtocolsPage) },

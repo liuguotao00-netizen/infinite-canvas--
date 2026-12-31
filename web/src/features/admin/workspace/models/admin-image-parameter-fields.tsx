@@ -1,25 +1,19 @@
-import { Button, Flex, Select, Typography } from "antd";
-
+import { Select, Tooltip, Typography } from "antd";
 import { useMemo } from "react";
 
-import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue, ImageResponseFormat } from "@/shared/types/image-capability";
-import { imageCapabilityFromRecord, imageResponseFormatDefault, mergeImageCapabilityIntoRecord, patchImageResponseFormat } from "@/shared/lib/image-capability-bridge";
-import { resolveImageParameters, updateImageParameterSchema } from "@/shared/lib/image-parameters";
-
-
 import type { AdminChannelModelBindableProtocol } from "@/features/admin/services/channel-models";
-
-import { ImageProfileControls } from "@/shared/components/workbench/image-profile-controls";
-
-import { AdminImageCapabilityPreview } from "./admin-image-capability-preview";
-import { AdminImageProtocolPanel } from "./admin-image-protocol-fields";
+import {
+    imageCapabilityFromRecord,
+    imageResponseFormatDefault,
+    mergeImageCapabilityIntoRecord,
+    patchImageResponseFormat,
+} from "@/shared/lib/image-capability-bridge";
 import { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";
-export { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";
-import { AdminCapabilityWorkspace } from "./admin-capability-workspace";
-import { AdminModelCapabilityPreview } from "./admin-model-capability-preview";
+import { resolveImageParameters, updateImageParameterSchema } from "@/shared/lib/image-parameters";
+import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue, ImageResponseFormat } from "@/shared/types/image-capability";
 
-
-const commonParamNames = new Set(["size", "imageResolution", "quality", "count"]);
+import { ImageParameterSchemaEditor, ImageParameterSizeEditor } from "./admin-image-parameter-editors";
+import { AdminImageProtocolPanel } from "./admin-image-protocol-fields";
 
 export function manifestImageParametersFromProtocol(items?: AdminChannelModelBindableProtocol["imageParameters"]): ImageParameter[] {
     if (!items?.length) return [];
@@ -33,14 +27,14 @@ export function manifestImageParametersFromProtocol(items?: AdminChannelModelBin
     }));
 }
 
-import { ImageParameterSchemaEditor, ImageParameterSizeEditor } from "./admin-image-parameter-editors";
-
+/** 图片模型输出规格编辑区（单轨：参数声明型走矩阵 + Schema 单轴行，自由协议型走 AdminImageProtocolPanel）。 */
 export function AdminImageParametersPanel({
     config,
     protocol,
     modelKey,
     protocolImageParameters,
     disabled,
+    imageMatrixToolsHost,
     onPatchRoot,
 }: {
     config: Record<string, unknown>;
@@ -48,6 +42,7 @@ export function AdminImageParametersPanel({
     modelKey?: string;
     protocolImageParameters?: ImageParameter[];
     disabled?: boolean;
+    imageMatrixToolsHost?: HTMLElement | null;
     onPatchRoot: (next: Record<string, unknown>) => void;
 }) {
     const definitions = useMemo(() => {
@@ -62,40 +57,24 @@ export function AdminImageParametersPanel({
         return resolveImageParameters(stored, definitions, modelKey || "", protocol);
     }, [config, definitions, modelKey, protocol]);
 
-    const protocolProfile = useMemo(() => imageCapabilityFromRecord(config) ?? emptyAdminImageCapability(), [config]);
-
-    const preview = (
-        <AdminModelCapabilityPreview capability="image" model={modelKey || ""} detail={protocol ? `协议 · ${protocol}` : undefined}>
-            {(theme) =>
-                definitions.length && profile ? (
-                    <AdminImageCapabilityPreview profile={profile} theme={theme} />
-                ) : (
-                    <ImageProfileControls
-                        profile={protocolProfile}
-                        protocol={protocol}
-                        config={{}}
-                        sourceConfig={{ model: modelKey || "", imageModel: modelKey || "" } as import("@/shared/lib/model-config-pure").AiConfig}
-                        theme={theme}
-                        showTitle={false}
-                        className="min-w-0 space-y-3"
-                        onConfigChange={() => {}}
-                        bypassPriceGuard
-                    />
-                )
-            }
-        </AdminModelCapabilityPreview>
-    );
-
     if (!definitions.length) {
         return (
-            <AdminCapabilityWorkspace
-                main={<AdminImageProtocolPanel config={config} protocol={protocol} disabled={disabled} onPatchRoot={onPatchRoot} />}
-                preview={preview}
+            <AdminImageProtocolPanel
+                config={config}
+                protocol={protocol}
+                disabled={disabled}
+                imageMatrixToolsHost={imageMatrixToolsHost}
+                onPatchRoot={onPatchRoot}
             />
         );
     }
+
     if (!profile?.parameters?.length) {
-        return <Typography.Text type="secondary">无法解析图片参数，请尝试从协议同步或套用默认模板。</Typography.Text>;
+        return (
+            <div className="amd-panel-body">
+                <Typography.Text type="secondary">无法解析图片参数，请尝试从协议同步或套用默认模板。</Typography.Text>
+            </div>
+        );
     }
 
     const defsForSchema = protocolImageParameters?.length ? protocolImageParameters : profile.parameters;
@@ -112,58 +91,70 @@ export function AdminImageParametersPanel({
         applyImage(updateImageParameterSchema(profile, parameters, defsForSchema, protocol));
     };
 
-    const enableCommon = () => {
-        const parameters = profile.parameters!.map((param) => (commonParamNames.has(param.name) || param.required ? { ...param, enabled: true } : param));
-        applyImage(updateImageParameterSchema(profile, parameters, defsForSchema, protocol));
+    const resolutionField = specs.find((field) => field.name === "imageResolution");
+    const nonResolutionSpecs = specs.filter((field) => field.name !== "imageResolution");
+    const matrixControlsResolution = Boolean(size && size.enabled !== false && profile.resolution.supported);
+
+    const handleChangeTiers = (nextTiers: string[], nextDefaultTier: string) => {
+        if (!resolutionField) return;
+        changeParameters([
+            {
+                ...resolutionField,
+                enabled: true,
+                values: nextTiers,
+                default: nextDefaultTier || nextTiers[0],
+            },
+        ]);
     };
 
-    const editor = (
-        <span className="min-w-0">
-            <Flex justify="flex-end" className="mb-2">
-                <Button size="small" type="link" className="!px-0" onClick={enableCommon}>
-                    一键启用画幅 / 分辨率 / 画质 / 数量
-                </Button>
-            </Flex>
-            {specs.length > 0 || size ? (
-                <section className="min-w-0 space-y-3">
-                    <h3 className="admin-capability-block-heading">画面规格</h3>
-                    <p className="admin-capability-block-hint">点选支持值，星标设为默认；关闭启用则不携带该项。</p>
-                    <ImageParameterSchemaEditor definitions={defsForSchema} parameters={specs} disabled={disabled} onChange={changeParameters} />
-                    {size ? (
-                        <ImageParameterSizeEditor
-                            profile={profile}
-                            protocol={protocol}
-                            definition={defsForSchema.find((field) => field.name === "size") || size}
-                            disabled={disabled}
-                            onChange={applyImage}
-                        />
-                    ) : null}
-                </section>
+    return (
+        <div className="min-w-0">
+            {size ? (
+                <ImageParameterSizeEditor
+                    profile={profile}
+                    protocol={protocol}
+                    definition={defsForSchema.find((field) => field.name === "size") || size}
+                    disabled={disabled}
+                    toolsHost={imageMatrixToolsHost}
+                    onChangeTiers={resolutionField ? handleChangeTiers : undefined}
+                    onChange={applyImage}
+                />
+            ) : null}
+            {matrixControlsResolution ? (
+                nonResolutionSpecs.length > 0 ? (
+                    <ImageParameterSchemaEditor definitions={defsForSchema} parameters={nonResolutionSpecs} disabled={disabled} onChange={changeParameters} />
+                ) : null
+            ) : specs.length > 0 ? (
+                <ImageParameterSchemaEditor definitions={defsForSchema} parameters={specs} disabled={disabled} onChange={changeParameters} />
             ) : null}
             {outputs.length > 0 ? (
-                <section className="mt-4 min-w-0 space-y-3">
-                    <h3 className="admin-capability-block-heading">输出与扩展</h3>
-                    <ImageParameterSchemaEditor definitions={defsForSchema} parameters={outputs} disabled={disabled} onChange={changeParameters} />
-                </section>
+                <ImageParameterSchemaEditor definitions={defsForSchema} parameters={outputs} disabled={disabled} onChange={changeParameters} />
             ) : null}
-            <section className="mt-4 min-w-0 space-y-2">
-                <h3 className="admin-capability-block-heading">响应格式（responseFormat）</h3>
-                <Select
-                    className="w-full max-w-xs"
-                    disabled={disabled}
-                    value={imageResponseFormatDefault(config)}
-                    options={[
-                        { label: "自动（交由上游默认）", value: "auto" },
-                        { label: "URL（url）", value: "url" },
-                        { label: "Base64（b64_json）", value: "b64_json" },
-                    ]}
-                    onChange={(next) => {
-                        onPatchRoot(patchImageResponseFormat(config, next as ImageResponseFormat));
-                    }}
-                />
-            </section>
-        </span>
+            <div className="amd-rows has-top-border">
+                <div className="amd-row">
+                    <span className="amd-row-k">
+                        <span>响应格式</span>
+                        <Tooltip title="responseFormat">
+                            <span className="amd-tip-icon">?</span>
+                        </Tooltip>
+                    </span>
+                    <div className="amd-row-v">
+                        <Select
+                            style={{ width: 220 }}
+                            disabled={disabled}
+                            value={imageResponseFormatDefault(config)}
+                            options={[
+                                { label: "自动（交由上游默认）", value: "auto" },
+                                { label: "URL（url）", value: "url" },
+                                { label: "Base64（b64_json）", value: "b64_json" },
+                            ]}
+                            onChange={(next) => {
+                                onPatchRoot(patchImageResponseFormat(config, next as ImageResponseFormat));
+                            }}
+                        />
+                    </div>
+                </div>
+            </div>
+        </div>
     );
-
-  return <AdminCapabilityWorkspace main={editor} preview={preview} />;
 }

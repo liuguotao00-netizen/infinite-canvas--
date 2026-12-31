@@ -1,4 +1,4 @@
-export const CANVAS_AGENT_ACTION_NAMES = [
+const CANVAS_AGENT_ACTION_NAMES = [
     "present_choices",
     "get_canvas_summary",
     "get_selected_nodes",
@@ -13,6 +13,11 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "get_generation_task",
     "skill_search",
     "read_skill_file",
+    "knowledge_search",
+    "anchor_card_search",
+    "place_anchor_card",
+    "upsert_character_card_node",
+    "upsert_product_card_node",
     "set_agent_state",
     "create_primary_script_node",
     "create_text_node",
@@ -32,15 +37,20 @@ export const CANVAS_AGENT_ACTION_NAMES = [
     "media_batch_control",
     "get_media_task_status",
     "analyze_video",
+    "canvas_inspect_image",
+    "image_text_detect",
+    "image_annotation_render",
+    "memory_update",
+    "memory_search",
+    "agent_profile_read",
+    "bridge_list_devices",
+    "bridge_list_capabilities",
+    "bridge_submit_job",
+    "bridge_get_job",
+    "bridge_cancel_job",
 ] as const;
 
 export type CanvasAgentActionName = (typeof CANVAS_AGENT_ACTION_NAMES)[number];
-
-export type CanvasAgentAction = {
-    id: string;
-    name: CanvasAgentActionName;
-    arguments: Record<string, unknown>;
-};
 
 /** 工具错误分类：只对真实失败使用，等待/未执行/待核对应由 pending/deferred 状态表达。 */
 export type CanvasAgentErrorClass =
@@ -278,18 +288,4 @@ export type CanvasAgentToolResult = {
     taskSubmitted?: boolean;
     taskFacts?: Record<string, unknown>;
     [key: string]: unknown;
-};
-
-export type CanvasAgentToolDefinition = {
-    type: "function";
-    function: {
-        name: CanvasAgentActionName;
-        description: string;
-        parameters: {
-            type: "object";
-            properties: Record<string, unknown>;
-            required?: string[];
-            additionalProperties: false;
-        };
-    };
 };

@@ -1,8 +1,7 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { Plus } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, DatePicker, Drawer, Form, Input, InputNumber, Select, Space, Switch, Tag } from "antd";
+import { Alert, App, Button, DatePicker, Drawer, Form, Input, InputNumber, Select, Space, Switch, Tag, Tooltip } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useState } from "react";
 
@@ -272,7 +271,7 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
                 </div>
             ) : null}
             <ProTable<AdminTopupProduct>
-                options={adminProTableOptions()}
+                options={false}
                 rowKey="id"
                 loading={loading}
                 dataSource={items}
@@ -281,6 +280,14 @@ export function TopupProductsPanel({ kind }: { kind: "credits" | "storage" }) {
                 cardProps={{ variant: "borderless" }}
                 pagination={false}
                 toolBarRender={() => [
+                    <Tooltip key="refresh" title="刷新">
+                        <Button
+                            icon={<RefreshCw size={14} />}
+                            loading={loading}
+                            onClick={() => void productsQuery.refetch()}
+                            aria-label="刷新商品列表"
+                        />
+                    </Tooltip>,
                     <Button key="add" type="primary" icon={<Plus size={14} />} onClick={() => open()}>
                         新建商品
                     </Button>,

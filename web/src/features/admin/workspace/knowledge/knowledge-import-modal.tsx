@@ -38,7 +38,7 @@ const JSON_PLACEHOLDER = `[
     "title": "美妆主图高点击率构图规范",
     "guidance": "主体占画面 55%-65%，单图不超过 2 个卖点。",
     "knowledgeDomain": "KB01",
-    "entryType": "rule",
+    "entryType": "platform_rule",
     "category": "美妆个护",
     "platforms": ["淘宝", "小红书"],
     "tags": ["主图", "构图"]
@@ -73,7 +73,7 @@ export function KnowledgeImportModal({ open, sources, submitting, onCancel, onSu
             sourceId: undefined,
             sourceName: "",
             defaultDomain: "KB01",
-            defaultEntryType: "rule",
+            defaultEntryType: "platform_rule",
             defaultCategory: "",
             defaultReviewStatus: "pending",
             content: "",

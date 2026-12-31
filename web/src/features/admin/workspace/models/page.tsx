@@ -1,76 +1,95 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { ArrowUpDown, RefreshCw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProTable } from "@ant-design/pro-components";
-import { App, Button, Flex, Form, Input, Select, Space, Tooltip, Typography } from "antd";
-import { useEffect, useMemo, useState, type Key } from "react";
+import { App, Button, Flex, Input, Select, Space, Tooltip, Typography } from "antd";
+import { useCallback, useEffect, useMemo, useState, type Key } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import {
     adminSettingsQueryKeys,
     fetchAdminModelGroupOrder,
     listAdminChannels,
-    type AdminModelChannel,
     type AdminModelGroupOrderConfig,
 } from "@/features/admin";
-import { createAdminChannelModel, deleteAdminChannelModel, fetchAdminChannelModelHealth, fetchAdminChannelProtocolSuggestion, getAdminChannelModel, listAdminAllChannelModels, patchAdminChannelModel, setAdminChannelModelEnabled, testAdminChannelModel, type AdminChannelModelBindableProtocol, type AdminChannelModelHealth, type AdminChannelModelListItem } from "@/features/admin/services/channel-models";
+import {
+    deleteAdminChannelModel,
+    fetchAdminChannelModelHealth,
+    listAdminAllChannelModels,
+    setAdminChannelModelEnabled,
+    type AdminChannelModelBindableProtocol,
+    type AdminChannelModelHealth,
+    type AdminChannelModelListItem,
+} from "@/features/admin/services/channel-models";
 import { listAdminChannelModelBindableProtocols } from "@/features/admin/services/api/bindable-protocols";
-import { listAdminRequestProtocols, type RequestProtocol } from "@/features/admin/services/api/request-protocols";
 import { queryErrorMessage } from "@/shared/api/client";
-import { priceSelectorIssueMessages } from "@/features/admin/lib/channel-model-price-selector";
-import { tierCostReady } from "@/features/admin/lib/channel-model-billing";
-
-
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-import { fetchAdminCapabilityDefaults } from "@/features/admin/services/api/capability-templates";
-
-
-
-
 import { ChannelModelBatchEditDialog } from "./channel-model-batch-edit-dialog";
-
-import { detailToForm, emptyCapabilityConfig, emptyTier, tierToPayload } from "./model-editor-form";
-import type { EditorForm } from "@/features/admin/types/admin-model-editor";
-
-
-
-
-
-import "./model-editor-modal.css";
-
-
-
+import { ModelGroupOrderDialog } from "./model-group-order-dialog";
 import { capabilityFilterOptions, enabledFilterOptions, healthKey, type CapabilityFilter, type EnabledFilter } from "./model-page-utils";
 import { buildChannelModelColumns } from "./model-table-columns";
-import { useModelPageOptions } from "./use-model-page-options";
-import { buildSaveBody } from "./model-save-body";
-import { ChannelModelEditorModal } from "./channel-model-editor-modal";
-import { ModelGroupOrderDialog } from "./model-group-order-dialog";
+
+const VALID_CAPABILITIES = new Set<CapabilityFilter>(["all", "text", "image", "video", "audio"]);
+const VALID_ENABLED = new Set<EnabledFilter>(["all", "enabled", "disabled"]);
+
+function parseCapabilityFilter(raw: string | null): CapabilityFilter {
+    const value = (raw || "").trim() as CapabilityFilter;
+    return VALID_CAPABILITIES.has(value) ? value : "all";
+}
+
+function parseEnabledFilter(raw: string | null): EnabledFilter {
+    const value = (raw || "").trim() as EnabledFilter;
+    return VALID_ENABLED.has(value) ? value : "all";
+}
 
 export default function AdminModelsPage() {
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
+    const navigate = useNavigate();
+    const location = useLocation();
+    const [searchParams, setSearchParams] = useSearchParams();
     const queryClient = useQueryClient();
     const token = useUserStore((state) => state.user?.id ?? "");
     const [groupOrderOpen, setGroupOrderOpen] = useState(false);
-    const [channelFilter, setChannelFilter] = useState("all");
-    const [capabilityFilter, setCapabilityFilter] = useState<CapabilityFilter>("all");
-    const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
-    const [keyword, setKeyword] = useState("");
-    const [debouncedKeyword, setDebouncedKeyword] = useState("");
-    const [unhealthyOnly, setUnhealthyOnly] = useState(false);
-    const [open, setOpen] = useState(false);
-    const [saving, setSaving] = useState(false);
-    const [editing, setEditing] = useState<AdminChannelModelListItem | null>(null);
+    const [channelFilter, setChannelFilter] = useState(() => searchParams.get("channelId")?.trim() || "all");
+    const [capabilityFilter, setCapabilityFilter] = useState<CapabilityFilter>(() => parseCapabilityFilter(searchParams.get("capability")));
+    const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>(() => parseEnabledFilter(searchParams.get("enabled")));
+    const [keyword, setKeyword] = useState(() => searchParams.get("q") || "");
+    const [debouncedKeyword, setDebouncedKeyword] = useState(() => searchParams.get("q") || "");
+    const [unhealthyOnly, setUnhealthyOnly] = useState(() => searchParams.get("unhealthy") === "1");
     const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
     const [batchEditItems, setBatchEditItems] = useState<AdminChannelModelListItem[]>([]);
-    const [capabilitySection, setCapabilitySection] = useState<"parameters" | "inputs" | "templates">("parameters");
-    const [capabilityNeedsReview, setCapabilityNeedsReview] = useState(false);
-    const [form] = Form.useForm<EditorForm>();
-    const watchedCapability = Form.useWatch("capability", form) || "text";
-    const watchedProtocol = Form.useWatch("protocol", form) || "";
-    const watchedReferenceVideoBilling = Form.useWatch("referenceVideoBilling", form) === true;
-    const watchedCapabilityConfigText = Form.useWatch("capabilityConfigText", form) || "{}";
-    const watchedProviderModelKey = Form.useWatch("providerModelKey", form) || "";
+
+    // 浏览器前进/后退或外部带参跳转时，从 URL searchParams 同步回筛选状态。
+    const searchKey = searchParams.toString();
+    useEffect(() => {
+        const nextChannel = searchParams.get("channelId")?.trim() || "all";
+        const nextCap = parseCapabilityFilter(searchParams.get("capability"));
+        const nextEnabled = parseEnabledFilter(searchParams.get("enabled"));
+        const nextQ = searchParams.get("q") || "";
+        const nextUnhealthy = searchParams.get("unhealthy") === "1";
+        setChannelFilter((prev) => (prev === nextChannel ? prev : nextChannel));
+        setCapabilityFilter((prev) => (prev === nextCap ? prev : nextCap));
+        setEnabledFilter((prev) => (prev === nextEnabled ? prev : nextEnabled));
+        setKeyword((prev) => (prev === nextQ ? prev : nextQ));
+        setDebouncedKeyword((prev) => (prev === nextQ ? prev : nextQ));
+        setUnhealthyOnly((prev) => (prev === nextUnhealthy ? prev : nextUnhealthy));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [searchKey]);
+
+    // 筛选状态变化时单向同步至 URL searchParams（replace 避免污染历史栈）。
+    useEffect(() => {
+        const next = new URLSearchParams();
+        if (channelFilter !== "all") next.set("channelId", channelFilter);
+        if (capabilityFilter !== "all") next.set("capability", capabilityFilter);
+        if (enabledFilter !== "all") next.set("enabled", enabledFilter);
+        const trimmedQ = debouncedKeyword.trim();
+        if (trimmedQ) next.set("q", trimmedQ);
+        if (unhealthyOnly) next.set("unhealthy", "1");
+        if (next.toString() !== searchParams.toString()) {
+            setSearchParams(next, { replace: true });
+        }
+    }, [capabilityFilter, channelFilter, debouncedKeyword, enabledFilter, searchParams, setSearchParams, unhealthyOnly]);
 
     const listQuery = useMemo(() => {
         const q = debouncedKeyword.trim();
@@ -86,24 +105,28 @@ export default function AdminModelsPage() {
         queryKey: ["admin", "channel-models", token, listQuery],
         queryFn: ({ signal }) => listAdminAllChannelModels(listQuery, signal),
         enabled: Boolean(token),
+        staleTime: 30_000,
     });
 
     const healthQuery = useQuery({
         queryKey: ["admin", "channel-model-health", token],
         queryFn: ({ signal }) => fetchAdminChannelModelHealth(undefined, signal),
         enabled: Boolean(token),
+        staleTime: 60_000,
     });
 
     const settingsQuery = useQuery({
         queryKey: adminSettingsQueryKeys.channels(token),
         queryFn: ({ signal }) => listAdminChannels(signal),
         enabled: Boolean(token),
+        staleTime: 60_000,
     });
 
     const groupOrderQuery = useQuery({
         queryKey: ["admin", "model-group-order", token],
         queryFn: ({ signal }) => fetchAdminModelGroupOrder(signal),
         enabled: Boolean(token),
+        staleTime: 60_000,
     });
 
     // 分组排序弹窗使用无筛选全量渠道模型列表，避免受搜索词/渠道/能力/启停筛选影响。
@@ -116,26 +139,15 @@ export default function AdminModelsPage() {
     const bindableProtocolsQuery = useQuery({
         queryKey: ["admin", "bindable-protocols", token],
         queryFn: ({ signal }) => listAdminChannelModelBindableProtocols(undefined, signal),
-        enabled: Boolean(token),
-    });
-
-    const editorBindableProtocolsQuery = useQuery({
-        queryKey: ["admin", "bindable-protocols", token, watchedCapability],
-        queryFn: ({ signal }) => listAdminChannelModelBindableProtocols(watchedCapability, signal),
-        enabled: Boolean(token) && open,
-    });
-
-    const requestProtocolsQuery = useQuery({
-        queryKey: ["admin", "request-protocols", token],
-        queryFn: ({ signal }) => listAdminRequestProtocols(signal),
-        enabled: Boolean(token),
+        enabled: Boolean(token && batchEditItems.length > 0),
+        staleTime: 60_000,
     });
 
     useEffect(() => {
-        const error = modelsQuery.error || healthQuery.error || settingsQuery.error || bindableProtocolsQuery.error || editorBindableProtocolsQuery.error || requestProtocolsQuery.error;
+        const error = modelsQuery.error || healthQuery.error || settingsQuery.error || bindableProtocolsQuery.error;
         const text = queryErrorMessage(error, "加载失败");
         if (text) message.error(text);
-    }, [bindableProtocolsQuery.error, editorBindableProtocolsQuery.error, healthQuery.error, message, modelsQuery.error, requestProtocolsQuery.error, settingsQuery.error]);
+    }, [bindableProtocolsQuery.error, healthQuery.error, message, modelsQuery.error, settingsQuery.error]);
 
     const items = modelsQuery.data?.models || [];
     const healthMap = useMemo(() => {
@@ -147,15 +159,15 @@ export default function AdminModelsPage() {
     }, [healthQuery.data]);
     const privateChannels = settingsQuery.data?.channels || [];
     const channels = useMemo(() => privateChannels.map((channel) => ({ id: channel.id, name: channel.name || channel.id })), [privateChannels]);
-    const channelById = useMemo(() => Object.fromEntries(privateChannels.map((channel) => [channel.id, channel])) as Record<string, AdminModelChannel>, [privateChannels]);
+    const channelFilterOptions = useMemo(
+        () => [{ label: "全部渠道", value: "all" }, ...channels.map((channel) => ({ label: channel.name, value: channel.id }))],
+        [channels],
+    );
     const bindableProtocols: AdminChannelModelBindableProtocol[] = bindableProtocolsQuery.data || [];
-    const editorBindableProtocols: AdminChannelModelBindableProtocol[] = editorBindableProtocolsQuery.data || [];
-    const requestProtocols: RequestProtocol[] = requestProtocolsQuery.data || [];
-    const loading = modelsQuery.isFetching || healthQuery.isFetching || settingsQuery.isFetching || bindableProtocolsQuery.isFetching || editorBindableProtocolsQuery.isFetching || requestProtocolsQuery.isFetching;
+    const loading = modelsQuery.isFetching || healthQuery.isFetching || settingsQuery.isFetching || bindableProtocolsQuery.isFetching;
     const protocolError = queryErrorMessage(bindableProtocolsQuery.error, "无法读取调用协议");
-    const editorProtocolError = queryErrorMessage(editorBindableProtocolsQuery.error, "无法读取调用协议");
 
-    const load = async () => {
+    const load = useCallback(async () => {
         if (!token) return;
         await Promise.all([
             modelsQuery.refetch({ cancelRefetch: false }),
@@ -163,11 +175,19 @@ export default function AdminModelsPage() {
             settingsQuery.refetch({ cancelRefetch: false }),
             groupOrderQuery.refetch({ cancelRefetch: false }),
             groupOrderOpen ? allModelsForGroupOrderQuery.refetch({ cancelRefetch: false }) : Promise.resolve(),
-            bindableProtocolsQuery.refetch({ cancelRefetch: false }),
-            open ? editorBindableProtocolsQuery.refetch({ cancelRefetch: false }) : Promise.resolve(),
-            requestProtocolsQuery.refetch({ cancelRefetch: false }),
+            batchEditItems.length > 0 ? bindableProtocolsQuery.refetch({ cancelRefetch: false }) : Promise.resolve(),
         ]);
-    };
+    }, [
+        allModelsForGroupOrderQuery,
+        batchEditItems.length,
+        bindableProtocolsQuery,
+        groupOrderOpen,
+        groupOrderQuery,
+        healthQuery,
+        modelsQuery,
+        settingsQuery,
+        token,
+    ]);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setDebouncedKeyword(keyword), 300);
@@ -206,214 +226,69 @@ export default function AdminModelsPage() {
         });
     }, [groupOrderConfig.modelGroupOrder, healthMap, items, unhealthyOnly]);
 
-    const refreshCapabilityDefaults = (protocol: string, capability: string, modelKey?: string) => {
-        if (!token || !protocol) {
-            form.setFieldValue("capabilityConfigText", JSON.stringify(emptyCapabilityConfig(), null, 2));
-            setCapabilityNeedsReview(true);
-            return;
-        }
-        void fetchAdminCapabilityDefaults(protocol, capability, modelKey)
-            .then((result) => {
-                form.setFieldValue("capabilityConfigText", JSON.stringify(result.capabilityConfig || emptyCapabilityConfig(), null, 2));
-                setCapabilityNeedsReview(true);
-            })
-            .catch(() => form.setFieldValue("capabilityConfigText", JSON.stringify(emptyCapabilityConfig(), null, 2)));
-    };
-
-    const openEdit = async (row: AdminChannelModelListItem) => {
-        if (!token) return;
-        setEditing(row);
-        setOpen(true);
-        setCapabilitySection("parameters");
-        setCapabilityNeedsReview(false);
-        try {
-            const detail = await getAdminChannelModel(row.id);
-            const formValues = detailToForm(detail);
-            form.setFieldsValue(formValues);
-            const providerKey = (detail.providerModelKey || detail.modelKey || "").trim();
-            if (!detail.protocol && providerKey) {
-                try {
-                    const suggestion = await fetchAdminChannelProtocolSuggestion(row.channelId, providerKey, detail.capability);
-                    if (suggestion.protocol) {
-                        form.setFieldValue("protocol", suggestion.protocol);
-                        refreshCapabilityDefaults(suggestion.protocol, detail.capability, detail.modelKey);
-                        message.info(
-                            suggestion.source === "selection"
-                                ? "已根据历史绑定恢复调用协议"
-                                : "已根据同渠道历史配置建议调用协议，保存前请核对",
-                        );
-                    } else if (suggestion.source === "conflict") {
-                        message.warning(suggestion.reason || "存在多个历史协议候选，请手动选择");
-                    } else if (suggestion.source === "invalid") {
-                        message.warning(suggestion.reason || "历史协议已不可用，请重新选择");
-                    }
-                } catch {
-                    // 协议建议失败不阻塞编辑
-                }
-            }
-        } catch (error) {
-            message.error(queryErrorMessage(error, "读取失败") || "读取失败");
-            setOpen(false);
-        }
-    };
+    const openEdit = useCallback(
+        (row: AdminChannelModelListItem) => {
+            navigate(`/admin/models/${encodeURIComponent(row.id)}`, {
+                state: location.search ? { returnSearch: location.search } : undefined,
+            });
+        },
+        [location.search, navigate],
+    );
 
     const openCreate = () => {
-        setEditing(null);
-        setOpen(true);
-        setCapabilitySection("parameters");
-        setCapabilityNeedsReview(false);
-        const defaultChannel = channelFilter !== "all" ? channelFilter : channels[0]?.id || "";
-        form.resetFields();
-        form.setFieldsValue({
-            channelId: defaultChannel,
-            modelKey: "",
-            displayName: "未分类",
-            capability: "text",
-            enabled: false,
-            priceCurrency: "credits",
-            billingMode: "fixed_request",
-            tagLabels: [],
-            tagColor: "blue",
-            capabilityConfigText: JSON.stringify(emptyCapabilityConfig(), null, 2),
-            tiers: [emptyTier()],
+        const params = new URLSearchParams();
+        if (channelFilter !== "all") params.set("channelId", channelFilter);
+        const query = params.toString();
+        const target = query ? `/admin/models/new?${query}` : "/admin/models/new";
+        navigate(target, {
+            state: location.search ? { returnSearch: location.search } : undefined,
         });
     };
 
-    const persistSave = async () => {
-        if (!token) return;
-        if (!editing) {
-            const channelId = String(form.getFieldValue("channelId") || "").trim();
-            const modelKey = String(form.getFieldValue("modelKey") || "").trim();
-            if (!channelId || !modelKey) {
-                message.error("新建时请填写渠道与模型键");
-                return;
-            }
-        }
-        let values: EditorForm;
-        try {
-            values = await form.validateFields();
-        } catch {
-            return;
-        }
-        let capabilityConfig: Record<string, unknown> | null = null;
-        if (values.capability !== "audio") {
+    const toggleEnabled = useCallback(
+        async (row: AdminChannelModelListItem, enabled: boolean) => {
+            if (!token) return;
             try {
-                const parsed = JSON.parse(values.capabilityConfigText || "{}");
-                if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-                    message.error("能力配置须为 JSON 对象");
-                    return;
-                }
-                capabilityConfig = parsed as Record<string, unknown>;
-            } catch {
-                message.error("能力配置 JSON 无法解析");
-                return;
+                await setAdminChannelModelEnabled(row.id, enabled);
+                void useConfigStore
+                    .getState()
+                    .loadPublicSettings()
+                    .catch(() => undefined);
+                await load();
+            } catch (error) {
+                message.error(queryErrorMessage(error, "更新启停失败") || "更新启停失败");
             }
-        }
-        const selectorIssues = priceSelectorIssueMessages({
-            capability: values.capability,
-            capabilityConfig,
-            tiers: values.tiers || [],
-        });
-        if (selectorIssues.length) {
-            message.error(selectorIssues[0]);
-            return;
-        }
-        if (values.enabled) {
-            const hasSettleTier = (values.tiers || []).some(
-                (tier) =>
-                    tier.enabled !== false &&
-                    (tier.priceConfigured === true || tierCostReady(tier.billingMode || values.billingMode, values.capability === "video", tier)),
-            );
-            if (!hasSettleTier) {
-                message.error("启用前请先配置至少一个有效价档或成本价档");
-                return;
-            }
-            if (!values.protocol) {
-                message.error("启用前请先选择请求协议");
-                return;
-            }
-        }
-        const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
-        const body = buildSaveBody(values, capabilityConfig, priceTiers);
-        setSaving(true);
-        try {
-            if (editing) {
-                await patchAdminChannelModel(editing.channelId, editing.id, body);
-            } else {
-                await createAdminChannelModel(String(values.channelId || "").trim(), body);
-            }
-            message.success("已保存");
-            setCapabilityNeedsReview(false);
-            setOpen(false);
-            await load();
-        } catch (error) {
-            message.error(queryErrorMessage(error, "保存失败") || "保存失败");
-        } finally {
-            setSaving(false);
-        }
-    };
+        },
+        [load, message, token],
+    );
 
-    const onSave = async () => {
-        await persistSave();
-    };
-
-    const onDelete = async () => {
-        if (!token || !editing) return;
-        setSaving(true);
-        try {
-            await deleteAdminChannelModel(editing.channelId, editing.id);
-            message.success("已删除");
-            setOpen(false);
-            await load();
-        } catch (error) {
-            message.error(queryErrorMessage(error, "删除失败") || "删除失败");
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const onTestModel = async () => {
-        if (!token || !editing) return;
-        let values: EditorForm;
-        try {
-            values = await form.validateFields();
-        } catch {
-            return;
-        }
-        let capabilityConfig: Record<string, unknown> | null = null;
-        if (values.capability !== "audio") {
-            try {
-                capabilityConfig = JSON.parse(values.capabilityConfigText || "{}") as Record<string, unknown>;
-            } catch {
-                message.error("能力配置 JSON 无法解析");
-                return;
-            }
-        }
-        const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
-        const body = buildSaveBody(values, capabilityConfig, priceTiers);
-        body.modelKey = editing.modelKey;
-        setSaving(true);
-        try {
-            const result = await testAdminChannelModel(editing.channelId, body);
-            message.success(`测试成功，耗时 ${(result.durationMs / 1000).toFixed(2)}s`);
-        } catch (error) {
-            message.error(queryErrorMessage(error, "测试失败") || "测试失败");
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const toggleEnabled = async (row: AdminChannelModelListItem, enabled: boolean) => {
-        if (!token) return;
-        try {
-            await setAdminChannelModelEnabled(row.id, enabled);
-            await load();
-        } catch (error) {
-            message.error(queryErrorMessage(error, "更新启停失败") || "更新启停失败");
-        }
-    };
-
-    const { protocolReleases, protocolReleaseOptions, channelFilterOptions } = useModelPageOptions({ open, watchedProtocol, requestProtocols, channels });
+    const handleDelete = useCallback(
+        (row: AdminChannelModelListItem) => {
+            if (!token) return;
+            modal.confirm({
+                title: `删除模型「${row.displayName?.trim() || row.modelKey}」？`,
+                content: `渠道：${row.channelName || row.channelId} · 删除后无法恢复。`,
+                okText: "确认删除",
+                okButtonProps: { danger: true },
+                cancelText: "取消",
+                onOk: async () => {
+                    try {
+                        await deleteAdminChannelModel(row.channelId, row.id);
+                        message.success("已删除");
+                        setSelectedRowKeys((prev) => prev.filter((key) => key !== row.id));
+                        void useConfigStore
+                            .getState()
+                            .loadPublicSettings()
+                            .catch(() => undefined);
+                        await load();
+                    } catch (error) {
+                        message.error(queryErrorMessage(error, "删除失败") || "删除失败");
+                    }
+                },
+            });
+        },
+        [load, message, modal, token],
+    );
 
     const batchContextKey = `${channelFilter}|${capabilityFilter}|${enabledFilter}|${keyword}|${unhealthyOnly}`;
     const selectedModels = useMemo(
@@ -421,7 +296,16 @@ export default function AdminModelsPage() {
         [filtered, selectedRowKeys],
     );
 
-    const columns = buildChannelModelColumns({ healthMap, onEdit: (row) => void openEdit(row), onToggleEnabled: (row, enabled) => void toggleEnabled(row, enabled) });
+    const columns = useMemo(
+        () =>
+            buildChannelModelColumns({
+                healthMap,
+                onEdit: openEdit,
+                onDelete: handleDelete,
+                onToggleEnabled: (row, enabled) => void toggleEnabled(row, enabled),
+            }),
+        [handleDelete, healthMap, openEdit, toggleEnabled],
+    );
 
     return (
         <main className="p-3 md:p-6">
@@ -433,7 +317,7 @@ export default function AdminModelsPage() {
                     rowKey="id"
                     loading={loading}
                     search={false}
-                    options={adminProTableOptions()}
+                    options={false}
                     cardProps={{ variant: "borderless" }}
                     headerTitle={
                         <Space wrap>
@@ -536,39 +420,14 @@ export default function AdminModelsPage() {
                     onClose={() => setBatchEditItems([])}
                     onSaved={async () => {
                         setSelectedRowKeys([]);
+                        void useConfigStore
+                            .getState()
+                            .loadPublicSettings()
+                            .catch(() => undefined);
                         await load();
                     }}
                 />
             ) : null}
-
-            <ChannelModelEditorModal
-                open={open}
-                saving={saving}
-                editing={editing}
-                form={form}
-                channels={channels}
-                capabilitySection={capabilitySection}
-                setCapabilitySection={setCapabilitySection}
-                capabilityNeedsReview={capabilityNeedsReview}
-                watchedCapability={watchedCapability}
-                watchedProtocol={watchedProtocol}
-                watchedReferenceVideoBilling={watchedReferenceVideoBilling}
-                watchedCapabilityConfigText={watchedCapabilityConfigText}
-                watchedProviderModelKey={watchedProviderModelKey}
-                protocolReleases={protocolReleases}
-                protocolReleaseOptions={protocolReleaseOptions}
-                bindableProtocols={editorBindableProtocols}
-                protocolLoading={editorBindableProtocolsQuery.isFetching}
-                protocolError={editorProtocolError}
-                requestProtocols={requestProtocols}
-                channelById={channelById}
-                token={token}
-                refreshCapabilityDefaults={refreshCapabilityDefaults}
-                onClose={() => setOpen(false)}
-                onDelete={() => void onDelete()}
-                onTestModel={() => void onTestModel()}
-                onSave={() => void onSave()}
-            />
 
             <ModelGroupOrderDialog
                 open={groupOrderOpen}

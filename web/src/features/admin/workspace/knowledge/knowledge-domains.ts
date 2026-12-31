@@ -72,14 +72,17 @@ export const KNOWLEDGE_REVIEW_STATUS_OPTIONS: Array<{ value: KnowledgeReviewStat
     { value: "rejected", label: "已拒绝" },
 ];
 
-/** 常见条目类型建议（表单允许用户自由输入扩展类型）。 */
+/** 条目类型枚举（严格对齐后端 knowledge/service/helpers.go 规范值，表单允许自由输入扩展）。 */
 export const KNOWLEDGE_ENTRY_TYPE_OPTIONS = [
-    { value: "rule", label: "rule · 规范准则" },
-    { value: "playbook", label: "playbook · 实操指南" },
-    { value: "checklist", label: "checklist · 质检清单" },
-    { value: "template", label: "template · 结构模板" },
-    { value: "reference", label: "reference · 参考样例" },
-    { value: "anti_pattern", label: "anti_pattern · 避坑禁忌" },
+    { value: "platform_rule", label: "platform_rule · 平台规则" },
+    { value: "photography", label: "photography · 产品摄影" },
+    { value: "visual_style", label: "visual_style · 视觉风格" },
+    { value: "quality_rule", label: "quality_rule · 视觉质控" },
+    { value: "layout_pattern", label: "layout_pattern · 版式排版" },
+    { value: "detail_page_pattern", label: "detail_page_pattern · 详情页结构" },
+    { value: "copywriting_pattern", label: "copywriting_pattern · 商业文案" },
+    { value: "scene_pattern", label: "scene_pattern · 场景构图" },
+    { value: "product_knowledge", label: "product_knowledge · 商品类目" },
 ];
 
 /** 常见适用平台建议标签。 */
@@ -94,11 +97,11 @@ export const KNOWLEDGE_PLATFORM_OPTIONS = [
     { value: "通用", label: "通用" },
 ];
 
-/** 可信度级别下拉选项。 */
+/** 可信度级别下拉选项（严格对齐后端 knowledge/dto/dto.go Trust* 枚举常量）。 */
 export const KNOWLEDGE_TRUST_LEVEL_OPTIONS = [
-    { value: "verified", label: "已核验（verified）" },
-    { value: "high", label: "高可信（high）" },
-    { value: "medium", label: "中等（medium）" },
+    { value: "first_party", label: "官方一手（first_party）" },
+    { value: "reviewed_community", label: "复核社区（reviewed_community）" },
+    { value: "official_taxonomy", label: "官方分类标准（official_taxonomy）" },
     { value: "community", label: "社区来源（community）" },
 ];
 

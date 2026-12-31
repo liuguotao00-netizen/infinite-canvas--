@@ -1,4 +1,5 @@
 import {
+    Activity,
     BarChart3,
     Bell,
     BookOpen,
@@ -21,6 +22,7 @@ import {
     Plug,
     Server,
     Settings,
+    Shield,
     ShieldCheck,
     ShoppingBag,
     TrendingUp,
@@ -57,6 +59,7 @@ export const ADMIN_MENU_GROUPS: AdminMenuGroup[] = [
         icon: BarChart3,
         children: [
             { key: "/admin", label: "运行总览", icon: BarChart3, title: "运行总览" },
+            { key: "/admin/model-performance", label: "模型性能", icon: Activity, title: "模型性能" },
             { key: "/admin/logs", label: "请求明细", icon: ClipboardCheck, title: "请求明细" },
             { key: "/admin/security-logs", label: "登录日志", icon: ShieldCheck, title: "登录日志" },
         ],
@@ -95,6 +98,7 @@ export const ADMIN_MENU_GROUPS: AdminMenuGroup[] = [
             { key: "/admin/channels", label: "渠道管理", icon: Plug, title: "渠道管理" },
             { key: "/admin/models", label: "模型管理", icon: Zap, title: "模型管理" },
             { key: "/admin/logical-models", label: "前台模型", icon: GitBranch, title: "前台模型" },
+            { key: "/admin/gateway-policy", label: "调度与安全策略", icon: Shield, title: "调度与安全策略" },
             { key: "/admin/plugins", label: "插件管理", icon: Network, title: "插件管理" },
             { key: "/admin/request-protocols", label: "请求协议", icon: Plug, title: "请求协议" },
         ],

@@ -54,4 +54,11 @@ describe("admin-menu", () => {
         expect(isAdminLogicalModelsPath("/admin/models")).toBe(false);
         expect(isAdminLogicalModelsPath("/admin")).toBe(false);
     });
+
+    test("运营监控包含模型性能入口，模型与渠道包含调度与安全策略入口", () => {
+        const opsGroup = ADMIN_MENU_GROUPS.find((group) => group.key === "ops-monitor");
+        expect(opsGroup?.children.some((item) => item.key === "/admin/model-performance")).toBe(true);
+        const modelGroup = ADMIN_MENU_GROUPS.find((group) => group.key === "model-channel");
+        expect(modelGroup?.children.some((item) => item.key === "/admin/gateway-policy")).toBe(true);
+    });
 });

@@ -29,6 +29,9 @@ const clearClientDiagnostics = vi.fn(() => {
 const canvasSetState = vi.fn(() => {
     calls.push("resetCanvasMemory");
 });
+const resetKnowledgeStoreForAccountSwitch = vi.fn((scope?: string) => {
+    calls.push(`resetKnowledge:${scope ?? "empty"}`);
+});
 
 vi.mock("@/shared/lib/client-diagnostics", () => ({
     clearClientDiagnostics: () => clearClientDiagnostics(),
@@ -46,6 +49,7 @@ vi.mock("@/shared/lib/indexed-db-storage", () => ({
 }));
 vi.mock("@/shared/lib/user-scope", () => ({
     captureUserSession: () => ({ scope: "guest", userId: "", version: 1, signal: new AbortController().signal }),
+    getActiveUserScope: () => "guest",
     setActiveUserScope: (...args: unknown[]) => (setActiveUserScope as (...a: unknown[]) => void)(...args),
     setAccountOperationsAccepted: vi.fn(),
     withUserScopedPersistenceSuppressed: <T,>(fn: () => T) => fn(),
@@ -59,6 +63,10 @@ vi.mock("@/shared/media/resource-blob-cache", () => ({ clearResourceBlobCache: v
 vi.mock("@/shared/stores/use-agent-skill-store", () => ({
     invalidateAgentSkillCache: vi.fn(),
     useAgentSkillStore: { setState: vi.fn() },
+}));
+vi.mock("@/shared/stores/use-knowledge-store", () => ({
+    resetKnowledgeStoreForAccountSwitch: (...args: unknown[]) =>
+        (resetKnowledgeStoreForAccountSwitch as (...a: unknown[]) => void)(...args),
 }));
 vi.mock("@/features/asset-state", () => ({
     flushAssetStorePersistence: () => flushAssetStorePersistence(),
@@ -165,6 +173,7 @@ describe("account-session 切号顺序", () => {
         expect(resetDiagnosticsIdx).toBeGreaterThan(clearIdx);
         expect(resetCanvasIdx).toBeGreaterThan(clearIdx);
         expect(canvasSetState).toHaveBeenCalledWith(expect.objectContaining({ projects: [], draftProjects: {} }));
+        expect(resetKnowledgeStoreForAccountSwitch).toHaveBeenCalled();
         // 内存清理必须在异步 flushCanvasStorePersistence 之前同步完成。
         expect(flushCanvasIdx).toBeGreaterThan(resetCanvasIdx);
         expect(flushAssetIdx).toBeGreaterThan(flushCanvasIdx);

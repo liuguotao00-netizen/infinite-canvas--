@@ -42,4 +42,32 @@ describe("LogicalModelDefaultOptionsEditor 友好标签映射", () => {
         fireEvent.click(screen.getByText("≤60fps"));
         expect(onChange).toHaveBeenCalledWith({ fpsBand: "le60" });
     });
+
+    test("视频 4 项扩展参数展示中文标签并支持布尔选项开启/关闭选择", async () => {
+        const onChange = vi.fn();
+        const spec: CapabilitySpec = {
+            version: 1,
+            capability: "video",
+            options: {
+                videoPromptExtend: { values: [true, false] },
+                videoOutputFormat: { values: ["mp4", "mov"] },
+                videoCameraFixed: { values: [true, false] },
+                videoReturnLastFrame: { values: [true, false] },
+            },
+        };
+
+        render(<LogicalModelDefaultOptionsEditor spec={spec} value={{}} onChange={onChange} />);
+
+        expect(screen.getByText("智能优化提示词")).toBeTruthy();
+        expect(screen.getByText("输出格式")).toBeTruthy();
+        expect(screen.getByText("固定镜头")).toBeTruthy();
+        expect(screen.getByText("返回尾帧")).toBeTruthy();
+
+        const comboboxes = screen.getAllByRole("combobox");
+        fireEvent.mouseDown(comboboxes[0]!);
+        expect(await screen.findByText("开启")).toBeTruthy();
+        expect(screen.getByText("关闭")).toBeTruthy();
+        fireEvent.click(screen.getByText("开启"));
+        expect(onChange).toHaveBeenCalledWith({ videoPromptExtend: "true" });
+    });
 });

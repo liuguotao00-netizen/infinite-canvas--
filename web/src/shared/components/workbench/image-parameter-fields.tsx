@@ -157,7 +157,10 @@ export function ImageParameterFields({
 }: {
     profile: ImageCapabilityConfig;
     config: ImageSettings;
-    onChange: (key: "size" | "quality" | "imageResolution" | "transparentBackground" | "count" | "imageParameters", value: string) => void;
+    onChange: (
+        key: "size" | "quality" | "imageResolution" | "transparentBackground" | "count" | "imageParameters",
+        value: string | Record<string, ImageParameterValue>,
+    ) => void;
     showCount?: boolean;
     showSize?: boolean;
     showQuality?: boolean;
@@ -166,14 +169,15 @@ export function ImageParameterFields({
     protocol?: string;
 }) {
     const preserved = preserveImageSettings(profile, config, protocol);
-    const values = {
+    const values: Record<string, ImageParameterValue | undefined> = {
         ...parseImageParameters(preserved.imageParameters),
         ...Object.fromEntries(
             (profile.parameters || [])
                 .filter((field) => imageHostControls.has(field.name))
                 .map((field) => {
                     const raw = preserved[field.name as keyof typeof preserved];
-                    return [field.name, field.type === "boolean" ? raw === "true" : field.type === "number" || field.type === "integer" ? Number(raw) : raw];
+                    const text = typeof raw === "string" ? raw : "";
+                    return [field.name, field.type === "boolean" ? text === "true" : field.type === "number" || field.type === "integer" ? Number(text) : text];
                 }),
         ),
     };
@@ -247,7 +251,7 @@ export function ImageParameterFields({
                                 const parameters = parseImageParameters(config.imageParameters);
                                 if (next === undefined) delete parameters[field.name];
                                 else parameters[field.name] = next;
-                                onChange("imageParameters", JSON.stringify(parameters));
+                                onChange("imageParameters", parameters);
                             }}
                         />
                     </div>

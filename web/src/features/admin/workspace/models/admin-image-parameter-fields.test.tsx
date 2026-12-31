@@ -3,21 +3,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./admin-capability-workspace", () => ({
-    AdminCapabilityWorkspace: ({ main }: { main: React.ReactNode }) => <div>{main}</div>,
-}));
 vi.mock("./admin-image-protocol-fields", () => ({
     AdminImageProtocolPanel: () => null,
-}));
-vi.mock("./admin-model-capability-preview", () => ({
-    AdminModelCapabilityPreview: ({ children }: { children: (theme: unknown) => React.ReactNode }) => <div>{children({})}</div>,
 }));
 vi.mock("./admin-image-parameter-editors", () => ({
     ImageParameterSchemaEditor: () => null,
     ImageParameterSizeEditor: () => null,
-}));
-vi.mock("@/shared/components/workbench/image-profile-controls", () => ({
-    ImageProfileControls: () => null,
 }));
 
 import { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";

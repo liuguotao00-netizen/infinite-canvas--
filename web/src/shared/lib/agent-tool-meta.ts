@@ -29,6 +29,11 @@ const LABELS: Record<string, { title: string; running: string; category: CanvasA
     get_generation_task: { title: "任务状态", running: "正在读取任务状态", category: "read", description: "读取指定媒体节点的生成任务状态与回执。" },
     skill_search: { title: "检索技能", running: "正在检索可用技能", category: "read", description: "按关键词在当前可用技能库中检索适用技能与附属文件索引。" },
     read_skill_file: { title: "读取技能文档", running: "正在读取技能文档", category: "read", description: "按需读取可用技能的 SKILL.md 主手册或附属参考文件。" },
+    knowledge_search: { title: "检索知识库", running: "正在检索知识库", category: "read", description: "按关键词检索系统知识库与当前用户私有知识库中的规则、风格与经验条目。" },
+    anchor_card_search: { title: "检索角色/商品卡库", running: "正在检索角色/商品卡库", category: "read", description: "检索当前用户跨画布的角色卡与商品卡资产。" },
+    place_anchor_card: { title: "放置资产卡", running: "正在放置角色/商品卡到画布", category: "write", description: "将已有跨画布角色卡或商品卡放置到当前画布以供下游生成引用。" },
+    upsert_character_card_node: { title: "保存角色卡", running: "正在保存角色卡并同步卡库", category: "write", description: "基于画布真实人物图片创建或更新角色卡，并同步跨画布角色卡库。" },
+    upsert_product_card_node: { title: "保存商品卡", running: "正在保存商品卡并同步卡库", category: "write", description: "基于画布真实商品图片创建或更新商品事实卡，同步卡库并扫描广告法风险词。" },
     set_agent_state: { title: "保存进度", running: "正在保存创作进度", category: "control", description: "保存当前创作阶段与确认进度。" },
     create_primary_script_node: { title: "主剧本节点", running: "正在创建主剧本节点", category: "write", description: "创建主剧本或总制作稿文本节点。" },
     create_text_node: { title: "文本节点", running: "正在创建文本节点", category: "write", description: "创建剧本、镜头或说明文本节点。" },
@@ -54,6 +59,11 @@ const LABELS: Record<string, { title: string; running: string; category: CanvasA
     memory_update: { title: "更新记忆", running: "正在更新长期记忆", category: "control", description: "更新长期记忆或提交记忆修改确认。" },
     memory_search: { title: "检索记忆", running: "正在检索长期记忆", category: "read", description: "按关键词检索长期记忆和历史摘要。" },
     agent_profile_read: { title: "读取长期偏好", running: "正在读取长期偏好", category: "read", description: "读取当前有效的长期偏好。" },
+    bridge_list_devices: { title: "本地设备列表", running: "正在读取本地设备", category: "read", description: "列出当前账号已绑定的本地设备、角色、标签与在线状态。" },
+    bridge_list_capabilities: { title: "本地设备能力", running: "正在读取设备能力", category: "read", description: "渐进发现指定本地设备的信任范围、目录别名与本地 MCP 工具清单。" },
+    bridge_submit_job: { title: "派发本地任务", running: "正在派发本地设备任务", category: "write", description: "向用户本地电脑派发受控执行任务，需经审批或命中白名单批授权。" },
+    bridge_get_job: { title: "本地任务状态", running: "正在查询本地任务", category: "read", description: "查询本地设备任务的执行阶段、对账状态、进度与跨机产物。" },
+    bridge_cancel_job: { title: "取消本地任务", running: "正在取消本地任务", category: "control", description: "请求取消正在排队或执行的本地设备任务。" },
 };
 
 export function hasCanvasAgentToolPresentation(name: string): boolean {

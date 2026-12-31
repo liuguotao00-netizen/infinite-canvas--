@@ -7,6 +7,7 @@ import { lazy } from "react";
 export const AdminLayout = lazy(() => import("./workspace/layout"));
 
 export const AdminHomePage = lazy(() => import("./workspace/page"));
+export const AdminModelPerformancePage = lazy(() => import("./workspace/model-performance/page"));
 export const AdminLogsPage = lazy(() => import("./workspace/logs/page"));
 export const AdminSecurityLogsPage = lazy(() => import("./workspace/security-logs/page"));
 export const AdminUsersPage = lazy(() => import("./workspace/users/page"));
@@ -22,7 +23,9 @@ export const AdminStorageResourcesPage = lazy(() => import("./workspace/storage-
 export const AdminRuntimePolicyPage = lazy(() => import("./workspace/runtime-policy/page"));
 export const AdminOffloadJobsPage = lazy(() => import("./workspace/offload-jobs/page"));
 export const AdminChannelsPage = lazy(() => import("./workspace/channels/page"));
+export const AdminGatewayPolicyPage = lazy(() => import("./workspace/gateway-policy/page"));
 export const AdminModelsPage = lazy(() => import("./workspace/models/page"));
+export const AdminModelDetailPage = lazy(() => import("./workspace/models/detail-page"));
 export const AdminLogicalModelsPage = lazy(() => import("./workspace/logical-models/page"));
 export const AdminPluginsPage = lazy(() => import("./workspace/plugins/page"));
 export const AdminRequestProtocolsPage = lazy(() => import("./workspace/request-protocols/page"));

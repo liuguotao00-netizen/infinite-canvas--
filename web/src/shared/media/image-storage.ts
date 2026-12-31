@@ -10,7 +10,7 @@ import { getActiveUserScope } from "@/shared/lib/user-scope";
 import { clearPublicStorageConfigCache, fetchPublicStorageConfig, type PublicStorageConfig } from "@/shared/api/storage-config";
 import { createAbortError, requestBlob, requestResponse } from "@/shared/api/client";
 import { uploadBlobViaServer } from "@/shared/media/chunk-upload";
-import { resourceIdFromStorageKey } from "@/shared/api/resources";
+import { isResourceUrl, resolveResourceUrl, resourceIdFromStorageKey } from "@/shared/api/resources";
 import { blobToDataUrl, collectImageStorageKeys, getProxyUrl, isComfyImageSource, isLocalImageSource } from "@/shared/media/image-storage-utils";
 export { collectImageStorageKeys, getProxyUrl } from "@/shared/media/image-storage-utils";
 
@@ -467,7 +467,6 @@ export function clearStorageConfigCache() {
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     if (storageKey.startsWith("resource:")) {
-        const { resolveResourceUrl, isResourceUrl } = await import("@/shared/api/resources");
         if (fallback && !fallback.startsWith("blob:") && (isResourceUrl(fallback) || fallback.startsWith("http"))) return fallback;
         return resolveResourceUrl(storageKey, fallback) || fallback;
     }

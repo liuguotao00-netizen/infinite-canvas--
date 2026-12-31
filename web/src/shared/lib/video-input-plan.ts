@@ -26,6 +26,34 @@ export type VideoReferenceLimitSet = {
     audioMaxDurationMs: number;
 };
 
+/** 开启服务端图片自动压缩时，可压缩位图（PNG/JPEG/WebP）的前端单图拦截上限（与后端 32MiB 解码上限严格一致）。 */
+const COMPRESSIBLE_IMAGE_MAX_BYTES = 32 * 1024 * 1024;
+
+const COMPRESSIBLE_IMAGE_MIME_SET = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp"]);
+const COMPRESSIBLE_IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+
+/** 判断图片是否为服务端支持无损扶正与自动压缩的位图格式（PNG/JPEG/WebP）。 */
+function isCompressibleBitmapImage(mimeType?: string, fileName?: string): boolean {
+    const normalizedMime = String(mimeType || "").trim().toLowerCase().split(";", 1)[0];
+    if (normalizedMime) return COMPRESSIBLE_IMAGE_MIME_SET.has(normalizedMime);
+    const name = String(fileName || "").trim();
+    return Boolean(name && COMPRESSIBLE_IMAGE_EXT_RE.test(name));
+}
+
+/** 计算单张参考图的有效字节上限：服务端开启压缩且为可压缩位图时放宽至 32MiB（与模型上限取较大值）。 */
+export function effectiveVideoReferenceImageMaxBytes(
+    modelMaxBytes: number,
+    mimeType: string | undefined,
+    fileName: string | undefined,
+    imageCompressEnabled: boolean,
+): number {
+    const base = modelMaxBytes > 0 ? modelMaxBytes : GENERIC_VIDEO_REFERENCE_LIMITS.imageMaxBytes;
+    if (imageCompressEnabled && isCompressibleBitmapImage(mimeType, fileName)) {
+        return Math.max(base, COMPRESSIBLE_IMAGE_MAX_BYTES);
+    }
+    return base;
+}
+
 export const GENERIC_VIDEO_REFERENCE_LIMITS: VideoReferenceLimitSet = {
     images: 10,
     videos: 3,
@@ -72,6 +100,8 @@ type VideoInputPlanOptions = {
     operation?: string;
     /** 显式指定工作流渠道，避免画布与工作台重复判断协议。 */
     workflow?: boolean;
+    /** 是否开启服务端图片自动压缩（开启时 PNG/JPEG/WebP 单图门槛放宽至 32MiB）。 */
+    imageCompressEnabled?: boolean;
 };
 
 type VideoEffectiveRefs = {
@@ -98,6 +128,8 @@ export type VideoInputPlan = {
     modeLimit: CatalogVideoModeLimit | undefined;
     support: VideoOperationInputSupport;
     modelLimits: VideoReferenceLimitSet;
+    /** 是否已联动服务端图片自动压缩策略。 */
+    imageCompressEnabled: boolean;
     /** 模式与模型上限交集（图片总数，首尾帧计入）。 */
     imageLimit: number;
     effective: VideoEffectiveRefs;
@@ -197,6 +229,7 @@ export function planVideoInput(config: AiConfig, model: string, refs: VideoInput
     const modeLimit = selectedOperation ? capability?.modeLimits?.[selectedOperation] : undefined;
     const support = videoInputSupportFor(capability, selectedOperation, workflowSelected);
     const modelLimits = videoReferenceLimitsFor(config, model);
+    const imageCompressEnabled = options.imageCompressEnabled ?? Boolean(config.imageCompressEnabled);
     const imageLimit = videoOperationImageLimit(capability, selectedOperation, modelLimits.images);
 
     const imageDeduped = dedupeRefs(refs.references || []);
@@ -264,6 +297,7 @@ export function planVideoInput(config: AiConfig, model: string, refs: VideoInput
         modeLimit,
         support,
         modelLimits,
+        imageCompressEnabled,
         imageLimit,
         effective,
         unused,
@@ -277,13 +311,28 @@ export function planVideoInput(config: AiConfig, model: string, refs: VideoInput
     };
 }
 
-/** 提交前校验：与规范输入一致，不截断、不静默丢弃。 */
-export function validateVideoInput(plan: VideoInputPlan): string[] {
+/** 提交前校验：与规范输入一致，不截断、不静默丢弃；联动服务端图片压缩开关放宽可压缩位图上限至 32MiB。 */
+export function validateVideoInput(
+    plan: VideoInputPlan,
+    options?: { imageCompressEnabled?: boolean },
+): string[] {
     const errors = [...plan.validationErrors];
     const limits = plan.modelLimits;
-    const oversizedImage = [...plan.effective.references, ...(!plan.effective.firstFrame ? [] : [plan.effective.firstFrame]), ...(!plan.effective.lastFrame ? [] : [plan.effective.lastFrame])]
-        .find((item) => item.bytes && item.bytes > limits.imageMaxBytes);
-    if (oversizedImage) errors.push(`参考图超过 ${Math.round(limits.imageMaxBytes / 1024 / 1024)}MB`);
+    const imageCompressEnabled = options?.imageCompressEnabled ?? plan.imageCompressEnabled;
+    const effectiveImages = [
+        ...plan.effective.references,
+        ...(plan.effective.firstFrame ? [plan.effective.firstFrame] : []),
+        ...(plan.effective.lastFrame ? [plan.effective.lastFrame] : []),
+    ];
+    for (const item of effectiveImages) {
+        if (!item.bytes) continue;
+        const maxBytes = effectiveVideoReferenceImageMaxBytes(limits.imageMaxBytes, item.type, item.name, imageCompressEnabled);
+        if (item.bytes > maxBytes) {
+            const nameHint = item.name ? `「${item.name}」` : "";
+            errors.push(`参考图${nameHint}超过 ${Math.round(maxBytes / 1024 / 1024)}MB`);
+            break;
+        }
+    }
     const oversizedVideo = plan.effective.videoReferences.find((item) => item.bytes && item.bytes > limits.videoMaxBytes);
     if (oversizedVideo) errors.push(`参考视频超过 ${Math.round(limits.videoMaxBytes / 1024 / 1024)}MB`);
     if (limits.maxDurationMs) {

@@ -56,6 +56,7 @@ export type AdminPublicSiteSettings = {
     homeBanners: AdminSiteHomeBanner[];
 };
 
+/** 管理端公开设置子域（GET/POST /api/admin/settings/public）纯粹 4 键 DTO（不含前台只读 generationPolicy）。 */
 export type AdminPublicSettings = {
     modelChannel: AdminPublicModelChannelSettings;
     auth: {
@@ -63,14 +64,21 @@ export type AdminPublicSettings = {
         sms: { enabled: boolean };
         legal: { termsUrl: string; privacyUrl: string };
     };
+    site?: AdminPublicSiteSettings;
     features?: {
         creditsEnabled: boolean;
         frontendModelsEnabled?: boolean;
         pluginCenterEnabled?: boolean;
         systemPluginsVisibleToUsers?: boolean;
+        localBridgeEnabled?: boolean;
     };
 };
 
+/** 前台公开设置（GET /api/settings）完整 5 键投影（在管理端 4 键基础上追加只读 generationPolicy）。 */
 export type PublicSettings = AdminPublicSettings & {
     site: AdminPublicSiteSettings;
+    /** 生成前置策略只读公开投影（服务端真相源，用于前端对齐参考图压缩与上传阈值）。 */
+    generationPolicy?: {
+        imageCompressEnabled: boolean;
+    };
 };

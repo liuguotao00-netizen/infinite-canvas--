@@ -50,6 +50,7 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
             colorLinkHover: color.primaryHover,
             colorLinkActive: color.primary,
             colorTextLightSolid: color.primaryText,
+            ...(dark ? { colorBgContainer: "#16161a", colorBgElevated: "#16161a" } : {}),
         },
         components: {
             Button: {

@@ -1,4 +1,3 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Card, Col, Flex, Input, Modal, Row, Select, Space, Statistic, Tag, Tooltip, Typography } from "antd";
@@ -307,7 +306,7 @@ export default function AdminStorageResourcesPage() {
                     <ProTable<AdminStorageObject>
                         rowKey="id"
                         search={false}
-                        options={adminProTableOptions()}
+                        options={false}
                         loading={loading}
                         columns={columns}
                         dataSource={items}

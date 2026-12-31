@@ -70,6 +70,10 @@ export function buildDisplayConfig(config: AiConfig, model: string): GenerationL
         videoElementList: normalizeKlingElementList(config.videoElementList),
         videoGenerateAudio: config.videoGenerateAudio,
         videoWatermark: config.videoWatermark,
+        videoPromptExtend: config.videoPromptExtend,
+        videoOutputFormat: config.videoOutputFormat,
+        videoCameraFixed: config.videoCameraFixed,
+        videoReturnLastFrame: config.videoReturnLastFrame,
         videoCharacterOrientation: normalizeCharacterOrientation(config.videoCharacterOrientation),
     };
 }

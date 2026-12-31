@@ -1,10 +1,11 @@
 import { LoaderCircle, Sparkles, Trash2 } from "lucide-react";
-import { type CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { Image } from "antd";
 import { CompactOptionBar } from "@/features/workbench/components/compact-option-select";
 import { ImageCompactOptions } from "@/features/workbench/components/image-compact-options";
 import { MediaUploadZone, type MediaUploadCount } from "@/features/workbench/components/media-upload-zone";
 import { ModelPicker } from "@/shared/components/workbench/model-picker";
+import { WorkflowCustomFieldsPopover } from "@/shared/components/workbench/workflow-custom-fields-popover";
 import { ImagePromptSettings } from "@/features/workbench/components/image-prompt-settings";
 import { WorkbenchPromptInput } from "@/features/workbench/components/workbench-prompt-input";
 import { useResourceAccessUrl } from "@/shared/hooks/use-resource-access-url";
@@ -12,7 +13,8 @@ import { CreditSymbol } from "@/shared/constant/credits";
 import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
 import { applyModelSelection, modelRequestOptions } from "@/shared/lib/model-selection";
-import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { UpdateAiConfig } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { imageUsesWorkflowProvider } from "@/features/workbench/services/generation-history/image-history";
@@ -52,6 +54,12 @@ export function WorkbenchPanel({
     uploadingCount: number;
 }) {
     const workflowModel = imageUsesWorkflowProvider(config, model);
+    const customWorkflowFields = useMemo(() => {
+        if (!workflowModel) return [];
+        const channelId = config.imageChannelId || channelIdForActiveModel({ ...config, model, imageModel: model });
+        const cost = catalogModelCostFor(config, model, channelId);
+        return getCustomExposedWorkflowFields(cost?.capabilityConfig);
+    }, [config, model, workflowModel]);
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
     const maxReferenceImages = Math.max(0, Number(mergedImageCapabilityConfig(config, model)?.references?.maxImages) || 0);
     const uploadCounts: MediaUploadCount[] =
@@ -132,10 +140,24 @@ export function WorkbenchPanel({
                     <WorkbenchPromptInput
                         value={prompt}
                         onChange={onPromptChange}
-                        placeholder="描述画面主体、风格、构图、光线和用途"
+                        placeholder={
+                            workflowModel
+                                ? "可选补充提示词（若工作流已内置默认正向词可直接留空生成）"
+                                : "描述画面主体、风格、构图、光线和用途"
+                        }
                         onOpenPromptLibrary={onOpenPromptLibrary}
                         onOpenAssetPicker={onOpenAssetPicker}
                     />
+                    {workflowModel && customWorkflowFields.length > 0 ? (
+                        <div className="flex items-center">
+                            <WorkflowCustomFieldsPopover
+                                fields={customWorkflowFields}
+                                values={config.workflowFieldValues}
+                                placement="topLeft"
+                                onChange={(workflowFieldValues) => updateConfig("workflowFieldValues", workflowFieldValues)}
+                            />
+                        </div>
+                    ) : null}
                     <ImagePromptSettings config={config} model={model} updateConfig={updateConfig} />
                 </div>
             </div>

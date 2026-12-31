@@ -70,7 +70,8 @@ export type GenerationLog = {
 export type GenerationLogConfig = Pick<
     AiConfig,
     "model" | "imageModel" | "activeChannelId" | "imageChannelId" | "quality" | "size" | "count"
->;
+> &
+    Partial<Pick<AiConfig, "imageResolution" | "imageParameters" | "imageOutputFormat" | "workflowFieldValues">>;
 export type RequestSnapshot = { text: string; requestConfig: AiConfig; displayConfig: GenerationLogConfig; references: ReferenceImage[]; workflow?: boolean };
 export type GenerationCategory = { id: string; name: string; createdAt: number };
 export type ResultViewMode = "all" | "category";

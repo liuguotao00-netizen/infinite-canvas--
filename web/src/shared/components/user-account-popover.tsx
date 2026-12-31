@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { App, Avatar, Popover } from "antd";
-import { LogOut, ScrollText, Shield, UserRound } from "lucide-react";
+import { Laptop, LogOut, ScrollText, Shield, UserRound } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 
@@ -10,6 +10,7 @@ import { useUserStorageUsage } from "@/shared/hooks/use-user-storage-usage";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { formatStorageBytes } from "@/shared/lib/storage-format";
 import { cn } from "@/shared/lib/utils";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useThemeStore } from "@/shared/stores/use-theme-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
@@ -27,6 +28,7 @@ export function UserAccountPopover({ variant = "default" }: UserAccountPopoverPr
     const theme = useThemeStore((state) => state.theme);
     const user = useUserStore((state) => state.user);
     const logout = useUserStore((state) => state.clearSession);
+    const localBridgeEnabled = useConfigStore((state) => state.publicSettings?.features?.localBridgeEnabled === true);
     const [open, setOpen] = useState(false);
 
     const { usage: storageUsage, loading: storageLoading } = useUserStorageUsage(open);
@@ -151,6 +153,17 @@ export function UserAccountPopover({ variant = "default" }: UserAccountPopoverPr
                     <UserRound className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" />
                     <span className="flex-1 truncate">个人信息</span>
                 </Link>
+
+                {localBridgeEnabled ? (
+                    <Link
+                        to="/bridge"
+                        onClick={close}
+                        className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] !text-zinc-700 transition-colors hover:!bg-zinc-100 hover:!text-zinc-950 dark:!text-zinc-300 dark:hover:!bg-zinc-800/70 dark:hover:!text-zinc-50"
+                    >
+                        <Laptop className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" />
+                        <span className="flex-1 truncate">本地连接</span>
+                    </Link>
+                ) : null}
 
                 <Link
                     to="/account/version"

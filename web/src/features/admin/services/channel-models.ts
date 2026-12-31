@@ -300,15 +300,6 @@ export type ChannelCatalogDiff = {
     previousReadAt?: string;
 };
 
-type AdminChannelModelImportResult = {
-    models: string[];
-    added: number;
-};
-
 export async function fetchAdminChannelCatalog(channelId: string, signal?: AbortSignal) {
     return apiPost<ChannelCatalogDiff>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/fetch`, {}, signal);
-}
-
-export async function importAdminChannelModels(channelId: string, models: string[]) {
-    return apiPost<AdminChannelModelImportResult>(`/api/admin/channels/${encodeURIComponent(channelId)}/models/import`, { models });
 }

@@ -15,6 +15,16 @@ type ManifestOperation = {
     path?: string;
 };
 
+type ManifestParameterSpec = {
+    name?: string;
+    type?: string;
+    required?: boolean;
+    mapping?: string;
+    binding?: string;
+    label?: string;
+    description?: string;
+};
+
 type ManifestProvider = {
     id?: string;
     label?: string;
@@ -24,8 +34,8 @@ type ManifestProvider = {
     create?: ManifestOperation;
     agent?: ManifestOperation;
     poll?: ManifestOperation;
-    parameters?: Array<{ name?: string; type?: string; required?: boolean; mapping?: string; description?: string }>;
-    imageParameters?: Array<{ name?: string; type?: string; required?: boolean; mapping?: string; description?: string }>;
+    parameters?: ManifestParameterSpec[];
+    imageParameters?: ManifestParameterSpec[];
 };
 
 const permissionLabels: Record<string, string> = {
@@ -163,8 +173,8 @@ function unifiedMappingTable(
     const rows = items.map((item) => {
         const name = item.name || "—";
         const type = item.type || "—";
-        const mapping = item.mapping || "—";
-        const desc = item.description || "—";
+        const mapping = item.mapping || item.binding || "—";
+        const desc = item.description || item.label || "—";
         return `| \`${name}\` | ${type} | ${yesNo(item.required)} | ${mapping} | ${desc} |`;
     });
     return [

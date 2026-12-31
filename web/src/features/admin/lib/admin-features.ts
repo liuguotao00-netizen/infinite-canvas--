@@ -12,5 +12,6 @@ export function normalizeAdminFeatures(features: FeatureAvailability): FeatureAv
         frontendModelsEnabled: features.frontendModelsEnabled ?? false,
         pluginCenterEnabled: features.pluginCenterEnabled ?? false,
         systemPluginsVisibleToUsers: features.systemPluginsVisibleToUsers ?? true,
+        localBridgeEnabled: features.localBridgeEnabled ?? false,
     };
 }

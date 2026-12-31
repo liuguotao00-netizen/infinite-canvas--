@@ -1,5 +1,5 @@
 import { apiDelete, apiGet, apiPatch, apiPost, parseApiEnvelope, requestResponse } from "@/shared/api/client";
-import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { channelIdForActiveModel, logicalModelIDForConfig, PUBLIC_LOGICAL_CHANNEL_ID, type AiConfig } from "@/shared/lib/model-config-pure";
 
 export type UserVoiceSourceType = "favorite" | "designed" | "cloned" | "reference";
 
@@ -68,13 +68,19 @@ export async function designMiniMaxVoice(
     input: { model: string; prompt: string; previewText?: string; voiceId?: string },
 ): Promise<{ voiceId: string; trialAudioHex?: string }> {
     const channelId = channelIdForActiveModel({ ...config, model: input.model, audioModel: input.model });
+    const logicalModelId = logicalModelIDForConfig(config, input.model, channelId);
+    const systemChannelId = channelId && channelId !== PUBLIC_LOGICAL_CHANNEL_ID ? channelId : "";
     const response = await requestResponse("/api/v1/tts/voices/design", {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
-            ...(channelId ? { "X-Model-Channel-ID": channelId } : {}),
+            ...(systemChannelId ? { "X-Model-Channel-ID": systemChannelId } : {}),
         },
-        body: JSON.stringify(input),
+        body: JSON.stringify({
+            ...input,
+            ...(systemChannelId ? { channelId: systemChannelId } : {}),
+            ...(logicalModelId ? { logicalModelId } : {}),
+        }),
     });
     const payload = await parseApiEnvelope<MiniMaxVoiceDesignResponse>(response);
     if (payload.base_resp?.status_code) {
@@ -83,4 +89,53 @@ export async function designMiniMaxVoice(
     const voiceId = payload.voice_id?.trim() || "";
     if (!voiceId) throw new Error("上游未返回有效的音色 ID");
     return { voiceId, trialAudioHex: payload.trial_audio || undefined };
+}
+
+type MiniMaxVoiceCloneResponse = {
+    voice_id?: string;
+    demo_audio?: string;
+    base_resp?: { status_code?: number; status_msg?: string };
+};
+
+type CloneMiniMaxVoiceInput = {
+    model: string;
+    /** 站内参考音频资源键（resource:<id>），由后端用同一把渠道 API Key 先上传 /v1/files/upload 再复刻。 */
+    sampleResourceKey?: string;
+    /** 或直接传已上传上游的 fileId。 */
+    fileId?: string;
+    /** 可选目标音色 ID，留空由后端自动生成 vc_<uuid>。 */
+    voiceId?: string;
+    /** 可选试听台词文本。 */
+    text?: string;
+    needNoiseReduction?: boolean;
+    needVolumeNormalization?: boolean;
+};
+
+/** 调用后端 MiniMax 代理一键复刻专属音色（支持传站内 sampleResourceKey 实现同 Key 上传+复刻一条龙）。 */
+export async function cloneMiniMaxVoice(
+    config: AiConfig,
+    input: CloneMiniMaxVoiceInput,
+): Promise<{ voiceId: string; demoAudio?: string }> {
+    const channelId = channelIdForActiveModel({ ...config, model: input.model, audioModel: input.model });
+    const logicalModelId = logicalModelIDForConfig(config, input.model, channelId);
+    const systemChannelId = channelId && channelId !== PUBLIC_LOGICAL_CHANNEL_ID ? channelId : "";
+    const response = await requestResponse("/api/v1/tts/voices/clone", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            ...(systemChannelId ? { "X-Model-Channel-ID": systemChannelId } : {}),
+        },
+        body: JSON.stringify({
+            ...input,
+            ...(systemChannelId ? { channelId: systemChannelId } : {}),
+            ...(logicalModelId ? { logicalModelId } : {}),
+        }),
+    });
+    const payload = await parseApiEnvelope<MiniMaxVoiceCloneResponse>(response);
+    if (payload.base_resp?.status_code) {
+        throw new Error(payload.base_resp.status_msg || "MiniMax 音色复刻失败");
+    }
+    const voiceId = payload.voice_id?.trim() || input.voiceId?.trim() || "";
+    if (!voiceId) throw new Error("上游未返回有效的复刻音色 ID");
+    return { voiceId, demoAudio: payload.demo_audio || undefined };
 }

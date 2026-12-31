@@ -4,6 +4,7 @@ import type {
     CanvasMediaVersion,
     CanvasVideoReferenceMode,
 } from "./canvas-media-version";
+import type { ImageParameterValue } from "./image-capability";
 import type { MediaRecipe } from "./media-recipe";
 
 export type Position = {
@@ -15,6 +16,9 @@ export enum CanvasNodeType {
     Image = "image",
     Panorama = "panorama",
     Text = "text",
+    Note = "note",
+    Character = "character",
+    Product = "product",
     Config = "config",
     Video = "video",
     Audio = "audio",
@@ -23,6 +27,82 @@ export enum CanvasNodeType {
     Director = "director",
     Group = "group",
 }
+
+/** 卡片与跨画布独立卡库之间的同步策略：pinned 保持画布锁定快照，follow 允许提示并拉取新版。 */
+export type CanvasCardSyncPolicy = "pinned" | "follow";
+
+/** 角色卡单套服装定妆照与造型描述。 */
+export type CanvasCharacterOutfit = {
+    id: string;
+    label: string;
+    storageKey?: string;
+    previewUrl?: string;
+    prompt?: string;
+};
+
+/** 画布角色/模特档案卡结构化数据（与后端 character_cards.definition_json 对齐）。 */
+export type CanvasCharacterCardData = {
+    name: string;
+    role?: string;
+    /** 角色别名列表（剧本/分镜提及同一角色时的别名映射）。 */
+    aliases?: string[];
+    /** 角色性别（如：女 / 男 / 中性 / 虚构）。 */
+    gender?: string;
+    /** 角色年龄段（如：青年 18-29岁）。 */
+    age?: string;
+    /** 性格气质描述。 */
+    personality?: string;
+    appearance?: string;
+    bodyStyle?: string;
+    /** 默认服装造型描述（当前未选特定造型说明时回退使用）。 */
+    clothing?: string;
+    /** 标志道具 / 随身物品。 */
+    props?: string;
+    consistencyLock?: string;
+    /** 三视图 / 多角度生成补充要求。 */
+    multiViewPrompt?: string;
+    /** 声音画像：语言与口音。 */
+    voiceLanguage?: string;
+    /** 声音画像：声音年龄感。 */
+    voiceAge?: string;
+    /** 声音画像：音色气质。 */
+    voiceTimbre?: string;
+    voiceId?: string;
+    voiceName?: string;
+    voiceSampleResourceKey?: string;
+    voiceSampleUrl?: string;
+    selectedOutfitId?: string;
+    outfits: CanvasCharacterOutfit[];
+};
+
+/** 商品卡单张实拍图/抠图槽位的角度枚举（cutout 为透明底主体槽位）。 */
+export type CanvasProductImageAngle = "cutout" | "front" | "side" | "back" | "detail" | "packaging" | "scene";
+
+/** 商品卡单张图片条目。 */
+export type CanvasProductImage = {
+    id: string;
+    angle: CanvasProductImageAngle;
+    label?: string;
+    storageKey?: string;
+    previewUrl?: string;
+};
+
+/** 画布商品/SKU 事实卡结构化数据（与后端 product_cards.definition_json 对齐）。 */
+export type CanvasProductCardData = {
+    name: string;
+    /** 外观视觉锁定锚点词（配色、材质、结构、Logo 位置等，强注入下游视觉生成）。 */
+    visualAnchor?: string;
+    /** 已核对规格与配件清单。 */
+    verifiedSpecs?: string;
+    /** 核心卖点列表（商品卡弹窗内实时过广告法违禁词检测）。 */
+    sellingPoints: string[];
+    /** 禁止 AI 编造的声明/功效提醒。 */
+    avoidClaims?: string;
+    /** 当前勾选参与下游视觉生成的商品图片 ID 顺序列表。 */
+    activeImageIds: string[];
+    /** 商品实拍与透明主体图片集合（最多 5 张）。 */
+    images: CanvasProductImage[];
+};
 
 /** 实时调色参数（单位与 CSS filter 一致：百分比 / 度）。 */
 export type CanvasColorGrade = {
@@ -103,6 +183,7 @@ export type CanvasGroupAccentColor = "blue" | "green" | "violet" | "amber" | "ro
 
 /** 分组折叠态视觉文件夹皮肤（默认硬切为 glass 视觉文件夹，compact 为 56px 紧凑条）。 */
 export type CanvasGroupFolderStyle = "glass" | "stacked" | "cinema" | "paper" | "midnight" | "compact";
+type CanvasGroupKind = "frame" | "stack";
 
 export type CameraControlOptions = {
     enabled: boolean;
@@ -239,9 +320,13 @@ export type CanvasNodeMetadata = {
     /** 纯预览地址：仅用于展示/全屏预览，不代表可播放或可处理原件。 */
     previewContent?: string;
     groupId?: string;
+    /** 分组容器形态：frame 为区域画框（默认），stack 为紧凑卡叠。 */
+    groupKind?: CanvasGroupKind;
+    /** 堆叠内成员有序序号（0 为封面首张，仅 stack 内成员节点使用）。 */
+    stackOrder?: number;
     /** 分组节点折叠态标记：折叠时仅隐藏组内子节点渲染与连线，绝不修改或删除子节点数据。 */
     collapsed?: boolean;
-    /** 分组节点 7 色语义背板配色。 */
+    /** 分组/便笺 7 色语义配色。 */
     accentColor?: CanvasGroupAccentColor;
     /** 分组折叠态视觉文件夹外观皮肤。 */
     groupFolderStyle?: CanvasGroupFolderStyle;
@@ -265,7 +350,10 @@ export type CanvasNodeMetadata = {
     size?: string;
     quality?: string;
     imageResolution?: string;
-    imageParameters?: string;
+    /** 强类型声明式图片参数字典（兼容读取历史序列化 JSON 字符串，新建与保存统一写对象）。 */
+    imageParameters?: Record<string, ImageParameterValue> | string;
+    /** 工作流自定义暴露字段值（键名为 `field:<nodeId>:<fieldName>`）。 */
+    workflowFieldValues?: Record<string, unknown>;
     transparentBackground?: string;
     imageOutputFormat?: string;
     count?: number;
@@ -276,6 +364,10 @@ export type CanvasNodeMetadata = {
     generateAudio?: string;
     characterOrientation?: string;
     watermark?: string;
+    videoPromptExtend?: string;
+    videoOutputFormat?: string;
+    videoCameraFixed?: string;
+    videoReturnLastFrame?: string;
     /** 视频处理输出帧率设置，存具体整数帧率字符串（如 "24"/"30"/"60"）或报价档位（le30/le60/le120）。 */
     fpsBand?: string;
     audioVoice?: string;
@@ -302,6 +394,8 @@ export type CanvasNodeMetadata = {
     imageLayerWorkflow?: CanvasImageLayerWorkflow;
     experimentalLayerPlan?: CanvasExperimentalLayerPlan;
     referenceAudioNodeId?: string;
+    /** 结构化音频槽位标记：当参考音频来自上游角色卡绑定音色时显式标注。 */
+    referenceAudioSlot?: "character-voice";
     references?: string[];
     /** 标注区域编辑持久化蒙版 storageKey。 */
     mask?: string;
@@ -323,7 +417,17 @@ export type CanvasNodeMetadata = {
     assetCategory?: AssetCategory;
     assetTags?: string[];
     originalFileName?: string;
-    workflowKind?: "character" | "scene" | "styleboard" | "portrait-texture" | string;
+    workflowKind?: "scene" | "styleboard" | "portrait-texture" | string;
+    /** 角色卡节点结构化档案（仅 CanvasNodeType.Character 使用）。 */
+    characterCard?: CanvasCharacterCardData;
+    /** 商品卡节点结构化档案（仅 CanvasNodeType.Product 使用）。 */
+    productCard?: CanvasProductCardData;
+    /** 关联的跨画布独立卡库 ID（分享/跨账号克隆时剥离）。 */
+    sourceCardId?: string;
+    /** 当前画布卡片快照对应的卡库乐观锁版本。 */
+    sourceCardRevision?: number;
+    /** 与卡库的同步策略（默认 pinned 锁定当前画布快照）。 */
+    cardSyncPolicy?: CanvasCardSyncPolicy;
     /** 人像质感微调 5 维参数。 */
     portraitTexture?: CanvasPortraitTextureSettings;
     /** 表情精调局部重绘与像素融合元数据。 */
@@ -363,7 +467,11 @@ export type CanvasNodeMetadata = {
     subtitleEntries?: CanvasSubtitleEntry[];
     subtitleStyle?: CanvasSubtitleStyle;
     firstFrameNodeId?: string;
+    /** 当首帧来自多图商品卡时，显式记录所选图片条目 ID。 */
+    firstFrameSlotId?: string;
     lastFrameNodeId?: string;
+    /** 当尾帧来自多图商品卡时，显式记录所选图片条目 ID。 */
+    lastFrameSlotId?: string;
     videoReferenceMode?: CanvasVideoReferenceMode;
     videoEditOperation?: string;
     multiShot?: string;
@@ -434,6 +542,9 @@ export type CanvasNodeData =
     | CanvasNodeOfType<CanvasNodeType.Image>
     | CanvasNodeOfType<CanvasNodeType.Panorama>
     | CanvasNodeOfType<CanvasNodeType.Text>
+    | CanvasNodeOfType<CanvasNodeType.Note>
+    | CanvasNodeOfType<CanvasNodeType.Character>
+    | CanvasNodeOfType<CanvasNodeType.Product>
     | CanvasNodeOfType<CanvasNodeType.Config>
     | CanvasNodeOfType<CanvasNodeType.Video>
     | CanvasNodeOfType<CanvasNodeType.Audio>

@@ -1,6 +1,7 @@
 
 import { requestResponse } from "@/shared/api/client";
 import { readFileAsDataUrl } from "@/shared/lib/image-utils";
+import { uploadMediaFile } from "@/shared/media/file-storage";
 import { createGenerationTask, getGenerationTask, mediaFromGenerationTask, withTaskProvider, type CreateTaskBody, type CreateTaskResult, type GenerationTask } from "@/shared/api/generation-task/generation-task";
 import { logicalModelIDForConfig, type AiConfig } from "@/shared/lib/model-config-pure";
 import { generationTaskCompletedStatus, generationTaskFailedStatus, generationTaskStoppedStatus } from "@/shared/lib/generation-task-status";
@@ -30,6 +31,10 @@ type WorkflowRunInput = {
     vquality?: string;
     videoGenerateAudio?: boolean;
     videoWatermark?: boolean;
+    videoPromptExtend?: string;
+    videoOutputFormat?: string;
+    videoCameraFixed?: string;
+    videoReturnLastFrame?: string;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: number;
@@ -124,6 +129,10 @@ function generationInput(input: WorkflowRunInput): Record<string, unknown> {
     assign("vquality", input.vquality);
     if (typeof input.videoGenerateAudio === "boolean") body.videoGenerateAudio = input.videoGenerateAudio;
     if (typeof input.videoWatermark === "boolean") body.videoWatermark = input.videoWatermark;
+    assign("videoPromptExtend", input.videoPromptExtend);
+    assign("videoOutputFormat", input.videoOutputFormat);
+    assign("videoCameraFixed", input.videoCameraFixed);
+    assign("videoReturnLastFrame", input.videoReturnLastFrame);
     assign("audioVoice", input.audioVoice);
     assign("audioFormat", input.audioFormat);
     if (typeof input.audioSpeed === "number") body.audioSpeed = input.audioSpeed;
@@ -227,43 +236,28 @@ export async function getWorkflowTask(id: string, signal?: AbortSignal) {
 }
 
 export { comfyOutputStorageKey } from "@/shared/lib/comfy-storage-key";
+export { buildWorkflowFieldValuesPayload, getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 
-/** ComfyUI 本机 Bridge 地址：显式环境变量优先；仅本机 localhost 开发环境回退默认端口，生产不硬编码内网地址。 */
-function comfyBridgeBaseUrl() {
-    const configured = import.meta.env.VITE_COMFY_BRIDGE_URL?.trim();
-    if (configured) return configured.replace(/\/+$/, "");
-    if (typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) return "http://127.0.0.1:8189";
-    return "";
-}
-
-function isComfyLocalMediaUrl(url: string) {
-    try {
-        const parsed = new URL(url);
-        return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && (parsed.port === "8188" || parsed.port === "8189");
-    } catch {
-        return false;
-    }
-}
-
-
-
-/** 运行工作流任务：使用 p-retry 固定间隔轮询，AbortSignal 立即取消。 */
-
-
-export async function workflowMediaSource(url: string, provider?: "runninghub" | "comfyui"): Promise<string> {
-    const comfy = provider === "comfyui" || isComfyLocalMediaUrl(url);
-    if (/^https:\/\//i.test(url) || (!comfy && url.startsWith("data:"))) return url;
+/**
+ * 规范化工作流参考素材地址：
+ * - 已是公开 HTTPS 地址直接透传；
+ * - 本地 blob/相对路径/data URL 统一优先经平台资源上传接口换取云端 HTTPS URL，
+ *   上传不可用或未返回 HTTPS 地址时安全回退为合法 data URL（不再直连任何本机 :8189 端口）。
+ */
+export async function workflowMediaSource(url: string, _provider?: "runninghub" | "comfyui"): Promise<string> {
+    if (/^https:\/\//i.test(url)) return url;
     if (!url) throw new Error("工作流素材地址为空");
     const response = await requestResponse(url);
     if (!response.ok) throw new Error(`读取工作流素材失败：${response.status}`);
     const blob = await response.blob();
-    if (comfy && provider === "comfyui") {
-        const baseUrl = comfyBridgeBaseUrl();
-        if (!baseUrl) throw new Error("ComfyUI 本机 Bridge 地址未配置（VITE_COMFY_BRIDGE_URL），生产环境需显式配置桥接地址");
-        const uploaded = await requestResponse(`${baseUrl}/upload`, { method: "POST", headers: { "Content-Type": blob.type || "video/mp4" }, body: blob });
-        const filename = await uploaded.text();
-        if (!uploaded.ok) throw new Error(filename || "ComfyUI 参考视频上传失败");
-        return filename;
+    try {
+        const uploaded = await uploadMediaFile(blob, "workflow-input");
+        if (uploaded.url && /^https:\/\//i.test(uploaded.url)) {
+            return uploaded.url;
+        }
+    } catch {
+        // 服务端对象存储未启用或暂不可用时，回退合法 data URL 供后端工作流消费。
     }
+    if (url.startsWith("data:")) return url;
     return readFileAsDataUrl(new File([blob], "workflow-media", { type: blob.type }), "读取素材失败：workflow-media");
 }

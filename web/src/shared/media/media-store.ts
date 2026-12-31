@@ -6,7 +6,7 @@ export const imageBlobStore = createIdbStore("mfncanvas", "image_files");
 export const mediaBlobStore = createIdbStore("mfncanvas", "media_files");
 export const imagePreviewStore = createScopedIdbStore(createIdbStore("mfncanvas", "image_previews"));
 
-const LOCAL_MEDIA_PREFIXES = ["image", "file", "video", "audio", "asset-media"];
+const LOCAL_MEDIA_PREFIXES = ["image", "file", "video", "audio", "asset-media", "anchor-audio"];
 
 /** 本地待上传/离线媒体 storageKey（非服务端 resource: 资源）。 */
 export function isLocalMediaStorageKey(key: string) {

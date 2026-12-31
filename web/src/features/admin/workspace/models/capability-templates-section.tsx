@@ -1,7 +1,8 @@
-import { Button, Divider, Flex, Form, Input, Space, Typography } from "antd";
+import { Button, Flex, Input, Space, Typography } from "antd";
+import type { Dispatch, SetStateAction } from "react";
+
 import type { AdminCapabilityTemplate } from "@/features/admin/services/api/capability-templates";
 import { deleteAdminCapabilityTemplate, renameAdminCapabilityTemplate } from "@/features/admin/services/api/capability-templates";
-import type { Dispatch, SetStateAction } from "react";
 
 type CapabilityTemplatesSectionProps = {
     templates: AdminCapabilityTemplate[];
@@ -20,36 +21,35 @@ type CapabilityTemplatesSectionProps = {
     loadTemplates: () => Promise<void>;
 };
 
-/** 能力配置“模板”页：套用协议默认、另存/改名/删除服务端模板。 */
+/** 高级配置内的服务端能力模板管理：另存、套用、改名、删除与撤销套用。 */
 export function CapabilityTemplatesSection(props: CapabilityTemplatesSectionProps) {
-    const { templates, valueText, undoText, templateName, setTemplateName, message, modal, onChangeText, setUndoText, applyBuiltin, applyConfig, saveTemplate, loadTemplates } = props;
+    const { templates, undoText, templateName, setTemplateName, message, modal, onChangeText, setUndoText, applyConfig, saveTemplate, loadTemplates } = props;
     return (
-            <Flex vertical gap={12}>
-                <Space wrap>
-                    <Button type="primary" onClick={() => void applyBuiltin()}>
-                        套用协议默认（含内置视频预设）
+        <Flex vertical gap={12}>
+            <Flex align="center" gap={10} wrap="wrap">
+                <Input
+                    style={{ maxWidth: 280 }}
+                    value={templateName}
+                    onChange={(event) => setTemplateName(event.target.value)}
+                    placeholder="输入模板名称，另存当前能力配置"
+                />
+                <Button onClick={() => void saveTemplate()}>另存为模板</Button>
+                {undoText != null ? (
+                    <Button
+                        onClick={() => {
+                            onChangeText(undoText);
+                            setUndoText(null);
+                        }}
+                    >
+                        撤销套用
                     </Button>
-                    {undoText != null ? (
-                        <Button
-                            onClick={() => {
-                                onChangeText(undoText);
-                                setUndoText(null);
-                            }}
-                        >
-                            撤销套用
-                        </Button>
-                    ) : null}
-                </Space>
-                <Divider className="!my-1" />
-                <Typography.Text type="secondary">另存当前配置为模板（服务端，不存浏览器）</Typography.Text>
-                <Space.Compact className="w-full max-w-md">
-                    <Input value={templateName} onChange={(event) => setTemplateName(event.target.value)} placeholder="模板名称" />
-                    <Button onClick={() => void saveTemplate()}>另存</Button>
-                </Space.Compact>
+                ) : null}
+            </Flex>
+            {templates.length > 0 ? (
                 <Space orientation="vertical" className="w-full">
-                    {(templates || []).map((item) => (
-                        <Flex key={item.id} gap={8} align="center" wrap="wrap" className="rounded border border-solid border-neutral-200 px-3 py-2 dark:border-white/10">
-                            <Typography.Text className="min-w-[120px]">{item.name}</Typography.Text>
+                    {templates.map((item) => (
+                        <Flex key={item.id} gap={8} align="center" wrap="wrap" className="rounded-md border border-solid border-neutral-200 px-3 py-2 dark:border-white/10">
+                            <Typography.Text className="min-w-[140px] flex-1">{item.name}</Typography.Text>
                             <Button
                                 size="small"
                                 onClick={() => {
@@ -103,9 +103,7 @@ export function CapabilityTemplatesSection(props: CapabilityTemplatesSectionProp
                         </Flex>
                     ))}
                 </Space>
-                <Form.Item label="当前 capabilityConfig（只读预览）">
-                    <Input.TextArea rows={10} value={valueText} readOnly className="font-mono text-xs" />
-                </Form.Item>
-            </Flex>
-        );
+            ) : null}
+        </Flex>
+    );
 }

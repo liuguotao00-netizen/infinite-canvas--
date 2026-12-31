@@ -4,7 +4,7 @@
 
 export type KnowledgeScope = "system" | "user";
 
-export type KnowledgePreset = "auto" | "ecommerce_main" | "ecommerce_detail" | "short_drama";
+export type KnowledgePreset = "ecommerce_main" | "ecommerce_detail" | "short_drama";
 
 export type KnowledgeReviewStatus = "approved" | "pending" | "rejected";
 
@@ -66,7 +66,7 @@ export type UserKnowledgeSourcesResponse = {
 
 export type KnowledgeRunConfig = {
     autoSystem?: boolean;
-    preset?: KnowledgePreset;
+    presets?: KnowledgePreset[];
     pinnedSourceIds?: string[];
     mentionedSourceIds?: string[];
 };
@@ -85,7 +85,7 @@ export type KnowledgeEvidenceItem = {
 
 export type KnowledgeProjectMountPref = {
     autoSystem: boolean;
-    preset: KnowledgePreset;
+    presets: KnowledgePreset[];
     pinnedSourceIds: string[];
 };
 

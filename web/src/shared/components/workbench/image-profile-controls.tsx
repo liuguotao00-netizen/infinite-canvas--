@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ImageParameterFields } from "@/shared/components/workbench/image-parameter-fields";
 import { ImageSizePicker } from "@/shared/components/workbench/image-size-picker";
 import { ImageSettingsTheme, imageFormatLabel, imageQualityLabel } from "@/shared/components/workbench/image-settings-shared";
-import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
+import type { ImageCapabilityConfig, ImageParameterValue } from "@/shared/types/image-capability";
 import { catalogHasPricedSelector, catalogPriceTiersForModel } from "@/shared/lib/catalog-capability";
 import { imageResolutionUsesQuality } from "@/shared/lib/image-size-presets";
 import { MediaSettingsNotice } from "@/shared/components/workbench/media-settings-notice";
@@ -14,13 +14,14 @@ import { type CanvasTheme } from "@/shared/lib/canvas-theme";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
 
 type ProfileChangeKey = "size" | "quality" | "imageResolution" | "transparentBackground" | "count" | "imageParameters";
+type ProfileChangeValue = string | Record<string, ImageParameterValue>;
 
 type ImageProfileControlsProps = {
     config: ImageSettings;
     profile: ImageCapabilityConfig;
     protocol?: string;
     sourceConfig: AiConfig;
-    onConfigChange: (key: ProfileChangeKey, value: string) => void;
+    onConfigChange: (key: ProfileChangeKey, value: ProfileChangeValue) => void;
     onOutputFormatChange?: (format: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
@@ -207,7 +208,7 @@ function CountStepperInput({ value, max, theme, onChange }: { value: number; max
     );
 }
 
-function ImageOutputFormatSection({
+export function ImageOutputFormatSection({
     profile,
     value,
     theme,

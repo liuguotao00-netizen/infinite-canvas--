@@ -12,9 +12,10 @@ import {
     type ImageAnnotationEditPayload,
     type ImageAnnotationSourceLoader,
 } from "@/shared/components/workbench/image-annotation-dialog";
-import { catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, catalogModelProtocol, channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
 import { useUserStore } from "@/shared/stores/use-user-store";
 import { workflowProviderFromProtocol } from "@/shared/lib/model-channel";
+import { buildWorkflowFieldValuesPayload, getCustomExposedWorkflowFields } from "@/shared/lib/workflow-fields";
 
 import { formatWorkbenchErrorDiagnostics } from "@/shared/lib/workbench-error";
 import { generationFromLog } from "@/shared/lib/asset-generation";
@@ -25,6 +26,7 @@ import { materializeEffectKey } from "@/shared/lib/generation-effect-keys";
 import { submitWorkflowTask, workflowMediaSource } from "@/shared/api/workflow-generation";
 import { imageToDataUrl, readRemoteImageFile, uploadImage } from "@/shared/media/image-storage";
 import { requestResponse } from "@/shared/api/client";
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { GeneratedImage, GenerationLog, GenerationLogConfig, GenerationResult, RequestSnapshot } from "@/features/workbench/services/generation-history/image-workbench-types";
 import { buildGenerationLogConfig, buildLog, imageLogTaskId, imageTaskChannelId, imageUsesWorkflowProvider, mergePendingLogResults, resolveImageChannelId, updateResultByLogId } from "@/features/workbench/services/generation-history/image-history";
@@ -89,7 +91,7 @@ const loadWorkbenchAnnotationImageSource: ImageAnnotationSourceLoader = async (s
 
 
 type MessageApi = { success: (content: string) => void; error: (content: string) => void; warning: (content: string) => void };
-type ImageLogExtraConfig = Partial<Pick<AiConfig, "imageResolution" | "imageParameters">>;
+type ImageLogExtraConfig = Partial<Pick<AiConfig, "imageResolution" | "imageParameters" | "imageOutputFormat">>;
 type ImageConfigOverride = Partial<GenerationLogConfig> & ImageLogExtraConfig;
 
 export type AnnotationEditSource = Pick<GenerationLog, "model" | "config" | "task">;
@@ -100,7 +102,7 @@ export type AnnotationEditTarget = {
     quality: string;
     size: string;
     imageResolution?: string;
-    imageParameters?: Record<string, string>;
+    imageParameters?: Record<string, ImageParameterValue>;
     open: boolean;
 };
 
@@ -337,6 +339,10 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
                 const channelId = snapshot.requestConfig.imageChannelId || channelIdForActiveModel(snapshot.requestConfig);
                 const provider = workflowProviderFromProtocol(catalogModelProtocol(snapshot.requestConfig, snapshot.requestConfig.model, channelId));
                 const mediaProvider = provider === "comfyui" || provider === "runninghub" ? provider : undefined;
+                const customFields = getCustomExposedWorkflowFields(
+                    catalogModelCostFor(snapshot.requestConfig, snapshot.requestConfig.model, channelId)?.capabilityConfig,
+                );
+                const fieldValues = buildWorkflowFieldValuesPayload(customFields, snapshot.requestConfig.workflowFieldValues);
                 const referenceImages = await Promise.all(snapshot.references.map(async (image) => workflowMediaSource(await imageToDataUrl(image), mediaProvider)));
                 if (!active()) throw new Error("登录状态已变化");
                 const created = await submitWorkflowTask({
@@ -347,6 +353,7 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
                     expectedCapability: "image",
                     prompt: snapshot.text,
                     systemPrompt: snapshot.requestConfig.systemPrompt,
+                    fieldValues,
                     referenceImages,
                     size: snapshot.requestConfig.size,
                     quality: snapshot.requestConfig.quality,
@@ -452,6 +459,10 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
         if (logConfig.imageParameters && typeof logConfig.imageParameters === "object") {
             updateConfig("imageParameters", { ...logConfig.imageParameters });
         }
+        if (typeof logConfig.imageOutputFormat === "string") updateConfig("imageOutputFormat", logConfig.imageOutputFormat);
+        if (logConfig.workflowFieldValues && typeof logConfig.workflowFieldValues === "object") {
+            updateConfig("workflowFieldValues", { ...logConfig.workflowFieldValues });
+        }
     };
 
     const copyPrompt = (text: string) => {
@@ -483,13 +494,7 @@ export function useImageGenerationActions(input: ImageGenerationActionsInput) {
             openConfigDialog(true);
             return null;
         }
-        const displayConfig = {
-            ...buildGenerationLogConfig({ ...requestConfig, count: String(taskCount) }),
-            ...(typeof requestConfig.imageResolution === "string" ? { imageResolution: requestConfig.imageResolution } : {}),
-            ...(requestConfig.imageParameters && Object.keys(requestConfig.imageParameters).length
-                ? { imageParameters: { ...requestConfig.imageParameters } }
-                : {}),
-        } as GenerationLogConfig;
+        const displayConfig = buildGenerationLogConfig({ ...requestConfig, count: String(taskCount) });
         return {
             text,
             requestConfig,

@@ -64,6 +64,3 @@ export type ApiCanvasAgentContextUsageState = {
     modelInput?: StoredContextUsageRecord<ModelInputContextUsage>;
     session?: StoredContextUsageRecord<SessionContextUsage>;
 };
-
-/** Codex 本地线程总量（独立链路，不走双范围契约）。 */
-export type CanvasAgentContextUsage = { tokens: number; contextWindow?: number | null; threadId?: string };

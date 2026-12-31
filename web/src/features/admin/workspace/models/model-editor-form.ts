@@ -1,5 +1,10 @@
 import { ADMIN_CREDIT_SCALE } from "@/features/admin";
-import type { AdminChannelModelDetail, AdminChannelModelPriceTier } from "@/features/admin/services/channel-models";
+import {
+    CHANNEL_MODEL_TAG_COLORS,
+    type AdminChannelModelDetail,
+    type AdminChannelModelPriceTier,
+    type SaveAdminChannelModelBody,
+} from "@/features/admin/services/channel-models";
 
 import type { EditorForm, ImageOutputTierForm, TierForm, TokenRuleForm } from "@/features/admin/types/admin-model-editor";
 
@@ -9,7 +14,7 @@ function normalizeTierSelector(selector?: Record<string, string>): Record<string
     const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(selector || {})) {
         const text = String(value ?? "").trim();
-        if (text) out[key] = text;
+        if (text && text !== "*") out[key] = text;
     }
     return out;
 }
@@ -208,4 +213,91 @@ export function tierToPayload(tier: TierForm, index: number, defaultBilling: str
         }
     }
     return item;
+}
+
+/** 将模型编辑表单值组装为后端保存/测试请求体。 */
+export function buildSaveBody(
+    values: EditorForm,
+    capabilityConfig: Record<string, unknown> | null,
+    priceTiers: SaveAdminChannelModelBody["priceTiers"],
+): SaveAdminChannelModelBody {
+    const tagColor = CHANNEL_MODEL_TAG_COLORS.includes((values.tagColor || "blue") as (typeof CHANNEL_MODEL_TAG_COLORS)[number])
+        ? values.tagColor || "blue"
+        : "blue";
+    const tags = (values.tagLabels || [])
+        .map((text) => text.trim())
+        .filter(Boolean)
+        .slice(0, 5)
+        .map((text) => ({ text, color: tagColor }));
+    return {
+        ...(values.modelKey?.trim() ? { modelKey: values.modelKey.trim() } : {}),
+        displayName: values.displayName,
+        description: values.description,
+        providerModelKey: values.providerModelKey,
+        channelLabel: values.channelLabel,
+        icon: values.icon,
+        sortOrder: Number(values.sortOrder) || 0,
+        tags,
+        capability: values.capability,
+        protocol: values.protocol,
+        protocolRelease: values.protocolRelease,
+        enabled: values.enabled,
+        referenceVideoBilling: values.capability === "video" && values.referenceVideoBilling === true,
+        priceCurrency: values.priceCurrency,
+        billingMode: values.billingMode,
+        capabilityConfig,
+        priceTiers,
+    };
+}
+
+function stableSortValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(stableSortValue);
+    if (value && typeof value === "object") {
+        const sorted: Record<string, unknown> = {};
+        for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+            const v = (value as Record<string, unknown>)[key];
+            if (v !== undefined) sorted[key] = stableSortValue(v);
+        }
+        return sorted;
+    }
+    return value;
+}
+
+/**
+ * 将模型编辑表单全量规范化为稳定序列化快照，用于真实 isDirty 脏检（修改后还原可准确归零）。
+ */
+export function serializeEditorFormSnapshot(values: Partial<EditorForm> | undefined): string {
+    const safe = values || {};
+    const billingMode = safe.billingMode || "fixed_request";
+    let normalizedCapConfig: unknown = (safe.capabilityConfigText || "").trim();
+    try {
+        normalizedCapConfig = stableSortValue(JSON.parse(safe.capabilityConfigText || "{}"));
+    } catch {
+        // 保留原始文本以便非法 JSON 编辑也能触发脏态。
+    }
+    const normalizedTiers = (Array.isArray(safe.tiers) ? safe.tiers : []).map((tier, idx) =>
+        stableSortValue(tierToPayload(tier, idx, billingMode)),
+    );
+    const snapshot = {
+        channelId: String(safe.channelId || "").trim(),
+        modelKey: String(safe.modelKey || "").trim(),
+        displayName: String(safe.displayName || "").trim(),
+        description: String(safe.description || "").trim(),
+        providerModelKey: String(safe.providerModelKey || "").trim(),
+        channelLabel: String(safe.channelLabel || "").trim(),
+        icon: String(safe.icon || "").trim(),
+        sortOrder: Number(safe.sortOrder) || 0,
+        tagLabels: (Array.isArray(safe.tagLabels) ? safe.tagLabels : []).map((s) => String(s).trim()).filter(Boolean),
+        tagColor: String(safe.tagColor || "blue").trim(),
+        capability: String(safe.capability || "text").trim(),
+        protocol: String(safe.protocol || "").trim(),
+        protocolRelease: String(safe.protocolRelease || "").trim(),
+        enabled: safe.enabled === true,
+        referenceVideoBilling: safe.capability === "video" && safe.referenceVideoBilling === true,
+        priceCurrency: String(safe.priceCurrency || "credits").trim(),
+        billingMode,
+        capabilityConfig: normalizedCapConfig,
+        tiers: normalizedTiers,
+    };
+    return JSON.stringify(snapshot);
 }

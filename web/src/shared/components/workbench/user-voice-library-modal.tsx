@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { App, Button, Empty, Input, Modal, Segmented, Select, Spin } from "antd";
-import { Check, Mic2, Plus, Sparkles, Star, Trash2, Volume2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { App, Button, Empty, Input, Modal, Segmented, Select, Spin, Switch } from "antd";
+import { Check, Mic2, Plus, Sparkles, Star, Trash2, Upload, Volume2 } from "lucide-react";
 
 import {
+    cloneMiniMaxVoice,
     createUserVoice,
     deleteUserVoice,
     designMiniMaxVoice,
@@ -12,8 +13,11 @@ import {
     type UserVoiceSourceType,
 } from "@/shared/api/user-voices";
 import { ResourceAudio } from "@/shared/components/media/resource-media";
+import { CreditSymbol } from "@/shared/constant/credits";
+import { billingQuoteCompactAmount, billingQuoteLabel, useBillingQuote } from "@/shared/hooks/use-billing-quote";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
-import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { channelIdForActiveModel, type AiConfig } from "@/shared/lib/model-config-pure";
+import { uploadAssetMediaFile } from "@/shared/media/file-storage";
 
 type VoiceFilterTab = "all" | "favorite" | "designed" | "cloned";
 
@@ -63,6 +67,9 @@ export function UserVoiceLibraryModal({
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [designing, setDesigning] = useState(false);
+    const [cloning, setCloning] = useState(false);
+    const [uploadingSample, setUploadingSample] = useState(false);
+    const [needNoiseReduction, setNeedNoiseReduction] = useState(false);
     const [voices, setVoices] = useState<UserVoiceItem[]>([]);
     const [filterTab, setFilterTab] = useState<VoiceFilterTab>("all");
     const [sourceType, setSourceType] = useState<UserVoiceSourceType>("designed");
@@ -73,6 +80,7 @@ export function UserVoiceLibraryModal({
     const [previewText, setPreviewText] = useState("");
     const [sampleResourceKey, setSampleResourceKey] = useState("");
     const [sampleUrl, setSampleUrl] = useState("");
+    const sampleFileInputRef = useRef<HTMLInputElement>(null);
 
     const refresh = useCallback(async () => {
         setLoading(true);
@@ -100,7 +108,42 @@ export function UserVoiceLibraryModal({
         return voices.filter((item) => item.sourceType === filterTab);
     }, [filterTab, voices]);
 
-    const canDesignUpstream = Boolean(config && activeModel && defaultProvider.toLowerCase().includes("minimax"));
+    const canMiniMaxStudio = Boolean(config && activeModel && defaultProvider.toLowerCase().includes("minimax"));
+    const studioChannelId = useMemo(
+        () => (config && activeModel ? channelIdForActiveModel({ ...config, model: activeModel, audioModel: activeModel }) : ""),
+        [activeModel, config],
+    );
+    const studioOperation = sourceType === "designed" ? "voice_design" : sourceType === "cloned" ? "voice_clone" : undefined;
+    const studioQuote = useBillingQuote({
+        config,
+        model: open && canMiniMaxStudio && studioOperation ? activeModel : "",
+        channelId: studioChannelId,
+        capability: "audio",
+        operation: studioOperation,
+    });
+    const studioCompactCredits = billingQuoteCompactAmount(studioQuote);
+    const studioQuoteHint = studioOperation && canMiniMaxStudio ? billingQuoteLabel(studioQuote) : "";
+
+    const handleUploadSampleAudio = async (file?: File) => {
+        if (!file) return;
+        setUploadingSample(true);
+        try {
+            const uploaded = await uploadAssetMediaFile(file, "voice-clone-sample");
+            if (!uploaded.storageKey.startsWith("resource:")) {
+                throw new Error(uploaded.remoteUploadError || "参考音频上传云端失败，请确认已开启服务端存储");
+            }
+            setSampleResourceKey(uploaded.storageKey);
+            setSampleUrl("");
+            if (!name.trim()) {
+                setName(file.name.replace(/\.[^.]+$/, "").trim().slice(0, 60));
+            }
+            message.success("参考音频已上传，可直接发起音色复刻");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "上传参考音频失败");
+        } finally {
+            setUploadingSample(false);
+        }
+    };
 
     const handleDesignUpstream = async () => {
         if (!config || !activeModel) return;
@@ -143,6 +186,55 @@ export function UserVoiceLibraryModal({
             message.error(error instanceof Error ? error.message : "调用 MiniMax 设计音色失败");
         } finally {
             setDesigning(false);
+        }
+    };
+
+    const handleCloneUpstream = async () => {
+        if (!config || !activeModel) return;
+        const trimmedName = name.trim();
+        const trimmedKey = sampleResourceKey.trim();
+        if (!trimmedName) {
+            message.warning("请填写音色名称");
+            return;
+        }
+        if (!trimmedKey.startsWith("resource:")) {
+            message.warning("请先上传参考音频或从画布选择站内音频资源（resource:...）");
+            return;
+        }
+        setCloning(true);
+        try {
+            const cloned = await cloneMiniMaxVoice(config, {
+                model: activeModel,
+                sampleResourceKey: trimmedKey,
+                voiceId: voiceId.trim() || undefined,
+                text: previewText.trim() || undefined,
+                needNoiseReduction,
+            });
+            const created = await createUserVoice({
+                name: trimmedName,
+                provider: "minimax",
+                voiceId: cloned.voiceId,
+                sourceType: "cloned",
+                description: description.trim(),
+                previewText: previewText.trim(),
+                sampleResourceKey: trimmedKey,
+                sampleUrl: cloned.demoAudio || sampleUrl.trim(),
+                isFavorite: true,
+            });
+            const next = [created, ...voices];
+            setVoices(next);
+            onVoicesChanged?.(next);
+            setName("");
+            setDescription("");
+            setPreviewText("");
+            setVoiceId("");
+            setSampleResourceKey("");
+            setSampleUrl("");
+            message.success(`已复刻并保存专属音色（${cloned.voiceId}）`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "调用 MiniMax 复刻音色失败");
+        } finally {
+            setCloning(false);
         }
     };
 
@@ -342,7 +434,8 @@ export function UserVoiceLibraryModal({
                                         {sampleSource ? (
                                             <div className="mt-2">
                                                 <ResourceAudio
-                                                    src={sampleSource}
+                                                    storageKey={item.sampleResourceKey || undefined}
+                                                    src={item.sampleUrl || ""}
                                                     controls
                                                     preload="none"
                                                     className="h-8 w-full"
@@ -441,7 +534,30 @@ export function UserVoiceLibraryModal({
                                     </div>
                                 ) : null}
                                 <div>
-                                    <div className="mb-1 opacity-70">参考音频资源键或试听链接</div>
+                                    <div className="mb-1 flex items-center justify-between gap-2">
+                                        <span className="opacity-70">参考音频资源键或试听链接</span>
+                                        <Button
+                                            size="small"
+                                            type="link"
+                                            className="!h-auto !p-0 !text-xs"
+                                            icon={<Upload className="size-3" />}
+                                            loading={uploadingSample}
+                                            onClick={() => sampleFileInputRef.current?.click()}
+                                        >
+                                            上传本地音频
+                                        </Button>
+                                    </div>
+                                    <input
+                                        ref={sampleFileInputRef}
+                                        type="file"
+                                        accept="audio/*,.mp3,.wav,.m4a,.ogg"
+                                        className="hidden"
+                                        onChange={(event) => {
+                                            const file = event.target.files?.[0];
+                                            event.target.value = "";
+                                            void handleUploadSampleAudio(file);
+                                        }}
+                                    />
                                     <Input
                                         size="small"
                                         value={sampleResourceKey || sampleUrl}
@@ -458,6 +574,12 @@ export function UserVoiceLibraryModal({
                                         }}
                                     />
                                 </div>
+                                {canMiniMaxStudio ? (
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="opacity-70">复刻前自动降噪</span>
+                                        <Switch size="small" checked={needNoiseReduction} onChange={setNeedNoiseReduction} />
+                                    </div>
+                                ) : null}
                                 <div>
                                     <div className="mb-1 opacity-70">备注说明（可选）</div>
                                     <Input
@@ -482,19 +604,58 @@ export function UserVoiceLibraryModal({
                         </div>
                     </div>
                     <div className="mt-auto space-y-2 pt-2">
-                        {sourceType === "designed" && canDesignUpstream ? (
-                            <Button type="primary" block loading={designing} disabled={saving} onClick={() => void handleDesignUpstream()}>
-                                调用 MiniMax 生成专属音色
+                        {sourceType === "designed" && canMiniMaxStudio ? (
+                            <Button
+                                type="primary"
+                                block
+                                loading={designing}
+                                disabled={saving || cloning}
+                                title={studioQuoteHint || undefined}
+                                onClick={() => void handleDesignUpstream()}
+                            >
+                                <span className="inline-flex items-center gap-1">
+                                    <span>调用 MiniMax 生成专属音色</span>
+                                    {studioCompactCredits ? (
+                                        <>
+                                            <CreditSymbol />
+                                            <span className="tabular-nums">{studioCompactCredits}</span>
+                                        </>
+                                    ) : null}
+                                </span>
+                            </Button>
+                        ) : null}
+                        {sourceType === "cloned" && canMiniMaxStudio ? (
+                            <Button
+                                type="primary"
+                                block
+                                loading={cloning}
+                                disabled={saving || designing || uploadingSample || !sampleResourceKey.trim().startsWith("resource:")}
+                                title={studioQuoteHint || undefined}
+                                onClick={() => void handleCloneUpstream()}
+                            >
+                                <span className="inline-flex items-center gap-1">
+                                    <span>调用 MiniMax 复刻专属音色</span>
+                                    {studioCompactCredits ? (
+                                        <>
+                                            <CreditSymbol />
+                                            <span className="tabular-nums">{studioCompactCredits}</span>
+                                        </>
+                                    ) : null}
+                                </span>
                             </Button>
                         ) : null}
                         <Button
-                            type={sourceType === "designed" && canDesignUpstream ? "default" : "primary"}
+                            type={(sourceType === "designed" || sourceType === "cloned") && canMiniMaxStudio ? "default" : "primary"}
                             block
                             loading={saving}
-                            disabled={designing}
+                            disabled={designing || cloning || uploadingSample}
                             onClick={() => void handleCreate()}
                         >
-                            {sourceType === "designed" && canDesignUpstream ? "仅保存为本地风格档案" : "保存到个人音色库"}
+                            {sourceType === "designed" && canMiniMaxStudio
+                                ? "仅保存为本地风格档案"
+                                : sourceType === "cloned" && canMiniMaxStudio
+                                  ? "仅保存为本地样本档案"
+                                  : "保存到个人音色库"}
                         </Button>
                     </div>
                 </div>

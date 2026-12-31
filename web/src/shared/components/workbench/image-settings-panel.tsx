@@ -5,11 +5,12 @@ import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { mergedImageCapabilityConfig } from "@/shared/lib/model-image-selection";
 import { catalogModelProtocol, type AiConfig } from "@/shared/lib/model-config-pure";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
     onConfigChange: (key: "quality" | "size" | "count" | "imageResolution", value: string) => void;
-    onImageParametersChange?: (value: Record<string, string>) => void;
+    onImageParametersChange?: (value: Record<string, ImageParameterValue>) => void;
     onOutputFormatChange?: (format: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
@@ -49,24 +50,26 @@ export function ImageSettingsPanel({
     }
 
     const resolved = withPreservedImageConfig(config);
-    const handleCatalogChange = (key: "size" | "quality" | "imageResolution" | "transparentBackground" | "count" | "imageParameters", value: string) => {
+    const handleCatalogChange = (
+        key: "size" | "quality" | "imageResolution" | "transparentBackground" | "count" | "imageParameters",
+        value: string | Record<string, ImageParameterValue>,
+    ) => {
         if (key === "imageParameters") {
             const parsed = parseImageParameters(value);
-            const record: Record<string, string> = {};
-            for (const [name, raw] of Object.entries(parsed)) record[name] = String(raw);
-            onImageParametersChange?.({ ...record });
+            onImageParametersChange?.({ ...parsed });
             return;
         }
+        const text = String(value);
         if (key === "transparentBackground") {
-            onImageParametersChange?.({ ...(resolved.imageParameters || {}), transparentBackground: value });
+            onImageParametersChange?.({ ...(resolved.imageParameters || {}), transparentBackground: text === "true" });
             return;
         }
         if (key === "imageResolution") {
-            onConfigChange("imageResolution", value);
-            onImageParametersChange?.({ ...(resolved.imageParameters || {}), imageResolution: value });
+            onConfigChange("imageResolution", text);
+            onImageParametersChange?.({ ...(resolved.imageParameters || {}), imageResolution: text });
             return;
         }
-        onConfigChange(key, value);
+        onConfigChange(key, text);
     };
 
     const protocol = catalogModelProtocol(config, model, config.imageChannelId);

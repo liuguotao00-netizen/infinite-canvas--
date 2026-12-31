@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { Modal, Tabs } from "antd";
 
 import type { InsertAssetPayload } from "@/shared/types/canvas";
+import { AnchorCardsPickerTab } from "./asset-picker-anchor-cards-tab";
 import { LibraryTab } from "./asset-picker-library-tab";
 import { MyAssetsTab } from "./asset-picker-my-assets-tab";
 
 export type { InsertAssetPayload } from "@/shared/types/canvas";
 
-export type AssetPickerTab = "my-assets" | "library";
+export type AssetPickerTab = "my-assets" | "library" | "characters" | "products";
 
 type Props = {
     open: boolean;
@@ -31,6 +32,8 @@ export function AssetPickerModal({ open, defaultTab = "my-assets", onInsert, onC
                 items={[
                     { key: "my-assets", label: "我的素材", children: <MyAssetsTab onInsert={onInsert} /> },
                     { key: "library", label: "素材库", children: <LibraryTab onInsert={onInsert} /> },
+                    { key: "characters", label: "角色卡", children: <AnchorCardsPickerTab kind="characters" onInsert={onInsert} /> },
+                    { key: "products", label: "商品卡", children: <AnchorCardsPickerTab kind="products" onInsert={onInsert} /> },
                 ]}
             />
         </Modal>

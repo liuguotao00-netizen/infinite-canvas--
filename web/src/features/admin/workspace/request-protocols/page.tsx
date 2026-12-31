@@ -5,31 +5,30 @@ import type { ColumnsType } from "antd/es/table";
 import { Link } from "react-router";
 import { useEffect, useMemo, useState } from "react";
 
+import { AdminProtocolIcon } from "@/features/admin/components/admin-protocol-icon";
+import { formatAdminCapabilityLabel } from "@/features/admin/lib/capability-labels";
 import { ProtocolEditor } from "@/features/admin/workspace/request-protocols/protocol-editor";
-import { protocolCapabilities, shortReleaseDigest } from "@/features/admin/workspace/request-protocols/protocol-form";
+import { shortReleaseDigest } from "@/features/admin/workspace/request-protocols/protocol-form";
 import { listAdminRequestProtocols, type RequestProtocol, type RequestProtocolRelease } from "@/features/admin/services/api/request-protocols";
 import { queryErrorMessage } from "@/shared/api/client";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 import "./protocols.css";
 
-const scopeOptions = [
-    { key: "custom", label: "自定义协议" },
-    { key: "templates", label: "内置与插件模板" },
-];
+type ProtocolScopeTab = "official" | "relay" | "custom";
 
 
 
 function capabilityLabel(item: RequestProtocol) {
     const cap = item.manifest.contributes?.providers?.[0]?.capabilities?.[0];
     if (!cap) return "—";
-    return protocolCapabilities.find((row) => row.value === cap)?.label ?? cap;
+    return formatAdminCapabilityLabel(cap, cap);
 }
 
 export default function AdminRequestProtocolsPage() {
     const { message } = App.useApp();
     const token = useUserStore((state) => state.user?.id ?? "");
-    const [scope, setScope] = useState<"custom" | "templates">("custom");
+    const [scope, setScope] = useState<ProtocolScopeTab>("official");
     const [keyword, setKeyword] = useState("");
     const [editor, setEditor] = useState<{ item?: RequestProtocol; baseRelease?: RequestProtocolRelease; copy?: boolean }>();
     const [history, setHistory] = useState<RequestProtocol>();
@@ -47,11 +46,34 @@ export default function AdminRequestProtocolsPage() {
 
     const customCount = useMemo(() => (query.data ?? []).filter((item) => !item.readOnly).length, [query.data]);
 
+    const counts = useMemo(() => {
+        const list = query.data ?? [];
+        let official = 0;
+        let relay = 0;
+        let custom = 0;
+        for (const item of list) {
+            if (!item.readOnly) custom += 1;
+            else if (item.upstreamKind === "official") official += 1;
+            else relay += 1;
+        }
+        return { official, relay, custom };
+    }, [query.data]);
+
+    const scopeOptions = useMemo(
+        () => [
+            { key: "official", label: `官方内置 (${counts.official})` },
+            { key: "relay", label: `聚合中转 (${counts.relay})` },
+            { key: "custom", label: `自定义协议 (${counts.custom})` },
+        ],
+        [counts],
+    );
+
     const rows = useMemo(() => {
         const q = keyword.trim().toLowerCase();
         return (query.data ?? []).filter((item) => {
             if (scope === "custom" && item.readOnly) return false;
-            if (scope === "templates" && !item.readOnly) return false;
+            if (scope === "official" && (!item.readOnly || item.upstreamKind !== "official")) return false;
+            if (scope === "relay" && (!item.readOnly || item.upstreamKind === "official")) return false;
             if (!q) return true;
             const provider = item.manifest.contributes?.providers?.[0];
             const hay = [item.id, item.providerId, item.manifest.name, provider?.create?.path, provider?.poll?.path].filter(Boolean).join(" ").toLowerCase();
@@ -64,14 +86,17 @@ export default function AdminRequestProtocolsPage() {
             title: "协议",
             key: "name",
             render: (_, row) => (
-                <div className="min-w-0">
-                    <button type="button" className="protocol-name text-left" onClick={() => setEditor({ item: row })}>
-                        {row.manifest.name}
-                    </button>
-                    <Typography.Text type="secondary" className="text-xs font-mono">
-                        {row.providerId}
-                        {row.providerId !== row.id ? ` · ${row.id}` : ""}
-                    </Typography.Text>
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <AdminProtocolIcon id={row.providerId || row.id} name={row.manifest.name} author={row.manifest.author} size="sm" />
+                    <div className="min-w-0">
+                        <button type="button" className="protocol-name text-left" onClick={() => setEditor({ item: row })}>
+                            {row.manifest.name}
+                        </button>
+                        <Typography.Text type="secondary" className="text-xs font-mono">
+                            {row.providerId}
+                            {row.providerId !== row.id ? ` · ${row.id}` : ""}
+                        </Typography.Text>
+                    </div>
                 </div>
             ),
         },
@@ -180,7 +205,7 @@ export default function AdminRequestProtocolsPage() {
             </div>
 
             <Card variant="borderless">
-                <Tabs activeKey={scope} onChange={(key) => setScope(key === "templates" ? "templates" : "custom")} items={scopeOptions} className="mb-2" />
+                <Tabs activeKey={scope} onChange={(key) => setScope((key === "official" || key === "relay" || key === "custom" ? key : "official"))} items={scopeOptions} className="mb-2" />
                 <Space wrap className="mb-3 w-full">
                     <Input.Search allowClear enterButton={<Search size={14} />} placeholder="搜索 ID、名称、路径" style={{ width: 300 }} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
                     <Typography.Text type="secondary">共 {rows.length} 项</Typography.Text>

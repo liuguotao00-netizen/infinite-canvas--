@@ -19,7 +19,7 @@ import {
     loadStorageConfig,
 } from "@/shared/media/image-storage";
 import { isPermanentUploadError, mediaBlobStore } from "@/shared/media/media-store";
-import { resourceIdFromStorageKey, withResourceProxy } from "@/shared/api/resources";
+import { isResourceUrl, resolveResourceUrl, resolveResourceVariantUrl, resourceIdFromStorageKey, withResourceProxy } from "@/shared/api/resources";
 import { assertLocalMediaSession, localMediaSession, peekLocalMediaObjectUrl, releaseLocalMediaObjectUrls, storeLocalMediaObjectUrl } from "@/shared/media/local-media-object-urls";
 import { getCachedResourceBlob, primeResourceBlobCache } from "@/shared/media/resource-blob-cache";
 
@@ -176,7 +176,6 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "", mimeTy
         return storeLocalMediaObjectUrl("media", storageKey, blob, session);
     }
     if (storageKey.startsWith("resource:")) {
-        const { resolveResourceUrl, resolveResourceVariantUrl, isResourceUrl } = await import("@/shared/api/resources");
         const playback = wantsPlaybackVariant(storageKey, mimeType);
         if (fallback && !fallback.startsWith("blob:") && (isResourceUrl(fallback) || fallback.startsWith("http"))) {
             return playback ? appendPlaybackVariant(fallback) : fallback;

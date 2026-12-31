@@ -1,32 +1,21 @@
-/** 管理端模型页常量与健康度/能力配置解析辅助。 */
-export type CapabilityFilter = "all" | "text" | "image" | "video";
+import { ADMIN_CAPABILITY_OPTIONS } from "@/features/admin/lib/capability-labels";
+import type { RequestProtocol } from "@/features/admin/services/api/request-protocols";
+
+/** 管理端模型页常量、协议发行版派生与健康度格式化辅助。 */
+export type CapabilityFilter = "all" | "text" | "image" | "video" | "audio";
 export type EnabledFilter = "all" | "enabled" | "disabled";
 
-export const capabilityOptions = [
-    { label: "文本", value: "text" },
-    { label: "图片", value: "image" },
-    { label: "视频", value: "video" },
-    { label: "音频", value: "audio" },
-];
+export const capabilityOptions = ADMIN_CAPABILITY_OPTIONS;
 
 export const capabilityFilterOptions = [
     { label: "全部能力", value: "all" },
-    { label: "文本", value: "text" },
-    { label: "图片", value: "image" },
-    { label: "视频", value: "video" },
+    ...capabilityOptions,
 ];
 
 export const enabledFilterOptions = [
     { label: "全部启停", value: "all" },
     { label: "已启用", value: "enabled" },
     { label: "已停用", value: "disabled" },
-];
-
-export const billingModeOptions = [
-    { label: "按次", value: "fixed_request" },
-    { label: "按秒", value: "per_second" },
-    { label: "按 Token", value: "token" },
-    { label: "图片用量", value: "image_usage" },
 ];
 
 export const currencyOptions = [
@@ -39,16 +28,17 @@ export function healthKey(channelId: string, modelKey: string) {
     return `${channelId}::${modelKey}`;
 }
 
-export function parseCapabilityConfig(raw: string): Record<string, unknown> | null {
-    try {
-        const parsed = JSON.parse(raw || "{}");
-        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-    } catch {
-        return null;
-    }
-}
-
 export function formatRate(rate: number | null | undefined) {
     if (rate == null || Number.isNaN(rate)) return "—";
     return `${Math.round(rate * 1000) / 10}%`;
+}
+
+/** 根据当前选中的调用协议派生插件发行版下拉选项。 */
+export function buildProtocolReleaseOptions(watchedProtocol: string, requestProtocols: RequestProtocol[]) {
+    if (!watchedProtocol) return [];
+    const item = requestProtocols.find((entry) => entry.providerId === watchedProtocol);
+    return (item?.releases || []).map((release) => ({
+        value: release.sha256,
+        label: `v${release.version} · ${release.sha256.slice(0, 12)}${release.current ? "（当前）" : ""}`,
+    }));
 }

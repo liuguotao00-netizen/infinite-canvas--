@@ -1,4 +1,4 @@
-import { ImagePlus, Images, Lightbulb, Maximize2, PlugZap, Video } from "lucide-react";
+import { ImagePlus, Images, Laptop, Lightbulb, Maximize2, PlugZap, Video } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -30,6 +30,11 @@ export const navigationTools = [
         slug: "plugins",
         label: "插件中心",
         icon: PlugZap,
+    },
+    {
+        slug: "bridge",
+        label: "本地连接",
+        icon: Laptop,
     },
 ] as const;
 

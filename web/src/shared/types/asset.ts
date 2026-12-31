@@ -1,6 +1,6 @@
 import type { AssetGenerationInfo } from "@/shared/lib/asset-generation";
 
-export type AssetCategory = "character" | "environment" | "prop" | "material" | "other";
+export type AssetCategory = "character" | "product" | "environment" | "prop" | "material" | "other";
 export type AssetKind = "text" | "image" | "video" | "audio";
 export type AssetStatus = "draft" | "review" | "confirmed" | "archived";
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };

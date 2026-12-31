@@ -261,6 +261,10 @@ export function useVideoHistoryActions({ state, logActions, generationActions, r
         updateConfig("videoNegativePrompt", log.config.videoNegativePrompt || "");
         if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
         if (log.config.videoWatermark) updateConfig("videoWatermark", log.config.videoWatermark);
+        updateConfig("videoPromptExtend", log.config.videoPromptExtend || "");
+        updateConfig("videoOutputFormat", log.config.videoOutputFormat || "");
+        updateConfig("videoCameraFixed", log.config.videoCameraFixed || "");
+        updateConfig("videoReturnLastFrame", log.config.videoReturnLastFrame || "");
         updateConfig("videoCharacterOrientation", normalizeCharacterOrientation(log.config.videoCharacterOrientation));
     };
 

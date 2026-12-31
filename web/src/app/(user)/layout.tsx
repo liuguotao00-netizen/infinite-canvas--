@@ -8,7 +8,7 @@ import { retryBootstrapAuthSession } from "@/shared/auth/auth-session";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-const protectedPrefixes = ["/assets", "/account", "/recharge", "/plugins"];
+const protectedPrefixes = ["/assets", "/account", "/recharge", "/plugins", "/bridge"];
 
 export default function UserLayout() {
     const location = useLocation();

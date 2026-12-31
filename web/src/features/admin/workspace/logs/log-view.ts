@@ -1,4 +1,5 @@
 import type { ApiCallLog } from "@/features/admin";
+import { formatAdminCapabilityLabel } from "@/features/admin/lib/capability-labels";
 
 export type LogView = "troubleshoot" | "billing" | "all" | "sms" | "diagnostics";
 
@@ -6,7 +7,6 @@ export function normalizeLogView(value: string | null): LogView {
     return value === "billing" || value === "all" || value === "sms" || value === "diagnostics" ? value : "troubleshoot";
 }
 
-const capabilityLabels: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频" };
 const requestKindLabels: Record<string, string> = {
     create: "模型生成",
     poll: "状态查询",
@@ -20,7 +20,7 @@ const requestKindLabels: Record<string, string> = {
 };
 
 export function capabilityText(value?: string) {
-    return capabilityLabels[value || ""] || "未知";
+    return formatAdminCapabilityLabel(value, "未知");
 }
 
 export function requestKindText(value?: string) {

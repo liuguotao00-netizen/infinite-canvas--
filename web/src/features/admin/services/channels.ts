@@ -14,6 +14,7 @@ export type AdminChannelCreateInput = {
     apiFormat: ChannelAPIFormat;
     baseUrl: string;
     apiKey?: string;
+    keySelectionMode?: string;
     uploadApiKey?: string;
     timeout?: number;
     enabled?: boolean;
@@ -30,6 +31,7 @@ export type AdminChannelUpdateInput = {
     baseUrl?: string;
     apiKey?: string;
     clearApiKey?: boolean;
+    keySelectionMode?: string;
     uploadApiKey?: string;
     clearUploadApiKey?: boolean;
     timeout?: number;
@@ -112,7 +114,51 @@ export type AdminComfyBridgeSummary = {
     online: boolean;
     enabled: boolean;
     lastSeenAt?: string;
-    capabilities?: Record<string, unknown>;
+    /** 心跳上报能力快照（含 comfyOnline 表示本机 ComfyUI HTTP 服务是否就绪）。 */
+    capabilities?: {
+        comfyOnline?: boolean;
+        [key: string]: unknown;
+    };
+};
+
+type AdminComfyBridgeInspectInput = {
+    bridgeId: string;
+    workflowId?: string;
+    workflowJson?: Record<string, unknown>;
+    capability?: string;
+};
+
+type AdminComfyBridgeInspectResult = {
+    workflowJson?: Record<string, unknown>;
+    workflowGraph?: Record<string, unknown>;
+    fields?: Array<Record<string, unknown>>;
+};
+
+type AdminRunningHubInspectInput = {
+    channel: {
+        id?: string;
+        name?: string;
+        baseUrl?: string;
+        apiKey?: string;
+        apiFormat?: string;
+    };
+    input: {
+        baseUrl?: string;
+        apiKey?: string;
+        kind?: string;
+        workflowId: string;
+        title?: string;
+        capability?: string;
+    };
+};
+
+type AdminRunningHubInspectResult = {
+    kind?: string;
+    workflowId?: string;
+    title?: string;
+    capability?: string;
+    workflowJson?: Record<string, unknown>;
+    fields?: Array<Record<string, unknown>>;
 };
 
 export type AdminComfyBridgeRegistration = {
@@ -193,4 +239,14 @@ export async function registerAdminComfyBridge(name: string) {
 /** DELETE /api/admin/comfy-bridges/:id：删除系统 Comfy Bridge。 */
 export async function deleteAdminComfyBridge(id: string) {
     return apiDelete<{ deleted: boolean }>(`/api/admin/comfy-bridges/${encodeURIComponent(id)}`);
+}
+
+/** POST /api/admin/comfy-bridges/inspect：通过系统 Comfy Bridge 探查并解析工作流合同与字段。 */
+export async function inspectAdminComfyBridge(input: AdminComfyBridgeInspectInput) {
+    return apiPost<AdminComfyBridgeInspectResult>("/api/admin/comfy-bridges/inspect", input);
+}
+
+/** POST /api/admin/workflow-providers/runninghub/inspect：管理端探查 RunningHub 工作流/应用字段。 */
+export async function inspectAdminRunningHub(payload: AdminRunningHubInspectInput) {
+    return apiPost<AdminRunningHubInspectResult>("/api/admin/workflow-providers/runninghub/inspect", payload);
 }

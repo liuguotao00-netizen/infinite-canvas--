@@ -1,12 +1,10 @@
-import { Flex, Form, Typography } from "antd";
+import { Flex, Typography } from "antd";
 import { mediaTransportLabel, type ReferenceMediaTransport } from "@/features/admin/lib/media-transport";
 
 import { imageCapabilityFromRecord, mergeImageCapabilityIntoRecord } from "@/shared/lib/image-capability-bridge";
 import { imageSizeConfigWithPresets, imageSizePresets } from "@/shared/lib/image-size-presets";
 import { buildTextThinkingConfig } from "./text-thinking-presets";
-
-
-import { JsonTextModalButton } from "./json-text-modal";
+import { WorkflowVisualMapper } from "./workflow-visual-mapper";
 
 /** 模型能力配置的纯数据归一化、路径读写、视频/图片合同解析辅助与协议专属编辑组件。 */
 const BASE_TRANSPORT_OPTIONS = [
@@ -78,25 +76,36 @@ export function ProtocolVideoScreenSpec({
     );
 }
 
-export function WorkflowContractEditor({ valueText, onChangeText }: { valueText: string; onChangeText: (next: string) => void }) {
-    const workflowText = JSON.stringify(parseConfig(valueText).workflow ?? { kind: "workflow", fields: [] }, null, 2);
+export function WorkflowContractEditor({
+    valueText,
+    onChangeText,
+    protocol,
+    capability,
+    channelId,
+    bridgeId,
+    channelBaseUrl,
+    modelKey,
+}: {
+    valueText: string;
+    onChangeText: (next: string) => void;
+    protocol?: string;
+    capability?: string;
+    channelId?: string;
+    bridgeId?: string;
+    channelBaseUrl?: string;
+    modelKey?: string;
+}) {
     return (
-        <Form.Item label="工作流合同 workflow" extra="写入 capabilityConfig.workflow。kind 为 workflow 或 app。">
-            <JsonTextModalButton
-                buttonLabel="编辑 workflow JSON"
-                title="工作流合同 workflow"
-                compactPreview
-                rows={18}
-                value={workflowText}
-                help="须为 JSON 对象；确定后合并进当前 capabilityConfig。"
-                onCommit={(text) => {
-                    const workflow = JSON.parse(text || "{}");
-                    const draft = parseConfig(valueText);
-                    draft.workflow = workflow;
-                    onChangeText(JSON.stringify(draft, null, 2));
-                }}
-            />
-        </Form.Item>
+        <WorkflowVisualMapper
+            valueText={valueText}
+            onChangeText={onChangeText}
+            protocol={protocol}
+            capability={capability}
+            channelId={channelId}
+            bridgeId={bridgeId}
+            channelBaseUrl={channelBaseUrl}
+            modelKey={modelKey}
+        />
     );
 }
 

@@ -10,6 +10,7 @@ import {
     pluginPermissionLabel,
     type PluginConfigFieldRow,
 } from "@/features/admin/lib/plugin-documentation";
+import { AdminProtocolIcon } from "@/features/admin/components/admin-protocol-icon";
 import type { AdminPlugin, AdminPluginState } from "@/shared/api/plugins";
 
 import "./admin-plugin-detail-drawer.css";
@@ -349,7 +350,26 @@ export function AdminPluginDetailDrawer({ plugin, state, onClose }: Props) {
     return (
         <Drawer
             rootClassName="admin-plugin-detail-drawer"
-            title={manifest.name}
+            title={
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <AdminProtocolIcon
+                        id={manifest.id}
+                        name={manifest.name}
+                        author={manifest.author}
+                        kind={management.kind}
+                        paymentIcon={
+                            Array.isArray(manifest.contributes?.paymentProviders) &&
+                            manifest.contributes.paymentProviders[0] &&
+                            typeof manifest.contributes.paymentProviders[0] === "object" &&
+                            "icon" in manifest.contributes.paymentProviders[0]
+                                ? String((manifest.contributes.paymentProviders[0] as { icon?: unknown }).icon || "")
+                                : undefined
+                        }
+                        size="md"
+                    />
+                    <span className="truncate">{manifest.name}</span>
+                </div>
+            }
             open
             onClose={() => {
                 setActiveTab("basic");

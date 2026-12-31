@@ -1,4 +1,5 @@
 import type { ModelChannelProtocol } from "@/shared/lib/model-channel";
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 import type { PublicCatalogModelTag, PublicCatalogPriceTier, PublicModelAvailability } from "@/shared/types/model-contracts";
 
 export const PUBLIC_LOGICAL_CHANNEL_ID = "logical";
@@ -53,6 +54,10 @@ export type AiConfig = {
     vquality: string;
     videoGenerateAudio: string;
     videoWatermark: string;
+    videoPromptExtend?: string;
+    videoOutputFormat?: string;
+    videoCameraFixed?: string;
+    videoReturnLastFrame?: string;
     fpsBand?: string;
     videoCharacterOrientation: string;
     systemPrompt: string;
@@ -64,8 +69,10 @@ export type AiConfig = {
     quality: string;
     /** 合同 imageResolution / 宿主参数。 */
     imageResolution?: string;
-    /** 合同 image.parameters 当前值（硬切写入 CreateTask input.imageParameters）。 */
-    imageParameters: Record<string, string>;
+    /** 合同 image.parameters 当前值（强类型 string | number | boolean，硬切写入 CreateTask input.imageParameters）。 */
+    imageParameters: Record<string, ImageParameterValue>;
+    /** 画布工作流自定义暴露字段值（键名为 `field:<nodeId>:<fieldName>`）。 */
+    workflowFieldValues?: Record<string, unknown>;
     imageOutputFormat?: string;
     size: string;
     videoSize: string;
@@ -91,6 +98,8 @@ export type AiConfig = {
         remark?: string;
     }>;
     displayGroupOrder?: string[];
+    /** 服务端只读公开策略投影：开启后对 PNG/JPEG/WebP 等可压缩位图前端拦截放宽至 32MiB（与后端自动压缩门槛一致）。 */
+    imageCompressEnabled?: boolean;
     activeChannelId: string;
     imageChannelId: string;
     videoChannelId: string;
@@ -125,6 +134,10 @@ export const defaultConfig: AiConfig = {
     vquality: "720p",
     videoGenerateAudio: "true",
     videoWatermark: "false",
+    videoPromptExtend: "",
+    videoOutputFormat: "",
+    videoCameraFixed: "",
+    videoReturnLastFrame: "",
     fpsBand: "",
     videoCharacterOrientation: "video",
     systemPrompt: "",

@@ -253,6 +253,8 @@ export type AdminUserGroup = {
     pointsPerUsdMicrocredits: number;
     pointsPerCnyMicrocredits: number;
     allChannels: boolean;
+    maxCharacterCards?: number;
+    maxProductCards?: number;
     channelIds: string[];
     modelOverrides: AdminUserGroupModelOverride[];
     isDefault?: boolean;
@@ -272,6 +274,8 @@ export type AdminUserGroupPayload = {
     pointsPerUsdMicrocredits?: number;
     pointsPerCnyMicrocredits?: number;
     allChannels?: boolean;
+    maxCharacterCards?: number;
+    maxProductCards?: number;
     channelIds?: string[];
     modelOverrides?: AdminUserGroupModelOverride[];
 };

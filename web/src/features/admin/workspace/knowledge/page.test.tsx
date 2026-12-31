@@ -103,7 +103,7 @@ const entriesFixture: AdminKnowledgeEntryPage = {
             sourceName: "电商视觉内置知识包",
             scope: "system",
             knowledgeDomain: "KB01",
-            entryType: "rule",
+            entryType: "platform_rule",
             title: "美妆主图首屏卖点聚焦规范",
             summary: "主图主体占比 55%-65%，单图不超过 2 个核心卖点",
             guidance: "主图背景保持纯净，产品居中偏下，避免遮挡瓶身 Logo。",
@@ -112,8 +112,9 @@ const entriesFixture: AdminKnowledgeEntryPage = {
             tags: ["主图", "构图"],
             languages: ["zh-CN"],
             sourceUrl: "https://github.com/mfncanvas/ecommerce-kb/blob/main/kb01.md",
-            trustLevel: "verified",
+            trustLevel: "first_party",
             reviewStatus: "pending",
+            validUntil: "2026-12-31T23:59:59Z",
             createdAt: "2026-12-20T10:00:00Z",
             updatedAt: "2026-12-28T10:00:00Z",
         },
@@ -394,10 +395,40 @@ describe("AdminKnowledgePage", () => {
                 expect.objectContaining({
                     title: "短剧分镜开场三秒抓钩规则",
                     knowledgeDomain: "KB01",
-                    entryType: "rule",
+                    entryType: "platform_rule",
                     guidance: "第 1 镜用特写冲突画面建立悬念，第 2 镜切人物反应。",
                     reviewStatus: "approved",
-                    trustLevel: "verified",
+                    trustLevel: "first_party",
+                }),
+            ),
+        );
+    });
+
+    test("编辑知识条目清空有效期时显式传递 clearValidUntil: true", async () => {
+        renderPage();
+
+        expect(await screen.findByText("电商视觉内置知识包")).toBeTruthy();
+        fireEvent.click(screen.getByRole("tab", { name: /知识条目/ }));
+        expect(await screen.findByText("美妆主图首屏卖点聚焦规范")).toBeTruthy();
+
+        fireEvent.click(screen.getByRole("button", { name: "编辑条目 美妆主图首屏卖点聚焦规范" }));
+        expect(await screen.findByText("编辑系统知识条目")).toBeTruthy();
+
+        const validUntilInput = screen.getByLabelText("有效期（可选）");
+        const clearBtn = validUntilInput.closest(".ant-picker")?.querySelector(".ant-picker-clear") as HTMLElement | null;
+        expect(clearBtn).not.toBeNull();
+        fireEvent.mouseDown(clearBtn!);
+        fireEvent.mouseUp(clearBtn!);
+        fireEvent.click(clearBtn!);
+
+        fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
+
+        await waitFor(() =>
+            expect(mocks.updateEntry).toHaveBeenCalledWith(
+                "entry-1",
+                expect.objectContaining({
+                    clearValidUntil: true,
+                    validUntil: undefined,
                 }),
             ),
         );
@@ -532,7 +563,7 @@ describe("AdminKnowledgePage", () => {
                     format: "json",
                     content: jsonContent,
                     defaultDomain: "KB01",
-                    defaultEntryType: "rule",
+                    defaultEntryType: "platform_rule",
                     defaultReviewStatus: "pending",
                 }),
             ),
@@ -582,7 +613,7 @@ describe("AdminKnowledgePage", () => {
                     sourceName: "平台运营 SOP",
                     content: markdownContent,
                     defaultDomain: "KB01",
-                    defaultEntryType: "rule",
+                    defaultEntryType: "platform_rule",
                     defaultReviewStatus: "pending",
                 }),
             ),

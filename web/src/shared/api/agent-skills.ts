@@ -32,10 +32,6 @@ export function fetchSystemAgentSkills() {
     return apiGet<AgentSkill[]>("/api/agent-skills");
 }
 
-export function fetchSystemAgentSkillFile(id: string, path: string) {
-    return apiGet<AgentSkillFile>(`/api/agent-skills/${encodeURIComponent(id)}/file`, { path });
-}
-
 export function fetchUserAgentSkills() {
     return apiGet<AgentSkill[]>("/api/v1/agent-skills", undefined);
 }

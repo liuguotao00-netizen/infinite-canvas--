@@ -1,8 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router";
+import { saveAs } from "file-saver";
 
 import "@/app/globals.css";
+import { useAssetStore } from "@/features/asset-state";
+import { useCanvasStore } from "@/features/canvas";
 import { bindAccountSession, createClientRuntime } from "@/features/runtime";
 import { ClientRuntimeProvider, installClientRuntime } from "@/shared/runtime-bridge";
 import { installVitePreloadErrorHandler } from "@/shared/lib/chunk-error";
@@ -19,20 +22,13 @@ installClientRuntime(clientRuntime.ports);
 bindAccountSession(clientRuntime.sync);
 
 window.addEventListener(ACCOUNT_LOCAL_EXPORT_EVENT, () => {
-    void (async () => {
-        const [{ useCanvasStore }, { useAssetStore }, { saveAs }] = await Promise.all([
-            import("@/features/canvas"),
-            import("@/features/asset-state"),
-            import("file-saver"),
-        ]);
-        const payload = {
-            exportedAt: new Date().toISOString(),
-            canvasProjects: useCanvasStore.getState().projects,
-            assets: useAssetStore.getState().assets,
-        };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-        saveAs(blob, "mfncanvas-account-local-backup.json");
-    })();
+    const payload = {
+        exportedAt: new Date().toISOString(),
+        canvasProjects: useCanvasStore.getState().projects,
+        assets: useAssetStore.getState().assets,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    saveAs(blob, "mfncanvas-account-local-backup.json");
 });
 
 // 内置插件显式注册且只调用一次（幂等），不依赖副作用导入顺序。

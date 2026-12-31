@@ -99,3 +99,83 @@ export function undoAgentMemoryRevision(revisionId: string) {
 export function decideAgentMemoryRevision(revisionId: string, decision: "approve" | "reject") {
     return apiPost<AgentMemoryDocument>(`/api/v1/agent/memory/revisions/${encodeURIComponent(revisionId)}/decide`, { decision });
 }
+
+export type AgentCanvasMemorySettings = {
+    canvasId: string;
+    candidateCardsEnabled: boolean;
+    canvasProfileEnabled: boolean;
+    crossCanvasRecallEnabled: boolean;
+    revision: number;
+    updatedAt?: string;
+};
+
+export type AgentCanvasMemorySettingsPatch = {
+    canvasId: string;
+    candidateCardsEnabled?: boolean;
+    canvasProfileEnabled?: boolean;
+    crossCanvasRecallEnabled?: boolean;
+};
+
+export type AgentMemoryCandidateScope = "canvas" | "global";
+
+export type AgentMemoryCandidate = {
+    id: string;
+    canvasId: string;
+    conversationId?: string;
+    runId?: string;
+    scope: AgentMemoryCandidateScope;
+    section: AgentMemorySection;
+    text: string;
+    reason?: string;
+    status: "pending" | "confirmed" | "dismissed" | string;
+    createdAt: string;
+    decidedAt?: string;
+};
+
+export type AgentMemoryCandidateListResponse = {
+    canvasId: string;
+    candidates: AgentMemoryCandidate[];
+};
+
+export type AgentMemoryCandidateConfirmItem = {
+    id: string;
+    scope?: AgentMemoryCandidateScope;
+    section?: AgentMemorySection;
+};
+
+export type AgentMemoryCandidateDecideResponse = {
+    canvasId: string;
+    confirmedGlobal: number;
+    confirmedCanvas: number;
+    dismissed: number;
+    candidates: AgentMemoryCandidate[];
+};
+
+export function agentCanvasMemorySettingsQueryKey(userId: string, canvasId: string) {
+    return ["agent-memory", userId, "canvas-settings", canvasId] as const;
+}
+
+export function agentMemoryCandidatesQueryKey(userId: string, canvasId: string) {
+    return ["agent-memory", userId, "candidates", canvasId] as const;
+}
+
+export function fetchCanvasMemorySettings(canvasId: string, signal?: AbortSignal) {
+    return apiGet<AgentCanvasMemorySettings>(`/api/v1/agent/memory/canvas-settings?canvasId=${encodeURIComponent(canvasId)}`, undefined, signal);
+}
+
+export function updateCanvasMemorySettings(payload: AgentCanvasMemorySettingsPatch) {
+    return apiPatch<AgentCanvasMemorySettings>("/api/v1/agent/memory/canvas-settings", payload);
+}
+
+export function fetchAgentMemoryCandidates(canvasId: string, signal?: AbortSignal) {
+    return apiGet<AgentMemoryCandidateListResponse>(`/api/v1/agent/memory/candidates?canvasId=${encodeURIComponent(canvasId)}`, undefined, signal);
+}
+
+export function decideAgentMemoryCandidates(payload: {
+    canvasId: string;
+    action: "confirm" | "dismiss";
+    items?: AgentMemoryCandidateConfirmItem[];
+    ids?: string[];
+}) {
+    return apiPost<AgentMemoryCandidateDecideResponse>("/api/v1/agent/memory/candidates/decide", payload);
+}

@@ -187,13 +187,36 @@ export default function AdminAgentToolsPage() {
         if (!saved || draftDisabled === null || !dirty || savingNow) return;
         const nextDisabled = normalizeDisabledTools(draftDisabled);
         const willDisableSkillRead = nextDisabled.includes("read_skill_file") && !saved.disabledTools.includes("read_skill_file");
+        const willDisableSkillSearch = nextDisabled.includes("skill_search") && !saved.disabledTools.includes("skill_search");
         const willDisableAll = tools.length > 0 && nextDisabled.length === tools.length;
         const submit = () => saveMutation.mutate({ expectedRevision: saved.revision, disabledTools: nextDisabled });
         if (willDisableAll) {
             modal.confirm({
                 title: "禁用全部 Agent 工具？",
-                content: `禁用全部工具后，Agent 只能进行纯文本回复，不能读写画布、生成媒体或向用户提问。${IMPACT_DESCRIPTION}`,
+                content: `禁用全部工具后，Agent 只能进行纯文本回复，不能读写画布、生成媒体、检索知识/技能或向用户提问。${IMPACT_DESCRIPTION}`,
                 okText: "确认全部禁用",
+                cancelText: "取消",
+                okButtonProps: { danger: true },
+                onOk: submit,
+            });
+            return;
+        }
+        if (willDisableSkillRead && willDisableSkillSearch) {
+            modal.confirm({
+                title: "禁用技能检索与读取工具？",
+                content: `禁用 skill_search 与 read_skill_file 后，Agent 无法检索技能库也无法读取技能文档（SKILL.md 及附属参考文件），全部技能均不会生效。${IMPACT_DESCRIPTION}`,
+                okText: "确认禁用",
+                cancelText: "取消",
+                okButtonProps: { danger: true },
+                onOk: submit,
+            });
+            return;
+        }
+        if (willDisableSkillSearch) {
+            modal.confirm({
+                title: "禁用 skill_search？",
+                content: `禁用后 Agent 无法主动搜索技能库发现适用技能，仅固定或点名的技能可通过 read_skill_file 读取。${IMPACT_DESCRIPTION}`,
+                okText: "确认禁用",
                 cancelText: "取消",
                 okButtonProps: { danger: true },
                 onOk: submit,
@@ -334,7 +357,7 @@ export default function AdminAgentToolsPage() {
                             Agent 工具调用配置
                         </Typography.Title>
                         <Typography.Paragraph type="secondary" className="!mb-0">
-                            控制 API 服务端 Agent 可使用的内置工具，并区分管理员开关与运行条件。
+                            控制 API 服务端 Agent 可调用的内置工具（含画布读写、知识/技能检索、媒体生成与会话控制），并区分管理员开关与运行条件。
                         </Typography.Paragraph>
                     </div>
                     <Space wrap>
@@ -356,7 +379,7 @@ export default function AdminAgentToolsPage() {
                     title="作用范围与生效说明"
                     description={
                         <span>
-                            仅作用于 API 服务端 Agent，不影响 Codex 本地模式；仅管理员可修改，当前为全站统一策略。{IMPACT_DESCRIPTION}
+                            作用于全站服务端 Agent 工具目录与外部桥接工具能力；仅管理员可修改，当前为全站统一策略。{IMPACT_DESCRIPTION}
                         </span>
                     }
                 />

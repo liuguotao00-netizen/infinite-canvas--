@@ -217,6 +217,11 @@ export default defineConfig(({ mode }) => {
                 "@": resolve(webDir, "src"),
             },
         },
+        optimizeDeps: {
+            // 启动时完整扫描全部懒加载路由源码（排除测试），杜绝首次进入 /admin 或 /bridge 时动态重编译触发 504 Outdated Optimize Dep。
+            entries: ["index.html", "src/**/*.{ts,tsx}", "!src/**/*.test.{ts,tsx}", "!src/**/*.spec.{ts,tsx}"],
+            include: ["@ant-design/pro-components", "antd", "file-saver", "fflate"],
+        },
         // Avoid clashing with the /assets product route.
         build: {
             outDir: "dist",

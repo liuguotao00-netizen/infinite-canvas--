@@ -4,7 +4,8 @@ import { nanoid } from "nanoid";
 import type { ReferenceImage } from "@/shared/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/shared/types/media";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
-import { planVideoInput } from "@/shared/lib/video-input-plan";
+import { effectiveVideoReferenceImageMaxBytes, planVideoInput } from "@/shared/lib/video-input-plan";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import type { GenerationLog, GenerationResult } from "@/features/workbench/services/generation-history/video-workbench-types";
 import { filterAudioReferencesByDuration, isSupportedAudioFile, mediaReferenceUsedByGeneration, referenceUsedByGeneration } from "@/features/workbench/services/generation-history/video-history";
 import { deleteStoredMedia, uploadMediaFile } from "@/shared/media/file-storage";
@@ -36,7 +37,15 @@ export function useVideoReferenceInputs({
     const [lastFrame, setLastFrame] = useState<ReferenceImage | null>(null);
     const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
     const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
-    const plan = planVideoInput(config, model, { references, firstFrame, lastFrame, videoReferences, audioReferences });
+    const imageCompressEnabled = useConfigStore(
+        (state) => state.publicSettings?.generationPolicy?.imageCompressEnabled === true,
+    );
+    const plan = planVideoInput(
+        config,
+        model,
+        { references, firstFrame, lastFrame, videoReferences, audioReferences },
+        { imageCompressEnabled },
+    );
     const limits = plan.modelLimits;
 
     const addReferences = async (files?: FileList | null) => {
@@ -61,8 +70,14 @@ export function useVideoReferenceInputs({
                     warn("当前模型不支持参考图片");
                     continue;
                 }
-                if (file.size > limits.imageMaxBytes) {
-                    warn(`已忽略超过 ${Math.round(limits.imageMaxBytes / 1024 / 1024)}MB 的参考图`);
+                const maxImageBytes = effectiveVideoReferenceImageMaxBytes(
+                    limits.imageMaxBytes,
+                    file.type,
+                    file.name,
+                    imageCompressEnabled,
+                );
+                if (file.size > maxImageBytes) {
+                    warn(`已忽略「${file.name}」：参考图超过 ${Math.round(maxImageBytes / 1024 / 1024)}MB 上限`);
                     continue;
                 }
                 imageCandidates.push(file);
@@ -78,7 +93,7 @@ export function useVideoReferenceInputs({
                     continue;
                 }
                 if (file.size > limits.videoMaxBytes) {
-                    warn(`已忽略超过 ${Math.round(limits.videoMaxBytes / 1024 / 1024)}MB 的参考视频`);
+                    warn(`已忽略「${file.name}」：参考视频超过 ${Math.round(limits.videoMaxBytes / 1024 / 1024)}MB 上限`);
                     continue;
                 }
                 videoCandidates.push(file);
@@ -94,7 +109,7 @@ export function useVideoReferenceInputs({
                     continue;
                 }
                 if (file.size > limits.audioMaxBytes) {
-                    warn(`已忽略超过 ${Math.round(limits.audioMaxBytes / 1024 / 1024)}MB 的参考音频`);
+                    warn(`已忽略「${file.name}」：参考音频超过 ${Math.round(limits.audioMaxBytes / 1024 / 1024)}MB 上限`);
                     continue;
                 }
                 audioCandidates.push(file);
@@ -123,7 +138,7 @@ export function useVideoReferenceInputs({
             const nextReferences = await Promise.all(
                 imageFiles.map(async (file) => {
                     const image = await uploadImage(file);
-                    return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+                    return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey, bytes: image.bytes || file.size };
                 }),
             );
             const nextVideoReferences = await Promise.all(
@@ -160,8 +175,14 @@ export function useVideoReferenceInputs({
             message.error("请选择首尾帧图片");
             return;
         }
-        if (file.size > limits.imageMaxBytes) {
-            message.warning(`已忽略超过 ${Math.round(limits.imageMaxBytes / 1024 / 1024)}MB 的首尾帧图片`);
+        const maxFrameBytes = effectiveVideoReferenceImageMaxBytes(
+            limits.imageMaxBytes,
+            file.type,
+            file.name,
+            imageCompressEnabled,
+        );
+        if (file.size > maxFrameBytes) {
+            message.warning(`已忽略「${file.name}」：首尾帧图片超过 ${Math.round(maxFrameBytes / 1024 / 1024)}MB 上限`);
             return;
         }
         const existing = slot === "first" ? firstFrame : lastFrame;
@@ -172,7 +193,7 @@ export function useVideoReferenceInputs({
         const hideLoading = message.loading(slot === "first" ? "正在上传首帧..." : "正在上传尾帧...", 0);
         try {
             const image = await uploadImage(file);
-            const next = { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+            const next = { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey, bytes: image.bytes || file.size };
             slot === "first" ? setFirstFrame(next) : setLastFrame(next);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "首尾帧上传失败");

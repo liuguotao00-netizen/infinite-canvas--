@@ -469,6 +469,31 @@ const aliases: Record<string, string> = {
     Kimi: "Moonshot 月之暗面",
 };
 
+const canonicalLogoIds: string[] = Array.from(
+    new Set(Object.values(categoryIds).flat()),
+);
+
+/** 根据任意标识文本（协议 ID / 名称 / 作者）按共享目录索引匹配标准 LobeHub 品牌图标 ID。 */
+export function matchCatalogModelLogoId(haystack: string): string | undefined {
+    const normalized = haystack.trim().toLowerCase();
+    if (!normalized) return undefined;
+    // 优先命中长 ID，防止短词误匹配（例如 AdobeFirefly 优先于 Adobe）
+    const sorted = [...canonicalLogoIds].sort((a, b) => b.length - a.length);
+    for (const id of sorted) {
+        const lowerId = id.toLowerCase();
+        if (lowerId.length <= 2) {
+            if (new RegExp(`\\b${lowerId}\\b`, "i").test(normalized)) return id;
+            continue;
+        }
+        if (normalized.includes(lowerId)) return id;
+    }
+    for (const [id, label] of Object.entries(labels)) {
+        const lowerLabel = label.toLowerCase();
+        if (lowerLabel.length >= 2 && normalized.includes(lowerLabel)) return id;
+    }
+    return undefined;
+}
+
 export function createModelLogoOption(item: { id: string; title: string; fullTitle?: string }) {
     const categories = [...(categoriesById.get(item.id.toLowerCase()) ?? [])];
     const label = labels[item.id] || item.title;

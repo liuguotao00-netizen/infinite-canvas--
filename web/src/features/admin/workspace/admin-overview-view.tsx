@@ -1,3 +1,4 @@
+import { formatAdminCapabilityLabel } from "@/features/admin/lib/capability-labels";
 import { formatLatency, formatLocaleTime } from "@/features/admin/lib/format";
 import { Area, AreaChart, CartesianGrid, Legend, Line, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 import { Alert, Button, Card, Col, DatePicker, Empty, Flex, Row, Select, Statistic, Table, Tabs, Tag, Tooltip, Typography } from "antd";
@@ -339,5 +340,5 @@ function financeText(finance?: { revenueMicrocredits: number; costMicrocredits: 
 
 
 function capabilityText(value?: string) {
-    return { text: "文本", image: "图片", video: "视频", audio: "音频" }[value || ""] || "未分类";
+    return formatAdminCapabilityLabel(value, "未分类");
 }

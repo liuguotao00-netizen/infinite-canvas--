@@ -1,12 +1,13 @@
 import { App, Button, Skeleton, Switch } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, Boxes, Coins, CornerDownRight, PlugZap, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Boxes, Coins, CornerDownRight, Laptop, PlugZap, RefreshCw, ShieldCheck, Wallet } from "lucide-react";
 import { Link } from "react-router";
 import { useState, type ReactNode } from "react";
 
 import { fetchAdminFeatureAvailability, saveAdminFeatureAvailability, type FeatureAvailability } from "@/features/admin";
 import { adminFeaturesQueryKey, normalizeAdminFeatures } from "@/features/admin/lib/admin-features";
 import { queryErrorMessage } from "@/shared/api/client";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
 import "./features-panel.css";
@@ -15,7 +16,8 @@ type FeatureKey =
     | "creditsEnabled"
     | "frontendModelsEnabled"
     | "pluginCenterEnabled"
-    | "systemPluginsVisibleToUsers";
+    | "systemPluginsVisibleToUsers"
+    | "localBridgeEnabled";
 
 type FeatureRow = {
     key: FeatureKey;
@@ -55,7 +57,21 @@ const pluginFeatureRows: FeatureRow[] = [
     },
 ];
 
-const allFeatureRows = [...modelFeatureRows, ...pluginFeatureRows.flatMap((row) => [row, ...(row.children || [])])];
+const bridgeFeatureRows: FeatureRow[] = [
+    {
+        key: "localBridgeEnabled",
+        title: "本地连接 (mfn-bridge)",
+        location: "顶栏 · 头像菜单 · 画布底栏",
+        description: "允许用户绑定本机桌面客户端或 mfn CLI / MCP，并在信任范围内调度本地受控能力；关闭后隐藏全部入口并拒绝桥接调用。",
+        icon: <Laptop className="size-4" aria-hidden="true" />,
+    },
+];
+
+const allFeatureRows = [
+    ...modelFeatureRows,
+    ...pluginFeatureRows.flatMap((row) => [row, ...(row.children || [])]),
+    ...bridgeFeatureRows,
+];
 const parentByKey = new Map(pluginFeatureRows.flatMap((row) => (row.children || []).map((child) => [child.key, row.key] as const)));
 
 
@@ -65,7 +81,8 @@ function sameFeatures(left: FeatureAvailability, right: FeatureAvailability) {
         left.creditsEnabled === right.creditsEnabled &&
         left.frontendModelsEnabled === right.frontendModelsEnabled &&
         left.pluginCenterEnabled === right.pluginCenterEnabled &&
-        left.systemPluginsVisibleToUsers === right.systemPluginsVisibleToUsers
+        left.systemPluginsVisibleToUsers === right.systemPluginsVisibleToUsers &&
+        left.localBridgeEnabled === right.localBridgeEnabled
     );
 }
 
@@ -101,6 +118,7 @@ export default function AdminFeaturesPage() {
         },
         onSuccess: ({ key, enabled, value }) => {
             queryClient.setQueryData(queryKey, value);
+            void useConfigStore.getState().loadPublicSettings();
             setSaveError("");
             const title = key === "frontendModelsEnabled" ? "模型来源" : allFeatureRows.find((row) => row.key === key)?.title || "功能";
             message.success(
@@ -196,14 +214,16 @@ export default function AdminFeaturesPage() {
         );
     }
 
-    const totalCount = 4;
+    const totalCount = 5;
     const openCount =
         Number(draftFeatures.creditsEnabled) +
         Number(draftFeatures.frontendModelsEnabled) +
         Number(draftFeatures.pluginCenterEnabled) +
-        Number(draftFeatures.pluginCenterEnabled && draftFeatures.systemPluginsVisibleToUsers);
+        Number(draftFeatures.pluginCenterEnabled && draftFeatures.systemPluginsVisibleToUsers) +
+        Number(draftFeatures.localBridgeEnabled);
     const modelOpen = Number(draftFeatures.creditsEnabled) + Number(draftFeatures.frontendModelsEnabled);
     const pluginOpen = Number(draftFeatures.pluginCenterEnabled) + Number(draftFeatures.pluginCenterEnabled && draftFeatures.systemPluginsVisibleToUsers);
+    const bridgeOpen = Number(draftFeatures.localBridgeEnabled);
 
     return (
         <div className="afp" aria-label="功能开放控制台">
@@ -263,6 +283,24 @@ export default function AdminFeaturesPage() {
                                 <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} nested />
                             ))}
                         </div>
+                    ))}
+                </div>
+            </section>
+
+            <section className="afp-group" aria-labelledby="afp-group-bridge">
+                <header className="afp-group-header">
+                    <span className="afp-group-icon">
+                        <Laptop className="size-4" aria-hidden="true" />
+                    </span>
+                    <div className="afp-group-copy">
+                        <h2 id="afp-group-bridge">本地连接与协同</h2>
+                        <p>控制桌面客户端、mfn CLI / MCP 与画布 Agent 本地设备调度的总开关</p>
+                    </div>
+                    <StatusBadge label={`${bridgeOpen} / 1 已开放`} tone={bridgeOpen === 1 ? "success" : "neutral"} />
+                </header>
+                <div className="afp-list">
+                    {bridgeFeatureRows.map((row) => (
+                        <FeatureRowView key={row.key} row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} />
                     ))}
                 </div>
             </section>

@@ -1,3 +1,4 @@
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 import { catalogVideoCapability, resolveVideoOperation, videoDraftSupportsReferenceOnly, videoProfileForOperation, videoSecondsAllowed, videoSupportsDraftFinalize } from "@/shared/lib/catalog-capability";
 import { imageParameterRequest, parseImageParameters } from "@/shared/lib/image-parameters";
 import { catalogImageProfile } from "@/shared/lib/model-image-capability";
@@ -26,8 +27,22 @@ export type ModelRequirements = {
 
 
 
-type ModelGenerationDefaults = Pick<AiConfig, "size" | "imageResolution" | "quality" | "count" | "videoSeconds" | "vquality" | "videoGenerateAudio" | "videoWatermark"> & {
-    imageParameters?: string;
+type ModelGenerationDefaults = Pick<
+    AiConfig,
+    | "size"
+    | "imageResolution"
+    | "quality"
+    | "count"
+    | "videoSeconds"
+    | "vquality"
+    | "videoGenerateAudio"
+    | "videoWatermark"
+    | "videoPromptExtend"
+    | "videoOutputFormat"
+    | "videoCameraFixed"
+    | "videoReturnLastFrame"
+> & {
+    imageParameters?: Record<string, ImageParameterValue> | string;
     transparentBackground?: string;
 };
 
@@ -156,7 +171,8 @@ export function resolveModelGenerationDefaults(
     if (!capability) return {};
     const cost = catalogModelCostFor(config, model, capability === "video" ? config.videoChannelId : config.imageChannelId);
     const hasModelCapabilityProfile = Boolean(cost?.capabilityConfig);
-    const source = (key: keyof ModelGenerationDefaults) => explicit[key] ?? (hasModelCapabilityProfile ? undefined : fallback[key]);
+    const source = <K extends keyof ModelGenerationDefaults>(key: K): ModelGenerationDefaults[K] | undefined =>
+        explicit[key] ?? (hasModelCapabilityProfile ? undefined : fallback[key]);
     const protocol = catalogModelProtocol(config, model, capability === "video" ? config.videoChannelId : config.imageChannelId) || undefined;
 
     if (capability === "image") {
@@ -193,12 +209,21 @@ export function resolveModelGenerationDefaults(
             },
             protocol,
         );
+        const outputFormatValues = video.outputFormat?.supported ? video.outputFormat.values || [] : [];
+        const rawOutputFormat = (source("videoOutputFormat") || "").trim();
+        const resolvedOutputFormat = video.outputFormat?.supported
+            ? outputFormatValues.find((v) => v.toLowerCase() === rawOutputFormat.toLowerCase()) || video.outputFormat.default || outputFormatValues[0] || ""
+            : "";
         return {
             videoSeconds: normalized.seconds,
             size: normalized.ratio,
             vquality: normalized.resolution || "",
             videoGenerateAudio: preserveVideoBoolean(video.generateAudio?.supported, video.generateAudio?.default, source("videoGenerateAudio")),
             videoWatermark: preserveVideoBoolean(video.watermark?.supported, video.watermark?.default, source("videoWatermark")),
+            videoPromptExtend: video.promptExtend?.supported ? preserveVideoBoolean(true, video.promptExtend.default, source("videoPromptExtend")) : "",
+            videoCameraFixed: video.cameraFixed?.supported ? preserveVideoBoolean(true, video.cameraFixed.default, source("videoCameraFixed")) : "",
+            videoReturnLastFrame: video.returnLastFrame?.supported ? preserveVideoBoolean(true, video.returnLastFrame.default, source("videoReturnLastFrame")) : "",
+            videoOutputFormat: resolvedOutputFormat,
         };
     }
     return {};
@@ -212,6 +237,7 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
     };
     const cost = catalogModelCostFor(config, model, channelId);
     const fallback = cost?.defaultOptions || {};
+    const rawTransparent = config.imageParameters?.transparentBackground ?? config.transparentBackground;
     const preserved = resolveModelGenerationDefaults(
         next,
         model,
@@ -221,12 +247,16 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
             imageResolution: config.imageResolution,
             quality: config.quality,
             count: config.count,
-            imageParameters: JSON.stringify(config.imageParameters || {}),
-            transparentBackground: config.imageParameters?.transparentBackground,
+            imageParameters: config.imageParameters || {},
+            transparentBackground: rawTransparent === undefined || rawTransparent === "" ? undefined : String(rawTransparent),
             videoSeconds: config.videoSeconds,
             vquality: config.vquality,
             videoGenerateAudio: config.videoGenerateAudio,
             videoWatermark: config.videoWatermark,
+            videoPromptExtend: config.videoPromptExtend,
+            videoOutputFormat: config.videoOutputFormat,
+            videoCameraFixed: config.videoCameraFixed,
+            videoReturnLastFrame: config.videoReturnLastFrame,
         },
         {
             size: fallback.size,
@@ -235,15 +265,17 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
             vquality: fallback.vquality,
             videoSeconds: fallback.videoSeconds,
             videoGenerateAudio: fallback.videoGenerateAudio,
+            videoWatermark: fallback.videoWatermark,
+            videoPromptExtend: fallback.videoPromptExtend,
+            videoOutputFormat: fallback.videoOutputFormat,
+            videoCameraFixed: fallback.videoCameraFixed,
+            videoReturnLastFrame: fallback.videoReturnLastFrame,
         },
     );
     const { imageParameters: preservedParameters, ...rest } = preserved;
     const patch: Partial<AiConfig> = { ...rest };
-    if (typeof preservedParameters === "string") {
-        const parsed = parseImageParameters(preservedParameters);
-        const imageParameters: Record<string, string> = {};
-        for (const [key, raw] of Object.entries(parsed)) imageParameters[key] = String(raw);
-        patch.imageParameters = imageParameters;
+    if (preservedParameters !== undefined) {
+        patch.imageParameters = parseImageParameters(preservedParameters);
     }
     if (capability === "video") {
         const video = catalogVideoCapability(next, model, channelId || config.videoChannelId);
@@ -261,8 +293,7 @@ export function applyModelSelection(config: AiConfig, model: string, channelId: 
 
 export function canvasModelSelectionPatch(config: AiConfig, model: string, channelId: string | undefined, capability: "image" | "video") {
     const patch = applyModelSelection(config, model, channelId, capability);
-    const imageParameters =
-        typeof patch.imageParameters === "string" ? patch.imageParameters : patch.imageParameters ? JSON.stringify(patch.imageParameters) : undefined;
+    const imageParameters = patch.imageParameters ? parseImageParameters(patch.imageParameters) : undefined;
     const videoDraftCleanup =
         capability === "video"
             ? (() => {
@@ -287,6 +318,10 @@ export function canvasModelSelectionPatch(config: AiConfig, model: string, chann
         vquality: patch.vquality,
         generateAudio: patch.videoGenerateAudio,
         watermark: patch.videoWatermark,
+        promptExtend: patch.videoPromptExtend,
+        outputFormat: patch.videoOutputFormat,
+        cameraFixed: patch.videoCameraFixed,
+        returnLastFrame: patch.videoReturnLastFrame,
         ...("videoMode" in patch ? { mode: patch.videoMode } : {}),
         ...videoDraftCleanup,
     };
@@ -301,21 +336,23 @@ export function modelRequestOptions(config: AiConfig, capability: ModelCapabilit
             const image = catalogImageProfile(config, config.model || config.imageModel, config.imageChannelId);
             if (!image) return {};
             const explicit = (value: string | undefined) => Boolean(value?.trim() && !["auto", "any"].includes(value.trim().toLowerCase()));
-            const imageParametersText = typeof config.imageParameters === "string" ? config.imageParameters : JSON.stringify(config.imageParameters || {});
-            const transparentBackground = typeof config.imageParameters === "object" && config.imageParameters ? config.imageParameters.transparentBackground : undefined;
+            const rawTransparent =
+                (typeof config.imageParameters === "object" && config.imageParameters ? config.imageParameters.transparentBackground : undefined) ?? config.transparentBackground;
             return (
                 imageParameterRequest(image, {
-                    imageParameters: imageParametersText,
+                    imageParameters: config.imageParameters,
                     size: config.size,
                     imageResolution: config.imageResolution,
                     quality: config.quality,
                     count: config.count,
-                    transparentBackground,
+                    transparentBackground: typeof rawTransparent === "boolean" || typeof rawTransparent === "string" ? rawTransparent : undefined,
                 }) ?? {
                     ...(image.size.parameter !== "none" ? { size: config.size } : {}),
                     ...(explicit(config.imageResolution) ? { imageResolution: config.imageResolution } : {}),
                     ...(explicit(config.quality) ? { quality: config.quality } : {}),
-                    ...(image.transparentBackground.supported && transparentBackground !== undefined ? { transparentBackground: transparentBackground === "true" } : {}),
+                    ...(image.transparentBackground.supported && rawTransparent !== undefined && rawTransparent !== ""
+                        ? { transparentBackground: rawTransparent === true || rawTransparent === "true" }
+                        : {}),
                     count: Number(config.count),
                 }
             );
@@ -329,6 +366,18 @@ export function modelRequestOptions(config: AiConfig, capability: ModelCapabilit
                 ...(video.resolutions?.length ? { vquality: config.vquality } : {}),
                 ...(video.generateAudio?.supported ? { videoGenerateAudio: config.videoGenerateAudio === "true" } : {}),
                 ...(video.watermark?.supported ? { videoWatermark: config.videoWatermark === "true" } : {}),
+                ...(video.promptExtend?.supported
+                    ? { videoPromptExtend: config.videoPromptExtend === "true" || (config.videoPromptExtend !== "false" && Boolean(video.promptExtend.default)) }
+                    : {}),
+                ...(video.cameraFixed?.supported
+                    ? { videoCameraFixed: config.videoCameraFixed === "true" || (config.videoCameraFixed !== "false" && Boolean(video.cameraFixed.default)) }
+                    : {}),
+                ...(video.returnLastFrame?.supported
+                    ? { videoReturnLastFrame: config.videoReturnLastFrame === "true" || (config.videoReturnLastFrame !== "false" && Boolean(video.returnLastFrame.default)) }
+                    : {}),
+                ...(video.outputFormat?.supported && (config.videoOutputFormat || video.outputFormat.default)
+                    ? { videoOutputFormat: (config.videoOutputFormat || video.outputFormat.default || "").trim() }
+                    : {}),
                 ...(config.fpsBand ? { fpsBand: config.fpsBand } : {}),
             };
         }

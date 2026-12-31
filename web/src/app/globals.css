@@ -143,9 +143,9 @@
     --foreground: oklch(0.985 0 0);
     --border: oklch(1 0 0 / 10%);
     --ring: oklch(0.556 0 0);
-    --card: oklch(0.205 0 0);
+    --card: #16161a;
     --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
+    --popover: #16161a;
     --popover-foreground: oklch(0.985 0 0);
     --primary: oklch(0.922 0 0);
     --primary-foreground: oklch(0.205 0 0);
@@ -172,7 +172,7 @@
     --scrollbar-thumb-strong: rgba(231, 229, 228, 0.42);
     --scrollbar-track: rgba(231, 229, 228, 0.08);
 
-    --sidebar: oklch(0.205 0 0);
+    --sidebar: #16161a;
     --sidebar-foreground: oklch(0.985 0 0);
     --sidebar-primary: oklch(0.488 0.243 264.376);
     --sidebar-primary-foreground: oklch(0.985 0 0);
@@ -967,4 +967,135 @@ html.dark .canvas-sync-status-trigger--error {
     [data-agent-connection-entrance="true"] {
         animation: none;
     }
+}
+
+/* 画布节点生成态：流动极光流体 + 极光扫面 + 底角流光文字 + 成图柔焦显影 + 极简失败态微光 */
+.canvas-node-aurora-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    transition: opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.canvas-node-aurora-blob {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(42px);
+    will-change: transform;
+}
+.canvas-node-aurora-blob--1 {
+    width: 78%; height: 78%; left: -18%; top: -18%;
+    background: rgba(167, 139, 250, 0.32);
+    animation: canvas-node-aurora-orbit-1 8.5s ease-in-out infinite;
+}
+.canvas-node-aurora-blob--2 {
+    width: 72%; height: 72%; right: -18%; bottom: -20%;
+    background: rgba(125, 211, 252, 0.34);
+    animation: canvas-node-aurora-orbit-2 10s ease-in-out infinite;
+}
+.canvas-node-aurora-blob--3 {
+    width: 58%; height: 58%; left: 24%; top: 24%;
+    background: rgba(251, 182, 206, 0.26);
+    animation: canvas-node-aurora-orbit-3 7.5s ease-in-out infinite;
+}
+.dark .canvas-node-aurora-blob--1 { background: rgba(99, 102, 241, 0.26); }
+.dark .canvas-node-aurora-blob--2 { background: rgba(56, 189, 248, 0.22); }
+.dark .canvas-node-aurora-blob--3 { background: rgba(236, 72, 153, 0.17); }
+
+@keyframes canvas-node-aurora-orbit-1 {
+    0%, 100% { transform: translate3d(0%, 0%, 0) scale(1); }
+    33% { transform: translate3d(34%, 14%, 0) scale(1.12); }
+    66% { transform: translate3d(14%, 36%, 0) scale(0.94); }
+}
+@keyframes canvas-node-aurora-orbit-2 {
+    0%, 100% { transform: translate3d(0%, 0%, 0) scale(1.05); }
+    33% { transform: translate3d(-32%, -18%, 0) scale(0.92); }
+    66% { transform: translate3d(-12%, -34%, 0) scale(1.12); }
+}
+@keyframes canvas-node-aurora-orbit-3 {
+    0%, 100% { transform: translate3d(-12%, 10%, 0) scale(0.95); }
+    50% { transform: translate3d(18%, -18%, 0) scale(1.15); }
+}
+
+.canvas-node-aurora-sheen {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    transform: translateX(-115%);
+    background: linear-gradient(112deg, transparent 30%, rgba(167, 139, 250, 0.12) 43%, rgba(255, 255, 255, 0.8) 50%, rgba(125, 211, 252, 0.12) 57%, transparent 70%);
+    animation: canvas-node-aurora-sheen 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
+    transition: opacity 700ms ease;
+}
+.dark .canvas-node-aurora-sheen {
+    background: linear-gradient(112deg, transparent 30%, rgba(165, 180, 252, 0.05) 43%, rgba(255, 255, 255, 0.08) 50%, rgba(125, 211, 252, 0.045) 57%, transparent 70%);
+}
+@keyframes canvas-node-aurora-sheen {
+    from { transform: translateX(-115%); }
+    to { transform: translateX(115%); }
+}
+
+.canvas-node-shimmer-label {
+    background-image: linear-gradient(110deg, rgba(24, 24, 27, 0.38) 28%, rgba(24, 24, 27, 0.96) 50%, rgba(24, 24, 27, 0.38) 72%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: canvas-node-text-shimmer 2.4s linear infinite;
+}
+.dark .canvas-node-shimmer-label {
+    background-image: linear-gradient(110deg, rgba(244, 244, 245, 0.44) 28%, rgba(255, 255, 255, 0.98) 50%, rgba(244, 244, 245, 0.44) 72%);
+}
+@keyframes canvas-node-text-shimmer {
+    0% { background-position: 125% 0; }
+    100% { background-position: -125% 0; }
+}
+
+/* 生成成功柔焦渐显成图（仅在刚从生成态切换为成图时挂载，普通节点零额外开销） */
+.canvas-node-media-reveal-pending {
+    opacity: 0;
+    filter: blur(22px) saturate(1.25);
+    transform: scale(1.06);
+}
+.canvas-node-media-reveal-active {
+    opacity: 1;
+    filter: blur(0px) saturate(1);
+    transform: scale(1);
+    transition: opacity 950ms cubic-bezier(0.22, 1, 0.36, 1), filter 1150ms cubic-bezier(0.22, 1, 0.36, 1), transform 1150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.canvas-node-media-reveal-once {
+    animation: canvas-node-media-reveal 1050ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes canvas-node-media-reveal {
+    from { opacity: 0; filter: blur(22px) saturate(1.25); transform: scale(1.06); }
+    to { opacity: 1; filter: blur(0px) saturate(1); transform: scale(1); }
+}
+
+/* 生成失败态同源极简氛围微光 */
+.canvas-node-error-glow {
+    position: absolute;
+    inset: -20%;
+    pointer-events: none;
+    background: radial-gradient(58% 50% at 18% 88%, rgba(239, 68, 68, 0.13) 0%, transparent 66%), radial-gradient(48% 42% at 82% 18%, rgba(245, 158, 11, 0.08) 0%, transparent 68%);
+}
+.dark .canvas-node-error-glow {
+    background: radial-gradient(58% 50% at 18% 88%, rgba(239, 68, 68, 0.14) 0%, transparent 66%), radial-gradient(48% 42% at 82% 18%, rgba(245, 158, 11, 0.06) 0%, transparent 68%);
+}
+
+.no-motion .canvas-node-aurora-blob,
+.no-motion .canvas-node-aurora-sheen,
+.no-motion .canvas-node-media-reveal-once { animation: none; will-change: auto; }
+.no-motion .canvas-node-aurora-sheen { display: none; }
+.no-motion .canvas-node-shimmer-label { animation: none; background-image: none; color: inherit; }
+.no-motion .canvas-node-media-reveal-pending,
+.no-motion .canvas-node-media-reveal-active { opacity: 1; filter: none; transform: none; transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-node-aurora-blob,
+    .canvas-node-aurora-sheen,
+    .canvas-node-media-reveal-once { animation: none; will-change: auto; }
+    .canvas-node-aurora-sheen { display: none; }
+    .canvas-node-shimmer-label { animation: none; background-image: none; color: inherit; }
+    .canvas-node-media-reveal-pending,
+    .canvas-node-media-reveal-active { opacity: 1; filter: none; transform: none; transition: none; }
 }

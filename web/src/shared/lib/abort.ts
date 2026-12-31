@@ -36,8 +36,3 @@ export function createLinkedAbortSignal(signals: ReadonlyArray<AbortSignal | und
     }
     return { signal: controller.signal, dispose };
 }
-
-/** 合并多个 AbortSignal（调用方无需手动释放时的快捷入口）。 */
-export function mergeAbortSignals(...signals: Array<AbortSignal | undefined>): AbortSignal {
-    return createLinkedAbortSignal(signals).signal;
-}

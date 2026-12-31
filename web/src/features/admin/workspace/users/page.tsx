@@ -1,7 +1,6 @@
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
-import { Ban, Plus, Search } from "lucide-react";
+import { Ban, Plus, RefreshCw, Search } from "lucide-react";
 import { ProTable } from "@ant-design/pro-components";
-import { App, Button, Card, Col, Descriptions, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Card, Col, Descriptions, Flex, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space, Tag, Tooltip, Typography } from "antd";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -272,8 +271,11 @@ export default function AdminUsersPage() {
                             <Tag>{total} 人</Tag>
                         </Space>
                     }
-                    options={adminProTableOptions(() => void refreshUsers())}
+                    options={false}
                     toolBarRender={() => [
+                        <Tooltip key="refresh" title="刷新">
+                            <Button icon={<RefreshCw size={14} />} loading={isLoading} onClick={() => void refreshUsers()} aria-label="刷新" />
+                        </Tooltip>,
                         <Button key="bulk-disable" danger disabled={!selectedIds.length} icon={<Ban size={14} />} onClick={() => void bulkDisable()}>
                             批量禁用{selectedIds.length ? `（${selectedIds.length}）` : ""}
                         </Button>,

@@ -1,4 +1,5 @@
 import { formatLatency } from "@/features/admin/lib/format";
+import { computeSingleLogTokensPerSec, formatPerfMs, formatTokensPerSec } from "@/features/admin/workspace/model-performance/perf-format";
 import { queryErrorMessage } from "@/shared/api/client";
 import { ResourceAudio, ResourceVideo } from "@/shared/components/media/resource-media";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -276,6 +277,16 @@ function BasicInfo({ log }: { log: ApiCallLog }) {
             <Descriptions.Item label="请求类型">{requestKindText(log.requestKind)}</Descriptions.Item>
             <Descriptions.Item label="能力类型">{capabilityText(log.capability)}</Descriptions.Item>
             <Descriptions.Item label="耗时">{formatLatency(log.durationMs)}</Descriptions.Item>
+            {(log.firstTokenMs ?? 0) > 0 || (log.outputTokens > 0 && log.durationMs > 0) ? (
+                <Descriptions.Item label="首字延迟 / 输出速度" span={2}>
+                    <span className="font-mono text-xs tabular-nums">
+                        {(log.firstTokenMs ?? 0) > 0 ? `TTFT ${formatPerfMs(log.firstTokenMs ?? 0)}` : "TTFT —"}
+                        {" · "}
+                        {formatTokensPerSec(computeSingleLogTokensPerSec(log.outputTokens, log.durationMs, log.firstTokenMs))}
+                        {(log.routeRun ?? 0) > 1 ? ` · 第 ${log.routeRun} 次切线尝试` : ""}
+                    </span>
+                </Descriptions.Item>
+            ) : null}
             <Descriptions.Item label="请求路径" span={2}>
                 <Typography.Text copyable className="break-all font-mono text-xs">
                     {[log.method, log.path].filter(Boolean).join(" ") || "未记录请求路径"}
@@ -289,7 +300,12 @@ function BasicInfo({ log }: { log: ApiCallLog }) {
             ) : null}
             {log.statusCode > 0 ? <Descriptions.Item label="响应码">HTTP {log.statusCode}</Descriptions.Item> : null}
             <Descriptions.Item label="开始时间">{formatLogDateTime(log.startedAt || log.createdAt)}</Descriptions.Item>
-            <Descriptions.Item label="渠道">{log.channelName || "未记录渠道"}</Descriptions.Item>
+            <Descriptions.Item label="渠道">
+                <span>{log.channelName || "未记录渠道"}</span>
+                {log.channelKeyMasked ? (
+                    <Tag className="ml-2 font-mono text-[11px]">{log.channelKeyMasked}</Tag>
+                ) : null}
+            </Descriptions.Item>
             <Descriptions.Item label="用户">{log.userDisplayName || log.userAccount || "未知用户"}</Descriptions.Item>
             <Descriptions.Item label="任务状态">{log.taskStatus || "-"}</Descriptions.Item>
             <Descriptions.Item label="计费">{logBillingLabel(log)}</Descriptions.Item>

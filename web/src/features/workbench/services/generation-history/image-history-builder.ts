@@ -1,5 +1,6 @@
 import { nanoid } from "nanoid";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { parseImageParameters } from "@/shared/lib/image-parameters";
 import { imageTaskMediaURLs, type CanvasImageTask } from "@/shared/api/image";
 import { ensureImagePreview, resolveImageUrl } from "@/shared/media/image-storage";
 import { workbenchLogPollableStatus, workbenchLogRuntimeStatus } from "@/shared/lib/generation-task-status";
@@ -111,6 +112,17 @@ export function serializeLog(log: GenerationLog): GenerationLog {
 
 function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
     const taskChannelId = imageTaskChannelId(log.task);
+    const rawParams = log.config?.imageParameters;
+    const parsedParams = rawParams !== undefined ? parseImageParameters(rawParams) : undefined;
+    const imageResolution = typeof log.config?.imageResolution === "string" && log.config.imageResolution ? log.config.imageResolution : undefined;
+    const imageOutputFormat = typeof log.config?.imageOutputFormat === "string" && log.config.imageOutputFormat ? log.config.imageOutputFormat : undefined;
+    const workflowFieldValues =
+        log.config?.workflowFieldValues &&
+        typeof log.config.workflowFieldValues === "object" &&
+        !Array.isArray(log.config.workflowFieldValues) &&
+        Object.keys(log.config.workflowFieldValues).length > 0
+            ? { ...log.config.workflowFieldValues }
+            : undefined;
     return {
         model: log.config?.model || log.model || "",
         imageModel: log.config?.imageModel || log.model || "",
@@ -119,6 +131,10 @@ function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
         quality: log.config?.quality || log.quality || "",
         size: log.config?.size || log.size || "",
         count: log.config?.count || String(log.imageCount || log.successCount || 1),
+        ...(imageResolution !== undefined ? { imageResolution } : {}),
+        ...(parsedParams && Object.keys(parsedParams).length ? { imageParameters: parsedParams } : {}),
+        ...(imageOutputFormat !== undefined ? { imageOutputFormat } : {}),
+        ...(workflowFieldValues ? { workflowFieldValues } : {}),
     };
 }
 
@@ -131,6 +147,14 @@ export function resolveImageChannelId(config: AiConfig, model: string, ...prefer
 }
 
 export function buildGenerationLogConfig(config: AiConfig): GenerationLogConfig {
+    const parsedParams = parseImageParameters(config.imageParameters);
+    const workflowFieldValues =
+        config.workflowFieldValues &&
+        typeof config.workflowFieldValues === "object" &&
+        !Array.isArray(config.workflowFieldValues) &&
+        Object.keys(config.workflowFieldValues).length > 0
+            ? { ...config.workflowFieldValues }
+            : undefined;
     return {
         model: config.model,
         imageModel: config.imageModel,
@@ -139,6 +163,10 @@ export function buildGenerationLogConfig(config: AiConfig): GenerationLogConfig 
         quality: config.quality,
         size: config.size,
         count: config.count,
+        ...(config.imageResolution ? { imageResolution: config.imageResolution } : {}),
+        ...(Object.keys(parsedParams).length ? { imageParameters: parsedParams } : {}),
+        ...(config.imageOutputFormat ? { imageOutputFormat: config.imageOutputFormat } : {}),
+        ...(workflowFieldValues ? { workflowFieldValues } : {}),
     };
 }
 

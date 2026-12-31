@@ -5,7 +5,6 @@ import { Alert, App, Button, DatePicker, Descriptions, Drawer, Flex, Form, Input
 import dayjs, { type Dayjs } from "dayjs";
 import { useEffect, useMemo, useState } from "react";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import {
     fetchAdminPaymentAnomalies,
     fetchAdminPaymentAnomaly,
@@ -251,7 +250,7 @@ export function PaymentAnomaliesPanel() {
             <ProTable<AdminPaymentAnomaly>
                 rowKey="id"
                 search={false}
-                options={adminProTableOptions()}
+                options={false}
                 loading={query.isFetching}
                 columns={columns}
                 dataSource={query.data?.items || []}

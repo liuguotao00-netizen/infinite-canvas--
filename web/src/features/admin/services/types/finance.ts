@@ -389,6 +389,7 @@ export type FeatureAvailability = {
     frontendModelsEnabled: boolean;
     pluginCenterEnabled: boolean;
     systemPluginsVisibleToUsers: boolean;
+    localBridgeEnabled: boolean;
 };
 
 type AdminBillingImageUsage = {

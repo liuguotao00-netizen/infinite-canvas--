@@ -1,4 +1,5 @@
 import { App, Form } from "antd";
+import PQueue from "p-queue";
 import { createElement, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -24,16 +25,18 @@ import {
     type AdminComfyBridgeSummary,
     type AdminModelChannel,
 } from "@/features/admin";
-import { detailToForm, tierToPayload } from "@/features/admin/workspace/models/model-editor-form";
+import { buildSaveBody, detailToForm, emptyCapabilityConfig, tierToPayload } from "@/features/admin/workspace/models/model-editor-form";
+import { parseConfig } from "@/features/admin/workspace/models/capability-config-utils";
+import { listAdminChannelModelBindableProtocols } from "@/features/admin/services/api/bindable-protocols";
 import { ApiError, queryErrorMessage } from "@/shared/api/client";
 import {
+    createAdminChannelModel,
     fetchAdminChannelCatalog,
     getAdminChannelModel,
-    importAdminChannelModels,
     listAdminAllChannelModels,
     testAdminChannelModel,
+    type AdminChannelModelBindableProtocol,
     type AdminChannelModelListItem,
-    type ChannelCatalogDiff,
 } from "@/features/admin/services/channel-models";
 import { LOGIN_REQUIRED_MESSAGE } from "@/shared/auth/auth-gate";
 import { useConfigStore } from "@/shared/stores/use-config-store";
@@ -45,6 +48,8 @@ type ChannelDrawerFormValues = AdminModelChannel & {
     clearApiKey?: boolean;
     clearUploadApiKey?: boolean;
 };
+
+export type ChannelDrawerTab = "basic" | "keys" | "models";
 
 type BlockingLogicalModelRef = {
     id?: string;
@@ -131,15 +136,13 @@ export function useChannelSettings() {
     const [channelForm] = Form.useForm<ChannelDrawerFormValues>();
     const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
     const [isChannelDrawerOpen, setIsChannelDrawerOpen] = useState(false);
+    const [drawerInitialTab, setDrawerInitialTab] = useState<ChannelDrawerTab>("basic");
     const [conflictMessage, setConflictMessage] = useState("");
     const [testChannelIndex, setTestChannelIndex] = useState<number | null>(null);
     const [testKeyword, setTestKeyword] = useState("");
     const [selectedTestModels, setSelectedTestModels] = useState<string[]>([]);
     const [testingModels, setTestingModels] = useState<string[]>([]);
     const [testResults, setTestResults] = useState<Record<string, { status: "success" | "error"; duration?: string; message: string }>>({});
-    const [modelSelectorChannelId, setModelSelectorChannelId] = useState<string | null>(null);
-    const [fetchedCatalogModelIds, setFetchedCatalogModelIds] = useState<string[]>([]);
-    const [catalogDiff, setCatalogDiff] = useState<ChannelCatalogDiff | null>(null);
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
     const [importJsonText, setImportJsonText] = useState("");
     const [lastImportResult, setLastImportResult] = useState<AdminChannelImportResult | null>(null);
@@ -170,6 +173,17 @@ export function useChannelSettings() {
         enabled: Boolean(token && isChannelDrawerOpen),
     });
     const comfyBridges: AdminComfyBridgeSummary[] = comfyBridgesQuery.data || [];
+
+    const bindableProtocolsQuery = useQuery({
+        queryKey: ["admin", "bindable-protocols", token],
+        queryFn: ({ signal }) => listAdminChannelModelBindableProtocols(undefined, signal),
+        enabled: Boolean(token && isChannelDrawerOpen),
+        staleTime: 60_000,
+    });
+    const bindableProtocols: AdminChannelModelBindableProtocol[] = useMemo(
+        () => (bindableProtocolsQuery.data || []).filter((item) => item.enabled),
+        [bindableProtocolsQuery.data],
+    );
 
     useEffect(() => {
         const text = queryErrorMessage(channelsQuery.error, "读取渠道列表失败");
@@ -208,6 +222,9 @@ export function useChannelSettings() {
                 .catch(() => undefined),
         ]);
         void queryClient.invalidateQueries({ queryKey: adminSettingsQueryKeys.channels(token) });
+        void queryClient.invalidateQueries({ queryKey: ["admin", "channels"] });
+        void queryClient.invalidateQueries({ queryKey: ["admin", "channel-models"] });
+        void queryClient.invalidateQueries({ queryKey: ["admin", "logical-models"] });
     }, [queryClient, refreshInventory, syncChannelsFromServer, token]);
 
     const editingChannel = useMemo(
@@ -221,11 +238,12 @@ export function useChannelSettings() {
     }, [channelBaseUrl, editingChannel]);
     const { modelLabel } = useChannelCatalog(channels);
 
-    const openChannelDrawer = (index: number | null) => {
+    const openChannelDrawer = (index: number | null, initialTab?: ChannelDrawerTab) => {
         setConflictMessage("");
         setLastRegisteredBridge(null);
         if (index === null) {
             setEditingChannelId(null);
+            setDrawerInitialTab("basic");
             setIsChannelDrawerOpen(true);
             channelForm.setFieldsValue({
                 ...emptyChannel,
@@ -239,6 +257,7 @@ export function useChannelSettings() {
         const target = channels[index];
         if (!target) return;
         setEditingChannelId(target.id);
+        setDrawerInitialTab(initialTab || "basic");
         setIsChannelDrawerOpen(true);
         channelForm.setFieldsValue({
             ...normalizeChannel(target),
@@ -316,17 +335,30 @@ export function useChannelSettings() {
     });
 
     const saveChannelMutation = useMutation({
-        mutationFn: async (values: ChannelDrawerFormValues) => {
+        mutationFn: async (
+            values: ChannelDrawerFormValues & { _targetChannelId?: string; _expectedUpdatedAt?: string },
+        ) => {
             if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
+            const targetId = values._targetChannelId || editingChannelId;
             const normalized = normalizeChannel(values);
             const trimmedKey = normalized.apiKey.trim();
             const trimmedUploadKey = (normalized.uploadApiKey || "").trim();
-            if (!editingChannelId) {
+            const keyLineCount = trimmedKey
+                ? trimmedKey
+                      .split(/\r?\n/)
+                      .map((line) => line.trim())
+                      .filter(Boolean).length
+                : 0;
+            if (keyLineCount > 100) {
+                throw new Error(`单次最多提交 100 把 API Key（当前 ${keyLineCount} 行）`);
+            }
+            if (!targetId) {
                 const created = await createAdminChannel({
                     name: normalized.name,
                     apiFormat: normalized.apiFormat || "openai",
                     baseUrl: normalized.baseUrl,
                     ...(trimmedKey ? { apiKey: trimmedKey } : {}),
+                    keySelectionMode: values.keySelectionMode || "round_robin",
                     ...(trimmedUploadKey ? { uploadApiKey: trimmedUploadKey } : {}),
                     timeout: normalized.timeout,
                     enabled: normalized.enabled,
@@ -338,17 +370,18 @@ export function useChannelSettings() {
                 return created;
             }
             // 乐观锁版本必须读取抽屉打开时的表单快照，严禁实时读 channelsQuery 列表项被后台刷新覆盖。
-            const expectedUpdatedAt = String(values.updatedAt || "").trim();
+            const expectedUpdatedAt = String(values._expectedUpdatedAt || values.updatedAt || "").trim();
             if (!expectedUpdatedAt) {
                 throw new Error("缺少乐观锁版本，请刷新页面后重试");
             }
-            const updated = await updateAdminChannel(editingChannelId, {
+            const updated = await updateAdminChannel(targetId, {
                 expectedUpdatedAt,
                 name: normalized.name,
                 apiFormat: normalized.apiFormat || "openai",
                 baseUrl: normalized.baseUrl,
                 ...(trimmedKey ? { apiKey: trimmedKey } : {}),
                 ...(values.clearApiKey ? { clearApiKey: true } : {}),
+                keySelectionMode: values.keySelectionMode || "round_robin",
                 ...(trimmedUploadKey ? { uploadApiKey: trimmedUploadKey } : {}),
                 ...(values.clearUploadApiKey ? { clearUploadApiKey: true } : {}),
                 timeout: normalized.timeout,
@@ -504,78 +537,92 @@ export function useChannelSettings() {
         },
     });
 
-    const saveChannel = async () => {
+    const saveChannel = async (options?: {
+        keepOpen?: boolean;
+        targetChannelId?: string;
+        expectedUpdatedAt?: string;
+        silent?: boolean;
+        overrideApiKey?: string;
+    }) => {
         setConflictMessage("");
         const validated = await channelForm.validateFields();
         const values: ChannelDrawerFormValues = { ...channelForm.getFieldsValue(true), ...validated };
-        const saved = await saveChannelMutation.mutateAsync(values);
-        // 清空抽屉明文密钥，确保关闭前表单内不再残留明文凭据。
-        channelForm.setFieldsValue({ apiKey: "", uploadApiKey: "", clearApiKey: false, clearUploadApiKey: false });
-        message.success(editingChannelId ? "已更新渠道" : `已新增渠道「${saved.name}」`);
-        closeChannelDrawer();
+        if (options?.overrideApiKey !== undefined) {
+            values.apiKey = options.overrideApiKey;
+        }
+        const saved = await saveChannelMutation.mutateAsync({
+            ...values,
+            _targetChannelId: options?.targetChannelId,
+            _expectedUpdatedAt: options?.expectedUpdatedAt,
+        });
+        if (!options?.keepOpen) {
+            channelForm.setFieldsValue({ apiKey: "", uploadApiKey: "", clearApiKey: false, clearUploadApiKey: false });
+            if (!options?.silent) {
+                message.success(editingChannelId || options?.targetChannelId ? "已更新渠道" : `已新增渠道「${saved.name}」`);
+            }
+            closeChannelDrawer();
+        } else if (!options?.silent) {
+            message.success(options?.targetChannelId ? "已更新渠道连接配置" : `已创建渠道「${saved.name}」`);
+        }
         return saved;
     };
 
-    const modelSelectorChannel = useMemo(() => {
-        if (!modelSelectorChannelId) return null;
-        const found = channels.find((item) => item.id === modelSelectorChannelId);
-        return found ? normalizeChannel(found) : null;
-    }, [channels, modelSelectorChannelId]);
-
-    const fetchChannelModelList = async () => {
-        if (!token) return;
-        const channelId = modelSelectorChannelId || "";
-        if (!channelId) {
-            message.warning("请先选择要读取目录的渠道");
-            return;
-        }
-        const channel = channels.find((item) => item.id === channelId);
-        if (!channel?.baseUrl) {
-            message.warning("请先在渠道编辑中填写接口地址");
-            return;
-        }
+    const fetchWizardChannelModels = async (
+        channelId: string,
+    ): Promise<{ models: string[]; latestInventory: AdminChannelModelListItem[] }> => {
+        if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
         const diff = await fetchAdminChannelCatalog(channelId);
-        const keys = diff?.models || [];
-        setCatalogDiff(diff);
-        setFetchedCatalogModelIds(keys);
-        if (diff.disabled?.length) {
-            message.warning(`已自动停用 ${diff.disabled.length} 个上游已消失的模型`);
-        }
-        await refreshInventory();
-        try {
-            await syncChannelsFromServer();
-        } catch {
-            /* 库存列已更新，渠道列表可稍后刷新 */
-        }
-        return keys;
+        const refetched = await inventoryQuery.refetch().catch(() => null);
+        return {
+            models: diff?.models || [],
+            latestInventory: refetched?.data?.models || inventoryRows,
+        };
     };
 
-    const resolveExistingImportKeys = () => {
-        const channelId = modelSelectorChannelId || "";
-        const inventory = channelId ? inventoryByChannelId[channelId] : undefined;
-        return inventory?.modelKeys ?? [];
-    };
-
-    const openChannelModelSelector = (channelId: string) => {
-        const trimmed = channelId.trim();
-        if (!trimmed) return;
-        setCatalogDiff(null);
-        setFetchedCatalogModelIds([]);
-        setModelSelectorChannelId(trimmed);
-    };
-    const closeChannelModelSelector = () => setModelSelectorChannelId(null);
-
-    const confirmChannelModelSelector = async (models: string[]) => {
-        if (!token) return;
-        const channelId = modelSelectorChannelId || "";
-        if (!channelId) {
-            message.warning("请先选择要导入模型的渠道");
-            return;
-        }
-        const result = await importAdminChannelModels(channelId, models);
-        closeChannelModelSelector();
-        await refreshInventory();
-        message.success(`已导入 ${result.added} 个模型到模型管理（默认停用，请配置协议/合同/价档后再启用）`);
+    const batchCreateWizardModels = async (
+        channelId: string,
+        items: Array<{ id: string; capability: string; protocol: string }>,
+    ): Promise<{
+        created: number;
+        succeededIds: string[];
+        failedItems: Array<{ id: string; error: string }>;
+        errors: string[];
+    }> => {
+        if (!token) throw new Error(LOGIN_REQUIRED_MESSAGE);
+        // 使用既有 p-queue 限制 4 并发批量导入，既提升多模型导入速度又避免瞬时压垮后端。
+        const queue = new PQueue({ concurrency: 4 });
+        const succeededIds: string[] = [];
+        const failedItems: Array<{ id: string; error: string }> = [];
+        const errors: string[] = [];
+        await Promise.all(
+            items.map((item) => {
+                const key = item.id.trim();
+                if (!key) return Promise.resolve();
+                return queue.add(async () => {
+                    try {
+                        await createAdminChannelModel(channelId, {
+                            modelKey: key,
+                            providerModelKey: key,
+                            displayName: key,
+                            capability: item.capability,
+                            protocol: item.protocol,
+                            enabled: false,
+                            priceCurrency: "credits",
+                            billingMode: item.capability === "text" ? "token" : "fixed_request",
+                            capabilityConfig: item.capability === "audio" ? null : emptyCapabilityConfig(),
+                            priceTiers: [],
+                        });
+                        succeededIds.push(key);
+                    } catch (err) {
+                        const errorMsg = err instanceof Error ? err.message : "创建失败";
+                        failedItems.push({ id: key, error: errorMsg });
+                        errors.push(`${key}：${errorMsg}`);
+                    }
+                });
+            }),
+        );
+        await refreshAllAfterMutation();
+        return { created: succeededIds.length, succeededIds, failedItems, errors };
     };
 
     const openTestDialog = (index: number) => {
@@ -620,30 +667,12 @@ export function useChannelSettings() {
         try {
             const detail = await getAdminChannelModel(row.id);
             const values = detailToForm(detail);
-            let capabilityConfig: Record<string, unknown> | null = null;
-            if (values.capability !== "audio") {
-                capabilityConfig = JSON.parse(values.capabilityConfigText || "{}") as Record<string, unknown>;
-            }
+            const capabilityConfig = values.capability !== "audio" ? parseConfig(values.capabilityConfigText || "{}") : null;
             const priceTiers = (values.tiers || []).map((tier, index) => tierToPayload(tier, index, values.billingMode));
-            const result = await testAdminChannelModel(channel.id, {
-                modelKey: detail.modelKey,
-                displayName: values.displayName,
-                description: values.description,
-                providerModelKey: values.providerModelKey,
-                channelLabel: values.channelLabel,
-                icon: values.icon,
-                sortOrder: values.sortOrder,
-                tags: (detail.tags || []).map((tag) => ({ text: tag.text, color: tag.color })),
-                capability: values.capability,
-                protocol: values.protocol,
-                protocolRelease: values.protocolRelease,
-                enabled: values.enabled,
-                referenceVideoBilling: values.referenceVideoBilling,
-                priceCurrency: values.priceCurrency,
-                billingMode: values.billingMode,
-                capabilityConfig,
-                priceTiers,
-            });
+            const result = await testAdminChannelModel(
+                channel.id,
+                buildSaveBody({ ...values, modelKey: detail.modelKey }, capabilityConfig, priceTiers),
+            );
             setTestResults((current) => ({
                 ...current,
                 [model]: {
@@ -687,6 +716,7 @@ export function useChannelSettings() {
         editingChannel,
         editingChannelId,
         isChannelDrawerOpen,
+        drawerInitialTab,
         conflictMessage,
         baseUrlChanged,
         comfyBridges,
@@ -705,17 +735,13 @@ export function useChannelSettings() {
         setSelectedTestModels,
         testingModels,
         testResults,
-        isModelSelectorOpen: Boolean(modelSelectorChannel),
-        modelSelectorChannel,
-        fetchedCatalogModelIds,
-        catalogDiff,
-        existingImportKeys: resolveExistingImportKeys(),
         channelBaseUrl,
         testChannel,
         testInventory,
         testModels,
         inventoryByChannelId,
         inventoryRows,
+        bindableProtocols,
         modelLabel,
         isImportModalOpen,
         setIsImportModalOpen,
@@ -727,14 +753,12 @@ export function useChannelSettings() {
         reloadEditingChannel,
         closeChannelDrawer,
         saveChannel,
+        fetchWizardChannelModels,
+        batchCreateWizardModels,
         deleteChannel: (id: string) => deleteChannelMutation.mutateAsync(id),
         duplicateChannel: (id: string) => duplicateChannelMutation.mutateAsync(id),
         exportChannels: (ids?: string[]) => exportChannelsMutation.mutateAsync(ids),
         importChannels: (rawText: string) => importChannelsMutation.mutateAsync(rawText),
-        fetchChannelModelList,
-        openChannelModelSelector,
-        closeChannelModelSelector,
-        confirmChannelModelSelector,
         openTestDialog,
         closeTestDialog,
         testModelOnline,

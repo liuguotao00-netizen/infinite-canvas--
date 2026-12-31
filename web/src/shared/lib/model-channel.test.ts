@@ -11,6 +11,7 @@ test("model channel protocols are connection catalog formats", () => {
 });
 
 test("workflow provider protocols are model execution protocols", () => {
+    assert.equal(isWorkflowProviderProtocol("workflow"), true);
     assert.equal(isWorkflowProviderProtocol("runninghub-workflow-image"), true);
     assert.equal(isWorkflowProviderProtocol("runninghub-workflow-video"), true);
     assert.equal(isWorkflowProviderProtocol("runninghub-workflow-audio"), true);

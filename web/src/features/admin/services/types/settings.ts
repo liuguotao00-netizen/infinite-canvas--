@@ -1,5 +1,6 @@
 export type { AdminPublicSettings, AdminPublicSiteSettings, AdminSiteHomeBanner, ChannelAPIFormat } from "@/shared/types/public-settings";
 import type { AdminPublicSettings, AdminSiteHomeBanner, ChannelAPIFormat } from "@/shared/types/public-settings";
+import type { ChannelKeyPoolSummary } from "../gateway-policy";
 
 export type AdminReferenceMediaTransport = {
     image?: string;
@@ -16,6 +17,10 @@ export type AdminModelChannel = {
     apiKey: string;
     /** 服务端脱敏回显标记：已有密钥且未重新输入时用于展示“已保存”状态 */
     hasApiKey?: boolean;
+    /** 多 Key 池分发模式（round_robin / random） */
+    keySelectionMode?: "round_robin" | "random" | string;
+    /** 渠道密钥池健康汇总（复用 gateway-policy.ts 单源类型） */
+    keyPool?: ChannelKeyPoolSummary;
     /** 上传专用 API Key（写入态，服务端永不回显明文） */
     uploadApiKey?: string;
     models: string[];

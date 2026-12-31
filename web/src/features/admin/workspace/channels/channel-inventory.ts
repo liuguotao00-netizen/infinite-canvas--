@@ -40,7 +40,3 @@ export function resolveChannelInventory(
     const total = channel.inventoryModelCount ?? enabled;
     return { total, enabled, modelKeys: [...(channel.models ?? [])] };
 }
-
-export function formatChannelInventoryLabel(entry: ChannelInventoryEntry): string {
-    return `库存 ${entry.total} 个（已启用 ${entry.enabled}）· 在「模型管理」配置协议与启停`;
-}

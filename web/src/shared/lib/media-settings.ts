@@ -1,6 +1,6 @@
 import { catalogVideoCapability, videoProfileForOperation, videoSecondsAllowed } from "@/shared/lib/catalog-capability";
 import { imageHostControls, imageParameterAccepts, parseImageParameters } from "@/shared/lib/image-parameters";
-import type { ImageCapabilityConfig, ImageParameter } from "@/shared/types/image-capability";
+import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue } from "@/shared/types/image-capability";
 import type { CatalogVideoCapability } from "@/shared/types/model-contracts";
 import { imageSizeValueForDeclaredPreset } from "@/shared/lib/image-size-presets";
 import { catalogImageProfile, normalizeImageValue, type CatalogImageProfile } from "@/shared/lib/model-image-capability";
@@ -11,14 +11,34 @@ export type ImageSettings = {
     size?: string;
     quality?: string;
     imageResolution?: string;
-    imageParameters?: string;
+    /** 强类型扩展参数字典（兼容读取历史 JSON 字符串）。 */
+    imageParameters?: Record<string, ImageParameterValue> | string;
     count?: string;
     transparentBackground?: string;
 };
 
+type ImageHostField = Exclude<keyof ImageSettings, "imageParameters">;
+
 const present = (value: string | undefined): value is string => value !== undefined && value !== "";
 const neutral = (value: string | undefined) => !present(value) || value === "auto";
 const match = (values: string[], value: string) => values.find((item) => item.toLowerCase() === value.toLowerCase());
+
+/** 解析 ImageSettings.imageParameters（优先直消费对象，仅历史字符串才 JSON.parse）。 */
+function decodeImageExtensions(raw: ImageSettings["imageParameters"]): { extensions: Record<string, unknown>; malformed: boolean } {
+    if (raw === undefined) return { extensions: {}, malformed: false };
+    if (typeof raw === "string") {
+        if (!raw.trim()) return { extensions: {}, malformed: false };
+        try {
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { extensions: {}, malformed: true };
+            return { extensions: parsed as Record<string, unknown>, malformed: false };
+        } catch {
+            return { extensions: {}, malformed: true };
+        }
+    }
+    if (typeof raw !== "object" || Array.isArray(raw)) return { extensions: {}, malformed: true };
+    return { extensions: raw as Record<string, unknown>, malformed: false };
+}
 
 function parameterTypeValid(field: ImageParameter, value: unknown) {
     return imageParameterAccepts({ ...field, values: undefined, min: undefined, max: undefined, step: undefined, maxLength: undefined }, value);
@@ -47,11 +67,15 @@ function imageSizeForSelection(profile: CatalogImageProfile, size: string, resol
     return size;
 }
 
-/** preserveImageSettings： */
+/** preserveImageSettings：按模型能力合同归一化图片设置，全链路保留原生 ImageParameterValue 类型（零 JSON.stringify 乒乓）。 */
 export function preserveImageSettings(profile: ImageCapabilityConfig, value: ImageSettings, protocol?: string) {
     const defaults = normalizeImageValue(profile, {}, protocol);
-    const fields = ["size", "quality", "imageResolution", "imageParameters", "count", "transparentBackground"] as const;
-    const result = { ...defaults, ...Object.fromEntries(fields.filter((field) => present(value[field])).map((field) => [field, value[field]])) } as typeof defaults & ImageSettings;
+    const hostFields: readonly ImageHostField[] = ["size", "quality", "imageResolution", "count", "transparentBackground"];
+    const result = {
+        ...defaults,
+        ...Object.fromEntries(hostFields.filter((field) => present(value[field])).map((field) => [field, value[field]])),
+        ...(value.imageParameters !== undefined ? { imageParameters: value.imageParameters } : {}),
+    } as Omit<typeof defaults, "imageParameters"> & { imageParameters?: ImageSettings["imageParameters"] };
     const resolution = profile.parameters?.find((field) => field.name === "imageResolution" && field.enabled !== false);
     if (resolution) result.imageResolution = String(adaptParameter(resolution, result.imageResolution || undefined) ?? "");
     else if (!profile.parameters && profile.resolution.supported && profile.resolution.values.length)
@@ -60,34 +84,29 @@ export function preserveImageSettings(profile: ImageCapabilityConfig, value: Ima
     if (present(result.quality)) result.quality = match(profile.quality.values, result.quality) ?? result.quality;
     if (present(result.imageResolution)) result.imageResolution = match(profile.resolution.values, result.imageResolution) ?? result.imageResolution;
 
-    let extensions: Record<string, unknown> = {};
-    let malformed = false;
-    if (value.imageParameters !== undefined) {
-        try {
-            const parsed = JSON.parse(value.imageParameters || "{}");
-            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-            extensions = parsed;
-            if (
-                profile.parameters?.some(
-                    (field) => field.enabled !== false && imageHostControls.has(field.name) && extensions[field.name] !== undefined && !parameterTypeValid(field, extensions[field.name]),
-                )
-            ) {
-                result.imageParameters = value.imageParameters;
-                malformed = true;
-            }
-        } catch {
+    const decoded = decodeImageExtensions(value.imageParameters);
+    const extensions = decoded.extensions;
+    let malformed = decoded.malformed;
+    if (!malformed && value.imageParameters !== undefined) {
+        if (
+            profile.parameters?.some(
+                (field) => field.enabled !== false && imageHostControls.has(field.name) && extensions[field.name] !== undefined && !parameterTypeValid(field, extensions[field.name]),
+            )
+        ) {
             result.imageParameters = value.imageParameters;
             malformed = true;
         }
+    } else if (malformed) {
+        result.imageParameters = value.imageParameters;
     }
 
     if (profile.parameters?.length) {
-        const adapted: Record<string, unknown> = {};
+        const adapted: Record<string, ImageParameterValue> = {};
         for (const field of profile.parameters) {
             if (field.enabled === false) continue;
             let raw: unknown = extensions[field.name];
             if (imageHostControls.has(field.name)) {
-                const text = result[field.name as keyof ImageSettings];
+                const text = result[field.name as ImageHostField];
                 raw =
                     text === undefined || text === ""
                         ? undefined
@@ -104,13 +123,15 @@ export function preserveImageSettings(profile: ImageCapabilityConfig, value: Ima
                             : text;
             }
             const selected = adaptParameter(field, raw);
-            if (selected !== undefined) adapted[field.name] = selected;
+            if (selected !== undefined) adapted[field.name] = selected as ImageParameterValue;
         }
         for (const name of imageHostControls) {
             const fallback = name === "count" ? "1" : name === "transparentBackground" ? "false" : "";
-            result[name as Exclude<keyof ImageSettings, "imageParameters">] = adapted[name] === undefined ? fallback : String(adapted[name]);
+            result[name as ImageHostField] = adapted[name] === undefined ? fallback : String(adapted[name]);
         }
-        if (!malformed) result.imageParameters = JSON.stringify(Object.fromEntries(Object.entries(adapted).filter(([name]) => !imageHostControls.has(name))));
+        if (!malformed) {
+            result.imageParameters = Object.fromEntries(Object.entries(adapted).filter(([name]) => !imageHostControls.has(name))) as Record<string, ImageParameterValue>;
+        }
     } else {
         const choose = (raw: string | undefined, initial: string, allowed: (v: string) => boolean) => (present(raw) && allowed(raw) ? raw : initial);
         result.size = profile.size.parameter === "none" ? "auto" : choose(result.size, profile.size.default, (v) => profile.size.allowCustom || profile.size.values.includes(v));
@@ -122,7 +143,7 @@ export function preserveImageSettings(profile: ImageCapabilityConfig, value: Ima
         result.imageResolution = profile.resolution.supported ? choose(result.imageResolution, profile.resolution.default, (v) => !profile.resolution.values.length || profile.resolution.values.includes(v)) : "";
         if (/^-?\d+$/.test(result.count) && (Number(result.count) < 1 || Number(result.count) > profile.maxOutputs)) result.count = "1";
         result.transparentBackground = preserveBoolean(profile.transparentBackground.supported, profile.transparentBackground.default, result.transparentBackground);
-        if (!malformed) result.imageParameters = "{}";
+        if (!malformed) result.imageParameters = {};
     }
     return result;
 }
@@ -177,7 +198,7 @@ function imageSettingIssues(profile: ImageCapabilityConfig, input: ImageSettings
     const value = preserveImageSettings(profile, input, protocol);
     const issues: MediaSettingIssue[] = [];
     const defaults = normalizeImageValue(profile, {}, protocol);
-    const add = (field: keyof ImageSettings, label: string, values: string[], allowed: boolean) => {
+    const add = (field: ImageHostField, label: string, values: string[], allowed: boolean) => {
         const raw = value[field];
         if (present(raw) && !allowed) issues.push(issue(field, label, raw, values, defaults[field] ?? ""));
     };
@@ -193,13 +214,16 @@ function imageSettingIssues(profile: ImageCapabilityConfig, input: ImageSettings
     );
     add("transparentBackground", "透明背景", ["false"], value.transparentBackground === "false" || (value.transparentBackground === "true" && profile.transparentBackground.supported));
     add("count", "生成张数", [`1–${profile.maxOutputs}`], Number.isInteger(Number(value.count)) && Number(value.count) >= 1 && Number(value.count) <= profile.maxOutputs);
-    let extensions: Record<string, unknown> = {};
-    try {
-        const parsed = JSON.parse(value.imageParameters || "{}");
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
-        extensions = parsed;
-    } catch {
-        issues.push({ field: "imageParameters", label: "扩展参数", value: value.imageParameters || "", message: "图片扩展参数格式无效，请重新设置", suggested: "{}" });
+    const decoded = decodeImageExtensions(value.imageParameters);
+    const extensions = decoded.extensions;
+    if (decoded.malformed) {
+        issues.push({
+            field: "imageParameters",
+            label: "扩展参数",
+            value: typeof value.imageParameters === "string" ? value.imageParameters : "",
+            message: "图片扩展参数格式无效，请重新设置",
+            suggested: "{}",
+        });
     }
     for (const [name, raw] of Object.entries(extensions)) {
         const field = profile.parameters?.find((item) => item.name === name && item.enabled !== false);
@@ -209,7 +233,7 @@ function imageSettingIssues(profile: ImageCapabilityConfig, input: ImageSettings
     for (const field of profile.parameters || []) {
         if (field.enabled === false) continue;
         const host = imageHostControls.has(field.name);
-        const text = host ? value[field.name as keyof ImageSettings] : undefined;
+        const text = host ? value[field.name as ImageHostField] : undefined;
         const raw = host
             ? text === "" || text === undefined
                 ? undefined
@@ -259,15 +283,17 @@ function videoSettingIssues(profile: CatalogVideoCapability, input: VideoSetting
 }
 
 function imageSettingsFromConfig(config: AiConfig): ImageSettings {
-    const merged = { ...(config.imageParameters || {}) };
+    const merged: Record<string, ImageParameterValue> = { ...(config.imageParameters || {}) };
     if (config.imageResolution) merged.imageResolution = config.imageResolution;
+    const rawTransparent = merged.transparentBackground ?? config.transparentBackground;
+    const rawResolution = config.imageResolution || (typeof merged.imageResolution === "string" ? merged.imageResolution : "");
     return {
         size: config.size,
         quality: config.quality,
-        imageResolution: config.imageResolution || merged.imageResolution,
+        imageResolution: rawResolution,
         count: config.count,
-        transparentBackground: merged.transparentBackground,
-        imageParameters: JSON.stringify(merged),
+        transparentBackground: rawTransparent === undefined || rawTransparent === "" ? undefined : String(rawTransparent),
+        imageParameters: merged,
     };
 }
 
@@ -308,9 +334,9 @@ export function resolvedMediaConfig(config: AiConfig, capability: string, model 
         const adapted = preserveImageSettings(profile, imageSettingsFromConfig(config), protocol);
         const count = /^\d+$/.test(config.count) && Number(config.count) >= 1 ? config.count : adapted.count;
         const extensions = parseImageParameters(adapted.imageParameters);
-        const imageParameters: Record<string, string> = {};
+        const imageParameters: Record<string, ImageParameterValue> = {};
         for (const [key, raw] of Object.entries(extensions)) {
-            if (!imageHostControls.has(key)) imageParameters[key] = String(raw);
+            if (!imageHostControls.has(key)) imageParameters[key] = raw;
         }
         return {
             ...config,
@@ -321,7 +347,7 @@ export function resolvedMediaConfig(config: AiConfig, capability: string, model 
             count: count || config.count,
             imageParameters: {
                 ...imageParameters,
-                ...(adapted.transparentBackground ? { transparentBackground: adapted.transparentBackground } : {}),
+                ...(adapted.transparentBackground ? { transparentBackground: adapted.transparentBackground === "true" } : {}),
             },
         };
     }

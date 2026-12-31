@@ -13,7 +13,7 @@ export const canvasThemes = {
         },
         node: {
             label: "#52525b",
-            fill: "#f4f4f5",
+            fill: "#f8f9fc",
             panel: "#ffffff",
             stroke: "#e4e4e7",
             activeStroke: "#18181b",
@@ -43,9 +43,9 @@ export const canvasThemes = {
         },
         node: {
             label: "#d4d4d8",
-            fill: "#27272a",
-            panel: "#18181b",
-            stroke: "#3f3f46",
+            fill: "#16161a",
+            panel: "#16161a",
+            stroke: "rgba(255,255,255,0.10)",
             activeStroke: "#fafafa",
             placeholder: "#a1a1aa",
             text: "#f4f4f5",
@@ -53,10 +53,10 @@ export const canvasThemes = {
             faint: "#71717a",
         },
         toolbar: {
-            panel: "rgba(24,24,27,.96)",
-            glass: "rgba(32,32,36,.42)",
+            panel: "rgba(22,22,26,.96)",
+            glass: "rgba(22,22,26,.82)",
             glassBorder: "rgba(255,255,255,.12)",
-            border: "#3f3f46",
+            border: "rgba(255,255,255,.08)",
             item: "#d4d4d8",
             itemHover: "rgba(255,255,255,.06)",
             activeBg: "#3f3f46",
@@ -107,7 +107,7 @@ function compactChrome(colorTheme: CanvasColorTheme) {
 export function canvasDockSurface(colorTheme: CanvasColorTheme) {
     return {
         ...compactChrome(colorTheme),
-        background: colorTheme === "dark" ? "rgba(28,28,31,.56)" : "rgba(255,255,255,.62)",
+        background: `${canvasAmbientColorMask(colorTheme)} ${colorTheme === "dark" ? "rgba(22,22,26,.82)" : "rgba(255,255,255,.76)"}`,
         color: canvasThemes[colorTheme].toolbar.item,
     };
 }
@@ -116,7 +116,7 @@ export function canvasDockSurface(colorTheme: CanvasColorTheme) {
 function canvasGlassChrome(colorTheme: CanvasColorTheme) {
     const theme = canvasThemes[colorTheme];
     return {
-        background: theme.toolbar.glass,
+        background: `${canvasAmbientColorMask(colorTheme)} ${theme.toolbar.glass}`,
         borderColor: theme.toolbar.glassBorder,
     };
 }
@@ -147,12 +147,27 @@ export function canvasGlassOverlayStyle(colorTheme: CanvasColorTheme) {
     };
 }
 
+/** 画布全屏/停靠 Agent 面板与浮层共用的柔和彩色氛围遮罩（克制范围 + 柔和微光，浅/深色自适应）。 */
+export function canvasAmbientColorMask(colorTheme: CanvasColorTheme): string {
+    return colorTheme === "dark"
+        ? [
+              "radial-gradient(52% 44% at 14% 8%, rgba(99, 102, 241, 0.08) 0%, transparent 68%)",
+              "radial-gradient(48% 40% at 86% 14%, rgba(56, 189, 248, 0.065) 0%, transparent 68%)",
+              "radial-gradient(50% 36% at 50% 96%, rgba(236, 72, 153, 0.055) 0%, transparent 68%)",
+          ].join(", ")
+        : [
+              "radial-gradient(52% 44% at 15% 10%, rgba(167, 139, 250, 0.11) 0%, transparent 68%)",
+              "radial-gradient(48% 40% at 85% 14%, rgba(125, 211, 252, 0.11) 0%, transparent 68%)",
+              "radial-gradient(50% 36% at 50% 96%, rgba(251, 182, 206, 0.095) 0%, transparent 68%)",
+          ].join(", ");
+}
+
 /** 节点工具条 / 分组菜单 */
 export function canvasGlassFrostedSurface(colorTheme: CanvasColorTheme) {
     const theme = canvasThemes[colorTheme];
     return {
         ...compactChrome(colorTheme),
-        background: colorTheme === "dark" ? "rgba(28,28,31,.86)" : "rgba(255,255,255,.88)",
+        background: `${canvasAmbientColorMask(colorTheme)} ${colorTheme === "dark" ? "rgba(22,22,26,.94)" : "rgba(255,255,255,.92)"}`,
         color: theme.node.text,
         "--canvas-tool-hover": theme.toolbar.itemHover,
     };

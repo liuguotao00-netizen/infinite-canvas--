@@ -5,12 +5,30 @@ import { FPS_BAND_LABELS, THINKING_LABELS } from "@/shared/lib/video-fps";
 
 const OPTION_LABELS: Record<string, Record<string, string>> = {
     image: { size: "尺寸", quality: "质量", imageResolution: "分辨率", count: "张数", transparentBackground: "透明背景" },
-    video: { size: "画幅", videoSeconds: "时长（秒）", vquality: "分辨率", videoGenerateAudio: "生成音频", videoWatermark: "水印", fpsBand: "帧率档位" },
+    video: {
+        size: "画幅",
+        videoSeconds: "时长（秒）",
+        vquality: "分辨率",
+        videoGenerateAudio: "生成音频",
+        videoWatermark: "水印",
+        fpsBand: "帧率档位",
+        videoPromptExtend: "智能优化提示词",
+        videoOutputFormat: "输出格式",
+        videoCameraFixed: "固定镜头",
+        videoReturnLastFrame: "返回尾帧",
+    },
     audio: { audioVoice: "音色", audioFormat: "格式", audioSpeed: "语速" },
     text: { thinkingLevel: "思维模式" },
 };
 
-const BOOLEAN_OPTION_NAMES = new Set(["videoGenerateAudio", "videoWatermark", "transparentBackground"]);
+const BOOLEAN_OPTION_NAMES = new Set([
+    "videoGenerateAudio",
+    "videoWatermark",
+    "transparentBackground",
+    "videoPromptExtend",
+    "videoCameraFixed",
+    "videoReturnLastFrame",
+]);
 
 function optionValueLabel(name: string, item: unknown): string {
     const text = String(item ?? "").trim();

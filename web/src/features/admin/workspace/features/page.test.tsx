@@ -6,10 +6,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fetchAdminFeatureAvailability = vi.fn();
 const saveAdminFeatureAvailability = vi.fn();
+const loadPublicSettings = vi.fn(async () => undefined);
 
 vi.mock("@/features/admin", () => ({
     fetchAdminFeatureAvailability: (...args: unknown[]) => fetchAdminFeatureAvailability(...args),
     saveAdminFeatureAvailability: (...args: unknown[]) => saveAdminFeatureAvailability(...args),
+}));
+vi.mock("@/shared/stores/use-config-store", () => ({
+    useConfigStore: {
+        getState: () => ({ loadPublicSettings }),
+    },
 }));
 vi.mock("@/shared/stores/use-user-store", () => ({
     useUserStore: (selector: (state: { user: { id: string } }) => unknown) => selector({ user: { id: "admin-1" } }),
@@ -22,6 +28,7 @@ const openFeatures = {
     frontendModelsEnabled: true,
     pluginCenterEnabled: true,
     systemPluginsVisibleToUsers: true,
+    localBridgeEnabled: false,
 };
 
 const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
@@ -42,6 +49,7 @@ describe("AdminFeaturesPage 关闭确认、保存回滚与查询失败提示", (
     beforeEach(() => {
         fetchAdminFeatureAvailability.mockReset();
         saveAdminFeatureAvailability.mockReset();
+        loadPublicSettings.mockClear();
         message.success.mockReset();
         message.error.mockReset();
         modal.confirm.mockReset().mockImplementation((config: { onOk?: () => void }) => {
@@ -80,5 +88,24 @@ describe("AdminFeaturesPage 关闭确认、保存回滚与查询失败提示", (
         });
         await waitFor(() => expect(screen.getByText("模型与计费")).toBeTruthy());
         expect(fetchAdminFeatureAvailability).toHaveBeenCalledTimes(2);
+    });
+
+    it("切换本地连接 (mfn-bridge) 立即保存并同步刷新前台公开配置", async () => {
+        fetchAdminFeatureAvailability.mockResolvedValue({ features: openFeatures });
+        saveAdminFeatureAvailability.mockResolvedValueOnce({
+            features: { ...openFeatures, localBridgeEnabled: true },
+        });
+        renderPage();
+        const bridgeSwitch = await screen.findByRole("switch", { name: /本地连接 \(mfn-bridge\)/ });
+        expect(bridgeSwitch.getAttribute("aria-checked")).toBe("false");
+
+        await act(async () => {
+            fireEvent.click(bridgeSwitch);
+        });
+
+        await waitFor(() => expect(saveAdminFeatureAvailability).toHaveBeenCalledTimes(1));
+        expect(saveAdminFeatureAvailability.mock.calls[0][0]).toMatchObject({ localBridgeEnabled: true });
+        expect(loadPublicSettings).toHaveBeenCalledTimes(1);
+        expect(message.success).toHaveBeenCalledWith("本地连接 (mfn-bridge)已开启，前台立即生效");
     });
 });

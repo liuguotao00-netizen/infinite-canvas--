@@ -1,7 +1,14 @@
 import type { OptionConstraint, ModelRequestIntent, LogicalModelQuote, ModelQuoteRequest, VideoDraftCapability } from "@/shared/types/model-contracts";
 export type { OptionConstraint, ModelRequestIntent, LogicalModelQuote } from "@/shared/types/model-contracts";
+import type { WorkflowFieldMapping } from "@/shared/lib/workflow-fields";
 
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/shared/api/client";
+
+/** 逻辑模型投影的脱敏工作流能力契约（仅含 kind 与已启用字段，不含 workflowJson）。 */
+export type PublicWorkflowCapability = {
+    kind?: "workflow" | "app" | string;
+    fields?: WorkflowFieldMapping[];
+};
 
 type InputConstraint = { min: number; max: number };
 
@@ -86,6 +93,10 @@ export type PublicLogicalModel = {
     supportsThinking?: boolean;
     /** 视频逻辑模型当前可用供应线路聚合后的样片预览/成片能力。 */
     videoDraft?: VideoDraftCapability;
+    /** 工作流逻辑模型主活跃路线投影出的统一协议标识（如 `"workflow"`）。 */
+    protocol?: string;
+    /** 工作流逻辑模型主活跃路线投影出的脱敏字段契约（零 `workflowJson`）。 */
+    workflow?: PublicWorkflowCapability;
 };
 
 type AdminLogicalRoute = {

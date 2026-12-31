@@ -20,6 +20,8 @@ import { uploadImage } from "@/shared/media/image-storage";
 
 
 import { type VideoElementItem, type VideoElementReference } from "@/shared/lib/model-config-pure";
+import { effectiveVideoReferenceImageMaxBytes } from "@/shared/lib/video-input-plan";
+import { useConfigStore } from "@/shared/stores/use-config-store";
 
 
 
@@ -39,6 +41,9 @@ import type { VideoPageState } from "./use-video-page-state";
  */
 export function useVideoReferenceActions(state: VideoPageState) {
     const { message, elementFileInputRef, effectiveConfig, updateConfig, setAssetPickerOpen, setAssetPickerTarget, setElementPickerIndex, setElementUploadIndex, referenceLimits } = state;
+    const imageCompressEnabled = useConfigStore(
+        (store) => store.publicSettings?.generationPolicy?.imageCompressEnabled === true,
+    );
 
     const openAssetPicker = (target: AssetPickerTarget = "general") => {
         setAssetPickerTarget(target);
@@ -94,24 +99,47 @@ export function useVideoReferenceActions(state: VideoPageState) {
 
     const uploadElementReferenceFile = async (file: File): Promise<VideoElementReference | null> => {
         if (file.type.startsWith("image/")) {
-            if (file.size > referenceLimits.imageMaxBytes) return null;
+            const maxImageBytes = effectiveVideoReferenceImageMaxBytes(
+                referenceLimits.imageMaxBytes,
+                file.type,
+                file.name,
+                imageCompressEnabled,
+            );
+            if (file.size > maxImageBytes) {
+                message.warning(`已忽略「${file.name}」：元素参考图超过 ${Math.round(maxImageBytes / 1024 / 1024)}MB 上限`);
+                return null;
+            }
             const image = await uploadImage(file);
-            return { id: nanoid(), kind: "image", name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+            return {
+                id: nanoid(),
+                kind: "image",
+                name: file.name,
+                type: image.mimeType,
+                dataUrl: image.url,
+                storageKey: image.storageKey,
+                bytes: image.bytes || file.size,
+            };
         }
         if (file.type.startsWith("video/")) {
-            if (file.size > referenceLimits.videoMaxBytes) return null;
+            if (file.size > referenceLimits.videoMaxBytes) {
+                message.warning(`已忽略「${file.name}」：元素参考视频超过 ${Math.round(referenceLimits.videoMaxBytes / 1024 / 1024)}MB 上限`);
+                return null;
+            }
             const video = await uploadMediaFile(file, "video-reference");
             if (video.durationMs && (video.durationMs < 3000 || video.durationMs > 8000)) {
-                message.warning("已忽略不符合时长要求的元素视频：3-8 秒");
+                message.warning(`已忽略「${file.name}」：元素视频时长需在 3–8 秒范围内`);
                 return null;
             }
             return { id: nanoid(), kind: "video", name: file.name, type: video.mimeType, url: video.url, storageKey: video.storageKey, bytes: video.bytes, width: video.width, height: video.height, durationMs: video.durationMs };
         }
         if (isSupportedAudioFile(file)) {
-            if (file.size > referenceLimits.audioMaxBytes) return null;
+            if (file.size > referenceLimits.audioMaxBytes) {
+                message.warning(`已忽略「${file.name}」：元素参考音频超过 ${Math.round(referenceLimits.audioMaxBytes / 1024 / 1024)}MB 上限`);
+                return null;
+            }
             const audio = await uploadMediaFile(file, "audio-reference");
             if (audio.durationMs && (audio.durationMs < 5000 || audio.durationMs > 30000)) {
-                message.warning("已忽略不符合时长要求的元素音频：5-30 秒");
+                message.warning(`已忽略「${file.name}」：元素音频时长需在 5–30 秒范围内`);
                 return null;
             }
             return { id: nanoid(), kind: "audio", name: file.name, type: audio.mimeType, url: audio.url, storageKey: audio.storageKey, durationMs: audio.durationMs };

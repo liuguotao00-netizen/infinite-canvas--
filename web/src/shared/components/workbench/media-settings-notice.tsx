@@ -1,8 +1,17 @@
 import { mediaSettingIssues } from "@/shared/lib/media-settings";
 import { parseImageParameters } from "@/shared/lib/image-parameters";
 import type { AiConfig } from "@/shared/lib/model-config-pure";
+import type { ImageParameterValue } from "@/shared/types/image-capability";
 
-export function MediaSettingsNotice({ config, capability, onChange }: { config: AiConfig; capability: "image" | "video"; onChange: (field: string, value: string) => void }) {
+export function MediaSettingsNotice({
+    config,
+    capability,
+    onChange,
+}: {
+    config: AiConfig;
+    capability: "image" | "video";
+    onChange: (field: string, value: string | Record<string, ImageParameterValue>) => void;
+}) {
     const issues = mediaSettingIssues(config, capability);
     if (!issues.length) return null;
     return (
@@ -18,7 +27,7 @@ export function MediaSettingsNotice({ config, capability, onChange }: { config: 
                             onClick={() => {
                                 const next = { ...parseImageParameters(config.imageParameters) };
                                 delete next[item.field];
-                                onChange("imageParameters", JSON.stringify(next));
+                                onChange("imageParameters", next);
                             }}
                         >
                             移除 {item.label} 的原值

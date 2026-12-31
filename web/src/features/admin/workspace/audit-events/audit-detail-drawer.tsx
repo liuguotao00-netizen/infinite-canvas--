@@ -22,6 +22,7 @@ export const AUDIT_TARGET_TYPE_OPTIONS = [
     { value: "resource_offload_job", label: "补传任务 (resource_offload_job)" },
     { value: "plugin", label: "插件 (plugin)" },
     { value: "system_setting", label: "系统设置 (system_setting)" },
+    { value: "gateway_policy", label: "网关调度与安全策略 (gateway_policy)" },
     { value: "prompt", label: "提示词 (prompt)" },
     { value: "prompt_category", label: "提示词分类 (prompt_category)" },
     { value: "knowledge_source", label: "知识源 (knowledge_source)" },

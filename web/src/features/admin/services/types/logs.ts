@@ -61,6 +61,8 @@ export type ApiCallLog = {
     userAccount?: string;
     channelId: string;
     channelName?: string;
+    channelKeyId?: string;
+    channelKeyMasked?: string;
     taskId?: string;
     taskStatus?: string;
     mediaStage?: string;
@@ -87,6 +89,8 @@ export type ApiCallLog = {
     status: "succeeded" | "failed" | string;
     statusCode: number;
     durationMs: number;
+    firstTokenMs?: number;
+    routeRun?: number;
     pollCount: number;
     providerStatus?: string;
     inputTokens: number;

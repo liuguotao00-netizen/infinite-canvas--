@@ -3,10 +3,11 @@ import { ConfigProvider, Form } from "antd";
 import { useState } from "react";
 import { beforeEach, describe, expect, test } from "vitest";
 
+import { CapabilityEffectPreviewModal } from "./capability-effect-preview-modal";
 import { CapabilityParametersSection } from "./capability-parameters-section";
 import type { CapabilityConfigRecord } from "./capability-config-utils";
 
-function renderParametersSection(initialConfig: CapabilityConfigRecord) {
+function renderParametersSection(initialConfig: CapabilityConfigRecord, withPreview = false) {
     let latestConfig: CapabilityConfigRecord = initialConfig;
 
     function Harness() {
@@ -35,8 +36,17 @@ function renderParametersSection(initialConfig: CapabilityConfigRecord) {
                             latestConfig = parsed;
                         }}
                         videoPresetFor={() => undefined}
-                        syncProtocolParameters={async () => undefined}
                     />
+                    {withPreview ? (
+                        <CapabilityEffectPreviewModal
+                            open
+                            onClose={() => undefined}
+                            capability="video"
+                            protocol="volcengine-ark-video"
+                            modelKey="doubao-seedance-2-5"
+                            config={config}
+                        />
+                    ) : null}
                 </Form>
             </ConfigProvider>
         );
@@ -77,7 +87,7 @@ describe("CapabilityParametersSection 视频样片、预览区与 depth 处理�
                 draft: { resolution: "480p", finalResolutions: ["720p", "1080p"], referenceOnly: true },
                 processing: { fpsPolicy: "user_select", fpsOptions: [24, 30, 60] },
             },
-        });
+        }, true);
 
         expect(screen.queryByText("草稿成片")).toBeNull();
         expect(screen.getAllByText("样片").length).toBeGreaterThanOrEqual(2);

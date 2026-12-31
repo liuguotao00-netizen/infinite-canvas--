@@ -1,12 +1,28 @@
-import { Download, Plus, RefreshCw, Upload } from "lucide-react";
-import { Alert, Button, Flex, Input, Modal, Space, Typography } from "antd";
+import { useMutation } from "@tanstack/react-query";
+import { Activity, ChevronDown, Download, Plus, RefreshCw, Upload } from "lucide-react";
+import { Alert, App, Button, Dropdown, Flex, Input, Modal, Space, Typography } from "antd";
+import type { MenuProps } from "antd";
 import type { ChangeEvent } from "react";
+
+import { runAdminChannelMonitor } from "@/features/admin/services/gateway-policy";
+import { queryErrorMessage } from "@/shared/api/client";
 
 import { ChannelSettingsSection } from "./channel-settings-section";
 import { useChannelSettings } from "./use-channel-settings";
 
 export function ChannelSettingsView() {
+    const { message } = App.useApp();
     const channels = useChannelSettings();
+    const monitorMutation = useMutation({
+        mutationFn: () => runAdminChannelMonitor("probe"),
+        onSuccess: (summary) => {
+            void channels.loadSettings();
+            message.success(
+                `巡检完成：${summary.channelsCount} 渠道 · 探活 ${summary.probedKeys} 密钥（恢复 ${summary.recoveredKeys} / 停用 ${summary.disabledKeys}）`,
+            );
+        },
+        onError: (err) => message.error(queryErrorMessage(err, "全站巡检失败")),
+    });
 
     const handleFileSelect = async (event: ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -33,7 +49,7 @@ export function ChannelSettingsView() {
             ) : null}
             <Flex justify="space-between" align="center" gap={12} wrap>
                 <Typography.Text type="secondary" className="text-xs">
-                    单条渠道独立管理并启用乐观锁防并发覆盖；导出/导入均不含敏感密钥且按增量合并。
+                    点击「密钥池」或「模型库存」可直达对应运维标签；导出/导入均不含敏感密钥且按增量合并。
                 </Typography.Text>
                 <Space wrap>
                     <Button
@@ -44,23 +60,41 @@ export function ChannelSettingsView() {
                         刷新
                     </Button>
                     <Button
-                        icon={<Upload size={14} />}
-                        onClick={() => {
-                            channels.setLastImportResult(null);
-                            channels.setImportJsonText("");
-                            channels.setIsImportModalOpen(true);
+                        icon={<Activity size={14} />}
+                        loading={monitorMutation.isPending}
+                        disabled={channels.channels.length === 0}
+                        onClick={() => monitorMutation.mutate()}
+                    >
+                        全站探活巡检
+                    </Button>
+                    <Dropdown
+                        trigger={["click"]}
+                        menu={{
+                            items: [
+                                {
+                                    key: "import",
+                                    label: "导入渠道 JSON",
+                                    icon: <Upload size={13} />,
+                                    onClick: () => {
+                                        channels.setLastImportResult(null);
+                                        channels.setImportJsonText("");
+                                        channels.setIsImportModalOpen(true);
+                                    },
+                                },
+                                {
+                                    key: "export",
+                                    label: "导出全部（无密钥）",
+                                    icon: <Download size={13} />,
+                                    disabled: channels.channels.length === 0 || channels.isExporting,
+                                    onClick: () => void channels.exportChannels().catch(() => undefined),
+                                },
+                            ] as MenuProps["items"],
                         }}
                     >
-                        导入 JSON
-                    </Button>
-                    <Button
-                        icon={<Download size={14} />}
-                        loading={channels.isExporting}
-                        disabled={channels.channels.length === 0}
-                        onClick={() => void channels.exportChannels().catch(() => undefined)}
-                    >
-                        导出（无密钥）
-                    </Button>
+                        <Button loading={channels.isExporting}>
+                            导入 / 导出 <ChevronDown size={13} />
+                        </Button>
+                    </Dropdown>
                     <Button type="primary" icon={<Plus size={14} />} onClick={() => channels.openChannelDrawer(null)}>
                         新增渠道
                     </Button>

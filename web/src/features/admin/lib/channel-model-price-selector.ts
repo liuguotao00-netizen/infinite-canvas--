@@ -36,8 +36,18 @@ function validateSelectorKeys(
     issues: PriceSelectorProblem[],
 ) {
     const keys = Object.keys(selector);
-    if (capability === "text" || capability === "audio") {
-        if (keys.length) issues.push({ row, message: `价格档 ${row + 1}：${capability} 模型不应配置规格条件` });
+    if (capability === "text") {
+        if (keys.length) issues.push({ row, message: `价格档 ${row + 1}：text 模型不应配置规格条件` });
+        return;
+    }
+    if (capability === "audio") {
+        for (const [key, value] of Object.entries(selector)) {
+            if (key !== "operation") {
+                issues.push({ row, message: `价格档 ${row + 1}：条件键 ${key} 不受音频能力支持（仅允许 operation）` });
+            } else if (!["text_to_speech", "voice_design", "voice_clone"].includes(value)) {
+                issues.push({ row, message: `价格档 ${row + 1}：音频 operation 仅支持 text_to_speech、voice_design 或 voice_clone` });
+            }
+        }
         return;
     }
     if (capability === "video") {
@@ -103,6 +113,12 @@ function validateSelectorKeys(
         const pricingFields = ((image.parameters || []) as ImageParameter[]).filter((field) => field.enabled !== false && field.pricing);
         if (pricingFields.length) {
             for (const [key, value] of Object.entries(selector)) {
+                if (key === "operation") {
+                    if (value !== "text_to_image" && value !== "image_to_image") {
+                        issues.push({ row, message: `价格档 ${row + 1}：图片 operation 仅支持 text_to_image 或 image_to_image` });
+                    }
+                    continue;
+                }
                 const field = pricingFields.find((item) => item.name === key);
                 if (!field) issues.push({ row, message: `价格档 ${row + 1}：条件 ${key} 不受当前图片参数支持` });
                 else if (field.values?.length && !field.values.map(String).includes(value)) {
@@ -126,8 +142,9 @@ function validateSelectorKeys(
     }
 }
 
-function asStringList(value: unknown): string[] {
-    return Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : [];
+/** 将任意未知值安全规整为非空字符串数组（供模型定价选择器、价档字段与 SKU 矩阵共用）。 */
+export function asStringList(value: unknown): string[] {
+    return Array.isArray(value) ? value.map((item) => String(item ?? "").trim()).filter(Boolean) : [];
 }
 
 /** 与后端 billingrules.NormalizeBillingResolution 100% 一致的分辨率归一化规则。 */

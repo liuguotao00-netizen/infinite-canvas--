@@ -1,8 +1,8 @@
-import type { ImageCapabilityConfig } from "@/shared/types/image-capability";
+import type { ImageCapabilityConfig, ImageParameterValue } from "@/shared/types/image-capability";
 import { imageCapabilityFromRecord } from "@/shared/lib/image-capability-bridge";
 import { catalogCapabilityConfigForModel } from "@/shared/lib/catalog-capability";
 import { imageParameterRequest, normalizeImageParameters } from "@/shared/lib/image-parameters";
-import type { AiConfig } from "@/shared/lib/model-config-pure";
+import { catalogModelCostFor, selectableModelsByCapability, type AiConfig } from "@/shared/lib/model-config-pure";
 
 export type CatalogImageProfile = ImageCapabilityConfig;
 
@@ -10,6 +10,27 @@ export function catalogImageProfile(config: AiConfig, model: string, channelId?:
     const capability = catalogCapabilityConfigForModel(config, model, channelId || config.imageChannelId);
     if (!capability?.image || typeof capability.image !== "object") return null;
     return imageCapabilityFromRecord({ version: capability.version ?? 1, image: capability.image });
+}
+
+/**
+ * 全仓唯一透明去背景模型选择器：
+ * 严格要求模型可用（cost.available !== false）、支持参考图输入（maxImages > 0）且支持透明背景输出；
+ * 无符合条件的模型时返回空字符串，由调用方决定是否回退默认图片模型。
+ */
+export function selectTransparentBackgroundRemovalModel(config: AiConfig, excludeModel?: string): string {
+    const exclude = excludeModel?.trim() || "";
+    const candidates = selectableModelsByCapability(config, "image").filter((model) => {
+        if (model === exclude) return false;
+        const cost = catalogModelCostFor(config, model, config.imageChannelId);
+        if (!cost || cost.available === false) return false;
+        const profile = catalogImageProfile(config, model, config.imageChannelId);
+        return Boolean(
+            profile &&
+                Number(profile.references.maxImages || 0) > 0 &&
+                profile.transparentBackground.supported === true,
+        );
+    });
+    return candidates[0] || "";
 }
 
 function normalizeImageSizeSetting(profile: CatalogImageProfile, value?: string) {
@@ -21,14 +42,14 @@ function normalizeImageSizeSetting(profile: CatalogImageProfile, value?: string)
 
 
 
-/** normalizeImageValue：有 parameters 走参数合同，否则走 size/quality/resolution 合同。 */
+/** normalizeImageValue：有 parameters 走参数合同，否则走 size/quality/resolution 合同，直接返回强类型 imageParameters 字典。 */
 export function normalizeImageValue(
     profile: CatalogImageProfile,
     value: {
         size?: string;
         quality?: string;
         imageResolution?: string;
-        imageParameters?: string;
+        imageParameters?: Record<string, ImageParameterValue> | string;
         count?: string;
         transparentBackground?: string;
     },
@@ -42,7 +63,7 @@ export function normalizeImageValue(
             imageResolution: String(values.imageResolution ?? ""),
             count: String(values.count ?? 1),
             transparentBackground: String(values.transparentBackground ?? false),
-            imageParameters: JSON.stringify(normalizeImageParameters(profile.parameters, value.imageParameters)),
+            imageParameters: normalizeImageParameters(profile.parameters, value.imageParameters),
         };
     }
     const size = normalizeImageSizeSetting(profile, value.size);
@@ -69,6 +90,6 @@ export function normalizeImageValue(
         ...(profile.resolution.supported ? { imageResolution } : {}),
         count,
         transparentBackground,
-        imageParameters: "{}",
+        imageParameters: {} as Record<string, ImageParameterValue>,
     };
 }

@@ -180,6 +180,10 @@ export type CatalogVideoCapability = {
     };
     generateAudio?: { supported?: boolean; default?: boolean };
     watermark?: { supported?: boolean; default?: boolean };
+    promptExtend?: { supported?: boolean; default?: boolean };
+    cameraFixed?: { supported?: boolean; default?: boolean };
+    returnLastFrame?: { supported?: boolean; default?: boolean };
+    outputFormat?: { supported?: boolean; values?: string[]; default?: string };
     modeLimits?: Record<string, CatalogVideoModeLimit>;
     draft?: VideoDraftCapability | null;
     processing?: {

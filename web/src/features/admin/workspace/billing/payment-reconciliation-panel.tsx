@@ -1,6 +1,5 @@
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { Eye } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -330,7 +329,7 @@ export function PaymentReconciliationPanel() {
                 <ProTable<AdminPaymentReconcileRun>
                     rowKey="id"
                     search={false}
-                    options={adminProTableOptions()}
+                    options={false}
                     loading={loading}
                     columns={runColumns}
                     dataSource={runs}
@@ -393,7 +392,7 @@ export function PaymentReconciliationPanel() {
                         <ProTable<AdminPaymentReconcileItem>
                             rowKey="id"
                             search={false}
-                            options={adminProTableOptions()}
+                            options={false}
                             loading={detailLoading}
                             columns={detailColumns}
                             dataSource={detailItems}

@@ -1,6 +1,5 @@
 import { queryErrorMessage } from "@/shared/api/client";
 
-import { adminProTableOptions } from "@/features/admin/lib/protable-config";
 import { CircleX, Eye, RefreshCw } from "lucide-react";
 import { ProTable, type ProColumns } from "@ant-design/pro-components";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -289,7 +288,7 @@ export function PaymentOrdersPanel() {
                 cardProps={{ variant: "borderless" }}
                 pagination={{ current: page, total, pageSize: 20, onChange: setPage }}
                 toolBarRender={false}
-                options={adminProTableOptions()}
+                options={false}
             />
             <Drawer title="订单详情" open={Boolean(selected)} onClose={() => setSelected(null)} size={480} destroyOnHidden>
                 {selected ? (
