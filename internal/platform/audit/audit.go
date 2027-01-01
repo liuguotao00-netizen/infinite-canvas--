@@ -108,7 +108,7 @@ type AdminAuditEvent struct {
 	ActorUsername string `json:"actorUsername,omitempty" gorm:"-"`
 	Action        string `json:"action" gorm:"index;size:64"`
 	TargetType    string `json:"targetType" gorm:"size:32;index;index:idx_admin_audit_events_target_created,priority:1"`
-	TargetID      string `json:"targetId" gorm:"size:64;index;index:idx_admin_audit_events_target_created,priority:2"`
+	TargetID      string `json:"targetId" gorm:"size:256;index;index:idx_admin_audit_events_target_created,priority:2"`
 	TargetLabel   string `json:"targetLabel,omitempty" gorm:"-"`
 	Summary       string `json:"summary" gorm:"size:500"`
 	MetadataJSON  string `json:"metadataJson" gorm:"type:text"`
@@ -271,10 +271,10 @@ func AppendAdminAudit(db *gorm.DB, actorUserID, action, targetType, targetID, su
 	raw, _ := json.Marshal(metadata)
 	event := &AdminAuditEvent{
 		ID:           newID("audit"),
-		ActorUserID:  actorUserID,
-		Action:       action,
-		TargetType:   targetType,
-		TargetID:     targetID,
+		ActorUserID:  kernel.TruncateRunes(actorUserID, 64),
+		Action:       kernel.TruncateRunes(action, 64),
+		TargetType:   kernel.TruncateRunes(targetType, 32),
+		TargetID:     kernel.TruncateRunes(targetID, 256),
 		Summary:      kernel.TruncateRunes(summary, 500),
 		MetadataJSON: string(raw),
 		CreatedAt:    time.Now().UTC().Format(time.RFC3339),

@@ -21,7 +21,7 @@ CREATE TABLE admin_audit_events (
     actor_user_id character varying(64),
     action character varying(64),
     target_type character varying(32),
-    target_id character varying(64),
+    target_id character varying(256),
     summary character varying(500),
     metadata_json text,
     created_at character varying(64)

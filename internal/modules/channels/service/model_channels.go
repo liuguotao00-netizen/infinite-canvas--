@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 
 	"gorm.io/gorm"
@@ -200,11 +201,32 @@ func BuildModelChannelURL(channel channelsdto.ModelChannel, path string) string 
 }
 
 // BuildOpenAIModelChannelURL 拼接 OpenAI 兼容渠道地址（不覆盖已有版本后缀）。
+// 对阿里百炼 DashScope 官方裸根域名（如 https://dashscope.aliyuncs.com），自动补 /compatible-mode/v1。
 func BuildOpenAIModelChannelURL(channel channelsdto.ModelChannel, path string) string {
 	baseURL := NormalizeModelChannelBaseURL(channel.BaseURL)
 	lowerBaseURL := strings.ToLower(baseURL)
 	if !strings.HasSuffix(lowerBaseURL, "/v1") && !strings.HasSuffix(lowerBaseURL, "/api/v3") && !strings.HasSuffix(lowerBaseURL, "/api/plan/v3") && !strings.HasSuffix(lowerBaseURL, "/api/paas/v4") {
-		baseURL += "/v1"
+		if isBareDashScopeRootURL(baseURL) {
+			baseURL += "/compatible-mode/v1"
+		} else {
+			baseURL += "/v1"
+		}
 	}
 	return baseURL + path
+}
+
+func isBareDashScopeRootURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	isDashScope := host == "dashscope.aliyuncs.com" ||
+		strings.HasSuffix(host, ".dashscope.aliyuncs.com") ||
+		(strings.HasPrefix(host, "dashscope-") && strings.HasSuffix(host, ".aliyuncs.com"))
+	if !isDashScope {
+		return false
+	}
+	trimmedPath := strings.Trim(parsed.Path, "/")
+	return trimmedPath == ""
 }
