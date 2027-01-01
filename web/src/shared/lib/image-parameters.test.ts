@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 
 import { canvasAgentToolPresentation, hasCanvasAgentToolPresentation } from "./agent-tool-meta";
 import { imageSettingsFromAiConfig, withPreservedImageConfig } from "./image-config-preserve";
-import { imageParameterRequest, parseImageParameters } from "./image-parameters";
+import { emptyAdminImageCapability } from "./image-capability-defaults";
+import { imageParameterRequest, manifestImageParametersFromProtocol, parseImageParameters, resolveImageParameters } from "./image-parameters";
 import { preserveImageSettings, resolvedMediaConfig } from "./media-settings";
 import { parsePersistedAiConfig, serializePersistedAiConfig } from "./model-config-persist";
 import { defaultConfig, type AiConfig } from "./model-config-pure";
@@ -154,5 +155,61 @@ describe("P2-9 agent-tool-meta knowledge_search 元数据", () => {
         expect(meta.category).toBe("read");
         expect(meta.title).toContain("知识库");
         expect(meta.runningLabel).toContain("知识库");
+    });
+});
+
+describe("协议声明图片参数与宿主画幅×分辨率矩阵正交契约", () => {
+    test("dashscope-qwen-image 等像素型协议保留 encoding/default/values 并生成完整 1K/2K/4K 尺寸矩阵", () => {
+        const defs = manifestImageParametersFromProtocol([
+            {
+                name: "size",
+                label: "画幅 / 尺寸",
+                type: "string",
+                binding: "aspectRatio",
+                encoding: "pixels",
+                values: ["auto", "1024x1024", "1536x864", "864x1536", "2048x2048", "2560x1440", "1440x2560", "4096x4096", "3840x2160", "2160x3840"],
+                default: "1024x1024",
+                pricing: true,
+            },
+            {
+                name: "imageResolution",
+                label: "分辨率",
+                type: "string",
+                binding: "resolution",
+                values: ["1k", "2k", "4k"],
+                default: "1k",
+                pricing: true,
+            },
+            {
+                name: "count",
+                label: "生成数量",
+                type: "integer",
+                binding: "imageCount",
+                min: 1,
+                max: 6,
+                step: 1,
+                default: 1,
+            },
+            {
+                name: "promptExtend",
+                label: "智能扩写提示词",
+                type: "boolean",
+                binding: "providerOptions.dashscope-qwen-image.prompt_extend",
+                default: true,
+                enabled: true,
+            },
+        ]);
+
+        expect(defs[0].encoding).toBe("pixels");
+        expect(defs[0].default).toBe("1024x1024");
+        expect(defs[2].max).toBe(6);
+
+        const resolved = resolveImageParameters(emptyAdminImageCapability(), defs, "qwen-image-3.0", "dashscope-qwen-image");
+        expect(resolved.size.parameter).toBe("size");
+        expect(resolved.resolution.supported).toBe(true);
+        expect(resolved.resolution.values).toEqual(["1k", "2k", "4k"]);
+        expect(resolved.size.presets?.some((p) => p.tier === "1k" && p.ratio === "16:9" && p.size === "1536x864")).toBe(true);
+        expect(resolved.size.presets?.some((p) => p.tier === "2k" && p.ratio === "1:1" && p.size === "2048x2048")).toBe(true);
+        expect(resolved.size.presets?.some((p) => p.tier === "4k" && p.ratio === "16:9" && p.size === "3840x2160")).toBe(true);
     });
 });

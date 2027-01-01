@@ -1,7 +1,6 @@
 import { Select, Tooltip, Typography } from "antd";
 import { useMemo } from "react";
 
-import type { AdminChannelModelBindableProtocol } from "@/features/admin/services/channel-models";
 import {
     imageCapabilityFromRecord,
     imageResponseFormatDefault,
@@ -10,22 +9,10 @@ import {
 } from "@/shared/lib/image-capability-bridge";
 import { emptyAdminImageCapability } from "@/shared/lib/image-capability-defaults";
 import { resolveImageParameters, updateImageParameterSchema } from "@/shared/lib/image-parameters";
-import type { ImageCapabilityConfig, ImageParameter, ImageParameterValue, ImageResponseFormat } from "@/shared/types/image-capability";
+import type { ImageCapabilityConfig, ImageParameter, ImageResponseFormat } from "@/shared/types/image-capability";
 
 import { ImageParameterSchemaEditor, ImageParameterSizeEditor } from "./admin-image-parameter-editors";
 import { AdminImageProtocolPanel } from "./admin-image-protocol-fields";
-
-export function manifestImageParametersFromProtocol(items?: AdminChannelModelBindableProtocol["imageParameters"]): ImageParameter[] {
-    if (!items?.length) return [];
-    return items.map((p) => ({
-        name: p.name,
-        label: p.label?.trim() || p.name,
-        type: (p.type === "number" || p.type === "integer" || p.type === "boolean" ? p.type : "string") as ImageParameter["type"],
-        values: p.values as ImageParameterValue[] | undefined,
-        pricing: p.pricing,
-        enabled: p.enabled,
-    }));
-}
 
 /** 图片模型输出规格编辑区（单轨：参数声明型走矩阵 + Schema 单轴行，自由协议型走 AdminImageProtocolPanel）。 */
 export function AdminImageParametersPanel({

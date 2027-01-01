@@ -288,9 +288,43 @@ export function imageSizeConfigWithPresets(profile: ImageCapabilityConfig, prese
     return { ...profile.size, presets, values, default: values.includes(profile.size.default) ? profile.size.default : values[0] || "auto" };
 }
 
+const DASHSCOPE_QWEN_IMAGE_PRESETS: ImageResolutionOption[] = [
+    { tier: "1k", ratio: "1:1", width: 1024, height: 1024, size: "1024x1024" },
+    { tier: "1k", ratio: "4:3", width: 1280, height: 960, size: "1280x960" },
+    { tier: "1k", ratio: "3:4", width: 960, height: 1280, size: "960x1280" },
+    { tier: "1k", ratio: "16:9", width: 1536, height: 864, size: "1536x864" },
+    { tier: "1k", ratio: "9:16", width: 864, height: 1536, size: "864x1536" },
+    { tier: "1k", ratio: "3:2", width: 1536, height: 1024, size: "1536x1024" },
+    { tier: "1k", ratio: "2:3", width: 1024, height: 1536, size: "1024x1536" },
+    { tier: "1k", ratio: "4:5", width: 1024, height: 1280, size: "1024x1280" },
+    { tier: "1k", ratio: "5:4", width: 1280, height: 1024, size: "1280x1024" },
+    { tier: "2k", ratio: "1:1", width: 2048, height: 2048, size: "2048x2048" },
+    { tier: "2k", ratio: "4:3", width: 2304, height: 1728, size: "2304x1728" },
+    { tier: "2k", ratio: "3:4", width: 1728, height: 2304, size: "1728x2304" },
+    { tier: "2k", ratio: "16:9", width: 2560, height: 1440, size: "2560x1440" },
+    { tier: "2k", ratio: "9:16", width: 1440, height: 2560, size: "1440x2560" },
+    { tier: "2k", ratio: "3:2", width: 2496, height: 1664, size: "2496x1664" },
+    { tier: "2k", ratio: "2:3", width: 1664, height: 2496, size: "1664x2496" },
+    { tier: "4k", ratio: "1:1", width: 4096, height: 4096, size: "4096x4096" },
+    { tier: "4k", ratio: "16:9", width: 3840, height: 2160, size: "3840x2160" },
+    { tier: "4k", ratio: "9:16", width: 2160, height: 3840, size: "2160x3840" },
+];
+
 /** 按协议提供默认图片尺寸预设（原 protocol-image-presets.ts 并入，消除 4 文件类型环）。 */
 export function protocolImageSizePresets(protocol?: string): ImageResolutionOption[] {
-    if (protocol === "openai-image") {
+    if (protocol === "dashscope-qwen-image" || protocol === "qianwenai-maas-image") {
+        return DASHSCOPE_QWEN_IMAGE_PRESETS.map((item) => ({ ...item }));
+    }
+    if (
+        protocol === "openai-image" ||
+        protocol === "agnes-image" ||
+        protocol === "dashscope-wanx-image" ||
+        protocol === "volcengine-ark-image" ||
+        protocol === "volcengine-ark-agent-plan-image" ||
+        protocol === "volcengine-jimeng-image" ||
+        protocol === "recraft-image" ||
+        protocol === "baidu-qianfan-image"
+    ) {
         return IMAGE_RESOLUTIONS.flatMap((tier) => IMAGE_RATIOS.map((ratio) => imagePresetForRatio(tier, ratio)));
     }
     return [];

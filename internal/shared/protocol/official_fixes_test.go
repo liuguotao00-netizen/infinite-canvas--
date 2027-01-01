@@ -2,7 +2,11 @@ package protocol
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -231,6 +235,157 @@ func TestOfficialProtocolFixesContracts(t *testing.T) {
 			if pkg.Manifest.Contributes.Providers[0].BaseURL != "" {
 				t.Fatalf("%s baseUrl = %q, want empty", pkgName, pkg.Manifest.Contributes.Providers[0].BaseURL)
 			}
+		}
+	})
+}
+
+// TestAllOfficialImagePluginsDeclareConsumedHostControls 永久门禁：
+// 凡声明了非空 imageParameters 的图片协议插件，只要其 create / requestBindings 模板消费了
+// request.aspectRatio / request.resolution / request.imageCount，必须在 imageParameters 中声明对应宿主控制参数，
+// 且通用宿主尺寸参数不得被 models 白名单锁死在单一型号上导致同协议其余型号丢失规格设置。
+func TestAllOfficialImagePluginsDeclareConsumedHostControls(t *testing.T) {
+	dir := filepath.Dir(officialPluginPackageFile(t, "dashscope-qwen-image.yingce-plugin"))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read plugin-packages: %v", err)
+	}
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), "._") || !strings.HasSuffix(entry.Name(), ".yingce-plugin") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		pkg, err := ParsePluginPackage(data)
+		if err != nil {
+			t.Fatalf("parse %s: %v", entry.Name(), err)
+		}
+		for _, provider := range pkg.Manifest.Contributes.Providers {
+			if !slices.Contains(provider.Capabilities, CapabilityImage) || len(provider.ImageParameters) == 0 {
+				continue
+			}
+			checked++
+			createRaw, _ := json.Marshal(provider.Create)
+			bindingsRaw, _ := json.Marshal(provider.RequestBindings)
+			wire := string(createRaw) + string(bindingsRaw)
+
+			byName := make(map[string]ImageParameter, len(provider.ImageParameters))
+			hasUnrestrictedParam := false
+			for _, p := range provider.ImageParameters {
+				byName[p.Name] = p
+				if len(p.Models) == 0 {
+					hasUnrestrictedParam = true
+				}
+			}
+
+			checks := []struct {
+				ref  string
+				name string
+			}{
+				{"request.aspectRatio", "size"},
+				{"request.resolution", "imageResolution"},
+				{"request.imageCount", "count"},
+			}
+			for _, check := range checks {
+				if !strings.Contains(wire, check.ref) {
+					continue
+				}
+				param, ok := byName[check.name]
+				if !ok {
+					t.Errorf("%s (%s) 模板引用了 %s，但 imageParameters 漏声明宿主参数 %q", entry.Name(), provider.ID, check.ref, check.name)
+					continue
+				}
+				if hasUnrestrictedParam && len(param.Models) > 0 {
+					t.Errorf("%s (%s) 宿主参数 %q 被 models=%v 锁死，会导致同协议其他型号丢失该规格配置", entry.Name(), provider.ID, check.name, param.Models)
+				}
+			}
+		}
+	}
+	if checked < 18 {
+		t.Fatalf("expected at least 18 parameterized image providers, got %d", checked)
+	}
+}
+
+func TestUpgradedImagePluginsEndToEndContracts(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("dashscope-qwen-image 对 qwen-image-3.0 暴露 size/imageResolution/count 并精确映射像素", func(t *testing.T) {
+		adapter := officialPackageAdapter(t, "dashscope-qwen-image.yingce-plugin", "dashscope-qwen-image")
+		resolved, err := ResolveImageParameters(adapter.Metadata().ImageParameters, nil, "qwen-image-3.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(resolved))
+		for _, p := range resolved {
+			names = append(names, p.Name)
+		}
+		for _, want := range []string{"size", "imageResolution", "count", "promptExtend", "negativePrompt", "seed"} {
+			if !slices.Contains(names, want) {
+				t.Fatalf("resolved parameters %v missing %q", names, want)
+			}
+		}
+		create, err := adapter.BuildCreate(ctx, RequestContext{Request: GenerationRequest{
+			Capability:      CapabilityImage,
+			Model:           "qwen-image-3.0",
+			Prompt:          "水墨山水",
+			AspectRatio:     "1536x864",
+			Resolution:      "1k",
+			ImageCount:      2,
+			ImageParameters: map[string]any{"size": "1536x864", "imageResolution": "1k", "count": 2, "promptExtend": true},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, _ := manifestTestBody(t, create)["parameters"].(map[string]any)
+		if params["size"] != "1536*864" || params["n"] != float64(2) {
+			t.Fatalf("parameters = %#v", params)
+		}
+	})
+
+	t.Run("dashscope-wanx-image 自动将 WxH 像素尺寸转换为百炼星号格式 W*H", func(t *testing.T) {
+		adapter := officialPackageAdapter(t, "dashscope-wanx-image.yingce-plugin", "dashscope-wanx-image")
+		create, err := adapter.BuildCreate(ctx, RequestContext{Request: GenerationRequest{
+			Capability:      CapabilityImage,
+			Model:           "wan2.6-image",
+			Prompt:          "霓虹雨夜",
+			AspectRatio:     "1360x1024",
+			Resolution:      "1k",
+			ImageCount:      2,
+			ImageParameters: map[string]any{"size": "1360x1024", "imageResolution": "1k", "count": 2},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, _ := manifestTestBody(t, create)["parameters"].(map[string]any)
+		if params["size"] != "1360*1024" || params["n"] != float64(2) {
+			t.Fatalf("wanx parameters = %#v", params)
+		}
+	})
+
+	t.Run("volcengine-ark-image 非 5.5 型号同样完整保留 size 与 imageResolution 矩阵能力", func(t *testing.T) {
+		adapter := officialPackageAdapter(t, "volcengine-ark-seedream.yingce-plugin", "volcengine-ark-image")
+		resolved, err := ResolveImageParameters(adapter.Metadata().ImageParameters, nil, "doubao-seedream-4.5")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasSize, hasRes, hasLayer := false, false, false
+		for _, p := range resolved {
+			switch p.Name {
+			case "size":
+				hasSize = true
+			case "imageResolution":
+				hasRes = true
+			case "layerDecomposition":
+				hasLayer = true
+			}
+		}
+		if !hasSize || !hasRes {
+			t.Fatalf("doubao-seedream-4.5 lost host size/imageResolution: %#v", resolved)
+		}
+		if hasLayer {
+			t.Fatalf("doubao-seedream-4.5 should not receive 5.5-only layerDecomposition")
 		}
 	})
 }

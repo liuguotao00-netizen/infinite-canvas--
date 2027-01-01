@@ -5,6 +5,29 @@ function imageParameterAppliesTo(field: ImageParameter, model: string) {
     return !field.models?.length || field.models.includes(model.trim().replace(/^models\//, ""));
 }
 
+/** 将后端协议元数据返回的原始 imageParameters 归一化为完整强类型 ImageParameter 列表（16 字段零丢失）。 */
+export function manifestImageParametersFromProtocol(items?: ReadonlyArray<Partial<ImageParameter> & { name: string }>): ImageParameter[] {
+    if (!items?.length) return [];
+    return items.map((p) => ({
+        name: p.name,
+        label: p.label?.trim() || p.name,
+        type: (p.type === "number" || p.type === "integer" || p.type === "boolean" ? p.type : "string") as ImageParameter["type"],
+        description: p.description,
+        values: p.values as ImageParameterValue[] | undefined,
+        min: p.min,
+        max: p.max,
+        step: p.step,
+        maxLength: p.maxLength,
+        default: p.default,
+        required: p.required,
+        pricing: p.pricing,
+        binding: p.binding,
+        encoding: p.encoding === "pixels" || p.encoding === "ratio" ? p.encoding : undefined,
+        models: p.models,
+        enabled: p.enabled,
+    }));
+}
+
 export function imageParameterAccepts(field: ImageParameter, value: unknown): value is ImageParameterValue {
     if (field.type === "string" && (typeof value !== "string" || (field.maxLength !== undefined && value.length > field.maxLength))) return false;
     if (field.type === "boolean" && typeof value !== "boolean") return false;

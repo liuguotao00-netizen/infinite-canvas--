@@ -251,7 +251,8 @@ func (svc Service) applyRegistryVideoScreenSpec(video *channelssvc.VideoCapabili
 	return nil
 }
 
-// attachProtocolImageParameters 把协议声明的图片参数附加到默认能力合同。
+// attachProtocolImageParameters 把协议声明的图片参数附加到默认能力合同，
+// 并为像素型尺寸参数注入与已启用分辨率档位匹配的默认像素矩阵，保证管理端开箱即用。
 func (svc Service) attachProtocolImageParameters(profile *channelssvc.ModelCapabilityConfig, protocolID, modelKey string) {
 	if profile == nil || profile.Image == nil {
 		return
@@ -264,25 +265,94 @@ func (svc Service) attachProtocolImageParameters(profile *channelssvc.ModelCapab
 	if !ok {
 		return
 	}
-	params := adapter.Metadata().ImageParameters
+	metadata := adapter.Metadata()
+	params := metadata.ImageParameters
 	if len(params) == 0 {
 		return
 	}
+	standardEncoding := protocol.StandardImageSizeEncoding(metadata.Create)
+	allowedTiers := map[string]bool{}
+	defaultTier := ""
+	for _, param := range params {
+		if param.Name != "imageResolution" || !param.IsEnabled() || !param.AppliesTo(modelKey) {
+			continue
+		}
+		for _, v := range param.Values {
+			tier := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+			if tier != "" && tier != "auto" {
+				allowedTiers[tier] = true
+			}
+		}
+		if param.Default != nil {
+			defaultTier = strings.ToLower(strings.TrimSpace(fmt.Sprint(param.Default)))
+		}
+	}
+
 	out := make([]channelssvc.ImageProtocolParameter, 0, len(params))
 	for _, param := range params {
 		if !param.IsEnabled() || !param.AppliesTo(modelKey) {
 			continue
 		}
-		out = append(out, channelssvc.ImageProtocolParameter{
+		if param.Name == "size" && param.Encoding == "" && standardEncoding != "" {
+			param.Encoding = standardEncoding
+		}
+		item := channelssvc.ImageProtocolParameter{
 			Name: param.Name, Label: param.Label, Type: param.Type, Description: param.Description,
 			Values: param.Values, Min: param.Min, Max: param.Max, Step: param.Step, MaxLength: param.MaxLength,
 			Default: param.Default, Required: param.Required, Pricing: param.Pricing, Binding: param.Binding,
 			Encoding: param.Encoding, Models: param.Models, Enabled: param.Enabled,
-		})
+		}
+		if param.Name == "size" && param.Encoding == "pixels" {
+			presets := profile.Image.Size.Presets
+			if len(presets) == 0 {
+				presets = channelssvc.OpenAIImageDefaultSizePresets()
+			}
+			filteredPresets := make([]channelssvc.ImageSizePreset, 0, len(presets))
+			values := make([]any, 0, len(presets))
+			seen := map[string]bool{}
+			initialDefault := ""
+			for _, preset := range presets {
+				tier := strings.ToLower(strings.TrimSpace(preset.Tier))
+				if len(allowedTiers) > 0 && !allowedTiers[tier] {
+					continue
+				}
+				if !param.Accepts(preset.Size) {
+					continue
+				}
+				filteredPresets = append(filteredPresets, preset)
+				if !seen[preset.Size] {
+					seen[preset.Size] = true
+					values = append(values, preset.Size)
+				}
+				if initialDefault == "" && (defaultTier == "" || tier == defaultTier) && preset.Ratio == "1:1" {
+					initialDefault = preset.Size
+				}
+			}
+			if len(filteredPresets) > 0 {
+				profile.Image.Size.Presets = filteredPresets
+				item.Values = values
+				if initialDefault == "" {
+					initialDefault = fmt.Sprint(values[0])
+				}
+				if item.Default == nil || !containsAnyString(values, fmt.Sprint(item.Default)) {
+					item.Default = initialDefault
+				}
+			}
+		}
+		out = append(out, item)
 	}
 	if len(out) > 0 {
 		profile.Image.Parameters = out
 	}
+}
+
+func containsAnyString(items []any, target string) bool {
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(fmt.Sprint(item)), strings.TrimSpace(target)) {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveChannelModelProtocol 接受注册表 provider id，以及 RunningHub / ComfyUI 工作流协议。

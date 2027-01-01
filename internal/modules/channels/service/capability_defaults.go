@@ -18,8 +18,37 @@ func DefaultImageCapabilityConfig(protocol, modelName string) *ImageCapabilityCo
 		MaxOutputs:            15,
 	}
 	switch strings.TrimSpace(protocol) {
-	case "openai-image":
+	case "openai-image", "agnes-image":
 		image.Size.Presets = openAIImageDefaultSizePresets()
+	case "dashscope-qwen-image", "qianwenai-maas-image":
+		image.References.MaskSupported = false
+		presets := dashscopeQwenImagePresets()
+		image.Size = ImageSizeConfig{
+			Parameter:   "size",
+			Values:      presetSizes(presets),
+			Default:     "1024x1024",
+			AllowCustom: false,
+			Presets:     presets,
+		}
+		image.Resolution = ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k", "4k"}, Default: "1k"}
+		image.Quality = ImageQualityConfig{Supported: false, Values: []string{}, Default: "auto"}
+		image.TransparentBackground = VideoBooleanConfig{Supported: false, Default: false}
+		image.ResponseFormat = ParameterSupport{Supported: false}
+		image.OutputFormat = ParameterSupport{Supported: false}
+		image.MaxOutputs = 6
+	case "dashscope-wanx-image", "recraft-image", "baidu-qianfan-image":
+		image.References.MaskSupported = false
+		presets := filterImagePresetsByTiers(openAIImageDefaultSizePresets(), "1k", "2k")
+		image.Size = ImageSizeConfig{
+			Parameter:   "size",
+			Values:      presetSizes(presets),
+			Default:     "1024x1024",
+			AllowCustom: true,
+			Presets:     presets,
+		}
+		image.Resolution = ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k"}, Default: "1k"}
+		image.Quality = ImageQualityConfig{Supported: false, Values: []string{}, Default: "auto"}
+		image.TransparentBackground = VideoBooleanConfig{Supported: false, Default: false}
 	case "km-kemei-seedream":
 		image.References.MaxImages = 10
 		image.References.MaskSupported = false
@@ -43,21 +72,22 @@ func DefaultImageCapabilityConfig(protocol, modelName string) *ImageCapabilityCo
 		image.ResponseFormat = ParameterSupport{Supported: true, Default: "auto"}
 		image.OutputFormat = ParameterSupport{Supported: false}
 		image.MaxOutputs = 1
-	case "volcengine-ark-image":
+	case "volcengine-ark-image", "volcengine-ark-agent-plan-image":
 		image.References.MaskSupported = false
 		image.Quality.Supported = false
 		image.TransparentBackground.Supported = false
 		image.ResponseFormat.Supported = false
 		image.OutputFormat.Supported = false
-		if strings.TrimSpace(modelName) == seedream55Model {
+		if strings.TrimSpace(protocol) == "volcengine-ark-image" && strings.TrimSpace(modelName) == seedream55Model {
 			image.References.MaxImages = 10
 			presets := seedream55ImagePresets()
-			values := make([]string, 0, len(presets))
-			for _, preset := range presets {
-				values = append(values, preset.Size)
-			}
-			image.Size = ImageSizeConfig{Parameter: "size", Values: values, Default: "2048x2048", AllowCustom: true, Presets: presets}
+			image.Size = ImageSizeConfig{Parameter: "size", Values: presetSizes(presets), Default: "2048x2048", AllowCustom: true, Presets: presets}
 			image.Resolution = ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k"}, Default: "2k"}
+			image.MaxOutputs = 1
+		} else {
+			presets := openAIImageDefaultSizePresets()
+			image.Size = ImageSizeConfig{Parameter: "size", Values: presetSizes(presets), Default: "2048x2048", AllowCustom: true, Presets: presets}
+			image.Resolution = ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k", "4k"}, Default: "2k"}
 			image.MaxOutputs = 1
 		}
 	case "volcengine-jimeng-image":
@@ -67,6 +97,10 @@ func DefaultImageCapabilityConfig(protocol, modelName string) *ImageCapabilityCo
 		image.TransparentBackground.Supported = false
 		image.ResponseFormat.Supported = false
 		image.OutputFormat.Supported = false
+		presets := openAIImageDefaultSizePresets()
+		image.Size = ImageSizeConfig{Parameter: "size", Values: presetSizes(presets), Default: "2048x2048", AllowCustom: true, Presets: presets}
+		image.Resolution = ImageResolutionConfig{Supported: true, Values: []string{"1k", "2k", "4k"}, Default: "2k"}
+		image.MaxOutputs = 1
 	case "gemini-image":
 		image.References.MaskSupported = false
 		image.Size = ImageSizeConfig{Parameter: "aspect_ratio", Values: []string{"auto", "1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"}, Default: "1:1", AllowCustom: false}
@@ -108,6 +142,80 @@ func openAIImageDefaultSizeTable() []struct {
 		{"5:4", [3]string{"1280x1024", "2240x1792", "3200x2560"}},
 		{"21:9", [3]string{"2048x878", "3136x1344", "3808x1632"}},
 	}
+}
+
+func OpenAIImageDefaultSizePresets() []ImageSizePreset {
+	return openAIImageDefaultSizePresets()
+}
+
+func presetSizes(presets []ImageSizePreset) []string {
+	values := make([]string, 0, len(presets))
+	seen := make(map[string]struct{}, len(presets))
+	for _, preset := range presets {
+		if _, exists := seen[preset.Size]; exists || preset.Size == "" {
+			continue
+		}
+		seen[preset.Size] = struct{}{}
+		values = append(values, preset.Size)
+	}
+	return values
+}
+
+func filterImagePresetsByTiers(presets []ImageSizePreset, tiers ...string) []ImageSizePreset {
+	allowed := make(map[string]struct{}, len(tiers))
+	for _, tier := range tiers {
+		allowed[strings.ToLower(strings.TrimSpace(tier))] = struct{}{}
+	}
+	filtered := make([]ImageSizePreset, 0, len(presets))
+	for _, preset := range presets {
+		if _, ok := allowed[strings.ToLower(strings.TrimSpace(preset.Tier))]; ok {
+			filtered = append(filtered, preset)
+		}
+	}
+	return filtered
+}
+
+// dashscopeQwenImagePresets 返回阿里百炼 Qwen-Image / Wan 多模态生图官方白名单像素矩阵（1K/2K/4K）。
+func dashscopeQwenImagePresets() []ImageSizePreset {
+	entries := []struct {
+		tier  string
+		ratio string
+		size  string
+	}{
+		{"1k", "1:1", "1024x1024"},
+		{"1k", "4:3", "1280x960"},
+		{"1k", "3:4", "960x1280"},
+		{"1k", "16:9", "1536x864"},
+		{"1k", "9:16", "864x1536"},
+		{"1k", "3:2", "1536x1024"},
+		{"1k", "2:3", "1024x1536"},
+		{"1k", "4:5", "1024x1280"},
+		{"1k", "5:4", "1280x1024"},
+		{"2k", "1:1", "2048x2048"},
+		{"2k", "4:3", "2304x1728"},
+		{"2k", "3:4", "1728x2304"},
+		{"2k", "16:9", "2560x1440"},
+		{"2k", "9:16", "1440x2560"},
+		{"2k", "3:2", "2496x1664"},
+		{"2k", "2:3", "1664x2496"},
+		{"4k", "1:1", "4096x4096"},
+		{"4k", "16:9", "3840x2160"},
+		{"4k", "9:16", "2160x3840"},
+	}
+	presets := make([]ImageSizePreset, 0, len(entries))
+	for _, entry := range entries {
+		wText, hText, _ := strings.Cut(entry.size, "x")
+		w, _ := strconv.Atoi(wText)
+		h, _ := strconv.Atoi(hText)
+		presets = append(presets, ImageSizePreset{
+			Tier:   entry.tier,
+			Ratio:  entry.ratio,
+			Size:   entry.size,
+			Width:  w,
+			Height: h,
+		})
+	}
+	return presets
 }
 
 func openAIImageDefaultSizePresets() []ImageSizePreset {

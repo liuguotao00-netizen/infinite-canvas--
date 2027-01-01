@@ -69,7 +69,7 @@
     },
     {
       "name": "baidu-qianfan-image.yingce-plugin",
-      "sha256": "8b51dd414a1a5cfcd90213f24ccb98e399dd7a8fa670e2800fc27f808804f2c9"
+      "sha256": "82aace15005345c24ea54baf12b6b9d14943d4afe88e1a825d4cc63a2926d396"
     },
     {
       "name": "baidu-video.yingce-plugin",
@@ -77,7 +77,7 @@
     },
     {
       "name": "bfl-flux.yingce-plugin",
-      "sha256": "0544b8a2de4ec359da31a873f1a7d294e845d65c067825e862f48c00b967a752"
+      "sha256": "80f9f031c244274cbc3e6258b6fb47d2489726fbe7012de19b2279413716f082"
     },
     {
       "name": "cangyuan-midjourney.yingce-plugin",
@@ -105,7 +105,7 @@
     },
     {
       "name": "dashscope-qwen-image.yingce-plugin",
-      "sha256": "d352cf413787b103ecae7d69b103c0fcd55cb6db4dcdf8feadad328a8115cce4"
+      "sha256": "4904125301bfdae05de60780f3752a4d8cbd0e09813f90b102cda58bf7357b24"
     },
     {
       "name": "dashscope-qwen-native.yingce-plugin",
@@ -121,7 +121,7 @@
     },
     {
       "name": "dashscope-wanx-image.yingce-plugin",
-      "sha256": "f3532be92f6140b325e2ce838b6dffd4413cde8b939f74d932d37822b48c29b1"
+      "sha256": "e910c770b67a2b1c0542651047518c4ac83534f98601cd66d8522db4828d65e7"
     },
     {
       "name": "deepseek-chat.yingce-plugin",
@@ -173,7 +173,7 @@
     },
     {
       "name": "ideogram-image.yingce-plugin",
-      "sha256": "a4c0a89069110ae0a01547c0df6854a06ee2beb8d0ea316a0b2413e873c1583e"
+      "sha256": "60fb30c9629611a22fa65aa78bef0931e2f625c2916a5ebdd1ff42c72841b928"
     },
     {
       "name": "image-tools.yingce-plugin",
@@ -189,7 +189,7 @@
     },
     {
       "name": "kling-image.yingce-plugin",
-      "sha256": "ecb3325b3bf8b88c20ec9d4f0efd9f31eb92e43127fa76ce869a8abd9749f7ab"
+      "sha256": "c9268632d91528abe495090c93f80f690c12ebea700fb7986e8ceec08af71d41"
     },
     {
       "name": "kling-v4-official.yingce-plugin",
@@ -349,11 +349,11 @@
     },
     {
       "name": "qianwenai-maas-image.yingce-plugin",
-      "sha256": "081e6e9009b1322854d8f278462b0f0824692c0bcfb04bde28c30b41321036f8"
+      "sha256": "e349f32ca4f1d458f6963b786c03e63ebad2ecdd0f481be3414e8ae202188ebf"
     },
     {
       "name": "recraft-image.yingce-plugin",
-      "sha256": "1768f9a20d00a24ced2e10f42db9e37c3d711db57fc6c9540d0db11843ee1df0"
+      "sha256": "69dbb61148b19fc1e970fbbcf47f504d13cfb8bb9e7113d40026c4a0acafaec4"
     },
     {
       "name": "replicate-prediction-image.yingce-plugin",
@@ -397,7 +397,7 @@
     },
     {
       "name": "stability-image.yingce-plugin",
-      "sha256": "df2df35c7bd451d10813889336b9555718cc6a0f5a55f547933f79288d35abab"
+      "sha256": "3777a72d7cc261bd22e67b76efa0a8a1516cf92328a583da27af29e24e7aaf51"
     },
     {
       "name": "tencent-hunyuan-image.yingce-plugin",
@@ -445,7 +445,7 @@
     },
     {
       "name": "volcengine-ark-agent-plan-seedream.yingce-plugin",
-      "sha256": "77ce72a11520fa89ba4bfbac7ff8a53e33a0d65d665e834909a41dfe04b664d4"
+      "sha256": "ee802af291a3f76361fb10ef3343e9971a240282bf59bca9c2fa5ea1ea0b7e67"
     },
     {
       "name": "volcengine-ark-audio.yingce-plugin",
@@ -461,11 +461,11 @@
     },
     {
       "name": "volcengine-ark-seedream.yingce-plugin",
-      "sha256": "e580df2c57e5190a254f96f553626eb4ded4a3326f5751e053fb0fc6fb9ac003"
+      "sha256": "850b2840d7c4fb8459262c54b413eeb6fe67159346f9ff2e6d46e75849ca4a34"
     },
     {
       "name": "volcengine-jimeng-image.yingce-plugin",
-      "sha256": "9791fe278db149780a6bbe6e70de6be60ab7d6f2fe91d3eedb9d5b799c30f46c"
+      "sha256": "a78a86c8f98ddd269a2e9ef70ea4ac7b7eb2ed0c33aa01c4c1054d9b36fc7ad7"
     },
     {
       "name": "volcengine-jimeng-video.yingce-plugin",

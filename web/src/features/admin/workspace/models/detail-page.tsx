@@ -25,7 +25,7 @@ import { isWorkflowProviderProtocol } from "@/shared/lib/model-channel";
 import { useConfigStore } from "@/shared/stores/use-config-store";
 import { useUserStore } from "@/shared/stores/use-user-store";
 
-import { manifestImageParametersFromProtocol } from "./admin-image-parameter-fields";
+import { manifestImageParametersFromProtocol } from "@/shared/lib/image-parameters";
 import { parseConfig, sanitizeCapabilityConfig } from "./capability-config-utils";
 import { CapabilityEffectPreviewModal, PreviewEffectButton } from "./capability-effect-preview-modal";
 import { CapabilityParametersSection } from "./capability-parameters-section";

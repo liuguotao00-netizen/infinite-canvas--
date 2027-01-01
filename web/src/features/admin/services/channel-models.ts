@@ -1,4 +1,5 @@
 export type { ChannelModelCatalogItem } from "@/shared/types/model-contracts";
+import type { ImageParameter } from "@/shared/types/image-capability";
 import type { VideoDraftCapability } from "@/shared/types/model-contracts";
 
 import { apiDelete, apiGet, apiPatch, apiPost } from "@/shared/api/client";
@@ -83,14 +84,7 @@ export type AdminChannelModelBindableProtocol = {
     enabled: boolean;
     version?: string;
     unavailableReason?: string;
-    imageParameters?: Array<{
-        name: string;
-        label?: string;
-        type?: string;
-        values?: unknown[];
-        pricing?: boolean;
-        enabled?: boolean;
-    }>;
+    imageParameters?: ImageParameter[];
     videoModes?: Record<string, Record<string, { maxImages?: number; ratios?: string[]; inputRoles?: string[] }>>;
     videoOutputs?: Record<string, { resolutions?: string[]; minSeconds?: number; maxSeconds?: number; generateAudio?: boolean }>;
     videoDrafts?: Record<string, VideoDraftCapability>;
